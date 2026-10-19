@@ -38,11 +38,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [Release]
-        os: [ubuntu-26.04]
-        compiler: [flang]
-        llvm: [23]
-        mpi: [2021.7.1]
+        build:
+          - Release
+        os:
+          - ubuntu-26.04
+        compiler:
+          - flang
+        llvm:
+          - 23
+        mpi:
+          - 2021.7.1
     timeout-minutes: 60
     steps:
     - name: add llvm with clang and flang
@@ -86,10 +91,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [Release]
-        os: [ubuntu-22.04]
-        compiler: [ifx]
-        mpi: [2021.7.1]
+        build:
+          - Release
+        os:
+          - ubuntu-22.04
+        compiler:
+          - ifx
+        mpi:
+          - 2021.7.1
         versions:
           - llvm: 15
             ifx: 2023.0.0

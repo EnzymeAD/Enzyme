@@ -33,8 +33,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        llvm: [18]
-        build: [Release]
+        llvm:
+          - 18
+        build:
+          - Release
         os:
           - linux-x86-n2-32
           - linux-x86-a2-48-a100-4gpu
