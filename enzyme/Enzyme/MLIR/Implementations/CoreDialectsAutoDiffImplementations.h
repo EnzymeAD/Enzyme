@@ -17,10 +17,12 @@
 
 #include "Interfaces/AutoDiffOpInterface.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace mlir {
 class DialectRegistry;
@@ -57,6 +59,22 @@ void regionTerminatorForwardHandler(Operation *op, OpBuilder &builder,
 // Implements reverse-mode differentiation of return operations.
 void returnReverseHandler(Operation *op, OpBuilder &builder,
                           MGradientUtilsReverse *gutils);
+
+/// Collects and zeroes incoming reverse-mode gradients for all active results
+/// of `op`, validating each active result with `validateActiveResult`.
+/// Returns a vector of size `op->getNumResults()` where inactive results have
+/// null entries. Emits an error if an active result's type does not implement
+/// `AutoDiffTypeInterface` or is mutable.
+FailureOr<SmallVector<Value>> collectParallelReductionGradients(
+    Operation *op, OpBuilder &builder, MGradientUtilsReverse *gutils,
+    llvm::function_ref<LogicalResult(unsigned)> validateActiveResult);
+
+/// Propagates each non-null gradient in `incomingGradients` to the
+/// corresponding value in `targets` if that target is active.
+void propagateResultGradients(ValueRange targets,
+                              ArrayRef<Value> incomingGradients,
+                              MGradientUtilsReverse *gutils,
+                              OpBuilder &builder);
 
 // Implements forward-mode differentiation of read-only (including read-none)
 // operations which do not perform computation

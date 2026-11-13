@@ -87,6 +87,7 @@ add_mlir_library(
   MLIREnzymeEnumsIncGen
   LINK_LIBS
   PUBLIC
+  MLIRAnalysis
   MLIRArithDialect
   MLIRFuncDialect
   MLIRComplexDialect

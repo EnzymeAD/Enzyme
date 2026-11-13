@@ -27,6 +27,7 @@
 #include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 
@@ -355,6 +356,53 @@ LogicalResult mlir::enzyme::detail::allocationForwardHandler(
     }
   }
   return success();
+}
+
+FailureOr<SmallVector<Value>>
+mlir::enzyme::detail::collectParallelReductionGradients(
+    Operation *op, OpBuilder &builder, MGradientUtilsReverse *gutils,
+    llvm::function_ref<LogicalResult(unsigned)> validateActiveResult) {
+  unsigned numResults = op->getNumResults();
+  SmallVector<bool> active(numResults, false);
+  for (unsigned i = 0; i < numResults; ++i) {
+    Value res = op->getResult(i);
+    if (gutils->isConstantValue(res))
+      continue;
+    auto iface = dyn_cast<AutoDiffTypeInterface>(res.getType());
+    if (!iface) {
+      return op->emitError()
+             << "AutoDiffTypeInterface not implemented for " << res.getType();
+    }
+    if (iface.isMutable()) {
+      return op->emitError()
+             << "reverse mode of mutable parallel reduction result "
+             << res.getType() << " is not yet implemented";
+    }
+    if (failed(validateActiveResult(i)))
+      return failure();
+    active[i] = true;
+  }
+
+  SmallVector<Value> incomingGradients(numResults);
+  for (unsigned i = 0; i < numResults; ++i) {
+    if (!active[i])
+      continue;
+    Value res = op->getResult(i);
+    incomingGradients[i] = gutils->diffe(res, builder);
+    gutils->zeroDiffe(res, builder);
+  }
+  return incomingGradients;
+}
+
+void mlir::enzyme::detail::propagateResultGradients(
+    ValueRange targets, ArrayRef<Value> incomingGradients,
+    MGradientUtilsReverse *gutils, OpBuilder &builder) {
+  assert(targets.size() == incomingGradients.size() &&
+         "targets and incomingGradients must have the same size");
+  for (auto [target, grad] : llvm::zip_equal(targets, incomingGradients)) {
+    if (grad && !gutils->isConstantValue(target))
+      gutils->addToDiffe(target, grad, builder);
+  }
 }
 
 void mlir::enzyme::detail::returnReverseHandler(Operation *op,
