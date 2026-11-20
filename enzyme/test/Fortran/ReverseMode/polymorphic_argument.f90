@@ -53,5 +53,5 @@ program main
   print *, differentiate(activation, x)
 end program main
 
-! CHECK: 0.23500372
-! CHECK-NEXT: 1.0
+! CHECK: {{0?}}.23500372
+! CHECK-NEXT: {{1\.0?}}
