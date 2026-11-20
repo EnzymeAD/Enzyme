@@ -3772,6 +3772,55 @@ static bool CanonicalizeGCPreserveEnds(Function &F,
   return changed;
 }
 
+void collectDescriptorDataPointerLoads(
+    llvm::Argument *Arg,
+    llvm::SmallVectorImpl<llvm::LoadInst *> &DataPointerLoads) {
+  // A scalar polymorphic descriptor is only ever read for its data pointer (at
+  // offset zero). An assumed-shape array descriptor, which has the same
+  // base-address member, additionally has its bounds and strides read, so any
+  // other use of the argument means it is not treated as polymorphic.
+  llvm::SmallVector<llvm::LoadInst *, 1> Loads;
+  for (auto *U : Arg->users()) {
+    if (auto *LI = dyn_cast<LoadInst>(U)) {
+      auto *Tag = LI->getMetadata(LLVMContext::MD_tbaa);
+      auto *TagNode = Tag ? dyn_cast<MDNode>(Tag->getOperand(0)) : nullptr;
+      auto *Name = TagNode && TagNode->getNumOperands() > 0
+                       ? dyn_cast<MDString>(TagNode->getOperand(0))
+                       : nullptr;
+      if (!LI->getType()->isPointerTy() || !Name ||
+          Name->getString() != "descriptor member")
+        return;
+      Loads.push_back(LI);
+    } else if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
+      auto *ST = dyn_cast<StructType>(GEP->getSourceElementType());
+      if (!(GEP->getNumIndices() == 2 && ST && ST->getNumElements() == 9 &&
+            ST->getElementType(0)->isPointerTy() &&
+            ST->getElementType(0) == ST->getElementType(7) &&
+            isa<ArrayType>(ST->getElementType(8)) &&
+            llvm::all_of(GEP->indices(), [](Value *Index) {
+              auto *C = dyn_cast<ConstantInt>(Index);
+              return C && C->isZero();
+            })))
+        return;
+      for (auto *GU : GEP->users()) {
+        auto *LI = dyn_cast<LoadInst>(GU);
+        if (!LI)
+          return;
+        Loads.push_back(LI);
+      }
+    } else {
+      return;
+    }
+  }
+  DataPointerLoads.append(Loads.begin(), Loads.end());
+}
+
+bool isPolymorphicDescriptorArg(llvm::Argument *Arg) {
+  llvm::SmallVector<llvm::LoadInst *, 1> Loads;
+  collectDescriptorDataPointerLoads(Arg, Loads);
+  return !Loads.empty();
+}
+
 Function *PreProcessCache::preprocessForClone(Function *F,
                                               DerivativeMode mode) {
 
@@ -3825,6 +3874,42 @@ Function *PreProcessCache::preprocessForClone(Function *F,
   NewF->addFnAttr(Attribute::WillReturn);
   NewF->addFnAttr(Attribute::MustProgress);
   setFullWillReturn(NewF);
+
+  // Flang passes a scalar polymorphic object's class descriptor to the
+  // callee, whose data pointer sits at offset zero of the descriptor. The
+  // autodiff hook, however, receives the data pointer directly, so remove the
+  // descriptor load in the cloned derivative and seed its argument with the
+  // data-pointer type instead.
+  for (auto &Arg : NewF->args()) {
+    if (!Arg.getType()->isPointerTy())
+      continue;
+    SmallVector<LoadInst *, 1> DataPointerLoads;
+    collectDescriptorDataPointerLoads(&Arg, DataPointerLoads);
+    if (DataPointerLoads.empty())
+      continue;
+    // Erase the descriptor load first so the component loads become direct
+    // users of the argument.
+    for (auto *LI : DataPointerLoads) {
+      LI->replaceAllUsesWith(&Arg);
+      LI->eraseFromParent();
+    }
+    // The argument now holds the data pointer directly (offset 0 is the first
+    // component, not the descriptor's base pointer), so replace any inherited
+    // descriptor-shaped enzyme_type seed and strip the "descriptor member"
+    // TBAA from the component loads so type analysis treats them as data
+    // accesses on the argument.
+    NewF->removeParamAttr(Arg.getArgNo(), "enzyme_type");
+    TypeTree DT;
+    DT.insert({-1}, BaseType::Pointer);
+    Arg.addAttr(llvm::Attribute::get(NewF->getContext(), "enzyme_type",
+                                     DT.str()));
+    for (auto *U : Arg.users()) {
+      auto *LI = dyn_cast<LoadInst>(U);
+      if (!LI)
+        continue;
+      LI->setMetadata(LLVMContext::MD_tbaa, nullptr);
+    }
+  }
 
   if (EnzymePreopt) {
     if (EnzymeInline) {
