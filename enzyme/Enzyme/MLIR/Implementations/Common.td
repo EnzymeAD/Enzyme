@@ -248,6 +248,8 @@ def ComplexPowi : ComplexInst<"PowiOp">;
 // so it has to be passed explicitly as the last argument of ComplexPowi.
 def NoFastMathAttr : GlobalExpr</*needsprimal*/0, /*needsshadow*/0, "arith::FastMathFlagsAttr()">;
 def ComplexLog : ComplexInst<"LogOp">;
+def ComplexConj : ComplexInst<"ConjOp">;
+def ComplexAbs : ComplexInst<"AbsOp">;
 def ComplexSign : ComplexInst<"SignOp">;
 
 

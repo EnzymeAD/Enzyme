@@ -242,3 +242,70 @@ def : MLIRDerivative<"complex", "AbsOp", (Op $x),
                       (MulF (ComplexIm (Shadow $x)), (ComplexIm $s))
                     )
                   >;
+
+def : MLIRDerivative<"complex", "ConjOp", (Op $x),
+                    [
+                      (ComplexConj (DiffeRet))
+                    ]
+                  >;
+
+// With s = sign(x), dsign(x) = i * s * Im(conj(s) * dx) / |x|, taken as 0 at
+// x = 0.
+def : MLIRDerivative<"complex", "SignOp", (Op $x),
+                    [
+                      (Arith_Select
+                        (ComplexEq $x, (ComplexConstant<"0"> $x):$zero),
+                        $zero,
+                        (ComplexCreate
+                          (TypeOf $x),
+                          (MulF
+                            (DivF
+                              (AddF
+                                (MulF
+                                  (ComplexRe (DiffeRet)),
+                                  (ComplexIm
+                                    (ComplexCreate
+                                      (TypeOf $x),
+                                      (DivF (ComplexRe $x), (ComplexAbs $x):$abs),
+                                      (DivF (ComplexIm $x), $abs)
+                                    ):$sign
+                                  )
+                                ),
+                                (MulF (ComplexIm (DiffeRet)), (ComplexRe $sign))
+                              ),
+                              $abs
+                            ):$k,
+                            (ComplexIm $sign)
+                          ),
+                          (MulF $k, (ComplexRe $sign))
+                        )
+                      )
+                    ],
+                    (Arith_Select
+                      (ComplexEq $x, (ComplexConstant<"0"> $x):$zero),
+                      $zero,
+                      (ComplexCreate
+                        (TypeOf $x),
+                        (MulF
+                          (DivF
+                            (SubF
+                              (MulF
+                                (ComplexRe (Shadow $x)),
+                                (ComplexIm
+                                  (ComplexCreate
+                                    (TypeOf $x),
+                                    (DivF (ComplexRe $x), (ComplexAbs $x):$abs),
+                                    (DivF (ComplexIm $x), $abs)
+                                  ):$sign
+                                )
+                              ),
+                              (MulF (ComplexIm (Shadow $x)), (ComplexRe $sign))
+                            ),
+                            $abs
+                          ):$k,
+                          (ComplexIm $sign)
+                        ),
+                        (NegF (MulF $k, (ComplexRe $sign)))
+                      )
+                    )
+                  >;

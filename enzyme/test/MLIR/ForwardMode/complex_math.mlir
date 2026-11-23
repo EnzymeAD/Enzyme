@@ -319,3 +319,61 @@ func.func @dsub(%x: complex<f64>, %dx: complex<f64>, %y: complex<f64>, %dy: comp
 // CHECK-NEXT:    %[[res:.+]] = complex.add %[[dx]], %[[negdy]] fastmath<fast> : complex<f64>
 // CHECK-NEXT:    %{{.+}} = complex.sub %[[x]], %[[y]] : complex<f64>
 // CHECK-NEXT:    return %[[res]] : complex<f64>
+
+// -----
+
+func.func @conj(%x: complex<f64>) -> complex<f64> {
+  %res = complex.conj %x : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dconj(%x: complex<f64>, %dx: complex<f64>) -> complex<f64> {
+  %0 = enzyme.fwddiff @conj(%x, %dx) <{ activity=[#enzyme.activity<enzyme_dup>], ret_activity=[#enzyme.activity<enzyme_dupnoneed>] }> : (complex<f64>, complex<f64>) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+// CHECK: func.func private @fwddiffeconj(%[[x:.+]]: complex<f64>, %[[dx:.+]]: complex<f64>) -> complex<f64> {
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[dx]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %{{.+}} = complex.conj %[[x]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+// CHECK-NEXT:  }
+
+// -----
+
+func.func @sign(%x: complex<f64>) -> complex<f64> {
+  %res = complex.sign %x : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dsign(%x: complex<f64>, %dx: complex<f64>) -> complex<f64> {
+  %0 = enzyme.fwddiff @sign(%x, %dx) <{ activity=[#enzyme.activity<enzyme_dup>], ret_activity=[#enzyme.activity<enzyme_dupnoneed>] }> : (complex<f64>, complex<f64>) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+// CHECK: func.func private @fwddiffesign(%[[x:.+]]: complex<f64>, %[[dx:.+]]: complex<f64>) -> complex<f64> {
+// CHECK-NEXT:    %[[zero:.+]] = complex.constant [0.000000e+00, 0.000000e+00] : complex<f64>
+// CHECK-NEXT:    %[[iszero:.+]] = complex.eq %[[x]], %[[zero]] : complex<f64>
+// CHECK-NEXT:    %[[dxre:.+]] = complex.re %[[dx]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[xre:.+]] = complex.re %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[abs:.+]] = complex.abs %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[sre:.+]] = arith.divf %[[xre]], %[[abs]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[xim:.+]] = complex.im %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[sim:.+]] = arith.divf %[[xim]], %[[abs]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[s:.+]] = complex.create %[[sre]], %[[sim]] : complex<f64>
+// CHECK-NEXT:    %[[sim1:.+]] = complex.im %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[a:.+]] = arith.mulf %[[dxre]], %[[sim1]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[dxim:.+]] = complex.im %[[dx]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[sre1:.+]] = complex.re %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[b:.+]] = arith.mulf %[[dxim]], %[[sre1]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[n:.+]] = arith.subf %[[a]], %[[b]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[k:.+]] = arith.divf %[[n]], %[[abs]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[sim2:.+]] = complex.im %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[re:.+]] = arith.mulf %[[k]], %[[sim2]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[sre2:.+]] = complex.re %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[t:.+]] = arith.mulf %[[k]], %[[sre2]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[im:.+]] = arith.negf %[[t]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[ds:.+]] = complex.create %[[re]], %[[im]] : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = arith.select %[[iszero]], %[[zero]], %[[ds]] : complex<f64>
+// CHECK-NEXT:    %{{.+}} = complex.sign %[[x]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+// CHECK-NEXT:  }
