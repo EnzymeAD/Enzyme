@@ -1667,13 +1667,8 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
       auto inst = dyn_cast<Instruction>(val);
       if (!inst)
         continue;
-      // An incoming value in a block Enzyme added has no original loop to
-      // compare against, so do not recompute the phi.
       auto origInstParent = isOriginal(inst->getParent());
-      if (!origInstParent) {
-        assert(unwrapMode != UnwrapMode::LegalFullUnwrap);
-        goto endCheck;
-      }
+      assert(origInstParent);
       const llvm::Loop *InstLoop = OrigLI->getLoopFor(origInstParent);
       if (!InstLoop) {
         continue;
