@@ -7,27 +7,24 @@
 //===----------------------------------------------------------------------===//
 //
 // Carries the type information that FIR has and LLVM IR lacks to Enzyme's
-// LLVM-level type analysis, which already reads
-//   - `!enzyme_type` metadata on globals (the layout of their memory) and on
-//     instructions (the type of the value), and
-//   - `"enzyme_type"` string attributes on function and call parameters,
-// both encodings of its type trees.
+// LLVM-level type analysis, which already reads `!enzyme_type` metadata on
+// globals and allocas (the layout of their memory).
 //
 // The enzyme-fir-type-annotations pass runs at flang's FIROptLast extension
 // point, while FIR still knows the Fortran types (and the declares still name
 // the COMMON storage of each variable), and attaches `enzyme.type` (an
 // #enzyme.type_tree) to the operations that survive code generation. The
 // translation of the enzyme dialect (Target/EnzymeToLLVMIRTranslation.cpp)
-// turns them into the metadata and attributes above when flang translates to
+// turns them into that metadata when flang translates to
 // LLVM IR. FlangEnzymeMLIR runs it in flang (FlangEnzymeMLIRPlugin.cpp).
 // Nothing here needs a change to flang.
 //
-// Annotated so far:
+// Annotated are only the objects whose untyped copies Enzyme cannot otherwise
+// type (MITgcm's tutorial_tracer_adjsens needs both):
 //   - COMMON blocks: the scalar type at each member offset, from all the
 //     declares of the unit, if they lay out all of the block and agree.
 //     This types, e.g., a memset that memcpyopt fused from the stores to
 //     adjacent members.
-//   - Character literals (_QQcl*): character data.
 //   - Local variables. flang's conversion of fir.alloca to LLVM keeps only
 //     its bindc_name, so `enzyme.type` cannot go on it: the function lists
 //     the types of its locals by their uniq_name instead
@@ -44,7 +41,6 @@
 #include "Interfaces/EnzymeLogic.h"
 #include "Target/EnzymeToLLVMIRTranslation.h"
 
-#include "flang/Common/ISO_Fortran_binding_wrapper.h"
 #include "flang/Optimizer/Dialect/FIRDialect.h"
 #include "flang/Optimizer/Dialect/FIROps.h"
 #include "flang/Optimizer/Dialect/FIRType.h"
@@ -62,7 +58,6 @@
 
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/Support/CommandLine.h"
 
 #include <cstddef>
 #include <map>
@@ -292,245 +287,24 @@ static fir::GlobalOp getStorageGlobal(Value v, SymbolTable &symbols) {
   return {};
 }
 
-/// The concrete type of the data of a FIR entity type: the element type of an
-/// array, box, or address; Integer for character and logical data.
-static std::optional<MConcreteType> dataType(Type ty, const DataLayout &dl) {
-  ty = fir::unwrapPassByRefType(fir::unwrapRefType(ty));
-  if (auto box = dyn_cast<fir::BaseBoxType>(ty))
-    ty = box.getEleTy();
-  ty = fir::unwrapSequenceType(fir::unwrapRefType(ty));
-  if (isa<fir::CharacterType>(ty))
-    return MConcreteType(BaseType::Integer);
-  if (auto ct = dyn_cast<mlir::ComplexType>(ty))
-    ty = ct.getElementType();
-  if (auto s = scalarType(ty, dl))
-    return s->first;
-  return std::nullopt;
-}
-
-// The byte offsets of the fields of a descriptor: CFI_cdesc_t of
-// ISO_Fortran_binding.h, which flang's codegen lays out the same way
-// (flang/Optimizer/CodeGen/DescriptorModel.h). Each dim is a CFI_dim_t
-// { lower_bound, extent, sm (the stride in bytes) }. A derived type's
-// addendum after the dims is not typed.
-using Fortran::ISO::CFI_cdesc_t;
-using Fortran::ISO::CFI_dim_t;
-using Fortran::ISO::CFI_index_t;
-static constexpr int kDescBaseAddr = offsetof(CFI_cdesc_t, base_addr);
-static constexpr int kDescElemLen = offsetof(CFI_cdesc_t, elem_len);
-static constexpr int kDescVersion = offsetof(CFI_cdesc_t, version);
-static constexpr int kDescRank = offsetof(CFI_cdesc_t, rank);
-static constexpr int kDescType = offsetof(CFI_cdesc_t, type);
-static constexpr int kDescAttribute = offsetof(CFI_cdesc_t, attribute);
-static constexpr int kDescExtra = offsetof(CFI_cdesc_t, extra);
-static constexpr int kDescDims = offsetof(CFI_cdesc_t, dim);
-static constexpr int kDescDimFieldSize = sizeof(CFI_index_t);
-static constexpr int kDescDimFields = sizeof(CFI_dim_t) / sizeof(CFI_index_t);
-
-/// The type tree of a pointer argument whose FIR type (before the conversions
-/// for the call) is `ty`, or null if there is nothing to add to the LLVM type.
-/// A descriptor is typed field by field (all of them Integer but the base
-/// address), with the type of the data its base address points to.
-static enzyme::TypeTreeAttr pointerArgType(Type ty, const DataLayout &dl,
-                                           bool descriptorData = true) {
-  MLIRContext *ctx = ty.getContext();
-  Type pointee = fir::unwrapRefType(ty);
-  if (auto box = dyn_cast<fir::BaseBoxType>(pointee)) {
-    MTypeTree desc;
-    desc.insert({kDescBaseAddr}, BaseType::Pointer);
-    if (auto data = dataType(box, dl); data && descriptorData)
-      desc.insert({kDescBaseAddr, -1}, *data);
-    for (int off : {kDescElemLen, kDescVersion, kDescRank, kDescType,
-                    kDescAttribute, kDescExtra})
-      desc.insert({off}, BaseType::Integer);
-    // The dims, if the rank is known.
-    if (auto seq =
-            dyn_cast<fir::SequenceType>(fir::unwrapRefType(box.getEleTy())))
-      if (!seq.hasUnknownShape())
-        for (unsigned i = 0; i < kDescDimFields * seq.getDimension(); ++i)
-          desc.insert({(int)(kDescDims + kDescDimFieldSize * i)},
-                      BaseType::Integer);
-    return enzyme::getTypeTreeAttr(ctx, pointerTo(desc));
-  }
-  if (!fir::isa_ref_type(ty))
-    return {};
-  if (auto data = dataType(pointee, dl))
-    return enzyme::getTypeTreeAttr(ctx, pointerTo(everywhere(*data)));
-  return {};
-}
-
 /// Enzyme's type analysis drops offsets beyond -enzyme-max-type-offset, and
 /// then takes the types it keeps for the whole block (e.g. a REAL*8 array
 /// followed by a REAL*4 one all for REAL*8). Larger blocks stay unannotated.
 static int64_t maxTypeOffset() { return TypeTreeTraits<Type>::maxOffset(); }
 
-// How many scalars the pointee of a scalar dummy argument may be laid out
-// as (a COMPLEX is two). Larger pointees (derived types are not laid out at
-// all) stay unannotated, which keeps the attributes short.
-static constexpr int64_t kMaxTypeOffsetForArgs = 16;
-
-/// Enzyme's TypeTree has no extent: a type at offset -1 of what a pointer
-/// points to holds at every offset from it, also beyond the object it is
-/// meant for. Data that may be part of a larger object of other types (a
-/// component of a derived type, a member of a COMMON block or EQUIVALENCE
-/// group, a dummy argument, whose actual may be any of these) is therefore
-/// typed at its offsets one by one, if its size is known and within Enzyme's
-/// type offsets, and not at all otherwise.
-static llvm::cl::opt<bool> annotateUnbounded(
-    "enzyme-fir-arg-unbounded-types", llvm::cl::init(false),
-    llvm::cl::desc("Type the data of array, CHARACTER and descriptor dummy "
-                   "arguments at every offset, also when their size is not "
-                   "known (unsound if the actual argument is a component or "
-                   "storage associated)"));
-
-/// The type tree of `bytes` bytes (if known) of scalars `t` of `eleSize` bytes,
-/// of something that may be part of a larger object.
-static MTypeTree boundedData(const MConcreteType &t, int64_t eleSize,
-                             std::optional<int64_t> bytes, bool unbounded) {
-  if (unbounded)
-    return everywhere(t);
+/// The type tree of `bytes` bytes of scalars `t` of `eleSize` bytes, typed
+/// offset by offset.
+static MTypeTree typedOffsets(const MConcreteType &t, int64_t eleSize,
+                              int64_t bytes) {
   MTypeTree tree;
-  if (!bytes || *bytes > maxTypeOffset() || eleSize <= 0)
-    return tree;
-  for (int64_t off = 0; off < *bytes; off += eleSize)
+  for (int64_t off = 0; off < bytes; off += eleSize)
     tree.insert({(int)off}, t);
   return tree;
-}
-
-/// The FIR type a call operand had before flang converted it for the call
-/// (e.g. !fir.box<!fir.array<?xf32>> before !fir.box<none>).
-static Type originalType(Value v) {
-  while (auto cvt = v.getDefiningOp<fir::ConvertOp>())
-    v = cvt.getValue();
-  return v.getType();
-}
-
-/// Whether the data that `v` (an address or a descriptor) refers to is a whole
-/// object: a local or global variable, or an ALLOCATABLE's allocation, of
-/// which no other data follows. Otherwise (a component, a member of a COMMON
-/// block or EQUIVALENCE group, a dummy argument, a POINTER's target, ...) the
-/// data may be part of a larger object of other types: MITgcm's
-/// /EE_BUFFERS_GLOBAL/ holds a REAL*8 and a REAL*4 buffer, ICON's
-/// phyProcGroup%grpName is a CHARACTER component followed by a descriptor.
-static bool wholeObject(Value v) {
-  for (int depth = 0; v && depth < 64; ++depth) {
-    Operation *def = v.getDefiningOp();
-    if (!def)
-      return false; // a dummy argument
-    if (auto decl = dyn_cast<fir::FortranVariableStorageOpInterface>(def)) {
-      if (decl.getStorage())
-        return false;
-      auto var = dyn_cast<fir::FortranVariableOpInterface>(def);
-      if (var && var.isPointer())
-        return false;
-      if (var && var.isAllocatable())
-        return true;
-      Operation *mem = def->getOperand(0).getDefiningOp();
-      return isa_and_nonnull<fir::AllocaOp, fir::AddrOfOp, fir::AllocMemOp>(
-          mem);
-    }
-    if (auto op = dyn_cast<fir::ConvertOp>(def))
-      v = op.getValue(); // the same address or descriptor, retyped
-    else if (auto op = dyn_cast<fir::EmboxOp>(def))
-      v = op.getMemref(); // a descriptor made for this address
-    else if (auto op = dyn_cast<fir::ReboxOp>(def))
-      v = op.getBox(); // a descriptor made from another (e.g. a section)
-    else if (auto op = dyn_cast<fir::BoxAddrOp>(def))
-      v = op.getVal(); // the base address of a descriptor
-    else if (auto op = dyn_cast<fir::ArrayCoorOp>(def))
-      v = op.getMemref(); // an element of an array: the same object
-    else if (auto op = dyn_cast<fir::CoordinateOp>(def)) {
-      // Into an array: still the same object; into a record: a component.
-      if (isa<fir::RecordType>(fir::unwrapSequenceType(
-              fir::unwrapPassByRefType(op.getRef().getType()))))
-        return false;
-      v = op.getRef();
-    } else if (auto op = dyn_cast<fir::LoadOp>(def))
-      v = op.getMemref(); // the descriptor of an ALLOCATABLE or POINTER
-    else if (isa<fir::AllocaOp, fir::AddrOfOp, fir::AllocMemOp>(def))
-      return true; // a variable or an allocation of its own
-    else
-      return false; // anything else may be part of a larger object
-  }
-  return false;
-}
-
-static llvm::cl::opt<bool> annotateDescriptorData(
-    "enzyme-fir-arg-descriptor-data-types", llvm::cl::init(true),
-    llvm::cl::desc("With -enzyme-fir-arg-types, also annotate the type of "
-                   "the data that descriptor arguments point to (a caller "
-                   "may reuse one descriptor temporary for several types)"));
-
-/// The type tree of a value of FIR type `ty` passed to or returned from a
-/// procedure, in the encoding Enzyme.jl uses for its arguments, or null if
-/// there is nothing certain to say. By reference, the pointee is laid out from
-/// offset 0 ({[-1]:Pointer, [-1,0]:Float@double} for a REAL*8 scalar), an
-/// array of scalars at every offset ([-1,-1]), a descriptor field by field
-/// (as for runtime calls). Polymorphic and assumed-type/-rank entities, and
-/// derived types, are left alone.
-static enzyme::TypeTreeAttr procArgType(Type ty, const DataLayout &dl) {
-  MLIRContext *ctx = ty.getContext();
-  // By value: a scalar.
-  if (!fir::isa_ref_type(ty) && !isa<fir::BaseBoxType>(ty)) {
-    if (auto ct = dyn_cast<mlir::ComplexType>(ty))
-      ty = ct.getElementType();
-    if (auto sc = scalarType(ty, dl))
-      return enzyme::getTypeTreeAttr(ctx, everywhere(sc->first));
-    return {};
-  }
-  Type pointee = fir::unwrapRefType(ty);
-  if (auto box = dyn_cast<fir::BaseBoxType>(pointee)) {
-    Type ele = fir::unwrapPassByRefType(box.getEleTy());
-    if (isa<fir::ClassType>(box) || fir::isAssumedType(ty) ||
-        isa<NoneType>(fir::unwrapSequenceType(ele)))
-      return {};
-    if (auto seq = dyn_cast<fir::SequenceType>(ele);
-        seq && seq.hasUnknownShape())
-      return {}; // assumed rank
-    if (!dataType(box, dl))
-      return {};
-    // The data of a descriptor dummy may be a component (or section of one).
-    return pointerArgType(ty, dl, annotateDescriptorData && annotateUnbounded);
-  }
-  if (!fir::isa_ref_type(ty))
-    return {};
-  // An array or CHARACTER dummy: its actual may be part of a larger object.
-  if (isa<fir::SequenceType, fir::CharacterType>(pointee)) {
-    Type ele = fir::unwrapSequenceType(pointee);
-    std::optional<MConcreteType> t = uniformType(ele, dl);
-    if (!t)
-      return {};
-    int64_t eleSize = 1;
-    if (!isa<fir::CharacterType>(ele)) {
-      if (auto ct = dyn_cast<mlir::ComplexType>(ele))
-        ele = ct.getElementType();
-      eleSize = scalarType(ele, dl)->second;
-    }
-    return enzyme::getTypeTreeAttr(
-        ctx, pointerTo(boundedData(*t, eleSize, sizeOf(pointee, dl),
-                                   annotateUnbounded)));
-  }
-  std::map<int64_t, MConcreteType> layout;
-  int64_t budget = kMaxTypeOffsetForArgs;
-  if (!addLayout(pointee, 0, dl, layout, budget))
-    return {};
-  MTypeTree data;
-  for (auto &[off, t] : layout)
-    data.insert({(int)off}, t);
-  return enzyme::getTypeTreeAttr(ctx, pointerTo(data));
 }
 
 // How many layout entries one COMMON block may get; a block of large arrays
 // stays unannotated rather than blowing up the metadata.
 static constexpr int64_t kLayoutBudget = 1 << 14;
-
-/// What to annotate, each on its own (all of it with
-/// -enzyme-fir-type-annotations, see FlangEnzymeMLIRPlugin.cpp).
-static llvm::cl::opt<bool> annotateLocalNumbers(
-    "enzyme-fir-local-number-types", llvm::cl::init(true),
-    llvm::cl::desc("With -enzyme-fir-local-types, also annotate local REAL, "
-                   "INTEGER, LOGICAL and COMPLEX variables (not only "
-                   "CHARACTER ones)"));
 
 // The type tree of a local variable of FIR type `ty` (its alloca: Pointer to
 // the data) and its size in bytes (-1 if not constant), if it has one type.
@@ -542,44 +316,20 @@ localType(Type ty, const DataLayout &dl) {
   if (!t)
     return std::nullopt;
   std::optional<int64_t> size = sizeOf(ty, dl);
-  if (isa<fir::CharacterType>(ele) || !annotateLocalNumbers) {
-    if (!isa<fir::CharacterType>(ele))
-      return std::nullopt;
+  if (isa<fir::CharacterType>(ele))
     return std::make_pair(
         enzyme::getTypeTreeAttr(
             ctx, pointerTo(everywhere(MConcreteType(BaseType::Integer)))),
         size ? *size : -1);
-  }
   if (auto ct = dyn_cast<mlir::ComplexType>(ele))
     ele = ct.getElementType();
   int64_t eleSize = scalarType(ele, dl)->second;
   MTypeTree data = size && *size <= maxTypeOffset()
-                       ? boundedData(*t, eleSize, size, /*unbounded=*/false)
+                       ? typedOffsets(*t, eleSize, *size)
                        : everywhere(*t); // a whole object: nothing follows
   return std::make_pair(enzyme::getTypeTreeAttr(ctx, pointerTo(data)),
                         size ? *size : -1);
 }
-
-static llvm::cl::opt<bool> annotateProcArgs(
-    "enzyme-fir-arg-types", llvm::cl::init(true),
-    llvm::cl::desc("Annotate the arguments and results of procedures with "
-                   "their Fortran types for LLVM Enzyme (enzyme_type)"));
-static llvm::cl::opt<bool> annotateCommon(
-    "enzyme-fir-common-types", llvm::cl::init(true),
-    llvm::cl::desc("Annotate COMMON blocks with the types of their members "
-                   "for LLVM Enzyme (!enzyme_type)"));
-static llvm::cl::opt<bool> annotateRuntimeCalls(
-    "enzyme-fir-runtime-types", llvm::cl::init(true),
-    llvm::cl::desc("Annotate the arguments of calls to the flang runtime "
-                   "with their Fortran types for LLVM Enzyme (enzyme_type)"));
-static llvm::cl::opt<bool> annotateLocals(
-    "enzyme-fir-local-types", llvm::cl::init(true),
-    llvm::cl::desc("Annotate local CHARACTER variables as character data for "
-                   "LLVM Enzyme (!enzyme_type)"));
-static llvm::cl::opt<bool> annotateLiterals(
-    "enzyme-fir-literal-types", llvm::cl::init(true),
-    llvm::cl::desc("Annotate character literals as character data for LLVM "
-                   "Enzyme (!enzyme_type)"));
 
 namespace {
 struct FIRTypeAnnotationsPass
@@ -626,8 +376,6 @@ struct FIRTypeAnnotationsPass
     };
     std::map<Operation *, Layout> layouts;
     module.walk([&](fir::FortranVariableStorageOpInterface decl) {
-      if (!annotateCommon)
-        return;
       Value storage = decl.getStorage();
       if (!storage)
         return;
@@ -692,80 +440,6 @@ struct FIRTypeAnnotationsPass
                     enzyme::getTypeTreeAttr(ctx, pointerTo(data)));
     }
 
-    // Calls to the flang runtime: the types of their pointer arguments (data,
-    // descriptors, character data), which the runtime's C signatures erase.
-    module.walk([&](fir::CallOp call) {
-      auto callee = call.getCallee();
-      if (!annotateRuntimeCalls || !callee ||
-          !callee->getLeafReference().getValue().starts_with("_Fortran"))
-        return;
-      SmallVector<Attribute> types;
-      bool any = false;
-      for (Value arg : call.getArgs()) {
-        // Only what the conversions for the call erased: an operand of its
-        // own type (e.g. an I/O cookie, !fir.ref<i8>) is opaque.
-        Type original = originalType(arg);
-        bool erased = original != arg.getType() ||
-                      isa<fir::BaseBoxType>(fir::unwrapRefType(original));
-        enzyme::TypeTreeAttr t;
-        if (erased && wholeObject(arg))
-          t = pointerArgType(original, dl);
-        else if (erased && isa<fir::BaseBoxType>(fir::unwrapRefType(original)))
-          // Possibly part of a larger object: the layout of the descriptor,
-          // but not the type of its data.
-          t = pointerArgType(original, dl, /*descriptorData=*/false);
-        any |= static_cast<bool>(t);
-        types.push_back(t ? Attribute(t) : UnitAttr::get(ctx));
-      }
-      if (any)
-        call->setAttr(enzyme::EnzymeDialect::getArgTypeTreesAttrName(),
-                      ArrayAttr::get(ctx, types));
-    });
-
-    // Procedures: the types of their dummy arguments and results. Module
-    // procedures also where they are only declared (from the module file),
-    // so that units agree; an external procedure only where it is defined,
-    // since a declaration may have been made up from the actual arguments of
-    // a call through an implicit interface.
-    if (annotateProcArgs)
-      for (auto fn : module.getOps<func::FuncOp>()) {
-        if (fn.isDeclaration() &&
-            !fir::NameUniquer::deconstruct(fn.getSymName())
-                 .second.modules.size())
-          continue;
-        FunctionType fty = fn.getFunctionType();
-        for (auto [i, ty] : llvm::enumerate(fty.getInputs())) {
-          // A CHARACTER dummy: flang passes the address of its data here
-          // (the fir.boxchar, which is typed as character data), and its
-          // length as an extra argument after all the others, which is left
-          // alone. With the length typed Integer, Enzyme's type analysis
-          // failed on a mask of it (`and len, 0x7fffffff`, from a loop over
-          // the characters of the dummy, e.g. in a function that finds its
-          // last nonblank character), which it took for a possibly
-          // floating-point operation. Untyped, the analysis infers Integer
-          // from how the length is used.
-          enzyme::TypeTreeAttr t;
-          if (!isa<fir::BoxCharType>(ty))
-            t = procArgType(ty, dl);
-          else if (annotateUnbounded)
-            t = enzyme::getTypeTreeAttr(
-                ctx, pointerTo(everywhere(MConcreteType(BaseType::Integer))));
-          else
-            t = enzyme::getTypeTreeAttr(ctx, pointerTo(MTypeTree()));
-          if (t &&
-              !fn.getArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName()))
-            fn.setArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName(), t);
-        }
-        // A result that flang's abstract-result conversion turns into an
-        // argument (descriptor, array, derived type, CHARACTER) is gone by
-        // the time of the LLVM translation, so it gets no result type here.
-        if (fty.getNumResults() == 1 && !fir::hasAbstractResult(fty)) {
-          if (enzyme::TypeTreeAttr t = procArgType(fty.getResult(0), dl))
-            fn->setAttr(enzyme::EnzymeDialect::getRetTypeTreesAttrName(),
-                        ArrayAttr::get(ctx, {t}));
-        }
-      }
-
     // Local variables: CHARACTER data (copied with untyped memcpys), and
     // REAL, INTEGER, LOGICAL and COMPLEX scalars and arrays, whose loads and
     // stores flang's TBAA does not type (e.g. an INTEGER count that a callee
@@ -784,56 +458,45 @@ struct FIRTypeAnnotationsPass
     // only names the LLVM alloca, becomes that key. Inlined copies of one
     // procedure share a uniq_name and a type. A key with locals of different
     // types is still left out.
-    if (annotateLocals)
-      for (auto fn : module.getOps<func::FuncOp>()) {
-        llvm::StringMap<std::pair<enzyme::TypeTreeAttr, int64_t>> types;
-        llvm::StringSet<> ambiguous;
-        SmallVector<std::pair<fir::AllocaOp, StringAttr>> keyed;
-        fn.walk([&](fir::AllocaOp alloca) {
-          if (!alloca.getBindcName())
-            return;
-          StringAttr key = alloca.getUniqNameAttr();
-          if (!key)
-            key = alloca.getBindcNameAttr();
-          std::optional<std::pair<enzyme::TypeTreeAttr, int64_t>> t =
-              localType(alloca.getInType(), dl);
-          auto [it, inserted] = types.try_emplace(
-              key.strref(),
-              t ? *t : std::pair<enzyme::TypeTreeAttr, int64_t>{{}, 0});
-          if (!t || (!inserted && it->second != *t))
-            ambiguous.insert(key.strref());
-          keyed.push_back({alloca, key});
-        });
-        for (auto [alloca, key] : keyed)
-          if (!ambiguous.contains(key.strref()) &&
-              key != alloca.getBindcNameAttr())
-            alloca.setBindcNameAttr(key);
-        SmallVector<NamedAttribute> locals;
-        for (auto &entry : types)
-          if (!ambiguous.contains(entry.getKey()))
-            locals.push_back(NamedAttribute(
-                StringAttr::get(ctx, entry.getKey()),
-                ArrayAttr::get(ctx,
-                               {entry.getValue().first,
-                                IntegerAttr::get(IntegerType::get(ctx, 64),
-                                                 entry.getValue().second)})));
-        llvm::sort(locals,
-                   [](const NamedAttribute &a, const NamedAttribute &b) {
-                     return a.getName().strref() < b.getName().strref();
-                   });
-        if (!locals.empty())
-          fn->setAttr(FlangEnzymeDialect::getLocalTypesAttrName(),
-                      DictionaryAttr::get(ctx, locals));
-      }
-
-    // Character literals: character data throughout.
-    for (fir::GlobalOp global : module.getOps<fir::GlobalOp>())
-      if (annotateLiterals && isa<fir::CharacterType>(global.getType()) &&
-          !global->hasAttr(enzyme::EnzymeDialect::getTypeTreeAttrName()))
-        global->setAttr(
-            enzyme::EnzymeDialect::getTypeTreeAttrName(),
-            enzyme::getTypeTreeAttr(
-                ctx, pointerTo(everywhere(MConcreteType(BaseType::Integer)))));
+    for (auto fn : module.getOps<func::FuncOp>()) {
+      llvm::StringMap<std::pair<enzyme::TypeTreeAttr, int64_t>> types;
+      llvm::StringSet<> ambiguous;
+      SmallVector<std::pair<fir::AllocaOp, StringAttr>> keyed;
+      fn.walk([&](fir::AllocaOp alloca) {
+        if (!alloca.getBindcName())
+          return;
+        StringAttr key = alloca.getUniqNameAttr();
+        if (!key)
+          key = alloca.getBindcNameAttr();
+        std::optional<std::pair<enzyme::TypeTreeAttr, int64_t>> t =
+            localType(alloca.getInType(), dl);
+        auto [it, inserted] = types.try_emplace(
+            key.strref(),
+            t ? *t : std::pair<enzyme::TypeTreeAttr, int64_t>{{}, 0});
+        if (!t || (!inserted && it->second != *t))
+          ambiguous.insert(key.strref());
+        keyed.push_back({alloca, key});
+      });
+      for (auto [alloca, key] : keyed)
+        if (!ambiguous.contains(key.strref()) &&
+            key != alloca.getBindcNameAttr())
+          alloca.setBindcNameAttr(key);
+      SmallVector<NamedAttribute> locals;
+      for (auto &entry : types)
+        if (!ambiguous.contains(entry.getKey()))
+          locals.push_back(NamedAttribute(
+              StringAttr::get(ctx, entry.getKey()),
+              ArrayAttr::get(ctx,
+                             {entry.getValue().first,
+                              IntegerAttr::get(IntegerType::get(ctx, 64),
+                                               entry.getValue().second)})));
+      llvm::sort(locals, [](const NamedAttribute &a, const NamedAttribute &b) {
+        return a.getName().strref() < b.getName().strref();
+      });
+      if (!locals.empty())
+        fn->setAttr(FlangEnzymeDialect::getLocalTypesAttrName(),
+                    DictionaryAttr::get(ctx, locals));
+    }
   }
 };
 } // namespace

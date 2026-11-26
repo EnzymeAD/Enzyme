@@ -8,7 +8,6 @@
 ! REQUIRES: flang_enzyme_mlir
 ! RUN: mkdir -p %t.mod
 ! RUN: %flang_enzyme -module-dir %t.mod -O0 -emit-llvm %s -o - | FileCheck %s
-! RUN: %flang_enzyme -module-dir %t.mod -mmlir -enzyme-fir-local-number-types=false -O0 -emit-llvm %s -o - | FileCheck %s --check-prefix=NONUM
 
 ! CHECK-LABEL: define void @locs_(
 ! CHECK-DAG: alloca { double, double }, i64 1, align 8, !enzyme_type ![[Z:[0-9]+]]
@@ -18,9 +17,6 @@
 ! CHECK-DAG: alloca [1000 x double], i64 1, align 8, !enzyme_type ![[ANY:[0-9]+]]
 ! CHECK-DAG: alloca double, i64 1, align 8, !enzyme_type ![[DBL:[0-9]+]]
 ! CHECK-DAG: alloca double, i64 %{{[0-9]+}}, align 8, !enzyme_type ![[ANY]]
-! NONUM-LABEL: define void @locs_(
-! NONUM-NOT: alloca i32, i64 1, align 4, !enzyme_type
-! NONUM: alloca [12 x i8], i64 1, align 1, !enzyme_type
 ! allow(procedure-not-in-module)
 subroutine locs(n, x)
   use, intrinsic :: iso_fortran_env, only: real64

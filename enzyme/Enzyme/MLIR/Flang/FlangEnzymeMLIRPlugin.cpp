@@ -28,9 +28,9 @@ namespace {
 
 llvm::cl::opt<bool> typeAnnotations(
     "enzyme-fir-type-annotations", llvm::cl::init(true),
-    llvm::cl::desc("Carry the Fortran types that LLVM IR erases to LLVM "
-                   "Enzyme's type analysis (all kinds; each kind has its own "
-                   "-enzyme-fir-{arg,common,runtime,literal,local}-types)"));
+    llvm::cl::desc("Carry the Fortran types of COMMON blocks and local "
+                   "variables, which LLVM IR erases, to LLVM Enzyme's type "
+                   "analysis"));
 
 struct EnzymeFlangPipelineRegistration {
   EnzymeFlangPipelineRegistration() {

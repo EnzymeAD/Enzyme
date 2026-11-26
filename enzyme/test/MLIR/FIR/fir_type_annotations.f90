@@ -1,12 +1,11 @@
-! The FlangEnzymeMLIR plugin's enzyme-fir-type-annotations pass carries FIR
-! types that LLVM IR erases to LLVM Enzyme's type analysis, as !enzyme_type
-! metadata and "enzyme_type" attributes.
+! The FlangEnzymeMLIR plugin's enzyme-fir-type-annotations pass carries the
+! FIR types of COMMON blocks, which LLVM IR erases, to LLVM Enzyme's type
+! analysis as !enzyme_type metadata.
 !
 ! REQUIRES: flang_enzyme_mlir
 ! RUN: mkdir -p %t.mod
 ! RUN: %flang_enzyme -module-dir %t.mod -O0 -emit-llvm %s -o - | FileCheck %s --check-prefixes=CHECK,O0
 ! RUN: %flang_enzyme -module-dir %t.mod -O2 -emit-llvm %s -o - | FileCheck %s --check-prefix=CHECK
-! RUN: %flang_enzyme -module-dir %t.mod -O0 -emit-llvm %s -o - | FileCheck %s --check-prefix=RT
 
 ! COMMON blocks: the type at each member offset, if the declarations lay out
 ! all of the block and agree. All CHECK lines here are CHECK-DAG, so each
@@ -57,11 +56,13 @@ subroutine buffers()
 end subroutine buffers
 
 ! A block of a single scalar type is that type at every offset, whatever its
-! size: here REAL*8 arrays, and CHARACTER data (Integer bytes, /names/ below,
-! with the literals).
+! size: here REAL*8 arrays, and CHARACTER data as Integer bytes.
 ! CHECK-DAG: @fields_ = {{.*}}global [16000 x i8] {{.*}}!enzyme_type ![[FIELDS:[0-9]+]]
 ! CHECK-DAG: ![[FIELDS]] = !{!"Unknown", i32 -1, ![[FIELDSP:[0-9]+]]}
 ! CHECK-DAG: ![[FIELDSP]] = !{!"Pointer", i32 -1, ![[DBL]]}
+! CHECK-DAG: @names_ = {{.*}}global [2048 x i8] {{.*}}!enzyme_type ![[CHARS:[0-9]+]]{{$}}
+! CHECK-DAG: ![[CHARS]] = !{!"Unknown", i32 -1, ![[CHARSP:[0-9]+]]}
+! CHECK-DAG: ![[CHARSP]] = !{!"Pointer", i32 -1, ![[INT]]}
 ! allow(procedure-not-in-module)
 subroutine uniform_blocks()
   use, intrinsic :: iso_fortran_env, only: real64
@@ -106,61 +107,3 @@ subroutine equivalenced()
   p = 3
   print *, x, q
 end subroutine equivalenced
-
-! Character literals are character data.
-! CHECK-DAG: @_QQcl{{.*}} = {{.*}}constant [{{[0-9]+}} x i8] {{.*}}!enzyme_type ![[CHARS:[0-9]+]]
-! CHECK-DAG: ![[CHARS]] = !{!"Unknown", i32 -1, ![[CHARSP:[0-9]+]]}
-! CHECK-DAG: ![[CHARSP]] = !{!"Pointer", i32 -1, ![[INT]]}
-! CHECK-DAG: @names_ = {{.*}}global [2048 x i8] {{.*}}!enzyme_type ![[CHARS]]{{$}}
-
-! Runtime calls: what the conversions for the call erased. A descriptor is
-! typed field by field, with the type of its data if that is a whole object
-! (here a local ALLOCATABLE); character data is Integer; the I/O cookie (an
-! opaque pointer of its own type) is left alone. `a = b` is an assignment to
-! a whole ALLOCATABLE, which allocates a here; flang calls _FortranAAssign for
-! it. `a(:) = b` would not allocate a, and a is not allocated.
-! O0-DAG: call void @_FortranAAssign{{[A-Za-z]*}}(ptr "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,0,-1]:Float@float, [-1,8]:Integer, [-1,16]:Integer, [-1,20]:Integer, [-1,21]:Integer, [-1,22]:Integer, [-1,23]:Integer, [-1,24]:Integer, [-1,32]:Integer, [-1,40]:Integer}"
-! CHECK-DAG: call {{.*}}@_FortranAioOutputAscii(ptr %{{[0-9]+}}, ptr {{(nonnull )?}}"enzyme_type"="{[-1]:Pointer, [-1,-1]:Integer}"
-! allow(procedure-not-in-module)
-subroutine copy(b, n)
-  implicit none
-  real, intent(in) :: b(:)
-  integer, intent(in) :: n
-  real, allocatable :: a(:)
-  character(len=16) :: name
-  name = "copy"
-  a = b
-  print *, name, a(n)
-end subroutine copy
-
-! Data that may be part of a larger object of other types (a member of a
-! COMMON block or EQUIVALENCE group, a component, a dummy argument) keeps its
-! descriptor layout but not the type of its data: Enzyme's types have no
-! extent.
-! RT-LABEL: define void @read_common_
-! RT: call {{.*}}@_FortranAioInputDescriptor(ptr %{{[0-9]+}}, ptr "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer,
-! RT: call {{.*}}@_FortranAioInputDescriptor(ptr %{{[0-9]+}}, ptr "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,0,-1]:Float@float, [-1,8]:Integer,
-! RT: call {{.*}}@_FortranAioInputDescriptor(ptr %{{[0-9]+}}, ptr "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer,
-! RT: call {{.*}}@_FortranAioInputDescriptor(ptr %{{[0-9]+}}, ptr "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer,
-! allow(procedure-not-in-module)
-subroutine read_common(u, n, d)
-  use, intrinsic :: iso_fortran_env, only: real32, real64
-  implicit none
-  type :: t
-    character(len=8) :: name
-    real(real32) :: x(4)
-  end type t
-  integer, intent(in) :: u, n
-  integer :: i
-  real(real32), intent(out) :: d(4)
-  real(real64) :: c8(4)
-  real(real32) :: c4(4)
-  ! allow(common-block)
-  common /rbufs/ c8, c4
-  real(real32) :: loc(4)
-  type(t) :: v
-  read(u) (c4(i), i=1,n)
-  read(u) loc
-  read(u) d
-  read(u) v%x
-end subroutine read_common
