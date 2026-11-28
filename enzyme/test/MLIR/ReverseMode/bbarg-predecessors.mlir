@@ -25,7 +25,7 @@ module {
     %y = arith.constant 2.500000e-01 : f64
     %c = arith.constant true
     %dr = arith.constant 1.000000e+00 : f64
-    %r:2 = enzyme.autodiff @swap(%x, %y, %c, %dr) <{ activity=[#enzyme<activity enzyme_active>, #enzyme<activity enzyme_active>, #enzyme<activity enzyme_const>], ret_activity=[#enzyme<activity enzyme_activenoneed>] }> : (f64, f64, i1, f64) -> (f64, f64)
+    %r:2 = enzyme.autodiff @swap(%x, %y, %c, %dr) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (f64, f64, i1, f64) -> (f64, f64)
     return %r#0, %r#1 : f64, f64
   }
 
@@ -34,7 +34,7 @@ module {
     %y = arith.constant 2.500000e-01 : f64
     %c = arith.constant false
     %dr = arith.constant 1.000000e+00 : f64
-    %r:2 = enzyme.autodiff @swap(%x, %y, %c, %dr) <{ activity=[#enzyme<activity enzyme_active>, #enzyme<activity enzyme_active>, #enzyme<activity enzyme_const>], ret_activity=[#enzyme<activity enzyme_activenoneed>] }> : (f64, f64, i1, f64) -> (f64, f64)
+    %r:2 = enzyme.autodiff @swap(%x, %y, %c, %dr) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (f64, f64, i1, f64) -> (f64, f64)
     return %r#0, %r#1 : f64, f64
   }
 }
