@@ -193,8 +193,6 @@ void MEnzymeLogic::handlePredecessors(
                   iface.getSuccessorBlockArgument(op.getOperandNumber()))
             if (!gutils->isConstantValue(op.get()) &&
                 (*blk_idx).getOwner() == oBB) {
-              // The argument's number, not the predecessor's: the flag
-              // compares with the predecessor's index (as pushed above).
               auto argIdx = (*blk_idx).getArgNumber();
               if (diffes[argIdx]) {
 
