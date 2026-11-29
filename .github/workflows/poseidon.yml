@@ -1,13 +1,14 @@
 # Builds Enzyme with the Poseidon plugin and runs check-poseidon, on a change to
-# the paths below: against the apt LLVM releases, and against the LLVM commit
-# the MLIR workflow pins, which is ahead of them. No CUDA or ROCm is installed,
-# so the tests that need them are unsupported; check-poseidon-integration
-# launches CUDA kernels, which these runners cannot. A merge group cannot be
-# filtered by path, so there the first step compares the group with its base
-# and skips the rest when no path below changed. One more job builds Herbie
-# from source, to check that it builds and that the pass runs it and reads its
-# output. It takes Racket, Rust and most of the run's time, so it runs weekly,
-# on demand, and on a pull request that changes the paths its first step names.
+# the paths below. Against the apt LLVM releases Poseidon is built as it is by
+# default, without Herbie. Against the LLVM commit the MLIR workflow pins,
+# which is ahead of the releases, it is built both ways: one more job builds
+# Herbie from source, which takes Racket, Rust and a few minutes, to check
+# that it builds and that the pass runs it and reads its output. No CUDA or
+# ROCm is installed, so the tests that need them are unsupported;
+# check-poseidon-integration launches CUDA kernels, which these runners
+# cannot. A merge group cannot be filtered by path, so there the first step
+# compares the group with its base and skips the rest when no path below
+# changed. The weekly run notices a change in what Herbie's build downloads.
 name: Poseidon CI
 
 on:
@@ -47,7 +48,7 @@ concurrency:
 
 jobs:
   build-linux:
-    name: Poseidon CI LLVM ${{ matrix.llvm }} ${{ matrix.build }} ${{ matrix.os }} Herbie ${{ matrix.herbie }}
+    name: Poseidon CI LLVM ${{ matrix.llvm }} ${{ matrix.build }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -56,27 +57,21 @@ jobs:
         llvm: ["21", "22"]
         build: ["Release"]
         os: [ubuntu-22.04]
-        herbie: ["OFF"]
-        include: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') && fromJSON('[{"llvm":"22","build":"Release","os":"ubuntu-22.04","herbie":"ON"}]') || fromJSON('[]') }}
 
-    timeout-minutes: ${{ matrix.herbie == 'ON' && 40 || 30 }}
+    timeout-minutes: 30
 
     steps:
     - name: Checkout Enzyme repository
       uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       with:
         persist-credentials: false
-        fetch-depth: 2
 
-    # The paths of the push and pull_request filters above. On a pull request,
-    # whose checkout is its merge with the base, the job that builds Herbie
-    # runs only for a change to the paths that concern Herbie.
+    # The paths of the push and pull_request filters above.
     - name: Check for changes to Poseidon
       id: changes
       env:
         EVENT: ${{ github.event_name }}
         BASE: ${{ github.event.merge_group.base_sha }}
-        HERBIE: ${{ matrix.herbie }}
       run: |
           if [ "$EVENT" = merge_group ]; then
             git fetch --no-tags --depth=1 origin "$BASE"
@@ -87,14 +82,6 @@ jobs:
               echo "run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-          fi
-          if [ "$EVENT" = pull_request ] && [ "$HERBIE" = ON ] &&
-             git diff --quiet HEAD^1 HEAD -- .github/workflows/poseidon.yml \
-                enzyme/Poseidon/cmake/Herbie.cmake \
-                enzyme/Poseidon/Techniques/Algebraic \
-                enzyme/test/Poseidon/Techniques/Algebraic; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
@@ -107,13 +94,6 @@ jobs:
           sudo apt-get install -y cmake ninja-build gcc g++ llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} libclang-${{ matrix.llvm }}-dev lld-${{ matrix.llvm }} libzstd-dev libmpfr-dev
           sudo python3 -m pip install --upgrade pip lit llvmlite
 
-    # Racket as Herbie's own CI pins it; Rust comes with the runner image.
-    - name: Install Racket
-      if: steps.changes.outputs.run == 'true' && matrix.herbie == 'ON'
-      run: |
-          wget -O /tmp/racket.sh https://download.racket-lang.org/installers/9.3/racket-9.3-x86_64-linux-cs.sh
-          sudo sh /tmp/racket.sh --unix-style --dest /usr/local
-
     - name: Configure
       if: steps.changes.outputs.run == 'true'
       run: |
@@ -121,8 +101,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=${{ matrix.build }} \
             -DLLVM_DIR=/usr/lib/llvm-${{ matrix.llvm }}/lib/cmake/llvm \
             -DLLVM_EXTERNAL_LIT=`which lit` \
-            -DENZYME_POSEIDON=ON \
-            -DPOSEIDON_BUILD_HERBIE=${{ matrix.herbie }}
+            -DENZYME_POSEIDON=ON
 
     - name: Build
       if: steps.changes.outputs.run == 'true'
@@ -136,9 +115,16 @@ jobs:
   # file so that it is pinned in one place. This LLVM has the three targets the
   # tests compile for; its build is cached by commit and configuration.
   build-linux-llvm-main:
-    name: Poseidon CI LLVM main Release linux-x86-n4-32 Herbie OFF
+    name: Poseidon CI LLVM main Release linux-x86-n4-32${{ matrix.herbie == 'ON' && ' Herbie' || '' }}
     if: github.event_name != 'merge_group'
     runs-on: linux-x86-n4-32
+
+    strategy:
+      fail-fast: false
+      # One at a time, so that the second job finds the LLVM the first built.
+      max-parallel: 1
+      matrix:
+        herbie: ["OFF", "ON"]
 
     timeout-minutes: 300
 
@@ -158,7 +144,7 @@ jobs:
     - name: Install dependencies
       run: |
           apt-get update
-          apt-get install -y binutils ninja-build cmake gcc g++ python3 python3-dev libmpfr-dev libzstd-dev
+          apt-get install -y binutils ninja-build cmake gcc g++ python3 python3-dev libmpfr-dev libzstd-dev wget ca-certificates
 
     - name: Checkout Enzyme repository
       uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -203,6 +189,15 @@ jobs:
           cmake -S llvm -B build -GNinja -DCMAKE_BUILD_TYPE=Release ${LLVM_CMAKE_ARGS}
           ninja -C build
 
+    # Racket as Herbie's own CI pins it.
+    - name: Install Racket and Rust
+      if: matrix.herbie == 'ON'
+      run: |
+          wget -O /tmp/racket.sh https://download.racket-lang.org/installers/9.3/racket-9.3-x86_64-linux-cs.sh
+          sh /tmp/racket.sh --unix-style --dest /usr/local
+          wget -qO- https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+
     - name: Configure
       working-directory: ${{ env.BASE_DIR }}/Enzyme
       run: |
@@ -210,7 +205,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="${BASE_DIR}/llvm-project/build" \
             -DClang_DIR="${BASE_DIR}/llvm-project/build/lib/cmake/clang" \
-            -DENZYME_POSEIDON=ON
+            -DENZYME_POSEIDON=ON \
+            -DPOSEIDON_BUILD_HERBIE=${{ matrix.herbie }}
 
     - name: Build
       working-directory: ${{ env.BASE_DIR }}/Enzyme
