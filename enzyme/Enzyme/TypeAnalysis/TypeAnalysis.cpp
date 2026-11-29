@@ -1533,6 +1533,24 @@ void TypeAnalyzer::considerTBAA() {
         updateAnalysis(&I, TT, &I);
       }
 
+      // enzyme_type describes the value of the instruction it is on, which a
+      // store does not have: the type of the value it stores, and so of the
+      // bytes it writes, is given by enzyme_stored_type.
+      if (auto SI = dyn_cast<StoreInst>(&I)) {
+        if (auto MD = I.getMetadata("enzyme_stored_type")) {
+          auto TT = TypeTree::fromMD(MD);
+          Value *Val = SI->getValueOperand();
+          auto RegSize = (DL.getTypeSizeInBits(Val->getType()) + 7) / 8;
+          checkEnzymeTypeExtent(this, TT, RegSize, I, Val);
+          updateAnalysis(Val, TT, &I);
+          TypeTree PT(BaseType::Pointer);
+          PT |= TT.PurgeAnything()
+                    .ShiftIndices(DL, /*start*/ 0, RegSize, /*addOffset*/ 0)
+                    .ReplaceMinus();
+          updateAnalysis(SI->getPointerOperand(), PT.Only(-1, &I), &I);
+        }
+      }
+
       // The frontend's type for the bytes a load or store accesses. Unlike the
       // type of the memory behind the pointer's base, it does not depend on
       // the accessed offset being within MaxTypeOffset.

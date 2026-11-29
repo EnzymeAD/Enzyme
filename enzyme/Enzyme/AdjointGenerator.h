@@ -1381,8 +1381,15 @@ public:
     auto noscope = MDNode::get(I.getContext(), MDs);
     NewI->setMetadata(LLVMContext::MD_noalias, noscope);
 
+    // The frontend's type for the stored value.
+    TypeTree storedTT;
+    if (isa<StoreInst>(I))
+      if (auto MD = hasMetadata(&I, "enzyme_stored_type"))
+        storedTT = TypeTree::fromMD(MD);
+
     bool constantval = gutils->isConstantValue(orig_val) ||
-                       parseTBAA(I, DL, nullptr)[{-1}].isIntegral();
+                       parseTBAA(I, DL, nullptr)[{-1}].isIntegral() ||
+                       storedTT[{-1}].isIntegral();
 
     IRBuilder<> BuilderZ(NewI);
     BuilderZ.setFastMathFlags(getFast());
@@ -1398,6 +1405,10 @@ public:
         TT.CanonicalizeInPlace(storeSize, DL);
         vd = TT;
       }
+    }
+    if (storedTT.isKnown()) {
+      storedTT.CanonicalizeInPlace(storeSize, DL);
+      vd = storedTT;
     }
 
     if (!vd.isKnown()) {
