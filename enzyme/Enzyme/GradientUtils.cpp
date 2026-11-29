@@ -5720,6 +5720,42 @@ static void zeroNonIntegerBytes(APInt &bits, size_t byteSize,
   }
 }
 
+/// The scalar LLVM type that starts at byte \p Offset of \p T, or nullptr if
+/// none does (e.g. \p Offset is inside a scalar, or in padding).
+static Type *scalarTypeAtOffset(Type *T, uint64_t Offset,
+                                const DataLayout &DL) {
+  while (true) {
+    if (auto ST = dyn_cast<StructType>(T)) {
+      auto SL = DL.getStructLayout(ST);
+      if (Offset >= SL->getSizeInBytes())
+        return nullptr;
+      unsigned Idx = SL->getElementContainingOffset(Offset);
+      Offset -= SL->getElementOffset(Idx);
+      T = ST->getElementType(Idx);
+      if (Offset >= DL.getTypeStoreSize(T))
+        return nullptr;
+      continue;
+    }
+    if (auto AT = dyn_cast<ArrayType>(T)) {
+      uint64_t ESize = DL.getTypeAllocSize(AT->getElementType());
+      if (ESize == 0 || Offset >= ESize * AT->getNumElements())
+        return nullptr;
+      Offset %= ESize;
+      T = AT->getElementType();
+      continue;
+    }
+    if (auto VT = dyn_cast<FixedVectorType>(T)) {
+      uint64_t ESize = DL.getTypeAllocSize(VT->getElementType());
+      if (ESize == 0 || Offset >= ESize * VT->getNumElements())
+        return nullptr;
+      Offset %= ESize;
+      T = VT->getElementType();
+      continue;
+    }
+    return Offset == 0 ? T : nullptr;
+  }
+}
+
 Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                                      TypeTree TT) {
   assert(oval && "expected non-null value to invert");
@@ -5904,6 +5940,26 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
             bb.CreateStore(Constant::getNullValue(flt), ptr);
             size_t chunk = DL.getTypeSizeInBits(flt) / 8;
             i += chunk;
+          } else if (CT2 == BaseType::Unknown) {
+            // Type analysis knows nothing about these bytes, e.g. because they
+            // are past MaxTypeOffset. Fall back to the LLVM type of the value:
+            // a pointer stays as it is, so that the shadow of a constant
+            // aggregate does not lose the (constant) objects it refers to.
+            Type *ST = scalarTypeAtOffset(oval->getType(), i, DL);
+            if (ST && ST->isPointerTy()) {
+              i += DL.getTypeStoreSize(ST);
+              continue;
+            }
+            if (ST && ST->isFloatingPointTy()) {
+              auto ptr = bb.CreateConstInBoundsGEP2_32(AT, cur, 0, i);
+              ptr = bb.CreatePointerCast(ptr, getUnqual(ST));
+              bb.CreateStore(Constant::getNullValue(ST), ptr);
+              i += DL.getTypeStoreSize(ST);
+              continue;
+            }
+            auto ptr = bb.CreateConstInBoundsGEP2_32(AT, cur, 0, i);
+            bb.CreateStore(Constant::getNullValue(bb.getInt8Ty()), ptr);
+            i++;
           } else if (CT2 != BaseType::Integer) {
             auto ptr = bb.CreateConstInBoundsGEP2_32(AT, cur, 0, i);
             bb.CreateStore(Constant::getNullValue(bb.getInt8Ty()), ptr);
