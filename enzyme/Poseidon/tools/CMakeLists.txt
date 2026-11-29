@@ -38,9 +38,12 @@ target_compile_definitions(
     POSEIDON_DRIVER_ROCM_ROOT="${POSEIDON_ROCM_PATH}")
 clang_target_link_libraries(poseidon-clang PRIVATE clangDriver)
 # Enzyme takes zlib out of LLVMSupport's interface for its table generator;
-# clang's driver library compresses offload bundles with it.
+# clang's driver library compresses offload bundles with it. Named here, zlib
+# precedes LLVMSupport on the link line, where a linker told to keep only the
+# libraries needed so far (GNU ld under gcc's defaults) would drop it.
 if(LLVM_ENABLE_ZLIB AND NOT LLVM_LINK_LLVM_DYLIB)
   target_link_libraries(poseidon-clang PRIVATE ZLIB::ZLIB)
+  target_link_options(poseidon-clang PRIVATE LINKER:--no-as-needed)
 endif()
 add_dependencies(poseidon-clang ${POSEIDON_PLUGIN_TARGET})
 if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
