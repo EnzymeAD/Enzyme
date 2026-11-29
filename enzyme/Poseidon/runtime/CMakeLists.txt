@@ -8,7 +8,7 @@
 set(POSEIDON_RUNTIME_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/DeviceApi.h
     ${CMAKE_CURRENT_SOURCE_DIR}/gemm/LibraryCalls.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/gemm/LibraryCalls.inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/gemm/LibraryCalls.def
     ${CMAKE_CURRENT_SOURCE_DIR}/gemm/GemmRuntime.h
     ${CMAKE_CURRENT_SOURCE_DIR}/profile/DeviceProfiler.h
     ${CMAKE_CURRENT_SOURCE_DIR}/profile/ProfileFormat.h

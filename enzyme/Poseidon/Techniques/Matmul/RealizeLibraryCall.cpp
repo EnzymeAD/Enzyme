@@ -22,7 +22,7 @@
 #include "Support/Diagnostics.h"
 #include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
-#include "runtime/gemm/LibraryCalls.inc"
+#include "runtime/gemm/LibraryCalls.def"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -333,7 +333,7 @@ struct LaunchDesc : GemmBodyNote {
 };
 } // namespace
 
-// The entry points of runtime/gemm/LibraryCalls.inc.
+// The entry points of runtime/gemm/LibraryCalls.def.
 static const char *libraryCallSymbol(Scheme s) {
   switch (s) {
 #define POSEIDON_GEMM_ENTRY(Entry, Symbol)                                     \
@@ -341,7 +341,7 @@ static const char *libraryCallSymbol(Scheme s) {
     return #Symbol;
 #define POSEIDON_GEMM_ENTRY_MODE(Entry, Symbol, Mode)                          \
   POSEIDON_GEMM_ENTRY(Entry, Symbol)
-#include "runtime/gemm/LibraryCalls.inc"
+#include "runtime/gemm/LibraryCalls.def"
   }
   llvm_unreachable("unknown Scheme");
 }
@@ -356,7 +356,7 @@ static bool libraryCallHasMode(Scheme s) {
 #define POSEIDON_GEMM_ENTRY_MODE(Entry, Symbol, Mode)                          \
   case Scheme::Entry:                                                          \
     return true;
-#include "runtime/gemm/LibraryCalls.inc"
+#include "runtime/gemm/LibraryCalls.def"
   }
   llvm_unreachable("unknown Scheme");
 }
@@ -378,7 +378,7 @@ static FunctionCallee getLibraryCallee(Module &M, Scheme scheme) {
 }
 
 namespace {
-// The arguments of an entry by the names of LibraryCalls.inc, which values()
+// The arguments of an entry by the names of LibraryCalls.def, which values()
 // puts in its order: a parameter the table renames does not compile here.
 struct LibraryCallArgs {
 #define POSEIDON_GEMM_FIELD(CType, IRType, Name) Value *Name = nullptr;

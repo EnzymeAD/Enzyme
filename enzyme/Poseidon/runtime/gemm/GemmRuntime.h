@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// What the runtimes of the entries of LibraryCalls.inc share: the error
+// What the runtimes of the entries of LibraryCalls.def share: the error
 // policy, the per-device state a call holds, the body every entry runs, the
 // tiling of launches, the column-major form of a call of the library, and the
 // operand repacking of the runtimes that run an FP64 product through a

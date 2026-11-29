@@ -8,7 +8,7 @@
 //
 // What the GEMM runtimes share with the compiler, whose pricing and accuracy
 // model reproduce them: per scheme, its constants, the arithmetic the model
-// simulates, and the values of its entry's Mode argument (LibraryCalls.inc).
+// simulates, and the values of its entry's Mode argument (LibraryCalls.def).
 // Included by both, in host and device code: keep it free of LLVM.
 //
 // The Ozaki-II constants and residue arithmetic reimplement those of the

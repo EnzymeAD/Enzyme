@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The entry points of LibraryCalls.inc. Each computes
+// The entry points of LibraryCalls.def. Each computes
 // C = alpha * (A @ B) + beta * C for A (M x K), B (K x Ncols) and C (M x Ncols)
 // in memory of the current device, each operand column-major (X[c * ld + r])
 // when its ColMajor flag is set and row-major (X[r * ld + c]) otherwise, on
@@ -29,7 +29,7 @@
       POSEIDON_GEMM_PARAMS(POSEIDON_GEMM_DECL, POSEIDON_GEMM_DECL_LAST),       \
       int Mode);
 extern "C" {
-#include "LibraryCalls.inc"
+#include "LibraryCalls.def"
 }
 #undef POSEIDON_GEMM_DECL
 #undef POSEIDON_GEMM_DECL_LAST
