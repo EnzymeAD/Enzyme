@@ -264,7 +264,11 @@ Function *canonicalize(Function &F) {
   PreProcessCache Analyses;
   FunctionAnalysisManager &FAM = Analyses.FAM;
 
+  // Enzyme's simplifications of a function ahead of differentiation, in the
+  // order of PreProcessCache::preprocessForClone.
   auto run = [&](auto &&Pass) { FAM.invalidate(*NewF, Pass.run(*NewF, FAM)); };
+  SimplifyMPIQueries(*NewF, FAM);
+  LowerDesulAtomicFetchOper(*NewF);
   run(PromotePass());
   run(LowerInvokePass());
   run(UnreachableBlockElimPass());
@@ -272,6 +276,8 @@ Function *canonicalize(Function &F) {
   run(SROAPass(SROAOptions::ModifyCFG));
   run(SROAPass(SROAOptions::PreserveCFG));
   run(SimplifyCFGPass(SimplifyCFGOptions()));
+  SplitPHIs(*NewF);
+  FAM.invalidate(*NewF, PreservedAnalyses::none());
 
   preprocess(NewF);
   run(InstCombinePass());

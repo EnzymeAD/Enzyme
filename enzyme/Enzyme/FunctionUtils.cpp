@@ -1395,7 +1395,7 @@ Function *CreateMPIWrapper(Function *F) {
 /// atomicrmw per component: the final contents of the destination are the
 /// same, only the old value returned by the call could differ (be torn
 /// between the components) under contention.
-static void LowerDesulAtomicFetchOper(Function &F) {
+void LowerDesulAtomicFetchOper(Function &F) {
   SmallVector<CallInst *, 4> ToLower;
   for (auto &BB : F)
     for (auto &I : BB)
@@ -1463,7 +1463,7 @@ static void LowerDesulAtomicFetchOper(Function &F) {
   }
 }
 
-static void SimplifyMPIQueries(Function &NewF, FunctionAnalysisManager &FAM) {
+void SimplifyMPIQueries(Function &NewF, FunctionAnalysisManager &FAM) {
   DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(NewF);
   SmallVector<CallBase *, 4> Todo;
   SmallVector<CallBase *, 4> OMPBounds;

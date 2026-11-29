@@ -419,6 +419,13 @@ void CanonicalizeLoops(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
 
 void RemoveRedundantPHI(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
 
+void SplitPHIs(llvm::Function &F);
+
+void LowerDesulAtomicFetchOper(llvm::Function &F);
+
+void SimplifyMPIQueries(llvm::Function &NewF,
+                        llvm::FunctionAnalysisManager &FAM);
+
 /// Is the use of value val as an argument of call CI potentially captured
 bool couldFunctionArgumentCapture(llvm::CallInst *CI, llvm::Value *val);
 
