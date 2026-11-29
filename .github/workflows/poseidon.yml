@@ -132,11 +132,11 @@ jobs:
       if: steps.changes.outputs.run == 'true'
       run: cmake --build build --target check-poseidon
 
-  # The LLVM commit is the one enzyme-mlir.yml checks out, read from that file
-  # so that it is pinned in one place. This LLVM has the three targets the
+  # LLVM's main branch, at the commit enzyme-mlir.yml checks out, read from that
+  # file so that it is pinned in one place. This LLVM has the three targets the
   # tests compile for; its build is cached by commit and configuration.
-  build-llvm-pin:
-    name: Poseidon CI LLVM pin Release linux-x86-n4-32
+  build-linux-llvm-main:
+    name: Poseidon CI LLVM main Release linux-x86-n4-32 Herbie OFF
     if: github.event_name != 'merge_group'
     runs-on: linux-x86-n4-32
 
