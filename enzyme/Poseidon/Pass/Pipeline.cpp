@@ -49,6 +49,7 @@
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/Utils/Local.h"
 
+#include <dlfcn.h>
 #include <memory>
 #include <string>
 
@@ -89,6 +90,23 @@ PreservedAnalyses stopOnError(Session &S, Module &M, Error E) {
   return PreservedAnalyses::none();
 }
 
+// The plugin calls functions an Enzyme plugin defines (Enzyme's loop
+// canonicalization in Sites/Canonicalize.cpp), bound at their first call. A
+// compile that loaded no Enzyme plugin gets Enzyme's LLVM plugin here, for its
+// symbols alone: opened this way it registers no pass. dlopen, not
+// llvm::sys::DynamicLibrary, so that the name is looked up along this
+// plugin's run path.
+static Error requireEnzymeLibrary() {
+  if (dlsym(RTLD_DEFAULT, "EnzymeSetCLBool") ||
+      dlopen(POSEIDON_ENZYME_LIBRARY, RTLD_LAZY | RTLD_GLOBAL))
+    return Error::success();
+  return userError(Twine("Enzyme's LLVM plugin, whose functions the pass "
+                         "calls, did not load (") +
+                   dlerror() +
+                   "); install Enzyme to the prefix Poseidon is installed "
+                   "to, or load an Enzyme plugin in this compile");
+}
+
 AnalysisKey SessionAnalysis::Key;
 
 SessionAnalysis::Result SessionAnalysis::run(Module &M,
@@ -99,7 +117,7 @@ SessionAnalysis::Result SessionAnalysis::run(Module &M,
   } else {
     R.Owned = std::make_unique<Session>(*Opts, *PB);
     R.S = R.Owned.get();
-    if (Error E = validateOptions(*Opts))
+    if (Error E = joinErrors(validateOptions(*Opts), requireEnzymeLibrary()))
       stopOnError(*R.S, M, std::move(E));
   }
   return R;
@@ -237,11 +255,25 @@ struct OptimizePass : PassParent<OptimizePass> {
 
 } // namespace
 
-// Whether Enzyme left the module's derivative requests to the LTO post-link
-// run: in these phases it does unless -enzyme-lto-prelink is given, and an
-// Enzyme without that option never does.
-static bool enzymeDeferredToPostLink(ThinOrFullLTOPhase Phase,
+// Whether an Enzyme plugin registered its pass with PB. Enzyme's LLVM plugin
+// opened for its symbols (requireEnzymeLibrary) registers its options and no
+// pass.
+static bool enzymePassRegistered(PassBuilder &PB) {
+  ModulePassManager MPM;
+  if (Error E = PB.parsePassPipeline(MPM, "enzyme")) {
+    consumeError(std::move(E));
+    return false;
+  }
+  return true;
+}
+
+// Whether Enzyme's pass left the module's derivative requests to the LTO
+// post-link run: in these phases it does unless -enzyme-lto-prelink is given,
+// and an Enzyme without that option never does.
+static bool enzymeDeferredToPostLink(PassBuilder &PB, ThinOrFullLTOPhase Phase,
                                      OptimizationLevel Level) {
+  if (!enzymePassRegistered(PB))
+    return false;
   if (Phase != ThinOrFullLTOPhase::FullLTOPreLink &&
       (Phase != ThinOrFullLTOPhase::ThinLTOPreLink ||
        Level == OptimizationLevel::O0))
@@ -256,12 +288,12 @@ static bool enzymeDeferredToPostLink(ThinOrFullLTOPhase Phase,
 // pass expects Enzyme to have run: why, when the phase says, and what to pass.
 // A pass run by pipeline name is not told which phase it runs in.
 static std::string
-unloweredRequestReason(std::optional<ThinOrFullLTOPhase> Phase,
+unloweredRequestReason(PassBuilder &PB, std::optional<ThinOrFullLTOPhase> Phase,
                        OptimizationLevel Level) {
   if (!Phase)
     return "; add -fpass-plugin=<ClangEnzyme>.so after the Poseidon plugin, "
            "and in an LTO pre-link compile -mllvm -enzyme-lto-prelink=1";
-  if (enzymeDeferredToPostLink(*Phase, Level))
+  if (enzymeDeferredToPostLink(PB, *Phase, Level))
     return ", which Enzyme leaves to the post-link run of an LTO pre-link "
            "compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang "
            "-mllvm -Xclang -enzyme-lto-prelink=1)";
@@ -368,7 +400,7 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
             userError(*B, Twine("the marked body ") + B->getName() +
                               " still holds an __enzyme_* request that nothing "
                               "lowered" +
-                              unloweredRequestReason(Phase, Level)));
+                              unloweredRequestReason(*PB, Phase, Level)));
     // The canonical form of a deferred site is taken here, in both phases, so
     // that the slots the profile was numbered against are the ones the solve
     // sees.
@@ -517,7 +549,7 @@ struct FinalizePass : PassParent<FinalizePass> {
             S, M,
             userError(Twine("profile generation emitted a derivative request "
                             "that nothing lowered") +
-                      unloweredRequestReason(Phase, Level)));
+                      unloweredRequestReason(*PB, Phase, Level)));
     const Target &T = Target::of(M);
     if (Error E = finalizeModule(S, M))
       return stopOnError(S, M, std::move(E));

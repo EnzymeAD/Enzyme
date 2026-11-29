@@ -1,6 +1,7 @@
 # Poseidon: profile-guided numerical rewriting, built as its own pass plugin
-# next to Enzyme's. Profile generation loads both (Poseidon first); a
-# profile-use compile loads Poseidon alone.
+# next to Enzyme's, whose functions it calls. Profile generation loads both
+# (Poseidon first); in a compile that loads no Enzyme plugin Poseidon's opens
+# Enzyme's LLVM plugin itself.
 #
 # This file declares what the build takes and builds the plugin;
 # runtime/CMakeLists.txt builds the libraries a compiled program links and
@@ -314,9 +315,8 @@ add_llvm_library(
 target_include_directories(
   ${POSEIDON_PLUGIN_TARGET}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/include)
-# Enzyme's helpers, of which the plugin calls only those that touch no Enzyme
-# state (test/Poseidon/Pass/enzyme_symbols.ll). A system directory, so that
-# the helpers a source file does not call do not warn as unused.
+# Enzyme's headers. A system directory, so that the helpers a source file does
+# not call do not warn as unused.
 target_include_directories(
   ${POSEIDON_PLUGIN_TARGET}
   SYSTEM
@@ -328,6 +328,23 @@ target_include_directories(
 target_link_libraries(
   ${POSEIDON_PLUGIN_TARGET}
   PRIVATE ${MPFR_LIB_PATH} ${POSEIDON_GMP_LIB})
+# A function of those headers that an Enzyme plugin defines is bound at its
+# first call, by when an Enzyme plugin is loaded: the one the compile names,
+# or Enzyme's LLVM plugin, which Poseidon's opens by name (Pass/Pipeline.cpp).
+# The name is looked up along the run path: $ORIGIN/../lib holds Enzyme's
+# plugins in an installation, and the build tree's run path gets their
+# directory here.
+set(POSEIDON_ENZYME_LIBRARY_NAME
+    LLVMEnzyme-${LLVM_VERSION_MAJOR}${CMAKE_SHARED_MODULE_SUFFIX})
+target_compile_definitions(
+  ${POSEIDON_PLUGIN_TARGET}
+  PRIVATE POSEIDON_ENZYME_LIBRARY="${POSEIDON_ENZYME_LIBRARY_NAME}")
+target_link_options(${POSEIDON_PLUGIN_TARGET} PRIVATE -Wl,-z,lazy)
+set_property(
+  TARGET ${POSEIDON_PLUGIN_TARGET}
+  APPEND
+  PROPERTY BUILD_RPATH ${ENZYME_BINARY_DIR}/Enzyme)
+add_dependencies(${POSEIDON_PLUGIN_TARGET} LLVMEnzyme-${LLVM_VERSION_MAJOR})
 if(POSEIDON_HAS_TCEC)
   target_compile_definitions(
     ${POSEIDON_PLUGIN_TARGET}

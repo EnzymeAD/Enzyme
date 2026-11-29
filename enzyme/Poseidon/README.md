@@ -220,7 +220,10 @@ site is handed to the kernels that call it, and the launch stubs of the host
 half of a CUDA or HIP compile are rewritten from the launch manifest (below).
 At OptimizerEarly, in a module with a site, the canonical prefix runs first:
 the start of Enzyme's own pipeline, so that the profile-generate and the
-profile-use compile number a site's instructions alike. The site pass follows
+profile-use compile number a site's instructions alike. Its loop
+canonicalization is Enzyme's code: the plugin calls into the Enzyme plugin
+the compile loaded, and in a compile that loaded none opens Enzyme's LLVM
+plugin, which adds no pass. The site pass follows
 (profile generation instruments each site; profile use builds its units,
 prices and models them, solves, and rewrites), then the always-inliner, since
 nothing later folds the outlined bodies and the rewritten clones back. At
@@ -351,7 +354,7 @@ implementation named.
 | Dependency | License | Used for | Needed |
 | --- | --- | --- | --- |
 | LLVM and Clang | Apache-2.0 WITH LLVM-exception | The pass plugin's IR and the drivers | Always |
-| Enzyme | Apache-2.0 WITH LLVM-exception | Differentiating the profiling probes, as a co-loaded plugin | To build; to profile |
+| Enzyme | Apache-2.0 WITH LLVM-exception | Differentiating the profiling probes, as a co-loaded plugin; the loop canonicalization of a site | Always |
 | MPFR | LGPL-3.0-or-later | The accuracy model's high-precision reference; linked into the plugin | Always |
 | GMP | LGPL-3.0-or-later or GPL-2.0-or-later | MPFR's arithmetic; linked into the plugin | Always |
 | Herbie | MIT | Algebraic rewrites; run as a separate process, with FPCore in and out | Optional: without it, no algebraic rewrites |

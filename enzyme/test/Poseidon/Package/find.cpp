@@ -31,6 +31,9 @@
 // RUN: cp -r %t/inst %t/noenzyme && rm %t/noenzyme/lib/ClangEnzyme-*.so
 // RUN: not %t/noenzyme/bin/poseidon-clang++ -poseidon-profile-generate -c %S/../Inputs/package/host.cpp -o %t/noenzyme.o 2>&1 | FileCheck --check-prefix=NOENZYME -DLIBDIR=%install_libdir -DPREFIX=%t/noenzyme %s
 // RUN: %t/noenzyme/bin/poseidon-clang++ -c %S/../Inputs/package/host.cpp -o %t/noenzyme.o
+// RUN: %t/noenzyme/bin/poseidon-clang++ -poseidon-profile-use=%t/iprof -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -c %S/../Inputs/package/host.cpp -o %t/noenzyme.o
+// RUN: rm %t/noenzyme/lib/LLVMEnzyme-*.so
+// RUN: not %t/noenzyme/bin/poseidon-clang++ -poseidon-profile-use=%t/iprof -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -c %S/../Inputs/package/host.cpp -o %t/noenzyme.o 2>&1 | FileCheck --check-prefix=NOLIBRARY %s
 
 // find_package(Poseidon) from the build tree and an installation: one target
 // per action carries the plugins (Enzyme's to generate), the header and
@@ -64,6 +67,8 @@
 // INSTDRV-SAME: -isystem [[PREFIX]]/include
 // INSTDRV-SAME: -L[[PREFIX]]/[[LIBDIR]] -lposeidon_profile_shadows
 // NOENZYME: poseidon-clang++: error: Poseidon: Enzyme plugin not found at [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so; install Enzyme to the same prefix or set POSEIDON_ENZYME_PLUGIN{{$}}
+// A compile opens Enzyme's LLVM plugin of the installation.
+// NOLIBRARY: error: Poseidon: Enzyme's LLVM plugin, whose functions the pass calls, did not load (LLVMEnzyme-{{[0-9]+}}.so: cannot open shared object file: No such file or directory); install Enzyme to the prefix Poseidon is installed to, or load an Enzyme plugin in this compile{{$}}
 // A project of host code alone links no GPU runtime of a GPU build.
 // NONE: libposeidon_profile.a
 // BADRT: POSEIDON_GPU_RUNTIME is OpenCL; it takes CUDA, HIP or NONE

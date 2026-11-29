@@ -9,26 +9,20 @@
 #include "Canonicalize.h"
 
 #include "Core/FPNode.h"
+#include "Enzyme/FunctionUtils.h"
 #include "Enzyme/Utils.h"
 #include "SiteIdentity.h"
 #include "Support/Utils.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/GlobalsModRef.h"
-#include "llvm/Analysis/LoopInfo.h"
-#include "llvm/Analysis/PostDominators.h"
-#include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScopedNoAliasAA.h"
-#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
 #include "llvm/CodeGen/UnreachableBlockElim.h"
-#include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -55,7 +49,6 @@
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/LowerInvoke.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
-#include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
 using namespace llvm;
 
@@ -186,165 +179,6 @@ static void setFullWillReturn(Function *NewF) {
         continue;
       CB->addFnAttr(Attribute::WillReturn);
       CB->addFnAttr(Attribute::MustProgress);
-    }
-  }
-}
-
-// Copies of Enzyme's loop canonicalization: Enzyme's plugin defines it, and a
-// profile-use compile loads this plugin without Enzyme's.
-static std::pair<PHINode *, Instruction *>
-insertNewCanonicalIV(Loop *L, Type *Ty, const Twine &Name) {
-  BasicBlock *Header = L->getHeader();
-  IRBuilder<> B = builderAt(Header, Header->begin());
-  PHINode *CanonicalIV = B.CreatePHI(Ty, 1, Name);
-
-  B.SetInsertPoint(getFirstNonPHIOrDbg(Header));
-  auto *Inc = cast<Instruction>(
-      B.CreateAdd(CanonicalIV, ConstantInt::get(Ty, 1), Name + ".next",
-                  /*NUW*/ true, /*NSW*/ true));
-
-  for (BasicBlock *Pred : predecessors(Header)) {
-    if (L->contains(Pred))
-      CanonicalIV->addIncoming(Inc, Pred);
-    else
-      CanonicalIV->addIncoming(ConstantInt::get(Ty, 0), Pred);
-  }
-  return {CanonicalIV, Inc};
-}
-
-static void removeRedundantIVs(BasicBlock *Header, PHINode *CanonicalIV,
-                               Instruction *Increment, ScalarEvolution &SE) {
-  const SCEV *CanonicalSCEV = SE.getSCEV(CanonicalIV);
-
-  for (BasicBlock::iterator II = Header->begin(); isa<PHINode>(II);) {
-    PHINode *PN = cast<PHINode>(II);
-    ++II;
-    if (PN == CanonicalIV)
-      continue;
-    if (!SE.isSCEVable(PN->getType()))
-      continue;
-    const SCEV *S = SE.getSCEV(PN);
-    if (SE.getCouldNotCompute() == S || isa<SCEVUnknown>(S))
-      continue;
-    if (!SE.dominates(S, Header))
-      continue;
-
-    if (S == CanonicalSCEV) {
-      PN->replaceAllUsesWith(CanonicalIV);
-      PN->eraseFromParent();
-      continue;
-    }
-
-    IRBuilder<> B(PN);
-    PHINode *Tmp = B.CreatePHI(PN->getType(), 0);
-    for (auto *Pred : predecessors(Header))
-      Tmp->addIncoming(PoisonValue::get(Tmp->getType()), Pred);
-    PN->replaceAllUsesWith(Tmp);
-    PN->eraseFromParent();
-
-    SCEVExpander Exp = makeSCEVExpander(SE, "poseidon");
-    // NOLINTNEXTLINE(enzyme-first-non-phi): ahead of the debug records
-    BasicBlock::iterator at = Header->getFirstNonPHIIt();
-    Value *NewIV = Exp.expandCodeFor(S, Tmp->getType(), at);
-
-    if (auto *addrec = dyn_cast<SCEVAddRecExpr>(S)) {
-      if (addrec->getLoop()->getHeader() == Header) {
-        if (auto *add_or_mul = dyn_cast<BinaryOperator>(NewIV)) {
-          if (addrec->hasNoUnsignedWrap())
-            add_or_mul->setHasNoUnsignedWrap(true);
-          if (addrec->hasNoSignedWrap())
-            add_or_mul->setHasNoSignedWrap(true);
-        }
-      }
-    }
-    Tmp->replaceAllUsesWith(NewIV);
-    Tmp->eraseFromParent();
-  }
-
-  Increment->moveAfter(getFirstNonPHI(CanonicalIV->getParent()));
-  SmallVector<Instruction *, 1> toErase;
-  for (auto *use : CanonicalIV->users()) {
-    auto *BO = dyn_cast<BinaryOperator>(use);
-    if (!BO || BO->getOpcode() != BinaryOperator::Add || use == Increment)
-      continue;
-
-    Value *toadd = BO->getOperand(0) == CanonicalIV ? BO->getOperand(1)
-                                                    : BO->getOperand(0);
-    auto *CI = dyn_cast<ConstantInt>(toadd);
-    if (!CI || !CI->isOne())
-      continue;
-    BO->replaceAllUsesWith(Increment);
-    toErase.push_back(BO);
-  }
-  for (auto *BO : toErase)
-    BO->eraseFromParent();
-}
-
-static void canonicalizeLoops(Function *F, FunctionAnalysisManager &FAM) {
-  LoopSimplifyPass().run(*F, FAM);
-  DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*F);
-  LoopInfo &LI = FAM.getResult<LoopAnalysis>(*F);
-  AssumptionCache &AC = FAM.getResult<AssumptionAnalysis>(*F);
-  TargetLibraryInfo &TLI = FAM.getResult<TargetLibraryAnalysis>(*F);
-  ScalarEvolution SE(*F, TLI, AC, DT, LI);
-  for (Loop *L : LI.getLoopsInPreorder()) {
-    auto [iv, increment] =
-        insertNewCanonicalIV(L, Type::getInt64Ty(F->getContext()), "iv");
-    removeRedundantIVs(L->getHeader(), iv, increment, SE);
-  }
-  PreservedAnalyses PA;
-  PA.preserve<AssumptionAnalysis>();
-  PA.preserve<TargetLibraryAnalysis>();
-  PA.preserve<LoopAnalysis>();
-  PA.preserve<DominatorTreeAnalysis>();
-  PA.preserve<PostDominatorTreeAnalysis>();
-  PA.preserve<TypeBasedAA>();
-  PA.preserve<BasicAA>();
-  PA.preserve<ScopedNoAliasAA>();
-  FAM.invalidate(*F, PA);
-}
-
-static void removeRedundantPHI(Function *F, FunctionAnalysisManager &FAM) {
-  DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*F);
-  for (BasicBlock &BB : *F) {
-    for (BasicBlock::iterator II = BB.begin(); isa<PHINode>(II);) {
-      PHINode *PN = cast<PHINode>(II);
-      ++II;
-      SmallPtrSet<Value *, 2> vals;
-      SmallPtrSet<PHINode *, 2> done;
-      SmallVector<PHINode *, 2> todo = {PN};
-      while (todo.size() > 0) {
-        PHINode *N = todo.back();
-        todo.pop_back();
-        if (done.count(N))
-          continue;
-        done.insert(N);
-        if (vals.size() == 0 && todo.size() == 0 && PN != N &&
-            DT.dominates(N, PN)) {
-          vals.insert(N);
-          break;
-        }
-        for (auto &v : N->incoming_values()) {
-          if (isa<UndefValue>(v))
-            continue;
-          if (auto *NN = dyn_cast<PHINode>(v)) {
-            todo.push_back(NN);
-            continue;
-          }
-          vals.insert(v);
-          if (vals.size() > 1)
-            break;
-        }
-        if (vals.size() > 1)
-          break;
-      }
-      if (vals.size() == 1) {
-        auto *V = *vals.begin();
-        if (!isa<Instruction>(V) || DT.dominates(cast<Instruction>(V), PN)) {
-          PN->replaceAllUsesWith(V);
-          PN->eraseFromParent();
-        }
-      }
     }
   }
 }
@@ -480,8 +314,8 @@ Function *canonicalize(Function &F) {
   run(EarlyCSEPass());
   run(GVNPass());
 
-  canonicalizeLoops(NewF, FAM);
-  removeRedundantPHI(NewF, FAM);
+  CanonicalizeLoops(NewF, FAM);
+  RemoveRedundantPHI(NewF, FAM);
   run(LoopSimplifyPass());
 
   for (auto &BB : *NewF) {

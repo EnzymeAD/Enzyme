@@ -415,6 +415,10 @@ void RecursivelyReplaceAddressSpace(llvm::Value *AI, llvm::Value *rep,
 
 void ReplaceFunctionImplementation(llvm::Module &M);
 
+void CanonicalizeLoops(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
+
+void RemoveRedundantPHI(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
+
 /// Is the use of value val as an argument of call CI potentially captured
 bool couldFunctionArgumentCapture(llvm::CallInst *CI, llvm::Value *val);
 
