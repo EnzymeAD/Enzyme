@@ -132,43 +132,6 @@ std::string canonicalFormHash(const Function &F) {
   return utohexstr(h, /*LowerCase=*/true, /*Width=*/16);
 }
 
-namespace {
-
-struct CanonicalizeAnalyses {
-  LoopAnalysisManager LAM;
-  FunctionAnalysisManager FAM;
-  ModuleAnalysisManager MAM;
-
-  explicit CanonicalizeAnalyses(LLVMContext &Ctx) {
-    FAM.registerPass([] { return TypeBasedAA(); });
-    FAM.registerPass([] { return BasicAA(); });
-    MAM.registerPass([] { return GlobalsAA(); });
-    MAM.registerPass([] { return CallGraphAnalysis(); });
-    FAM.registerPass([] { return ScopedNoAliasAA(); });
-
-    MAM.registerPass([&] { return FunctionAnalysisManagerModuleProxy(FAM); });
-    FAM.registerPass([&] { return ModuleAnalysisManagerFunctionProxy(MAM); });
-    LAM.registerPass([&] { return FunctionAnalysisManagerLoopProxy(FAM); });
-    FAM.registerPass([&] { return LoopAnalysisManagerFunctionProxy(LAM); });
-
-    FAM.registerPass([] {
-      AAManager AM;
-      AM.registerFunctionAnalysis<BasicAA>();
-      AM.registerFunctionAnalysis<TypeBasedAA>();
-      AM.registerModuleAnalysis<GlobalsAA>();
-      AM.registerFunctionAnalysis<ScopedNoAliasAA>();
-      return AM;
-    });
-
-    PassBuilder PB = makePassBuilder(Ctx);
-    PB.registerModuleAnalyses(MAM);
-    PB.registerFunctionAnalyses(FAM);
-    PB.registerLoopAnalyses(LAM);
-  }
-};
-
-} // namespace
-
 /// A noreturn call marked willreturn is UB, which turns the guard in front of
 /// an exit() into an assume in the clone that ships.
 static void setFullWillReturn(Function *NewF) {
@@ -297,8 +260,9 @@ Function *canonicalize(Function &F) {
   setFullWillReturn(NewF);
   resetClonedGUID(NewF);
 
-  CanonicalizeAnalyses A(NewF->getContext());
-  FunctionAnalysisManager &FAM = A.FAM;
+  // The analyses Enzyme canonicalizes a function under.
+  PreProcessCache Analyses;
+  FunctionAnalysisManager &FAM = Analyses.FAM;
 
   auto run = [&](auto &&Pass) { FAM.invalidate(*NewF, Pass.run(*NewF, FAM)); };
   run(PromotePass());
