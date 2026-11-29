@@ -16,7 +16,7 @@ set(LLVM_LINK_COMPONENTS Option Support TargetParser)
 add_llvm_executable(poseidon-clang driver/poseidon-clang.cpp)
 target_include_directories(
   poseidon-clang
-  PRIVATE ${ENZYME_SOURCE_DIR}/include ${POSEIDON_SOURCE_DIR})
+  PRIVATE ${POSEIDON_INCLUDE_DIR} ${POSEIDON_SOURCE_DIR})
 target_compile_definitions(
   poseidon-clang
   PRIVATE
@@ -26,7 +26,7 @@ target_compile_definitions(
     POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:${POSEIDON_PLUGIN_TARGET}>"
     POSEIDON_DRIVER_ENZYME="${POSEIDON_ENZYME_PLUGIN}"
     POSEIDON_DRIVER_ENZYME_HIP_OPTION="${POSEIDON_ENZYME_HIP_OPTION}"
-    POSEIDON_DRIVER_INCLUDE="${ENZYME_SOURCE_DIR}/include"
+    POSEIDON_DRIVER_INCLUDE="${POSEIDON_INCLUDE_DIR}"
     POSEIDON_DRIVER_LIBDIR="${POSEIDON_BINARY_DIR}/lib"
     POSEIDON_DRIVER_BINDIR="$<TARGET_FILE_DIR:poseidon-clang>"
     POSEIDON_DRIVER_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
@@ -80,13 +80,13 @@ if(POSEIDON_HAS_CUDA)
     PRIVATE POSEIDON_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>)
   target_include_directories(
     poseidon-calibrate-ops-cuda
-    PRIVATE ${ENZYME_SOURCE_DIR}/include)
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
   target_include_directories(
     poseidon-calibrate-stream-cuda
-    PRIVATE ${ENZYME_SOURCE_DIR}/include)
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
   target_include_directories(
     poseidon-calibrate-library-cuda
-    PRIVATE ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/include)
+    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
   target_link_libraries(
     poseidon-calibrate-library-cuda
     PRIVATE poseidon_gemm_cuda CUDA::cublas)
@@ -121,7 +121,7 @@ function(poseidon_add_hip_tool name src)
     COMMAND
       ${POSEIDON_HIP_CXX}
       -I${POSEIDON_SOURCE_DIR}
-      -I${ENZYME_SOURCE_DIR}/include
+      -I${POSEIDON_INCLUDE_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR}/${src}
       ${_libs}
       -L${POSEIDON_ROCM_PATH}/lib
@@ -178,7 +178,7 @@ install(
 add_executable(poseidon-kappa kappa/poseidon-kappa.cpp)
 target_include_directories(
   poseidon-kappa
-  PRIVATE ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/include)
+  PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
 install(
   TARGETS poseidon-kappa
   EXPORT PoseidonTargets

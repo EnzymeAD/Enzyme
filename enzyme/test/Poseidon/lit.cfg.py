@@ -105,7 +105,7 @@ config.substitutions += [
     ('%poseidon_profile_lib',
      os.path.join(poseidon_lib, 'libposeidon_profile.a')),
     ('%poseidon_profile_inc', os.path.join(poseidon_runtime, 'profile') +
-     ' -I' + os.path.join(config.enzyme_src_root, 'include')),
+     ' -I' + os.path.join(config.poseidon_src_root, 'include')),
     ('%poseidon_runtime_inc', poseidon_runtime),
     # The CUDA and the HIP builds of the GPU runtimes, side by side.
     ('%gpu_arch', config.gpu_arch),

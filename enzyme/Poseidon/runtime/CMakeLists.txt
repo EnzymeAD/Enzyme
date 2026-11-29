@@ -14,7 +14,7 @@ set(POSEIDON_RUNTIME_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/profile/ProfileFormat.h
     ${CMAKE_CURRENT_SOURCE_DIR}/profile/ShadowTable.h
     ${CMAKE_CURRENT_SOURCE_DIR}/gemm/SchemeConstants.h
-    ${ENZYME_SOURCE_DIR}/include/poseidon/poseidon.h)
+    ${POSEIDON_INCLUDE_DIR}/poseidon/poseidon.h)
 set(POSEIDON_RUNTIME_HEADERS ${POSEIDON_RUNTIME_HEADERS} PARENT_SCOPE)
 
 # poseidon_add_gpu_runtime(<cuda target> <hip target> SOURCES <source>...)
@@ -46,7 +46,7 @@ function(poseidon_add_gpu_runtime cuda_target hip_target)
           ${POSEIDON_HIP_CXX}
           -fPIC
           -DOCML_BASIC_ROUNDED_OPERATIONS
-          -I${ENZYME_SOURCE_DIR}/include
+          -I${POSEIDON_INCLUDE_DIR}
           -c
           ${CMAKE_CURRENT_SOURCE_DIR}/${_src}
           -o
@@ -66,14 +66,12 @@ endfunction()
 # The host profiler, poseidon_metric, and the condition-number run: linked by
 # every profile-generate build and, for poseidon_metric, by profile use.
 add_library(poseidon_profile STATIC profile/Profiler.cpp)
-target_include_directories(
-  poseidon_profile
-  PRIVATE ${ENZYME_SOURCE_DIR}/include)
+target_include_directories(poseidon_profile PRIVATE ${POSEIDON_INCLUDE_DIR})
 # Linked into profile-generate builds only: it replaces malloc for the process.
 add_library(poseidon_profile_shadows STATIC profile/Shadows.cpp)
 target_include_directories(
   poseidon_profile_shadows
-  PRIVATE ${ENZYME_SOURCE_DIR}/include)
+  PRIVATE ${POSEIDON_INCLUDE_DIR})
 install(
   TARGETS poseidon_profile poseidon_profile_shadows
   EXPORT PoseidonTargets
@@ -87,7 +85,7 @@ poseidon_add_gpu_runtime(poseidon_profile_cuda poseidon_profile_hip SOURCES
 if(POSEIDON_HAS_CUDA)
   target_include_directories(
     poseidon_profile_cuda
-    PRIVATE ${ENZYME_SOURCE_DIR}/include)
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
 endif()
 
 # poseidon_embed_device_profiler(<suffix> <consumer> COMPILE <command>...
@@ -188,9 +186,7 @@ if(POSEIDON_HAS_CUDA)
   # What a program that links poseidon_gemm_cuda links besides it is said here
   # only (poseidon_gemm_cuda_link_files).
   target_link_libraries(poseidon_gemm_cuda PUBLIC CUDA::cublas CUDA::cudart)
-  target_include_directories(
-    poseidon_gemm_cuda
-    PRIVATE ${ENZYME_SOURCE_DIR}/include)
+  target_include_directories(poseidon_gemm_cuda PRIVATE ${POSEIDON_INCLUDE_DIR})
   if(POSEIDON_HAS_TCEC)
     target_sources(poseidon_gemm_cuda PRIVATE gemm/Tcec.cu)
     target_include_directories(

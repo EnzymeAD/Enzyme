@@ -27,6 +27,9 @@ set(POSEIDON_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
     CACHE INTERNAL "Poseidon's source directory")
 set(POSEIDON_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}
     CACHE INTERNAL "Poseidon's build directory")
+# Where poseidon/poseidon.h is, the one header a user's program includes.
+set(POSEIDON_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include
+    CACHE INTERNAL "Poseidon's public include directory")
 
 # --- Options
 
@@ -314,7 +317,7 @@ add_llvm_library(
   intrinsics_gen)
 target_include_directories(
   ${POSEIDON_PLUGIN_TARGET}
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/include)
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
 # Enzyme's headers. A system directory, so that the helpers a source file does
 # not call do not warn as unused.
 target_include_directories(
@@ -401,7 +404,7 @@ install(
   EXPORT PoseidonTargets
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(
-  DIRECTORY ${ENZYME_SOURCE_DIR}/include/poseidon
+  DIRECTORY ${POSEIDON_INCLUDE_DIR}/poseidon
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 add_subdirectory(runtime)
@@ -432,7 +435,7 @@ export(
   FILE ${CMAKE_CURRENT_BINARY_DIR}/PoseidonTargets.cmake)
 
 include(CMakePackageConfigHelpers)
-set(POSEIDON_CONFIG_INCLUDE_DIR ${ENZYME_SOURCE_DIR}/include)
+set(POSEIDON_CONFIG_INCLUDE_DIR ${POSEIDON_INCLUDE_DIR})
 set(POSEIDON_CONFIG_ENZYME_PLUGIN ${POSEIDON_ENZYME_PLUGIN_PATH})
 set(POSEIDON_CONFIG_FINDS_ROCM FALSE)
 configure_package_config_file(
