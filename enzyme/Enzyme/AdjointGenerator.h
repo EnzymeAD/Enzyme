@@ -608,6 +608,13 @@ public:
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
     auto vd = TR.query(&I);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = trueTypeTree(MD, LoadSize, DL);
+      if (TT.isKnown()) {
+        TT.CanonicalizeInPlace(LoadSize, DL);
+        vd = TT;
+      }
+    }
 
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
@@ -1385,6 +1392,13 @@ public:
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
     auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = trueTypeTree(MD, storeSize, DL);
+      if (TT.isKnown()) {
+        TT.CanonicalizeInPlace(storeSize, DL);
+        vd = TT;
+      }
+    }
 
     if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {

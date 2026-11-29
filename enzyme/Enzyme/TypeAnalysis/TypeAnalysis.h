@@ -244,6 +244,11 @@ public:
   llvm::Function *getFunction() const;
 };
 
+/// The types of the first Size bytes described by an `enzyme_truetype`
+/// annotation, indexed by byte offset.
+TypeTree trueTypeTree(const llvm::MDNode *MD, size_t Size,
+                      const llvm::DataLayout &DL);
+
 /// Helper class that computes the fixed-point type results of a given function
 class TypeAnalyzer : public llvm::InstVisitor<TypeAnalyzer> {
 public:

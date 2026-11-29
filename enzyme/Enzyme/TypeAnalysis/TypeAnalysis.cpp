@@ -1485,6 +1485,38 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
   }
 }
 
+TypeTree trueTypeTree(const MDNode *MD, size_t Size, const DataLayout &DL) {
+  TypeTree TT;
+  // Each (type, offset) entry describes the bytes from its offset up to the
+  // next entry's offset.
+  for (size_t i = 0; i < MD->getNumOperands(); i += 2) {
+    ConcreteType CT(cast<MDString>(MD->getOperand(i))->getString(),
+                    MD->getContext());
+    size_t Off =
+        cast<ConstantInt>(
+            cast<ConstantAsMetadata>(MD->getOperand(i + 1))->getValue())
+            ->getZExtValue();
+    size_t End = Size;
+    if (i + 3 < MD->getNumOperands())
+      End = std::min<size_t>(
+          End, cast<ConstantInt>(
+                   cast<ConstantAsMetadata>(MD->getOperand(i + 3))->getValue())
+                   ->getZExtValue());
+    if (!CT.isKnown())
+      continue;
+    // A float or pointer is named by its first byte, an integer by each of its
+    // bytes.
+    size_t Step = 1;
+    if (auto FT = CT.isFloat())
+      Step = (DL.getTypeSizeInBits(FT) + 7) / 8;
+    else if (CT == BaseType::Pointer)
+      Step = DL.getPointerSize();
+    for (; Off < End; Off += Step)
+      TT.insert({(int)Off}, CT);
+  }
+  return TT;
+}
+
 /// Analyze type info given by the TBAA, possibly adding to work queue
 void TypeAnalyzer::considerTBAA() {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
