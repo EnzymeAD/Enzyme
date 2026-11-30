@@ -1487,6 +1487,8 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
 
 TypeTree trueTypeTree(const MDNode *MD, size_t Size, const DataLayout &DL) {
   TypeTree TT;
+  // The metadata is not bound by the maximum type offset, nor is its tree.
+  TT.setKeepAllOffsets();
   // Each (type, offset) entry describes the bytes from its offset up to the
   // next entry's offset.
   for (size_t i = 0; i < MD->getNumOperands(); i += 2) {
