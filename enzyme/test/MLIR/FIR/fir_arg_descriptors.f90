@@ -16,7 +16,7 @@
 ! CHECK-LABEL: define void @_QMfir_arg_descriptorsPshapes(
 ! A rank-1 assumed-shape REAL dummy: one dim.
 ! CHECK-SAME: ptr noalias "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer, [-1,16]:Integer, [-1,20]:Integer, [-1,21]:Integer, [-1,22]:Integer, [-1,23]:Integer, [-1,24]:Integer, [-1,32]:Integer, [-1,40]:Integer}" %0,
-! A rank-2 ALLOCATABLE REAL(8) dummy: two dims.
+! A rank-2 ALLOCATABLE REAL(real64) dummy: two dims.
 ! CHECK-SAME: ptr noalias "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer, [-1,16]:Integer, [-1,20]:Integer, [-1,21]:Integer, [-1,22]:Integer, [-1,23]:Integer, [-1,24]:Integer, [-1,32]:Integer, [-1,40]:Integer, [-1,48]:Integer, [-1,56]:Integer, [-1,64]:Integer}" %1,
 ! An assumed-rank dummy: the header only.
 ! CHECK-SAME: ptr noalias "enzyme_type"="{[-1]:Pointer, [-1,0]:Pointer, [-1,8]:Integer, [-1,16]:Integer, [-1,20]:Integer, [-1,21]:Integer, [-1,22]:Integer, [-1,23]:Integer}" %2,
@@ -33,20 +33,23 @@
 !
 ! CHECK: declare void @ext_(ptr)
 module fir_arg_descriptors
+  use, intrinsic :: iso_fortran_env, only: real64
   implicit none
+  public
   type :: t
     real :: a
     integer :: n
   end type t
   interface
     subroutine ext(x)
+      implicit none
       real, intent(in) :: x(:)
     end subroutine ext
   end interface
 contains
   subroutine shapes(a, b, c, x, d, p, s)
     real, intent(in) :: a(:)
-    real(8), allocatable, intent(inout) :: b(:,:)
+    real(real64), allocatable, intent(inout) :: b(:,:)
     real, intent(in) :: c(..)
     real, intent(in) :: x
     type(t), intent(in) :: d(:)
