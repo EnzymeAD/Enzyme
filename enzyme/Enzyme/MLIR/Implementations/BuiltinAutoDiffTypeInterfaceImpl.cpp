@@ -22,6 +22,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir;
 using namespace mlir::enzyme;
@@ -339,31 +340,30 @@ class VectorTypeInterface
 public:
   Attribute createNullAttr(Type self) const {
     auto vecType = cast<VectorType>(self);
-    auto ET = vecType.getElementType();
+    auto elementType = vecType.getElementType();
 
-    if (auto F = dyn_cast<FloatType>(ET)) {
-      APFloat apvalue(F.getFloatSemantics(), 0);
+    if (auto floatType = dyn_cast<FloatType>(elementType)) {
+      APFloat apvalue(floatType.getFloatSemantics(), 0);
       return DenseElementsAttr::get(vecType, apvalue);
     }
-    if (auto G = dyn_cast<ComplexType>(ET)) {
-      if (auto F = dyn_cast<FloatType>(G.getElementType())) {
-        APFloat apvalue(F.getFloatSemantics(), 0);
+    if (auto complexType = dyn_cast<ComplexType>(elementType)) {
+      if (auto floatType = dyn_cast<FloatType>(complexType.getElementType())) {
+        APFloat apvalue(floatType.getFloatSemantics(), 0);
         mlir::Complex<APFloat> c(apvalue, apvalue);
         return DenseElementsAttr::get(vecType, c);
       }
     }
-    if (auto IT = dyn_cast<IntegerType>(ET)) {
-      APInt apvalue(IT.getWidth(), 0);
+    if (auto integerType = dyn_cast<IntegerType>(elementType)) {
+      APInt apvalue(integerType.getWidth(), 0);
       return DenseElementsAttr::get(vecType, apvalue);
     }
-    if (isa<IndexType>(ET)) {
+    if (isa<IndexType>(elementType)) {
       APInt apvalue(IndexType::kInternalStorageBitWidth, 0);
       return DenseElementsAttr::get(vecType, apvalue);
     }
     llvm::errs() << " cannot create null value of vector type: " << vecType
                  << "\n";
-    assert(0);
-    return nullptr;
+    llvm_unreachable("cannot create a null attribute for this vector type");
   }
   Value createNullValue(Type self, OpBuilder &builder, Location loc) const {
     auto vecType = cast<VectorType>(self);
@@ -372,7 +372,7 @@ public:
     if (isa<LLVM::LLVMPointerType>(vecType.getElementType()))
       return LLVM::ZeroOp::create(builder, loc, vecType);
     auto attr = createNullAttr(self);
-    assert(attr);
+    assert(attr && "expected a null attribute for this vector type");
     return arith::ConstantOp::create(builder, loc, vecType,
                                      cast<TypedAttr>(attr));
   }
@@ -380,16 +380,16 @@ public:
   Value createAddOp(Type self, OpBuilder &builder, Location loc, Value a,
                     Value b) const {
     auto vecType = cast<VectorType>(self);
-    auto ET = vecType.getElementType();
-    auto iface = cast<AutoDiffTypeInterface>(ET);
+    auto elementType = vecType.getElementType();
+    auto iface = cast<AutoDiffTypeInterface>(elementType);
     return iface.createAddOp(builder, loc, a, b);
   }
 
   Value createConjOp(Type self, OpBuilder &builder, Location loc,
                      Value a) const {
     auto vecType = cast<VectorType>(self);
-    auto ET = vecType.getElementType();
-    if (auto iface = dyn_cast<AutoDiffTypeInterface>(ET))
+    auto elementType = vecType.getElementType();
+    if (auto iface = dyn_cast<AutoDiffTypeInterface>(elementType))
       return iface.createConjOp(builder, loc, a);
     return a;
   }
@@ -407,7 +407,7 @@ public:
 
   bool isZero(Type self, Value val) const {
     auto vecType = cast<VectorType>(self);
-    auto ET = vecType.getElementType();
+    auto elementType = vecType.getElementType();
     DenseElementsAttr eAttr;
 
     if (!matchPattern(val, m_Constant(&eAttr)))
@@ -417,8 +417,8 @@ public:
       return false;
     // recurse on the individual element type
     auto splatVal = eAttr.getSplatValue<Attribute>();
-    auto ADET = dyn_cast<AutoDiffTypeInterface>(ET);
-    return ADET && ADET.isZeroAttr(splatVal);
+    auto elementInterface = dyn_cast<AutoDiffTypeInterface>(elementType);
+    return elementInterface && elementInterface.isZeroAttr(splatVal);
   }
 
   bool isZeroAttr(Type self, Attribute attr) const {
@@ -429,19 +429,19 @@ public:
     if (!eAttr.isSplat())
       return false;
 
-    auto ET = eAttr.getType().getElementType();
-    auto ADET = dyn_cast<AutoDiffTypeInterface>(ET);
+    auto elementType = eAttr.getType().getElementType();
+    auto elementInterface = dyn_cast<AutoDiffTypeInterface>(elementType);
 
-    if (!ADET)
+    if (!elementInterface)
       return false;
 
-    return ADET.isZeroAttr(eAttr.getSplatValue<Attribute>());
+    return elementInterface.isZeroAttr(eAttr.getSplatValue<Attribute>());
   }
 
   int64_t getApproxSize(Type self) const {
     auto vecType = cast<VectorType>(self);
-    auto ET = vecType.getElementType();
-    if (auto iface = dyn_cast<AutoDiffTypeInterface>(ET)) {
+    auto elementType = vecType.getElementType();
+    if (auto iface = dyn_cast<AutoDiffTypeInterface>(elementType)) {
       auto elSize = iface.getApproxSize();
       if (elSize == INT64_MAX)
         return elSize;
