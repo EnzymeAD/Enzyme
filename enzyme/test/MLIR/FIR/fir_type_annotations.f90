@@ -1,6 +1,6 @@
 ! The FlangEnzymeMLIR plugin's enzyme-fir-type-annotations pass carries the
-! FIR types of COMMON blocks, which LLVM IR erases, to LLVM Enzyme's type
-! analysis as !enzyme_type metadata.
+! FIR types of COMMON blocks and other globals, which LLVM IR erases, to LLVM
+! Enzyme's type analysis as !enzyme_type metadata.
 !
 ! REQUIRES: flang_enzyme_mlir
 ! RUN: mkdir -p %t.mod
@@ -107,3 +107,17 @@ subroutine equivalenced()
   p = 3
   print *, x, q
 end subroutine equivalenced
+
+! Module variables: a REAL or COMPLEX scalar or array is that type at every
+! offset. An INTEGER one stays unannotated.
+! CHECK-DAG: @_QMfir_globalsEfield = {{.*}}global [100 x double] {{.*}}!enzyme_type ![[FIELDS]]{{$}}
+! CHECK-DAG: @_QMfir_globalsEscale = {{.*}}global double {{.*}}!enzyme_type ![[FIELDS]]{{$}}
+! CHECK-DAG: @_QMfir_globalsEphase = {{.*}}global { double, double } {{.*}}!enzyme_type ![[FIELDS]]{{$}}
+! CHECK-DAG: @_QMfir_globalsEcount = {{.*}}global i32 0{{(, align [0-9]+)?$}}
+module fir_globals
+  use, intrinsic :: iso_fortran_env, only: real64
+  implicit none
+  real(real64) :: field(100), scale
+  complex(real64) :: phase
+  integer :: count
+end module fir_globals
