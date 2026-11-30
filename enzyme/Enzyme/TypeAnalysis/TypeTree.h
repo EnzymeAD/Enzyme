@@ -1554,10 +1554,15 @@ public:
   /// annotation, indexed by byte offset. Each (type, offset) entry of the
   /// annotation describes the bytes from its offset up to the next entry's
   /// offset. As the annotation is not bound by the maximum type offset, no
-  /// offset is dropped here either.
+  /// offset is dropped here either. The result is canonical: a value of one
+  /// type throughout is described at offset -1.
   static GenericTypeTree fromTrueTypeMD(const llvm::MDNode *md, size_t Size,
                                         const llvm::DataLayout &dl) {
     GenericTypeTree ret;
+    // Whether every byte of the value has the one type `Uniform`.
+    bool isUniform = true;
+    ConcreteType Uniform(BaseType::Unknown);
+    size_t Covered = 0;
     for (size_t i = 0; i + 1 < md->getNumOperands(); i += 2) {
       ConcreteType CT(
           llvm::cast<llvm::MDString>(md->getOperand(i))->getString(),
@@ -1575,8 +1580,13 @@ public:
                                              md->getOperand(i + 3))
                                              ->getValue())
                                          ->getZExtValue());
+      if (Off != Covered || !CT.isKnown() ||
+          (Uniform.isKnown() && Uniform != CT))
+        isUniform = false;
+      Covered = End;
       if (!CT.isKnown())
         continue;
+      Uniform = CT;
       // A float or pointer is named by its first byte, an integer by each of
       // its bytes.
       size_t Step = 1;
@@ -1590,6 +1600,14 @@ public:
         ret.minIndices = {(int)Off};
       for (; Off < End; Off += Step)
         ret.mapping.emplace(std::vector<int>({(int)Off}), CT);
+    }
+    // The canonical form of a value of one type throughout names all of its
+    // offsets at once. Done here, as canonicalizing the tree later would be
+    // bound by the maximum type offset.
+    if (isUniform && Covered == Size && Uniform.isKnown()) {
+      ret.mapping.clear();
+      ret.mapping.emplace(std::vector<int>({-1}), Uniform);
+      ret.minIndices = {-1};
     }
     return ret;
   }

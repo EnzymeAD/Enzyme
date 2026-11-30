@@ -610,10 +610,8 @@ public:
     auto vd = TR.query(&I);
     if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
       auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
-      if (TT.isKnown()) {
-        TT.CanonicalizeInPlace(LoadSize, DL);
+      if (TT.isKnown())
         vd = TT;
-      }
     }
 
     IRBuilder<> BuilderZ(newi);
@@ -1394,10 +1392,8 @@ public:
     auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
     if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
       auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-      if (TT.isKnown()) {
-        TT.CanonicalizeInPlace(storeSize, DL);
+      if (TT.isKnown())
         vd = TT;
-      }
     }
 
     if (!vd.isKnown()) {
