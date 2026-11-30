@@ -1485,45 +1485,6 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
   }
 }
 
-TrueTypeBytes::TrueTypeBytes(const MDNode *MD, size_t Size) {
-  for (size_t i = 0; i + 1 < MD->getNumOperands(); i += 2) {
-    ConcreteType CT(cast<MDString>(MD->getOperand(i))->getString(),
-                    MD->getContext());
-    size_t Off =
-        cast<ConstantInt>(
-            cast<ConstantAsMetadata>(MD->getOperand(i + 1))->getValue())
-            ->getZExtValue();
-    assert(Off < Size && "enzyme_truetype entry past the end of the access");
-    Entries.emplace_back(Off, CT);
-  }
-  (void)Size;
-}
-
-bool TrueTypeBytes::isKnown() const {
-  for (auto &E : Entries)
-    if (E.second.isKnown())
-      return true;
-  return false;
-}
-
-ConcreteType TrueTypeBytes::operator[](int Off) const {
-  if (Off == -1) {
-    if (Entries.empty() || Entries[0].first != 0)
-      return BaseType::Unknown;
-    for (auto &E : Entries)
-      if (E.second != Entries[0].second)
-        return BaseType::Unknown;
-    return Entries[0].second;
-  }
-  ConcreteType CT = BaseType::Unknown;
-  for (auto &E : Entries) {
-    if (Off < 0 || E.first > (size_t)Off)
-      break;
-    CT = E.second;
-  }
-  return CT;
-}
-
 /// Analyze type info given by the TBAA, possibly adding to work queue
 void TypeAnalyzer::considerTBAA() {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();

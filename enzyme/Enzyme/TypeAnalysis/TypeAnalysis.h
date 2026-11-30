@@ -244,27 +244,6 @@ public:
   llvm::Function *getFunction() const;
 };
 
-/// The types an `enzyme_truetype` annotation gives for the bytes of an access.
-/// Each (type, offset) entry of the annotation describes the bytes from its
-/// offset up to the next entry's offset. Unlike a TypeTree, it is not limited
-/// by the maximum type offset.
-class TrueTypeBytes {
-  std::vector<std::pair<size_t, ConcreteType>> Entries;
-
-public:
-  TrueTypeBytes() {}
-  /// Parse the annotation of an access of Size bytes, all of whose entries
-  /// must be within it.
-  TrueTypeBytes(const llvm::MDNode *MD, size_t Size);
-
-  /// Whether any byte of the access has a known type.
-  bool isKnown() const;
-
-  /// The type of the byte at Off. For Off == -1, the type all bytes of the
-  /// access have, if there is one such type.
-  ConcreteType operator[](int Off) const;
-};
-
 /// Helper class that computes the fixed-point type results of a given function
 class TypeAnalyzer : public llvm::InstVisitor<TypeAnalyzer> {
 public:

@@ -1,4 +1,4 @@
-; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme,function(sroa,instsimplify,%simplifycfg)" -enzyme-preopt=false -enzyme-max-type-offset=4 -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -enzyme-preopt=false -enzyme-max-type-offset=4 -S | FileCheck %s; fi
 
 ; The stored value is wider than -enzyme-max-type-offset: the types enzyme_truetype
 ; gives for its bytes past that offset must not be lost. The shadow keeps the integer
@@ -34,6 +34,4 @@ entry:
 !0 = !{!"Integer", i64 0, !"Float@double", i64 8}
 
 ; CHECK: define internal double @fwddiffef(
-; CHECK: store i64 7, ptr %"p'ipg", align 8
-; CHECK-NEXT: %[[q:.+]] = getelementptr inbounds i8, ptr %"p'ipg", i64 8
-; CHECK-NEXT: store i64 0, ptr %[[q]], align 8
+; CHECK: store [2 x i64] [i64 7, i64 0], ptr %"p'ipg", align 8

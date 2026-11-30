@@ -1549,6 +1549,50 @@ public:
     ret.insertFromMD(md, off);
     return ret;
   }
+
+  /// The types of the Size bytes of a value described by an `enzyme_truetype`
+  /// annotation, indexed by byte offset. Each (type, offset) entry of the
+  /// annotation describes the bytes from its offset up to the next entry's
+  /// offset. As the annotation is not bound by the maximum type offset, no
+  /// offset is dropped here either.
+  static GenericTypeTree fromTrueTypeMD(const llvm::MDNode *md, size_t Size,
+                                        const llvm::DataLayout &dl) {
+    GenericTypeTree ret;
+    for (size_t i = 0; i + 1 < md->getNumOperands(); i += 2) {
+      ConcreteType CT(
+          llvm::cast<llvm::MDString>(md->getOperand(i))->getString(),
+          md->getContext());
+      size_t Off =
+          llvm::cast<llvm::ConstantInt>(
+              llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 1))
+                  ->getValue())
+              ->getZExtValue();
+      assert(Off < Size && "enzyme_truetype entry past the end of the value");
+      size_t End = Size;
+      if (i + 3 < md->getNumOperands())
+        End = std::min<size_t>(Size, llvm::cast<llvm::ConstantInt>(
+                                         llvm::cast<llvm::ConstantAsMetadata>(
+                                             md->getOperand(i + 3))
+                                             ->getValue())
+                                         ->getZExtValue());
+      if (!CT.isKnown())
+        continue;
+      // A float or pointer is named by its first byte, an integer by each of
+      // its bytes.
+      size_t Step = 1;
+      if (auto FT = CT.isFloat())
+        Step = (dl.getTypeSizeInBits(FT) + 7) / 8;
+      else if (CT == BaseType::Pointer)
+        Step = dl.getPointerSize();
+      // Inserted directly, the lowest offset is what the tree's invariants
+      // require to be recorded.
+      if (Off < End && (ret.minIndices.empty() || (int)Off < ret.minIndices[0]))
+        ret.minIndices = {(int)Off};
+      for (; Off < End; Off += Step)
+        ret.mapping.emplace(std::vector<int>({(int)Off}), CT);
+    }
+    return ret;
+  }
 };
 
 #endif

@@ -608,21 +608,16 @@ public:
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
     auto vd = TR.query(&I);
-    // Special handling mechanism to bypass TA limitations by supporting
-    // arbitrary sized types: the frontend's type for the loaded bytes, which
-    // is then used in place of the type tree.
-    TrueTypeBytes trueType;
-    if (auto MD = hasMetadata(&I, "enzyme_truetype"))
-      trueType = TrueTypeBytes(MD, LoadSize);
-    // The type of the loaded byte at Off, of all of them for Off == -1.
-    auto byteType = [&](int Off) -> ConcreteType {
-      if (trueType.isKnown())
-        return trueType[Off];
-      return vd[{Off}];
-    };
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
+      if (TT.isKnown()) {
+        TT.CanonicalizeInPlace(LoadSize, DL);
+        vd = TT;
+      }
+    }
 
     IRBuilder<> BuilderZ(newi);
-    if (!vd.isKnown() && !trueType.isKnown()) {
+    if (!vd.isKnown()) {
       auto ET = I.getType();
       if (looseTypeAnalysis || true) {
         vd = defaultTypeTreeForLLVM(ET, &I);
@@ -661,7 +656,7 @@ public:
         }
 
         if (can_modref) {
-          if (byteType(-1).isPossiblePointer()) {
+          if (vd[{-1}].isPossiblePointer()) {
             Value *newip = gutils->cacheForReverse(
                 BuilderZ, placeholder,
                 getIndex(&I, CacheType::Shadow, BuilderZ));
@@ -673,7 +668,7 @@ public:
           }
         } else {
           Value *newip = gutils->invertPointerM(&I, BuilderZ);
-          if (gutils->runtimeActivity && byteType(-1).isFloat()) {
+          if (gutils->runtimeActivity && vd[{-1}].isFloat()) {
             // TODO handle mask
             assert(!mask);
 
@@ -701,7 +696,7 @@ public:
 
     //! Store inverted pointer loads that need to be cached for use in reverse
     //! pass
-    if (byteType(-1).isPossiblePointer()) {
+    if (vd[{-1}].isPossiblePointer()) {
       auto found = gutils->invertedPointers.find(&I);
       if (found != gutils->invertedPointers.end()) {
         Instruction *placeholder = cast<Instruction>(&*found->second);
@@ -866,7 +861,7 @@ public:
         Value *prediff = nullptr;
 
         for (ssize_t i = -1; i < (ssize_t)LoadSize; ++i) {
-          if (byteType((int)i).isFloat()) {
+          if (vd[{(int)i}].isFloat()) {
             prediff = diffe(&I, Builder2);
             break;
           }
@@ -880,9 +875,8 @@ public:
 
         if (prediff)
           ((DiffeGradientUtils *)gutils)
-              ->addToInvertedPtrDiffe(&I, &I, byteType, LoadSize,
-                                      I.getOperand(0), prediff, Builder2,
-                                      alignment, premask);
+              ->addToInvertedPtrDiffe(&I, &I, vd, LoadSize, I.getOperand(0),
+                                      prediff, Builder2, alignment, premask);
 
         unsigned start = 0;
         unsigned size = LoadSize;
@@ -890,10 +884,10 @@ public:
         while (1) {
           unsigned nextStart = size;
 
-          auto dt = byteType(-1);
+          auto dt = vd[{-1}];
           for (size_t i = start; i < size; ++i) {
             bool Legal = true;
-            dt.checkedOrIn(byteType((int)i), /*PointerIntSame*/ true, Legal);
+            dt.checkedOrIn(vd[{(int)i}], /*PointerIntSame*/ true, Legal);
             if (!Legal) {
               nextStart = i;
               break;
@@ -1398,20 +1392,15 @@ public:
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
     auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
-    // Special handling mechanism to bypass TA limitations by supporting
-    // arbitrary sized types: the frontend's type for the stored bytes, which
-    // is then used in place of the type tree.
-    TrueTypeBytes trueType;
-    if (auto MD = hasMetadata(&I, "enzyme_truetype"))
-      trueType = TrueTypeBytes(MD, storeSize);
-    // The type of the stored byte at Off, of all of them for Off == -1.
-    auto byteType = [&](int Off) -> ConcreteType {
-      if (trueType.isKnown())
-        return trueType[Off];
-      return vd[{Off}];
-    };
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+      if (TT.isKnown()) {
+        TT.CanonicalizeInPlace(storeSize, DL);
+        vd = TT;
+      }
+    }
 
-    if (!vd.isKnown() && !trueType.isKnown()) {
+    if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {
         vd = defaultTypeTreeForLLVM(valType, &I);
         std::string str;
@@ -1430,11 +1419,8 @@ public:
     known:;
     }
 
-    // With a true type the shadow is stored one typed segment at a time below,
-    // rather than through a type tree of the whole value.
-    if ((Mode == DerivativeMode::ForwardMode ||
-         Mode == DerivativeMode::ForwardModeError) &&
-        !trueType.isKnown()) {
+    if (Mode == DerivativeMode::ForwardMode ||
+        Mode == DerivativeMode::ForwardModeError) {
 
       bool anyPointer = false;
       // Only need the full type in forward mode, if storing a constant
@@ -1525,9 +1511,9 @@ public:
     while (1) {
       unsigned nextStart = storeSize;
 
-      auto dt = byteType(-1);
+      auto dt = vd[{-1}];
       for (size_t i = start; i < storeSize; ++i) {
-        auto nex = byteType((int)i);
+        auto nex = vd[{(int)i}];
         if ((nex == BaseType::Anything && dt.isFloat()) ||
             (dt == BaseType::Anything && nex.isFloat())) {
           nextStart = i;
