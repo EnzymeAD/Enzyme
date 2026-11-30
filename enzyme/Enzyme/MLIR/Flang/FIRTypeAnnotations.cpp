@@ -20,11 +20,15 @@
 // Nothing here needs a change to flang.
 //
 // Annotated are only the objects whose untyped copies Enzyme cannot otherwise
-// type (MITgcm's tutorial_tracer_adjsens needs both):
+// type (MITgcm's tutorial_tracer_adjsens needs COMMON blocks and local
+// variables, OpenAD's ShallowWater module variables):
 //   - COMMON blocks: the scalar type at each member offset, from all the
 //     declares of the unit, if they lay out all of the block and agree.
 //     This types, e.g., a memset that memcpyopt fused from the stores to
 //     adjacent members.
+//   - Other globals of a REAL or COMPLEX scalar or array, e.g. module
+//     variables: that type at every offset. This types, e.g., a memcpy
+//     between two module arrays.
 //   - Local variables. flang's conversion of fir.alloca to LLVM keeps only
 //     its bindc_name, so `enzyme.type` cannot go on it: the function lists
 //     the types of its locals by their uniq_name instead
@@ -438,6 +442,18 @@ struct FIRTypeAnnotationsPass
       if (data.isKnown())
         op->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(),
                     enzyme::getTypeTreeAttr(ctx, pointerTo(data)));
+    }
+
+    // Other globals, e.g. module variables. A global is a whole object:
+    // nothing follows its data, so a floating-point type holds at every offset.
+    for (auto global : module.getOps<fir::GlobalOp>()) {
+      if (layouts.count(global))
+        continue;
+      std::optional<MConcreteType> t = uniformType(global.getType(), dl);
+      if (!t || !t->isFloat())
+        continue;
+      global->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(),
+                      enzyme::getTypeTreeAttr(ctx, pointerTo(everywhere(*t))));
     }
 
     // Local variables: CHARACTER data (copied with untyped memcpys), and
