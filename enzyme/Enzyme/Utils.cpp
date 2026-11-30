@@ -4645,6 +4645,16 @@ llvm::Value *to_blas_callconv(IRBuilder<> &B, llvm::Value *V, bool byRef,
 
   return allocV;
 }
+llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val) {
+  if (auto VT = dyn_cast<FixedVectorType>(fpType)) {
+    assert(VT->getNumElements() == 2 && "complex BLAS type must be <2 x fp>");
+    auto eltTy = VT->getElementType();
+    return ConstantVector::get(
+        {ConstantFP::get(eltTy, val), ConstantFP::get(eltTy, 0.0)});
+  }
+  return ConstantFP::get(fpType, val);
+}
+
 llvm::Value *to_blas_fp_callconv(IRBuilder<> &B, llvm::Value *V, bool byRef,
                                  Type *fpTy, IRBuilder<> &entryBuilder,
                                  llvm::Twine const &name) {
