@@ -779,8 +779,12 @@ struct EnzymeShadowAttrInfo : public ParsedAttrInfo {
                             const Decl *D) const override {
     if (isGlobalDecl(D))
       return true;
-    S.Diag(Attr.getLoc(), diag::warn_attribute_wrong_decl_type_str)
-        << Attr << "global variables";
+    // warn_attribute_wrong_decl_type_str takes different arguments across
+    // Clang versions.
+    unsigned ID = S.getDiagnostics().getCustomDiagID(
+        DiagnosticsEngine::Warning,
+        "'enzyme_shadow' attribute only applies to global variables");
+    S.Diag(Attr.getLoc(), ID);
     return false;
   }
 
