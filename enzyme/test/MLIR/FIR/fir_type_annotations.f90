@@ -117,6 +117,7 @@ end subroutine equivalenced
 module fir_globals
   use, intrinsic :: iso_fortran_env, only: real64
   implicit none
+  public
   real(real64) :: field(100), scale
   complex(real64) :: phase
   integer :: count
