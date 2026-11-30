@@ -33,7 +33,6 @@
 
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
-#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -117,23 +116,9 @@ private:
   // mapping of known indices to type if one exists
   ConcreteTypeMapType mapping;
   std::vector<int> minIndices;
-  // Whether offsets past the maximum type offset are kept. That limit bounds
-  // the trees type analysis iterates on; a tree which is built once from a
-  // frontend's description of a value (enzyme_truetype) need not lose the
-  // types past it.
-  bool keepAllOffsets = false;
-
-  int offsetLimit() const {
-    return keepAllOffsets ? std::numeric_limits<int>::max()
-                          : Traits::maxOffset();
-  }
 
 public:
   GenericTypeTree() {}
-
-  /// Keep the offsets past the maximum type offset in this tree, and in the
-  /// trees ShiftIndices derives from it.
-  void setKeepAllOffsets() { keepAllOffsets = true; }
   GenericTypeTree(ConcreteType dat) {
     if (dat != ConcreteType(BaseType::Unknown)) {
       mapping.insert(std::pair<const std::vector<int>, ConcreteType>({}, dat));
@@ -422,7 +407,7 @@ public:
         (minIndices.size() <= SeqSize) ? minIndices.size() : SeqSize;
     for (size_t i = 0; i < minLen; i++) {
       if (minIndices[i] > Seq[i]) {
-        if (minIndices[i] > offsetLimit())
+        if (minIndices[i] > Traits::maxOffset())
           possibleDeletion = true;
         minIndices[i] = Seq[i];
       }
@@ -440,7 +425,7 @@ public:
         bool mustKeep = false;
         bool considerErase = false;
         for (int val : pair.first) {
-          if (val > offsetLimit()) {
+          if (val > Traits::maxOffset()) {
             if (val == minIndices[i]) {
               mustKeep = true;
               break;
@@ -460,7 +445,7 @@ public:
     bool keep = false;
     bool considerErase = false;
     for (auto val : Seq) {
-      if (val > offsetLimit()) {
+      if (val > Traits::maxOffset()) {
         if (val == minIndices[i]) {
           keep = true;
           break;
@@ -968,7 +953,6 @@ public:
       return GenericTypeTree();
 
     GenericTypeTree Result;
-    Result.keepAllOffsets = keepAllOffsets;
 
     // The normal orIn / insert methods do collision checking, which is slow
     //  (and presently O(n)). This is because an expansion of a -1 which could
@@ -1087,7 +1071,7 @@ public:
 
       // If after moving this would not merit being kept for being a min index
       // or being within the max type offset, skip it.
-      if (next0 > offsetLimit()) {
+      if (next0 > Traits::maxOffset()) {
         bool minIndex = next0 == Result.minIndices[0];
         if (!minIndex)
           for (size_t i = 1; i < pair.first.size(); i++) {
@@ -1212,7 +1196,6 @@ public:
 
   /// Set this to another TypeTree, returning if this was changed
   bool operator=(const GenericTypeTree &RHS) {
-    keepAllOffsets = RHS.keepAllOffsets;
     if (*this == RHS)
       return false;
     minIndices = RHS.minIndices;

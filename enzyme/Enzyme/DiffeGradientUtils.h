@@ -127,6 +127,15 @@ public:
                              llvm::Value *prediff, llvm::IRBuilder<> &Builder2,
                              llvm::MaybeAlign align = llvm::MaybeAlign(),
                              llvm::Value *premask = nullptr);
+
+  /// As above, with the type of the byte at each offset of the loaded value
+  /// (of all its bytes for offset -1) given by typeAt.
+  void addToInvertedPtrDiffe(llvm::Instruction *orig, llvm::Value *origVal,
+                             llvm::function_ref<ConcreteType(int)> typeAt,
+                             unsigned size, llvm::Value *origptr,
+                             llvm::Value *prediff, llvm::IRBuilder<> &Builder2,
+                             llvm::MaybeAlign align = llvm::MaybeAlign(),
+                             llvm::Value *premask = nullptr);
 };
 
 #endif

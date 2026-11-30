@@ -1302,7 +1302,17 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
 void DiffeGradientUtils::addToInvertedPtrDiffe(
     llvm::Instruction *orig, llvm::Value *origVal, TypeTree vd,
     unsigned LoadSize, llvm::Value *origptr, llvm::Value *prediff,
-    llvm::IRBuilder<> &Builder2, MaybeAlign alignment, llvm::Value *premask)
+    llvm::IRBuilder<> &Builder2, MaybeAlign alignment, llvm::Value *premask) {
+  auto typeAt = [&](int Off) -> ConcreteType { return vd[{Off}]; };
+  addToInvertedPtrDiffe(orig, origVal, typeAt, LoadSize, origptr, prediff,
+                        Builder2, alignment, premask);
+}
+
+void DiffeGradientUtils::addToInvertedPtrDiffe(
+    llvm::Instruction *orig, llvm::Value *origVal,
+    llvm::function_ref<ConcreteType(int)> typeAt, unsigned LoadSize,
+    llvm::Value *origptr, llvm::Value *prediff, llvm::IRBuilder<> &Builder2,
+    MaybeAlign alignment, llvm::Value *premask)
 
 {
 
@@ -1316,10 +1326,10 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(
   while (1) {
     unsigned nextStart = size;
 
-    auto dt = vd[{-1}];
+    auto dt = typeAt(-1);
     for (size_t i = start; i < size; ++i) {
       bool Legal = true;
-      dt.checkedOrIn(vd[{(int)i}], /*PointerIntSame*/ true, Legal);
+      dt.checkedOrIn(typeAt((int)i), /*PointerIntSame*/ true, Legal);
       if (!Legal) {
         nextStart = i;
         break;
@@ -1327,8 +1337,8 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(
     }
     if (!dt.isKnown()) {
       TR.dump();
-      llvm::errs() << " vd:" << vd.str() << " start:" << start
-                   << " size: " << size << " dt:" << dt.str() << "\n";
+      llvm::errs() << " start:" << start << " size: " << size
+                   << " dt:" << dt.str() << "\n";
     }
     assert(dt.isKnown());
 

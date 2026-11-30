@@ -1485,38 +1485,43 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
   }
 }
 
-TypeTree trueTypeTree(const MDNode *MD, size_t Size, const DataLayout &DL) {
-  TypeTree TT;
-  // The metadata is not bound by the maximum type offset, nor is its tree.
-  TT.setKeepAllOffsets();
-  // Each (type, offset) entry describes the bytes from its offset up to the
-  // next entry's offset.
-  for (size_t i = 0; i < MD->getNumOperands(); i += 2) {
+TrueTypeBytes::TrueTypeBytes(const MDNode *MD, size_t Size) : Size(Size) {
+  for (size_t i = 0; i + 1 < MD->getNumOperands(); i += 2) {
     ConcreteType CT(cast<MDString>(MD->getOperand(i))->getString(),
                     MD->getContext());
     size_t Off =
         cast<ConstantInt>(
             cast<ConstantAsMetadata>(MD->getOperand(i + 1))->getValue())
             ->getZExtValue();
-    size_t End = Size;
-    if (i + 3 < MD->getNumOperands())
-      End = std::min<size_t>(
-          End, cast<ConstantInt>(
-                   cast<ConstantAsMetadata>(MD->getOperand(i + 3))->getValue())
-                   ->getZExtValue());
-    if (!CT.isKnown())
-      continue;
-    // A float or pointer is named by its first byte, an integer by each of its
-    // bytes.
-    size_t Step = 1;
-    if (auto FT = CT.isFloat())
-      Step = (DL.getTypeSizeInBits(FT) + 7) / 8;
-    else if (CT == BaseType::Pointer)
-      Step = DL.getPointerSize();
-    for (; Off < End; Off += Step)
-      TT.insert({(int)Off}, CT);
+    Entries.emplace_back(Off, CT);
   }
-  return TT;
+}
+
+bool TrueTypeBytes::isKnown() const {
+  for (auto &E : Entries)
+    if (E.first < Size && E.second.isKnown())
+      return true;
+  return false;
+}
+
+ConcreteType TrueTypeBytes::operator[](int Off) const {
+  if (Off == -1) {
+    if (Entries.empty() || Entries[0].first != 0)
+      return BaseType::Unknown;
+    for (auto &E : Entries)
+      if (E.first < Size && E.second != Entries[0].second)
+        return BaseType::Unknown;
+    return Entries[0].second;
+  }
+  if (Off < 0 || (size_t)Off >= Size)
+    return BaseType::Unknown;
+  ConcreteType CT = BaseType::Unknown;
+  for (auto &E : Entries) {
+    if (E.first > (size_t)Off)
+      break;
+    CT = E.second;
+  }
+  return CT;
 }
 
 /// Analyze type info given by the TBAA, possibly adding to work queue
