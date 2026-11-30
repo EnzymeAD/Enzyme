@@ -2637,8 +2637,15 @@ Value *GradientUtils::fixLCSSA(Instruction *inst, BasicBlock *forwardBlock,
     }
   }
 
-  if (lcssaFixes[inst].find(forwardBlock) != lcssaFixes[inst].end()) {
-    return lcssaFixes[inst][forwardBlock];
+  {
+    auto &fixes = lcssaFixes[inst];
+    auto found = fixes.find(forwardBlock);
+    if (found != fixes.end()) {
+      // A cached value may since have been erased (the handle is then null).
+      if (Value *V = found->second)
+        return V;
+      fixes.erase(found);
+    }
   }
 
   // TODO replace forwardBlock with the first block dominated by inst,
@@ -2719,7 +2726,16 @@ Value *GradientUtils::fixLCSSA(Instruction *inst, BasicBlock *forwardBlock,
         }
       }
       if (!nonSelfUse) {
-        lcssaFixes[inst].erase(forwardBlock);
+        // Remember val for forwardBlock instead of forgetting the block:
+        // otherwise every later query for it walks all its predecessors
+        // again, which is exponential in the number of joins on the way
+        // (MITgcm). Only a val that is available in forwardBlock is valid
+        // for any later query, whatever its legalInBlock.
+        if (!isa<Instruction>(val) ||
+            DT.dominates(cast<Instruction>(val), lcssaPHI))
+          lcssaFixes[inst][forwardBlock] = val;
+        else
+          lcssaFixes[inst].erase(forwardBlock);
         while (lcssaPHI->getNumOperands())
           lcssaPHI->removeIncomingValue(lcssaPHI->getNumOperands() - 1, false);
         lcssaPHIToOrig.erase(lcssaPHI);
