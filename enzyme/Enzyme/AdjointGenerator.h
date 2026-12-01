@@ -2575,11 +2575,12 @@ public:
 
       if (!gutils->isConstantValue(orig_agg)) {
 
-        const auto &TT = TR.query(orig_agg);
         auto &dl = gutils->newFunc->getParent()->getDataLayout();
-        TypeTree TrueTT;
+        TypeTree TT;
         if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
-          TrueTT = parseTrueType(MD, 0, size1, dl);
+          TT = parseTrueType(MD, 0, size1, dl);
+        if (!TT.isKnown())
+          TT = TR.query(orig_agg);
 
         unsigned start = 0;
 
@@ -2589,13 +2590,8 @@ public:
           unsigned nextStart = size1;
 
           auto dt = TT[{-1}];
-          if (TrueTT[{-1}].isKnown())
-            dt = TrueTT[{-1}];
           for (size_t i = start; i < size1;) {
             auto nex = TT[{(int)i}];
-            auto trueNex = TrueTT[{(int)i}];
-            if (trueNex.isKnown())
-              nex = trueNex;
             if ((nex == BaseType::Anything && dt.isFloat()) ||
                 (dt == BaseType::Anything && nex.isFloat())) {
               nextStart = i;
