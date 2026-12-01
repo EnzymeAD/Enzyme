@@ -17,6 +17,7 @@
 ! Without that, Enzyme asserts argsInverted[i] == DIFFE_TYPE::DUP_NONEED.
 
 module read_ctrl_rule
+  use, intrinsic :: iso_fortran_env, only: real64
   implicit none
   private
   public :: read_ctrl
@@ -36,9 +37,9 @@ contains
   subroutine read_ctrl(fname, x, n)
     character(len=*), intent(in) :: fname
     integer, intent(in) :: n
-    real(8), intent(inout) :: x(n)
-    if (fname == 'none') return
-    x = 2.0d0 * x
+    real(real64), intent(inout) :: x(n)
+    if (fname == "none") return
+    x = 2.0_real64 * x
   end subroutine read_ctrl
 
   ! Every non-floating-point argument is followed by its shadow, which is the
@@ -47,7 +48,7 @@ contains
   subroutine read_ctrl_fwd(fname, dfname, x, dx, n, dn)
     character(len=*), intent(in) :: fname, dfname
     integer, intent(in) :: n, dn
-    real(8), intent(inout) :: x(n), dx(n)
+    real(real64), intent(inout) :: x(n), dx(n)
     write(*, "(a,a,a,i0)") "augmented ", fname, " ", len(fname)
     call read_ctrl(fname, x, n)
   end subroutine read_ctrl_fwd
@@ -55,61 +56,58 @@ contains
   subroutine read_ctrl_rev(fname, dfname, x, dx, n, dn)
     character(len=*), intent(in) :: fname, dfname
     integer, intent(in) :: n, dn
-    real(8), intent(inout) :: x(n), dx(n)
+    real(real64), intent(inout) :: x(n), dx(n)
     write(*, "(a,a,a,i0)") "reverse ", fname, " ", len(fname)
-    dx = 2.0d0 * dx
+    dx = 2.0_real64 * dx
   end subroutine read_ctrl_rev
 
 end module read_ctrl_rule
 
-subroutine caller(x, n)
+module split_caller
+  use, intrinsic :: iso_fortran_env, only: real64
   use read_ctrl_rule, only: read_ctrl
   implicit none
-  integer, intent(in) :: n
-  real(8), intent(inout) :: x(n)
-  call read_ctrl('xx_theta', x, n)
-end subroutine caller
+  private
+  public :: cost_fn
 
-! The cost reads x after the call, so Enzyme differentiates caller in split
-! mode (an augmented forward pass, then a reverse pass).
-subroutine cost_fn(cost, x, n)
-  implicit none
-  integer, intent(in) :: n
-  real(8), intent(out) :: cost
-  real(8), intent(inout) :: x(n)
-  interface
-    subroutine caller(x, n)
-      integer, intent(in) :: n
-      real(8), intent(inout) :: x(n)
-    end subroutine caller
-  end interface
-  integer :: i
-  !dir$ noinline
-  call caller(x, n)
-  cost = 0.0d0
-  do i = 1, n
-    cost = cost + x(i) * x(i)
-  end do
-end subroutine cost_fn
+contains
+
+  subroutine caller(x, n)
+    integer, intent(in) :: n
+    real(real64), intent(inout) :: x(n)
+    call read_ctrl("xx_theta", x, n)
+  end subroutine caller
+
+  ! The cost reads x after the call, so Enzyme differentiates caller in split
+  ! mode (an augmented forward pass, then a reverse pass).
+  subroutine cost_fn(cost, x, n)
+    integer, intent(in) :: n
+    real(real64), intent(out) :: cost
+    real(real64), intent(inout) :: x(n)
+    integer :: i
+    !dir$ noinline
+    call caller(x, n)
+    cost = 0.0_real64
+    do i = 1, n
+      cost = cost + x(i) * x(i)
+    end do
+  end subroutine cost_fn
+
+end module split_caller
 
 program main
+  use, intrinsic :: iso_fortran_env, only: real64
   use enzyme, only: enzyme_autodiff, enzyme_const, enzyme_dup
+  use split_caller, only: cost_fn
   implicit none
-  interface
-    subroutine cost_fn(cost, x, n)
-      integer, intent(in) :: n
-      real(8), intent(out) :: cost
-      real(8), intent(inout) :: x(n)
-    end subroutine cost_fn
-  end interface
   integer, parameter :: n = 3
-  real(8) :: x(n), dx(n), cost, dcost
+  real(real64) :: x(n), dx(n), cost, dcost
   integer :: i
 
-  x = [(dble(i), i = 1, n)]
-  dx = 0.0d0
-  cost = 0.0d0
-  dcost = 1.0d0
+  x = [(real(i, real64), i = 1, n)]
+  dx = 0.0_real64
+  cost = 0.0_real64
+  dcost = 1.0_real64
   call enzyme_autodiff(cost_fn, enzyme_dup, cost, dcost, &
                        enzyme_dup, x, dx, enzyme_const, n)
   ! cost = sum((2 x)**2), so d cost / d x = 8 x.
