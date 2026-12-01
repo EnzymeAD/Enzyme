@@ -108,6 +108,27 @@ subroutine equivalenced()
   print *, x, q
 end subroutine equivalenced
 
+! The SAVE variables of a procedure are internal globals: an INTEGER one is
+! Integer at every offset, here a counter with a DATA initializer. A Cray
+! pointer holds an address in an INTEGER, so it stays unannotated.
+! O0-DAG: @_QFcountedEnwrite = internal global i32 0, {{.*}}!enzyme_type ![[CHARS]]{{$}}
+! O0-DAG: @_QFcountedEp = internal global i64 0{{(, align [0-9]+)?$}}
+! allow(procedure-not-in-module)
+subroutine counted(x)
+  use, intrinsic :: iso_fortran_env, only: real64
+  implicit none
+  real(real64), intent(inout) :: x
+  integer :: nwrite
+  data nwrite /0/
+  save nwrite
+  real(real64) :: buf
+  pointer (p, buf)
+  save p
+  nwrite = nwrite + 1
+  if (nwrite > 1) x = x + buf
+  p = loc(x)
+end subroutine counted
+
 ! Module variables: a REAL or COMPLEX scalar or array is that type at every
 ! offset. An INTEGER one stays unannotated.
 ! CHECK-DAG: @_QMfir_globalsEfield = {{.*}}global [100 x double] {{.*}}!enzyme_type ![[FIELDS]]{{$}}

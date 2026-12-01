@@ -60,6 +60,7 @@
 #include "mlir/Target/LLVMIR/LLVMTranslationInterface.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Instructions.h"
 
@@ -444,13 +445,31 @@ struct FIRTypeAnnotationsPass
                     enzyme::getTypeTreeAttr(ctx, pointerTo(data)));
     }
 
+    // A Cray pointer holds an address in an INTEGER: it is not an Integer.
+    llvm::DenseSet<Operation *> crayPointers;
+    module.walk([&](fir::DeclareOp decl) {
+      if (!cast<fir::FortranVariableOpInterface>(decl.getOperation())
+               .isCrayPointer())
+        return;
+      if (fir::GlobalOp global = getStorageGlobal(decl.getMemref(), symbols))
+        crayPointers.insert(global);
+    });
+
     // Other globals, e.g. module variables. A global is a whole object:
     // nothing follows its data, so a floating-point type holds at every offset.
+    // So does an INTEGER type for the SAVE variables of a procedure (internal
+    // globals), whose loads and stores flang's TBAA does not type.
     for (auto global : module.getOps<fir::GlobalOp>()) {
       if (layouts.count(global))
         continue;
       std::optional<MConcreteType> t = uniformType(global.getType(), dl);
-      if (!t || !t->isFloat())
+      if (!t)
+        continue;
+      bool isSavedInteger =
+          isa<IntegerType>(fir::unwrapSequenceType(global.getType())) &&
+          global.getLinkage() == fir::LinkageEnum::Internal &&
+          !crayPointers.count(global);
+      if (!t->isFloat() && !isSavedInteger)
         continue;
       global->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(),
                       enzyme::getTypeTreeAttr(ctx, pointerTo(everywhere(*t))));
