@@ -775,6 +775,10 @@ static void tileRows() {
   t = tensor_gemm_ns<__half, __half, __half, 16, 16, 16, 2, 4, 4, 2, 32, false>(
       GN, &ok);
   emit("wmma_mma_m16n16k16", "f16_f16", t, ok);
+// mma.h has the BF16, TF32 and FP64 fragments from sm_80 on, so the device
+// code of an older architecture is compiled without these three kernels; a
+// device of one fails their launch, which omits the rows.
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
   t = tensor_gemm_ns<__nv_bfloat16, float, __nv_bfloat16, 16, 16, 16, 2, 4, 4,
                      2, 32, false>(GN, &ok);
   emit("wmma_mma_m16n16k16", "bf16_f32", t, ok);
@@ -784,6 +788,7 @@ static void tileRows() {
   t = tensor_gemm_ns<double, double, double, 8, 8, 4, 4, 4, 2, 2, 16, false>(
       GN, &ok);
   emit("wmma_mma_m8n8k4", "f64_f64", t, ok);
+#endif
 }
 #endif
 
