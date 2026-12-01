@@ -1,4 +1,4 @@
-; RUN: %opt < %s %newLoadEnzyme -passes="enzyme" -enzyme-preopt=false -S -enzyme-detect-readthrow=0 | FileCheck %s
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="enzyme" -enzyme-preopt=false -S -enzyme-detect-readthrow=0 | FileCheck %s
 
 ; Forward mode of complex gemm: the second BLAS call accumulates into the shadow
 ; of C with beta = 1. For complex types the constant one must be {1.0, 0.0},
