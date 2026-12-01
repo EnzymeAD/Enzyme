@@ -1613,4 +1613,26 @@ public:
   }
 };
 
+/// The types an `enzyme_truetype` annotation gives for the bytes
+/// [start, start + length) of the memory or value it describes, indexed by
+/// their offset from start. No offset is dropped for being past the maximum
+/// type offset. The result is unknown if the annotation does not cover the
+/// range.
+TypeTree parseTrueType(const llvm::MDNode *md, size_t start, size_t length,
+                       const llvm::DataLayout &DL);
+
+/// The number of bytes an `enzyme_truetype` annotation has distinct entries
+/// for: one past its last offset. Its last entry describes all bytes from
+/// there on, so this is the size to parse it with when the size of what it
+/// describes is not known.
+size_t trueTypeExtent(const llvm::MDNode *md);
+
+/// Split the first `size` bytes described by the type tree `vd`, indexed by
+/// byte offset, into the runs of bytes whose derivative is handled alike. Each
+/// is a (floating point type or nullptr, start, length). `activeSrc` denotes
+/// that the data is copied from a source known to be active.
+std::vector<std::tuple<llvm::Type *, size_t, size_t>>
+typeSegments(const TypeTree &vd, size_t size, DerivativeMode Mode,
+             bool activeSrc);
+
 #endif

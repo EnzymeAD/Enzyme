@@ -5323,31 +5323,40 @@ llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
   return llvm::MDNode::get(md->getContext(), out);
 }
 
-std::vector<std::tuple<llvm::Type *, size_t, size_t>>
-parseTrueType(const llvm::MDNode *md, DerivativeMode Mode, bool const_src) {
-  std::vector<std::pair<ConcreteType, size_t>> parsed;
-  for (size_t i = 0; i < md->getNumOperands(); i += 2) {
-    ConcreteType base(
-        llvm::cast<llvm::MDString>(md->getOperand(i))->getString(),
-        md->getContext());
-    auto size = llvm::cast<llvm::ConstantInt>(
-                    llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 1))
-                        ->getValue())
-                    ->getSExtValue();
-    parsed.emplace_back(base, size);
+size_t trueTypeExtent(const llvm::MDNode *md) {
+  size_t extent = 0;
+  for (size_t i = 0; i + 1 < md->getNumOperands(); i += 2) {
+    size_t offset =
+        llvm::cast<llvm::ConstantInt>(
+            llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 1))
+                ->getValue())
+            ->getZExtValue();
+    extent = std::max(extent, offset + 1);
   }
+  return extent;
+}
 
+TypeTree parseTrueType(const llvm::MDNode *md, size_t start, size_t length,
+                       const llvm::DataLayout &DL) {
+  md = sliceTrueType(md, start, length);
+  if (!md)
+    return TypeTree();
+  return TypeTree::fromTrueTypeMD(md, length, DL);
+}
+
+std::vector<std::tuple<llvm::Type *, size_t, size_t>>
+typeSegments(const TypeTree &vd, size_t size, DerivativeMode Mode,
+             bool activeSrc) {
   std::vector<std::tuple<llvm::Type *, size_t, size_t>> toIterate;
-  size_t idx = 0;
-  while (idx < parsed.size()) {
+  size_t start = 0;
+  while (1) {
+    size_t nextStart = size;
 
-    auto dt = parsed[idx].first;
-    size_t start = parsed[idx].second;
-    size_t end = 0x0fffffff;
-    for (idx = idx + 1; idx < parsed.size(); ++idx) {
+    auto dt = vd[{-1}];
+    for (size_t i = start; i < size; ++i) {
       bool Legal = true;
       auto tmp = dt;
-      auto next = parsed[idx].first;
+      auto next = vd[{(int)i}];
       tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
       // Prevent fusion of {Anything, Float} since anything is an int rule
       // but float requires zeroing.
@@ -5365,23 +5374,30 @@ parseTrueType(const llvm::MDNode *md, DerivativeMode Mode, bool const_src) {
           //   + copy
           // if known non-constant, also the same
           //   + copy
-          if ((parsed[idx].first.isFloat() == nullptr) ==
-              (parsed[idx - 1].first.isFloat() == nullptr)) {
+          if ((dt.isFloat() == nullptr) == (next.isFloat() == nullptr)) {
             Legal = true;
           }
-          if (const_src) {
+          if (activeSrc) {
             Legal = true;
           }
         }
         if (!Legal) {
-          end = parsed[idx].second;
+          nextStart = i;
           break;
         }
       } else
         dt = tmp;
     }
+    if (!dt.isKnown()) {
+      llvm::errs() << " vd:" << vd.str() << " start:" << start
+                   << " size: " << size << " dt:" << dt.str() << "\n";
+    }
     assert(dt.isKnown());
-    toIterate.emplace_back(dt.isFloat(), start, end - start);
+    toIterate.emplace_back(dt.isFloat(), start, nextStart - start);
+
+    if (nextStart == size)
+      break;
+    start = nextStart;
   }
   return toIterate;
 }

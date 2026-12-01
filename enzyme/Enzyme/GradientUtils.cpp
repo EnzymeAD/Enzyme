@@ -6420,20 +6420,9 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       } else {
         subTT = TT.ShiftIndices(DL, Off, ObjSize, 0);
         if (auto MD = hasMetadata(arg, "enzyme_truetype")) {
-          for (size_t i = 0; i < MD->getNumOperands(); i += 2) {
-            ConcreteType base(
-                llvm::cast<llvm::MDString>(MD->getOperand(i))->getString(),
-                MD->getContext());
-            auto offset =
-                llvm::cast<llvm::ConstantInt>(
-                    llvm::cast<llvm::ConstantAsMetadata>(MD->getOperand(i + 1))
-                        ->getValue())
-                    ->getSExtValue();
-            if (offset < Off || offset >= Off + ObjSize) {
-              continue;
-            }
-            subTT.insert({(int)(offset - Off)}, base);
-          }
+          auto TrueTT = parseTrueType(MD, Off, ObjSize, DL);
+          for (auto &pair : TrueTT.getMapping())
+            subTT.insert(pair.first, pair.second);
         }
         subTT.CanonicalizeInPlace(ObjSize, DL);
       }

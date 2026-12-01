@@ -2424,10 +2424,11 @@ public:
 
     bool floatingInsertion = false;
     if (auto MD = hasMetadata(&IVI, "enzyme_truetype")) {
-      auto toIterate = parseTrueType(MD, Mode, false);
-      for (auto &tuple : toIterate) {
-        Type *ty = std::get<0>(tuple);
-        if (ty && ty->isFloatingPointTy()) {
+      auto &DL = gutils->newFunc->getParent()->getDataLayout();
+      auto TT = parseTrueType(
+          MD, 0, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
+      for (auto &pair : TT.getMapping()) {
+        if (pair.second.isFloat()) {
           floatingInsertion = true;
           break;
         }
@@ -2575,35 +2576,26 @@ public:
       if (!gutils->isConstantValue(orig_agg)) {
 
         const auto &TT = TR.query(orig_agg);
-        const MDNode *MD = hasMetadata(&IVI, "enzyme_truetype");
+        auto &dl = gutils->newFunc->getParent()->getDataLayout();
+        TypeTree TrueTT;
+        if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
+          TrueTT = parseTrueType(MD, 0, size1, dl);
 
         unsigned start = 0;
 
         Value *dindex = nullptr;
 
-        auto &dl = gutils->newFunc->getParent()->getDataLayout();
         while (1) {
           unsigned nextStart = size1;
 
           auto dt = TT[{-1}];
+          if (TrueTT[{-1}].isKnown())
+            dt = TrueTT[{-1}];
           for (size_t i = start; i < size1;) {
             auto nex = TT[{(int)i}];
-            if (MD) {
-              for (size_t j = 0; j < MD->getNumOperands(); j += 2) {
-                ConcreteType base(
-                    llvm::cast<llvm::MDString>(MD->getOperand(j))->getString(),
-                    MD->getContext());
-                auto offset = llvm::cast<llvm::ConstantInt>(
-                                  llvm::cast<llvm::ConstantAsMetadata>(
-                                      MD->getOperand(j + 1))
-                                      ->getValue())
-                                  ->getSExtValue();
-                if (offset == (int64_t)i) {
-                  nex = base;
-                  break;
-                }
-              }
-            }
+            auto trueNex = TrueTT[{(int)i}];
+            if (trueNex.isKnown())
+              nex = trueNex;
             if ((nex == BaseType::Anything && dt.isFloat()) ||
                 (dt == BaseType::Anything && nex.isFloat())) {
               nextStart = i;
@@ -3686,11 +3678,18 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
+    auto &DL = gutils->newFunc->getParent()->getDataLayout();
+    TypeTree vd;
+    // The number of bytes vd describes; the last type applies to the rest.
+    size_t typeSize = size;
     if (auto MD = hasMetadata(&MS, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode, false);
-    } else {
-      auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
+      if (!isa<ConstantInt>(MS.getOperand(2)))
+        typeSize = std::max(size, trueTypeExtent(MD));
+      vd = parseTrueType(MD, 0, typeSize, DL);
+    }
+    if (!vd.isKnown()) {
+      typeSize = size;
+      vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
       if (!vd.isKnownPastPointer()) {
         // If unknown type results, and zeroing known undef allocation, consider
@@ -3863,34 +3862,8 @@ public:
         return;
       }
     known:;
-      {
-        unsigned start = 0;
-        while (1) {
-          unsigned nextStart = size;
-
-          auto dt = vd[{-1}];
-          for (size_t i = start; i < size; ++i) {
-            bool Legal = true;
-            dt.checkedOrIn(vd[{(int)i}], /*PointerIntSame*/ true, Legal);
-            if (!Legal) {
-              nextStart = i;
-              break;
-            }
-          }
-          if (!dt.isKnown()) {
-            TR.dump();
-            llvm::errs() << " vd:" << vd.str() << " start:" << start
-                         << " size: " << size << " dt:" << dt.str() << "\n";
-          }
-          assert(dt.isKnown());
-          toIterate.emplace_back(dt.isFloat(), start, nextStart - start);
-
-          if (nextStart == size)
-            break;
-          start = nextStart;
-        }
-      }
     }
+    toIterate = typeSegments(vd, typeSize, Mode, /*activeSrc*/ false);
 
 #if 0
     unsigned dstalign = dstAlign.valueOrOne().value();
@@ -4103,13 +4076,18 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
+    auto &DL = gutils->newFunc->getParent()->getDataLayout();
+    TypeTree vd;
+    // The number of bytes vd describes; the last type applies to the rest.
+    size_t typeSize = size;
     if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode,
-                                !gutils->isConstantValue(orig_src) &&
-                                    !gutils->runtimeActivity);
-    } else {
-      auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
+      if (!isa<ConstantInt>(new_size))
+        typeSize = std::max(size, trueTypeExtent(MD));
+      vd = parseTrueType(MD, 0, typeSize, DL);
+    }
+    if (!vd.isKnown()) {
+      typeSize = size;
+      vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
       vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0, size,
                                                                     0);
       for (size_t i = 0; i < MTI.getNumOperands(); i++)
@@ -4219,64 +4197,10 @@ public:
       }
 
     known:;
-      {
-
-        unsigned start = 0;
-        while (1) {
-          unsigned nextStart = size;
-
-          auto dt = vd[{-1}];
-          for (size_t i = start; i < size; ++i) {
-            bool Legal = true;
-            auto tmp = dt;
-            auto next = vd[{(int)i}];
-            tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
-            // Prevent fusion of {Anything, Float} since anything is an int rule
-            // but float requires zeroing.
-            if ((dt == BaseType::Anything &&
-                 (next != BaseType::Anything && next.isKnown())) ||
-                (next == BaseType::Anything &&
-                 (dt != BaseType::Anything && dt.isKnown())))
-              Legal = false;
-            if (!Legal) {
-              if (Mode == DerivativeMode::ForwardMode ||
-                  Mode == DerivativeMode::ForwardModeError) {
-                // if both are floats (of any type), forward mode is the same.
-                //   + [potentially zero if const, otherwise copy]
-                // if both are int/pointer (of any type), also the same
-                //   + copy
-                // if known non-constant, also the same
-                //   + copy
-                if ((dt.isFloat() == nullptr) ==
-                    (vd[{(int)i}].isFloat() == nullptr)) {
-                  Legal = true;
-                }
-                if (!gutils->isConstantValue(orig_src) &&
-                    !gutils->runtimeActivity) {
-                  Legal = true;
-                }
-              }
-              if (!Legal) {
-                nextStart = i;
-                break;
-              }
-            } else
-              dt = tmp;
-          }
-          if (!dt.isKnown()) {
-            TR.dump();
-            llvm::errs() << " vd:" << vd.str() << " start:" << start
-                         << " size: " << size << " dt:" << dt.str() << "\n";
-          }
-          assert(dt.isKnown());
-          toIterate.emplace_back(dt.isFloat(), start, nextStart - start);
-
-          if (nextStart == size)
-            break;
-          start = nextStart;
-        }
-      }
     }
+    toIterate = typeSegments(vd, typeSize, Mode,
+                             !gutils->isConstantValue(orig_src) &&
+                                 !gutils->runtimeActivity);
 
     // llvm::errs() << "MIT: " << MTI << "|size: " << size << " vd: " <<
     // vd.str() << "\n";
