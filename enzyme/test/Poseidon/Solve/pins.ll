@@ -28,7 +28,7 @@
 ; A rewrite named by its expression is applied; the dropped split is no candidate.
 ; RUN: mkdir %t/named
 ; RUN: %{regime} -poseidon-cache=%t/named/c "-poseidon-pin=tester:A0=(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))" -S -poseidon-print 2>&1 | FileCheck --check-prefix=NAMED %s
-; RUN: not %{regime} -poseidon-cache=%t/named/c "-poseidon-pin=A0=(if.f64 (<=.f64 v1 #s(literal -4999/5000 binary64)) #s(literal 0 binary64) (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)))" -S -o /dev/null 2>&1 | FileCheck --check-prefix=NAMED-DROPPED %s
+; RUN: not %{regime} -poseidon-cache=%t/named/c "-poseidon-pin=A0=(if.f64 (<=.f64 (*.f64 v1 v1) #s(literal 1/100000000 binary64)) #s(literal 0 binary64) (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)))" -S -o /dev/null 2>&1 | FileCheck --check-prefix=NAMED-DROPPED %s
 ; RUN: not %{regime} -poseidon-cache=%t/named/c "-poseidon-pin=A0=(-.f64 v0 v1)" -S -o /dev/null 2>&1 | FileCheck --check-prefix=NAMED-UNKNOWN %s
 
 ; NAMED: [poseidon] Selecting tester:A0=(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)): (- (sqrt (+ (* v0 v0) (* v1 v1))) v0) -> (/.f64 (*.f64 v1 v1)
@@ -37,7 +37,7 @@
 ; NAMED-LABEL: define double @preprocess_tester
 ; NAMED-NOT: select
 ; NAMED: ret double
-; NAMED-DROPPED: error: {{.*}}Poseidon: -poseidon-pin: tester: A0 has no candidate named '(if.f64 (<=.f64 v1 #s(literal -4999/5000 binary64)) {{.*}}': pricing dropped it, because a regime-split arm is reached by fewer than {{[0-9]+}} samples
+; NAMED-DROPPED: error: {{.*}}Poseidon: -poseidon-pin: tester: A0 has no candidate named '(if.f64 (<=.f64 (*.f64 v1 v1) #s(literal 1/100000000 binary64)) {{.*}}': pricing dropped it, because a regime-split arm is reached by fewer than {{[0-9]+}} samples
 
 ; NAMED-UNKNOWN: error: {{.*}}Poseidon: -poseidon-pin: tester: A0 has no candidate named '(-.f64 v0 v1)'; its candidates are:
 ; NAMED-UNKNOWN-NEXT: {{^}}  (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)){{$}}

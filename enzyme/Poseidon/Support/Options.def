@@ -225,8 +225,9 @@ POSEIDON_MODEL_OPTION(
     "poseidon-algebraic-min-regime-samples", Hidden, SolveInput, "",
     "Every branch of a piecewise (if) rewrite must be priced on at least this "
     "many samples that take it, drawn from the profiled ranges by rejection "
-    "when the others miss it; a rewrite with a branch that stays unsampled is "
-    "dropped (0 = off)")
+    "when the others miss it, then inside the branch where its conditions "
+    "bound inputs; a rewrite with a branch that stays unsampled is dropped "
+    "(0 = off)")
 POSEIDON_MODEL_OPTION(AlgebraicRegimeSearchFactor, Unsigned, 64,
                       "poseidon-algebraic-regime-search-factor", Hidden,
                       SolveInput, "",

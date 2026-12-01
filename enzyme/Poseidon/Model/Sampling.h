@@ -80,6 +80,18 @@ public:
   const Reference &roundReference(const FPNode *node, unsigned round,
                                   llvm::ArrayRef<size_t> which);
 
+  /// Intervals some inputs are held to.
+  using Bounds = llvm::MapVector<llvm::Value *, std::pair<double, double>>;
+  /// -poseidon-num-samples points of the box with each input of `bounds`
+  /// inside its interval, drawn there rather than kept from draws of the box;
+  /// none when one of those inputs is computed from other values or its
+  /// interval misses its profiled range. points() has succeeded.
+  llvm::SmallVector<Point, 4> pointsWithin(const Bounds &bounds) const;
+  /// `node` at the points of `at` listed in `which`; an entry at any other
+  /// point is not computed.
+  Reference referenceAt(const FPNode *node, llvm::ArrayRef<Point> at,
+                        llvm::ArrayRef<size_t> which) const;
+
 private:
   struct RoundReference;
 

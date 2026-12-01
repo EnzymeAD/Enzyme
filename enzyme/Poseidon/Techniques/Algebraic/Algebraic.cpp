@@ -1097,6 +1097,94 @@ static void searchArms(const Options &O, SubgraphSamples &samples,
   }
 }
 
+// Narrows `bounds` to where the outcome of `cond` is `holds`, for a condition
+// as Herbie writes one: `<=` between a literal and a value or its magnitude.
+// Another condition narrows nothing, nor does the outside of a magnitude's
+// bound, which is two intervals.
+static void narrowBy(const FPNode *cond, bool holds,
+                     SubgraphSamples::Bounds &bounds) {
+  if (!cond->op || cond->op->Predicate != CmpInst::FCMP_OLE ||
+      cond->operands.size() != 2)
+    return;
+  const FPNode *expr = cond->operands[0];
+  const auto *literal = dyn_cast<FPConst>(cond->operands[1]);
+  // Whether the outcome bounds the expression from above.
+  const bool above = (literal != nullptr) == holds;
+  if (!literal) {
+    literal = dyn_cast<FPConst>(expr);
+    expr = cond->operands[1];
+  }
+  if (!literal)
+    return;
+  const bool magnitude = expr->op && expr->op->Intrinsic == Intrinsic::fabs;
+  if (magnitude)
+    expr = expr->operands[0];
+  const auto *value = dyn_cast<FPLLValue>(expr);
+  if (!value || (magnitude && !above))
+    return;
+  const double bound = literal->getLowerBound();
+  const double inf = std::numeric_limits<double>::infinity();
+  std::pair<double, double> &interval =
+      bounds.insert({value->value, {-inf, inf}}).first->second;
+  if (above)
+    interval.second = std::min(interval.second, bound);
+  if (!above || magnitude)
+    interval.first = std::max(interval.first, above ? -bound : bound);
+}
+
+// The arms of the ifs `node` evaluates `target` under, on the first way down
+// to it; whether there is one.
+static bool collectEnclosingArms(const FPNode *node, const FPNode *target,
+                                 SmallPtrSetImpl<const FPNode *> &seen,
+                                 SmallVectorImpl<RegimeArm> &arms) {
+  if (node == target)
+    return true;
+  if (!seen.insert(node).second)
+    return false;
+  for (auto [i, operand] : enumerate(node->operands)) {
+    if (!collectEnclosingArms(operand, target, seen, arms))
+      continue;
+    if (node->is(fpcore::If) && i > 0)
+      arms.push_back({node, i == 1});
+    return true;
+  }
+  return false;
+}
+
+// Rejection reaches an arm at the rate of its share of the box, which no
+// budget covers for the few ulps a series is guarded to. An arm the search
+// left starved is drawn inside the intervals its condition and those of the
+// ifs around it hold inputs to, as the points rejection would keep for it are
+// distributed. A point still counts by the arms it takes, so a condition that
+// bounds no input only costs draws.
+static void drawInsideArms(const Options &O, const SubgraphSamples &samples,
+                           ElementPricing &E) {
+  if (E.discard)
+    return;
+  for (const FPNode *ifNode : E.ifNodes)
+    for (bool taken : {false, true}) {
+      if (!E.starved(O, {ifNode, taken}))
+        continue;
+      SmallPtrSet<const FPNode *, 32> seen;
+      SmallVector<RegimeArm, 4> arms;
+      collectEnclosingArms(E.node, ifNode, seen, arms);
+      arms.push_back({ifNode, taken});
+      SubgraphSamples::Bounds bounds;
+      for (const auto &[enclosing, outcome] : arms)
+        narrowBy(enclosing->operands[0], outcome, bounds);
+      if (bounds.empty())
+        continue;
+      SmallVector<SubgraphSamples::Point, 4> points =
+          samples.pointsWithin(bounds);
+      RoundWork W = planRound(O, E, points);
+      SubgraphSamples::Reference ref =
+          samples.referenceAt(E.orig, points, W.wanted);
+      W.ref = &ref;
+      E.drawn += points.size();
+      takeRound(O, E, W);
+    }
+}
+
 // Charges the element its worst arm's excess over the original.
 static void chargeWorstArm(const Options &O, ElementPricing &E) {
   if (E.discard || E.ifNodes.empty())
@@ -1322,8 +1410,10 @@ void RewriteAccuracy::price() {
     priceOnPoints(O, *allElements[i], sampledPoints);
   });
   searchArms(O, samples, allElements);
-  for (ElementPricing *E : allElements)
+  for (ElementPricing *E : allElements) {
+    drawInsideArms(O, samples, *E);
     chargeWorstArm(O, *E);
+  }
 
   SmallVector<AlgebraicCandidate, 4> kept;
   for (auto [candidate, P] : zip(RU.candidates, pricings))

@@ -146,6 +146,9 @@ public:
   // The boxes of `inputs` and of the leaves they are computed from; an error
   // naming a value whose profiled range holds no interval of finite values.
   Error collectBoxes(ArrayRef<Value *> inputs);
+  // Narrows the range `input` is drawn in to its part within [lower, upper];
+  // whether `input` is drawn, not computed, and that part is not empty.
+  bool narrow(Value *input, double lower, double upper);
   // Up to `target` points with each pair of `pairs` near-coincident.
   void drawCoincident(ArrayRef<std::pair<Value *, Value *>> pairs,
                       size_t target,
@@ -211,6 +214,16 @@ Error JointSampler::collectBoxes(ArrayRef<Value *> inputs) {
     leafBox.insert({leaf->value, {range->first, range->second}});
   }
   return Error::success();
+}
+
+bool JointSampler::narrow(Value *input, double lower, double upper) {
+  auto it = leafBox.find(input);
+  if (it == leafBox.end())
+    return false;
+  SmallVector<double, 2> &range = it->second;
+  range[0] = std::max(range[0], lower);
+  range[1] = std::min(range[1], upper);
+  return range[0] <= range[1];
 }
 
 bool JointSampler::evaluate(const SubgraphSamples::Point &leafPoint,
@@ -490,6 +503,26 @@ SubgraphSamples::roundReference(const FPNode *node, unsigned round,
     }
   fillReferences(node, at, todo, RR.values);
   return RR.values;
+}
+
+SmallVector<SubgraphSamples::Point, 4>
+SubgraphSamples::pointsWithin(const Bounds &bounds) const {
+  JointSampler sampler(O, valueToNodeMap, /*seedOffset=*/0);
+  cantFail(sampler.collectBoxes(subgraph.inputs.getArrayRef()));
+  SmallVector<Point, 4> points;
+  for (const auto &[input, interval] : bounds)
+    if (!sampler.narrow(input, interval.first, interval.second))
+      return points;
+  sampler.drawIndependent(O.Model.NumSamples, points);
+  return points;
+}
+
+SubgraphSamples::Reference
+SubgraphSamples::referenceAt(const FPNode *node, ArrayRef<Point> at,
+                             ArrayRef<size_t> which) const {
+  Reference R;
+  fillReferences(node, at, which, R);
+  return R;
 }
 
 SubgraphSamples &samplesOf(const Options &O, Subgraph &subgraph,

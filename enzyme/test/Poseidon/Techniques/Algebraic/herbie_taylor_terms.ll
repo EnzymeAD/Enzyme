@@ -82,7 +82,7 @@ terms2.json | --num-taylor-terms 2
 terms4.json | --num-taylor-terms 4
 terms6.json | --num-taylor-terms 6
 ;--- terms2.json
-{"tests":[{"bits":64,"name":"0","status":"imp-start","prec":"binary64","output":"(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))","cost-accuracy":[[1.0,30.0],[1.4,0.6,"(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))"],[[1.5,0.5,"(if.f64 (<=.f64 v1 #s(literal -4999/5000 binary64)) #s(literal 0 binary64) (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)))"]]]}]}
+{"tests":[{"bits":64,"name":"0","status":"imp-start","prec":"binary64","output":"(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))","cost-accuracy":[[1.0,30.0],[1.4,0.6,"(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))"],[[1.5,0.5,"(if.f64 (<=.f64 (*.f64 v1 v1) #s(literal 1/100000000 binary64)) #s(literal 0 binary64) (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)))"]]]}]}
 ;--- terms4.json
 {"tests":[{"bits":64,"name":"0","status":"imp-start","prec":"binary64","output":"(/.f64 (*.f64 v1 v1) (+.f64 v0 (sqrt.f64 (+.f64 (*.f64 v1 v1) (*.f64 v0 v0)))))","cost-accuracy":[[1.0,30.0],[1.3,0.6,"(/.f64 (*.f64 v1 v1) (+.f64 v0 (sqrt.f64 (+.f64 (*.f64 v1 v1) (*.f64 v0 v0)))))"],[[1.4,0.6,"(/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0))"]]]}]}
 ;--- terms6.json
