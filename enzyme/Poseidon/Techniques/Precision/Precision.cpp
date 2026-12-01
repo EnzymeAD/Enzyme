@@ -846,7 +846,6 @@ Expected<double> CandidateClone::cost(Session &S,
                                       const MeasuredFrequencies &freq,
                                       ArrayRef<size_t> which) {
   assert(unpricedReason.empty() && "the clone cannot be priced");
-  const Options &O = S.Opts;
 
   // In output order: the walk sums the cost in the order it reaches the
   // instructions.
@@ -864,7 +863,7 @@ Expected<double> CandidateClone::cost(Session &S,
     if (!isa<FPExtInst, FPTruncInst>(I))
       bodyDepth = std::max(bodyDepth, cloneLI->getLoopDepth(I->getParent()));
 
-  const bool freqWeighted = freqWeightedPricing(O) && freq.depthExec.size() > 1;
+  const bool freqWeighted = !freq.depthExec.empty();
   double cost = 0.0;
   for (Instruction *I : coneInsts) {
     auto It = prices.find(I);
@@ -1019,7 +1018,8 @@ static SmallVector<FPLLValue *> sortBySensitivity(ArrayRef<FPLLValue *> ops) {
 
 // Records each operation's measured frequency of `subgraph` in `freq`, so the
 // baseline walk and every candidate's weight each instruction by its own,
-// snapped onto the classes of loop depth the candidate walk sees.
+// snapped onto the classes of loop depth the candidate walk sees. With a
+// single class nothing is recorded.
 static void measureFrequencies(const Options &O, Function &F,
                                const Subgraph &subgraph, const FPGraph &G,
                                MeasuredFrequencies &freq) {
@@ -1043,6 +1043,11 @@ static void measureFrequencies(const Options &O, Function &F,
     note(op);
   for (Instruction *output : subgraph.outputs)
     note(output);
+  if (freq.depthExec.size() < 2) {
+    freq.opExec.clear();
+    freq.depthExec.clear();
+    return;
+  }
   // A materialized instruction keeps only its loop depth.
   for (auto &kv : freq.opExec)
     if (auto *I = dyn_cast<Instruction>(kv.first)) {
@@ -1050,7 +1055,7 @@ static void measureFrequencies(const Options &O, Function &F,
       if (dit != freq.depthExec.end())
         kv.second = dit->second;
     }
-  if (O.Diagnostics.Print && freq.depthExec.size() > 1) {
+  if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] frequency-heterogeneous subgraph "
                     "(normalizer "
                  << freq.execNormalizer << ", measured depth:exec";

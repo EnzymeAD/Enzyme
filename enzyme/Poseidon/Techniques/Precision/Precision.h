@@ -75,11 +75,11 @@ struct PrecisionCandidate {
 };
 
 /// The profiled execution counts a precision unit weighs the instructions of
-/// its subgraph by.
+/// its subgraph by. Both are empty, and every walk unweighted, unless the
+/// subgraph's instructions span more than one loop depth.
 struct MeasuredFrequencies {
   /// Measured execution counts of the subgraph's instructions over the
-  /// profiling run, which survive materialization. Empty prices exactly as an
-  /// unweighted walk.
+  /// profiling run, which survive materialization.
   llvm::DenseMap<const llvm::Instruction *, uint64_t> opExec;
   /// The same counts by loop depth.
   std::map<unsigned, uint64_t> depthExec;
