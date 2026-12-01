@@ -637,6 +637,42 @@ llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C) {
   return getInt8PtrTy(C);
 }
 
+/// Number of scalar fields in \p T, saturating at \p Limit.
+static uint64_t countScalarFields(Type *T, uint64_t Limit) {
+  if (auto ST = dyn_cast<StructType>(T)) {
+    uint64_t N = 0;
+    for (auto E : ST->elements()) {
+      N += countScalarFields(E, Limit);
+      if (N >= Limit)
+        return Limit;
+    }
+    return N;
+  }
+  uint64_t Count = 0;
+  Type *Elem = nullptr;
+  if (auto AT = dyn_cast<ArrayType>(T)) {
+    Count = AT->getNumElements();
+    Elem = AT->getElementType();
+  } else if (auto VT = dyn_cast<FixedVectorType>(T)) {
+    Count = VT->getNumElements();
+    Elem = VT->getElementType();
+  } else {
+    return 1;
+  }
+  uint64_t PerElem = countScalarFields(Elem, Limit);
+  if (PerElem == 0)
+    return 0;
+  // Both factors are at most Limit here, so the product cannot overflow.
+  return std::min(std::min(Count, Limit) * PerElem, Limit);
+}
+
+bool isLargeTapeType(Type *T) {
+  // Far below the 65535 operands that a SelectionDAG node can hold, so that
+  // an enclosing tape that holds several such tapes by value stays lowerable.
+  constexpr uint64_t MaxTapeFieldsByValue = 1024;
+  return countScalarFields(T, MaxTapeFieldsByValue + 1) > MaxTapeFieldsByValue;
+}
+
 Function *getOrInsertExponentialAllocator(Module &M, Function *newFunc,
                                           bool ZeroInit, llvm::Type *RT) {
   bool custom = true;

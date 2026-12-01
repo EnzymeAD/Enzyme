@@ -1485,7 +1485,8 @@ public:
           width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1563,7 +1564,8 @@ public:
           options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1611,7 +1613,8 @@ public:
                               .freeMemory = freeMemory,
                               .AtomicAdd = AtomicAdd,
                               .additionalType = tapeType,
-                              .forceAnonymousTape = forceAnonymousTape,
+                              .forceAnonymousTape = forceAnonymousTape ||
+                                                    aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
                               .strongZero = options.strongZero},

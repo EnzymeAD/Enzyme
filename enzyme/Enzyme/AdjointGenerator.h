@@ -6270,6 +6270,9 @@ public:
     }
 
     Value *tape = nullptr;
+    // Whether the subcall's heap tape is passed to its reverse pass as a
+    // pointer, rather than being loaded here.
+    bool tapeByRef = false;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6712,6 +6715,16 @@ public:
            Mode == DerivativeMode::ForwardModeSplit) &&
           shouldFree()) {
         assert(tape);
+        // A large tape stays in memory: the reverse pass of the subcall
+        // loads and frees it, so that it is never passed by value.
+        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
+                    isLargeTapeType(fnandtapetype->tapeType);
+      }
+      if (fnandtapetype && fnandtapetype->tapeType &&
+          (Mode == DerivativeMode::ReverseModeCombined ||
+           Mode == DerivativeMode::ReverseModeGradient ||
+           Mode == DerivativeMode::ForwardModeSplit) &&
+          shouldFree() && !tapeByRef) {
         auto tapep = BuilderZ.CreatePointerCast(
             tape, getPointerType(
                       fnandtapetype->tapeType,
@@ -6804,7 +6817,7 @@ public:
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
               .additionalType = tape ? tape->getType() : nullptr,
-              .forceAnonymousTape = false,
+              .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
               .strongZero = gutils->strongZero},

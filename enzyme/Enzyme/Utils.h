@@ -246,6 +246,11 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
 
 llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
 
+/// Whether a tape of type \p T has too many scalar fields to be returned by
+/// value. Such a tape is kept in heap memory and passed around by pointer,
+/// since code generation cannot lower aggregates with very many fields.
+bool isLargeTapeType(llvm::Type *T);
+
 class GradientUtils;
 extern llvm::StringMap<std::function<llvm::Value *(
     llvm::IRBuilder<> &, llvm::CallInst *, llvm::ArrayRef<llvm::Value *>,
