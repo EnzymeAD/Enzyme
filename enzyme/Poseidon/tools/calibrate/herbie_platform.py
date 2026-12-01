@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #
 # The declarations this script writes are a subset of Herbie's
-# src/platforms/c.rkt (https://github.com/herbie-fp/herbie, commit 73ba1fe),
+# src/platforms/c.rkt (https://github.com/herbie-fp/herbie, commit 884621a),
 # MIT License, unchanged except that the costs and the set of operations are
 # the cost model's and the file is a (module ...) form rather than a #lang
 # module. Herbie is distributed under the following license.

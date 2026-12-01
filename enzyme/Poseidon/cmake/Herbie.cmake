@@ -16,7 +16,7 @@ if(POSEIDON_BUILD_HERBIE)
   externalproject_add(
     herbie
     GIT_REPOSITORY https://github.com/herbie-fp/herbie
-    GIT_TAG 73ba1fe76f97d4cdb852a602addd82e3a983b209
+    GIT_TAG 884621aac3aa8a0b8f0801b67330d885ada158b0
     PREFIX
       ${POSEIDON_BINARY_DIR}/herbie-prefix
       # A pinned commit has nothing to update, and an update would rerun the
