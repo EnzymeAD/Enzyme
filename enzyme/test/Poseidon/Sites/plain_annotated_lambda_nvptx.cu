@@ -32,10 +32,18 @@ __attribute__((global)) static void forall(int n, BODY body) {
     b = b * a - c[k + 96];                                                     \
   }
 
-// Too large to inline even with the bonus: the kernel calls it.
+// Too large to inline even with the bonus, which LLVM's main also gives the
+// only call of a linkonce_odr function it expects no other module to use: the
+// kernel calls it.
 template <int N> void large(int n, const double *c, double *x, double *y) {
   auto body = [=] HD(int i) SITE {
     double a = x[i], b = y[i];
+    CHAIN(a, b, c)
+    CHAIN(b, a, c)
+    CHAIN(a, b, c)
+    CHAIN(b, a, c)
+    CHAIN(a, b, c)
+    CHAIN(b, a, c)
     CHAIN(a, b, c)
     CHAIN(b, a, c)
     CHAIN(a, b, c)
