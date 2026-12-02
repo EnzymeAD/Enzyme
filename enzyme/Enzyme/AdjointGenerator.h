@@ -1816,9 +1816,7 @@ public:
       IRBuilder<> Builder2(&I);
       getReverseBuilder(Builder2);
 
-      // An i1 (or vector of i1) cannot carry a derivative.
-      if (!gutils->isConstantValue(orig_op0) &&
-          !orig_op0->getType()->getScalarType()->isIntegerTy(1)) {
+      if (!gutils->isConstantValue(orig_op0)) {
         size_t size = 1;
         if (orig_op0->getType()->isSized())
           size =

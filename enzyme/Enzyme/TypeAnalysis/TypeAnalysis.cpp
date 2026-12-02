@@ -2738,7 +2738,9 @@ void TypeAnalyzer::visitZExtInst(ZExtInst &I) {
     }
     updateAnalysis(&I, Result, &I);
   }
-  if (direction & UP) {
+  // The Anything of an extended i1 is a statement about the result alone, so
+  // it must not replace what is known of the operand (e.g. a compare).
+  if ((direction & UP) && !I.getOperand(0)->getType()->isIntOrIntVectorTy(1)) {
     // The result is wider than the operand, and only its low bytes are the
     // operand's.
     auto &DL = fntypeinfo.Function->getParent()->getDataLayout();

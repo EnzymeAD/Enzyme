@@ -1,7 +1,7 @@
 ; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme" -enzyme-preopt=false -S | FileCheck %s; fi
 
-; The fcmp result is active here (the zext of an i1 is typed Anything), so the
-; zext adjoint must handle an i1 operand without needing an adding type.
+; A compare of active values is inactive, and so is the mask extended from it,
+; both when the mask is stored to inactive and to active memory.
 
 define void @square(ptr %x, ptr %m, ptr %y) {
 entry:
@@ -16,22 +16,21 @@ entry:
 
 declare void @__enzyme_autodiff(...)
 
-define void @test(ptr %x, ptr %dx, ptr %m, ptr %y, ptr %dy) {
+define void @test(ptr %x, ptr %dx, ptr %m, ptr %dm, ptr %y, ptr %dy) {
 entry:
   call void (...) @__enzyme_autodiff(ptr @square, ptr %x, ptr %dx, metadata !"enzyme_const", ptr %m, ptr %y, ptr %dy)
+  call void (...) @__enzyme_autodiff(ptr @square, ptr %x, ptr %dx, ptr %m, ptr %dm, ptr %y, ptr %dy)
   ret void
 }
 
 ; CHECK: define internal void @diffesquare(ptr nocapture readonly %x, ptr nocapture %"x'", ptr nocapture writeonly %m, ptr nocapture writeonly %y, ptr nocapture %"y'")
+; CHECK-NOT: alloca <2 x i32>
 ; CHECK: invertentry:
-; CHECK-NEXT:   %0 = load <2 x double>, ptr %"y'", align 8
-; CHECK-NEXT:   store <2 x double> zeroinitializer, ptr %"y'", align 8
-; CHECK:   %[[a:.+]] = fmul fast <2 x double> %{{.+}}, %v
-; CHECK:   %[[b:.+]] = fmul fast <2 x double> %{{.+}}, %v
-; CHECK:   store <2 x i32> zeroinitializer, ptr %"z'de", align 8
-; CHECK-NEXT:   %[[d:.+]] = load <2 x double>, ptr %"v'de", align 16
-; CHECK-NEXT:   store <2 x double> zeroinitializer, ptr %"v'de", align 16
-; CHECK-NEXT:   %[[px:.+]] = load <2 x double>, ptr %"x'", align 8
-; CHECK-NEXT:   %[[s:.+]] = fadd fast <2 x double> %[[px]], %[[d]]
-; CHECK-NEXT:   store <2 x double> %[[s]], ptr %"x'", align 8
+; CHECK:   store <2 x double> %{{.+}}, ptr %"x'", align 8
+; CHECK-NEXT:   ret void
+
+; CHECK: define internal void @diffesquare.{{[0-9]+}}(ptr nocapture readonly %x, ptr nocapture %"x'", ptr nocapture writeonly %m, ptr nocapture %"m'", ptr nocapture writeonly %y, ptr nocapture %"y'")
+; CHECK-NOT: alloca <2 x i32>
+; CHECK: invertentry:
+; CHECK:   store <2 x double> %{{.+}}, ptr %"x'", align 8
 ; CHECK-NEXT:   ret void
