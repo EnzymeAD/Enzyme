@@ -2293,11 +2293,17 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       else
         bb.CreateRet(cal);
 
+      // The wrapper has the signature of the call, so record the activity of
+      // the call, not the massaged activity given to the custom rule. The
+      // reverse pass of a split-mode caller compares the activity of the call
+      // with the one recorded here.
       return insert_or_assign<AugmentedCacheKey, AugmentedReturn>(
                  AugmentedCachedFunctions, tup,
                  AugmentedReturn(NewF, aug.tapeType, aug.tapeIndices,
                                  aug.returns, aug.overwritten_args_map,
-                                 aug.can_modref_map, next_constant_args,
+                                 aug.can_modref_map,
+                                 std::vector<DIFFE_TYPE>(constant_args.begin(),
+                                                         constant_args.end()),
                                  shadowReturnUsed))
           ->second;
     }
