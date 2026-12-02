@@ -498,6 +498,46 @@ def : CallPattern<(Op $x),
                   [ReadNone, NoUnwind]
                   >;
 
+// OpenCL (SPIR-V) hyperbolic built-ins, by their Itanium-mangled names
+// (f = float, d = double, Dh = half). As for AIR above, the companion has to
+// be the device function, not the libm one.
+def : CallPattern<(Op $x),
+                  ["_Z4coshf"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4sinhf">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+def : CallPattern<(Op $x),
+                  ["_Z4sinhf"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4coshf">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+def : CallPattern<(Op $x),
+                  ["_Z4coshd"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4sinhd">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+def : CallPattern<(Op $x),
+                  ["_Z4sinhd"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4coshd">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+def : CallPattern<(Op $x),
+                  ["_Z4coshDh"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4sinhDh">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+def : CallPattern<(Op $x),
+                  ["_Z4sinhDh"],
+                  [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4coshDh">), [ReadNone,NoUnwind]> $x))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
 def : CallPattern<(Op $x),
                   ["asinh", "asinhf", "asinhl", "__nv_asinh", "__nv_asinhf"],
                   [(FDiv (DiffeRet), (Intrinsic<"sqrt"> (FAdd (FMul $x, $x), (ConstantFP<"1.0"> $x)))  )] ,
