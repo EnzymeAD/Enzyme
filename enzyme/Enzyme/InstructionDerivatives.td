@@ -331,8 +331,8 @@ def : CallPattern<(Op $x),
 def : CallPattern<(Op $y, $x),
                   ["atan2", "atan2f", "atan2l", "__nv_atan2", "__nv_atan2f", "__nv_atan2l"],
                   [
-                  (FDiv (FMul (DiffeRet), $x), (FAdd (FMul $x, $x), (FMul $y, $y))),
-                  (FNeg (FDiv (FMul (DiffeRet), $y), (FAdd (FMul $x, $x), (FMul $y, $y))))
+                  (CheckedDiv (FMul (DiffeRet), $x), (FAdd (FMul $x, $x), (FMul $y, $y))),
+                  (FNeg (CheckedDiv (FMul (DiffeRet), $y), (FAdd (FMul $x, $x), (FMul $y, $y))))
                   ],
                   (ForwardFromSummedReverse),
                   [ReadNone, NoUnwind]
@@ -1373,8 +1373,8 @@ def : IntrPattern<(Op $x),
 def : IntrPattern<(Op $y, $x),
                   [["atan2", "20", ""]],
                   [
-                    (FDiv (FMul (DiffeRet), $x), (FAdd (FMul $x, $x), (FMul $y, $y))),
-                    (FNeg (FDiv (FMul (DiffeRet), $y), (FAdd (FMul $x, $x), (FMul $y, $y))))
+                    (CheckedDiv (FMul (DiffeRet), $x), (FAdd (FMul $x, $x), (FMul $y, $y))),
+                    (FNeg (CheckedDiv (FMul (DiffeRet), $y), (FAdd (FMul $x, $x), (FMul $y, $y))))
                   ],
                   (ForwardFromSummedReverse)
                   >;
