@@ -1550,14 +1550,17 @@ public:
     return ret;
   }
 
-  /// The types of the Size bytes of a value described by an `enzyme_truetype`
-  /// annotation, indexed by byte offset. Each (type, offset) entry of the
+  /// The types of the Size bytes from offset Start of what an
+  /// `enzyme_truetype` annotation describes, indexed by their offset from
+  /// Start. Unless Slice is set, the annotation is for those bytes alone and
+  /// may not have an entry past them. Each (type, offset) entry of the
   /// annotation describes the bytes from its offset up to the next entry's
   /// offset. As the annotation is not bound by the maximum type offset, no
   /// offset is dropped here either. The result is canonical: a value of one
   /// type throughout is described at offset -1.
   static GenericTypeTree fromTrueTypeMD(const llvm::MDNode *md, size_t Size,
-                                        const llvm::DataLayout &dl) {
+                                        const llvm::DataLayout &dl,
+                                        size_t Start = 0, bool Slice = false) {
     GenericTypeTree ret;
     // Whether every byte of the value has the one type `Uniform`.
     bool isUniform = true;
@@ -1572,21 +1575,15 @@ public:
               llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 1))
                   ->getValue())
               ->getZExtValue();
-      assert(Off < Size && "enzyme_truetype entry past the end of the value");
-      size_t End = Size;
+      assert((Slice || Off < Start + Size) &&
+             "enzyme_truetype entry past the end of the value");
+      size_t End = Start + Size;
       if (i + 3 < md->getNumOperands())
-        End = std::min<size_t>(Size, llvm::cast<llvm::ConstantInt>(
-                                         llvm::cast<llvm::ConstantAsMetadata>(
-                                             md->getOperand(i + 3))
-                                             ->getValue())
-                                         ->getZExtValue());
-      if (Off != Covered || !CT.isKnown() ||
-          (Uniform.isKnown() && Uniform != CT))
-        isUniform = false;
-      Covered = End;
-      if (!CT.isKnown())
-        continue;
-      Uniform = CT;
+        End = std::min<size_t>(
+            End, llvm::cast<llvm::ConstantInt>(
+                     llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 3))
+                         ->getValue())
+                     ->getZExtValue());
       // A float or pointer is named by its first byte, an integer by each of
       // its bytes.
       size_t Step = 1;
@@ -1594,9 +1591,23 @@ public:
         Step = (dl.getTypeSizeInBits(FT) + 7) / 8;
       else if (CT == BaseType::Pointer)
         Step = dl.getPointerSize();
+      // The first element of the entry within the range.
+      if (Off < Start)
+        Off += (Start - Off + Step - 1) / Step * Step;
+      if (Off >= End)
+        continue;
+      Off -= Start;
+      End -= Start;
+      if (Off != Covered || !CT.isKnown() ||
+          (Uniform.isKnown() && Uniform != CT))
+        isUniform = false;
+      Covered = End;
+      if (!CT.isKnown())
+        continue;
+      Uniform = CT;
       // Inserted directly, the lowest offset is what the tree's invariants
       // require to be recorded.
-      if (Off < End && (ret.minIndices.empty() || (int)Off < ret.minIndices[0]))
+      if (ret.minIndices.empty() || (int)Off < ret.minIndices[0])
         ret.minIndices = {(int)Off};
       for (; Off < End; Off += Step)
         ret.mapping.emplace(std::vector<int>({(int)Off}), CT);

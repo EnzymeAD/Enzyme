@@ -908,9 +908,6 @@ std::optional<BlasInfo> extractBLAS(llvm::StringRef in);
 llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in);
 #endif
 
-std::vector<std::tuple<llvm::Type *, size_t, size_t>>
-parseTrueType(const llvm::MDNode *, DerivativeMode, bool const_src);
-
 /// Restrict an `enzyme_truetype` annotation describing a memory region to the
 /// byte range [start, start + length), rebasing its offsets to that range.
 /// Returns nullptr if no type information covers the range.

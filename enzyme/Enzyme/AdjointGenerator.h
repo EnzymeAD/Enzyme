@@ -2424,10 +2424,11 @@ public:
 
     bool floatingInsertion = false;
     if (auto MD = hasMetadata(&IVI, "enzyme_truetype")) {
-      auto toIterate = parseTrueType(MD, Mode, false);
-      for (auto &tuple : toIterate) {
-        Type *ty = std::get<0>(tuple);
-        if (ty && ty->isFloatingPointTy()) {
+      auto &DL = gutils->newFunc->getParent()->getDataLayout();
+      auto TT = TypeTree::fromTrueTypeMD(
+          MD, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
+      for (auto &pair : TT.getMapping()) {
+        if (pair.second.isFloat()) {
           floatingInsertion = true;
           break;
         }
@@ -2574,36 +2575,23 @@ public:
 
       if (!gutils->isConstantValue(orig_agg)) {
 
-        const auto &TT = TR.query(orig_agg);
-        const MDNode *MD = hasMetadata(&IVI, "enzyme_truetype");
+        auto &dl = gutils->newFunc->getParent()->getDataLayout();
+        TypeTree TT;
+        if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
+          TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
+        else
+          TT = TR.query(orig_agg);
 
         unsigned start = 0;
 
         Value *dindex = nullptr;
 
-        auto &dl = gutils->newFunc->getParent()->getDataLayout();
         while (1) {
           unsigned nextStart = size1;
 
           auto dt = TT[{-1}];
           for (size_t i = start; i < size1;) {
             auto nex = TT[{(int)i}];
-            if (MD) {
-              for (size_t j = 0; j < MD->getNumOperands(); j += 2) {
-                ConcreteType base(
-                    llvm::cast<llvm::MDString>(MD->getOperand(j))->getString(),
-                    MD->getContext());
-                auto offset = llvm::cast<llvm::ConstantInt>(
-                                  llvm::cast<llvm::ConstantAsMetadata>(
-                                      MD->getOperand(j + 1))
-                                      ->getValue())
-                                  ->getSExtValue();
-                if (offset == (int64_t)i) {
-                  nex = base;
-                  break;
-                }
-              }
-            }
             if ((nex == BaseType::Anything && dt.isFloat()) ||
                 (dt == BaseType::Anything && nex.isFloat())) {
               nextStart = i;
@@ -3686,11 +3674,13 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MS, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode, false);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MS, "enzyme_truetype"))
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      else
+        vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
       if (!vd.isKnownPastPointer()) {
         // If unknown type results, and zeroing known undef allocation, consider
@@ -4103,24 +4093,25 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode,
-                                !gutils->isConstantValue(orig_src) &&
-                                    !gutils->runtimeActivity);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
-      vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0, size,
-                                                                    0);
-      for (size_t i = 0; i < MTI.getNumOperands(); i++)
-        if (MTI.getOperand(i) == orig_dst)
-          if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
-            auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
-            auto TT =
-                TypeTree::parse(attr.getValueAsString(), MTI.getContext());
-            vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
-            break;
-          }
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      } else {
+        vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
+        vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0,
+                                                                      size, 0);
+        for (size_t i = 0; i < MTI.getNumOperands(); i++)
+          if (MTI.getOperand(i) == orig_dst)
+            if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
+              auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
+              auto TT =
+                  TypeTree::parse(attr.getValueAsString(), MTI.getContext());
+              vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
+              break;
+            }
+      }
 
       bool errorIfNoType = true;
       if ((Mode == DerivativeMode::ForwardMode ||
