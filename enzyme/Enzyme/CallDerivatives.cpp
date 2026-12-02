@@ -2955,10 +2955,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           Value *from = BuilderA.CreatePointerCast(
               gutils->getNewFromOriginal(origFrom), I8PtrTy);
           // `to` from before the assignment, to tell whether it allocated.
-          Value *before = BuilderZ.CreateCall(
-              getOrInsertFlangDescriptorSave(M),
-              {BuilderZ.CreatePointerCast(gutils->getNewFromOriginal(origTo),
-                                          I8PtrTy)});
+          Value *toBefore = BuilderZ.CreatePointerCast(
+              gutils->getNewFromOriginal(origTo), I8PtrTy);
+          Value *before = BuilderZ.CreateCall(save, {toBefore});
           Value *file = BuilderA.CreatePointerCast(
               gutils->getNewFromOriginal(call.getArgOperand(2)), I8PtrTy);
           Value *line = gutils->getNewFromOriginal(call.getArgOperand(3));
@@ -3086,17 +3085,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           for (unsigned w = 0; w < width; ++w) {
             Value *sX =
                 width > 1 ? gutils->extractMeta(BuilderZ, shadowX, w) : shadowX;
-            tape = BuilderZ.CreateInsertValue(
-                tape,
-                BuilderZ.CreateCall(save,
-                                    {BuilderZ.CreatePointerCast(sX, I8PtrTy)}),
-                w);
+            Value *sXPtr = BuilderZ.CreatePointerCast(sX, I8PtrTy);
+            Value *saved = BuilderZ.CreateCall(save, {sXPtr});
+            tape = BuilderZ.CreateInsertValue(tape, saved, w);
           }
-          Value *bits = BuilderZ.CreateCall(
-              getOrInsertFlangMaskSave(M),
-              {BuilderZ.CreatePointerCast(
-                   gutils->getNewFromOriginal(call.getArgOperand(4)), I8PtrTy),
-               x});
+          Value *mask = BuilderZ.CreatePointerCast(
+              gutils->getNewFromOriginal(call.getArgOperand(4)), I8PtrTy);
+          Value *bits =
+              BuilderZ.CreateCall(getOrInsertFlangMaskSave(M), {mask, x});
           tape = BuilderZ.CreateInsertValue(tape, bits, width);
           if (auto I = dyn_cast<Instruction>(tape))
             gutils->TapesToPreventRecomputation.insert(I);
@@ -3119,9 +3115,10 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 reverse, {Builder2.CreateExtractValue(tape, w), bits, d});
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
           }
-          setDiffe(&call,
-                   Constant::getNullValue(gutils->getShadowType(call.getType())),
-                   Builder2);
+          setDiffe(
+              &call,
+              Constant::getNullValue(gutils->getShadowType(call.getType())),
+              Builder2);
           Builder2.CreateCall(
               M.getOrInsertFunction("free", Builder2.getVoidTy(), I8PtrTy),
               {bits});

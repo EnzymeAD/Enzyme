@@ -28,10 +28,9 @@ entry:
 ; CHECK-NEXT:   %"ins'de" = alloca { double, i1 }, align 8
 ; CHECK-NEXT:   store { double, i1 } zeroinitializer, { double, i1 }* %"ins'de", align 8
 ; CHECK-NEXT:   %ins = insertvalue { double, i1 } undef, double %x, 0
-; CHECK-NEXT:   %"ins2'ipiv" = insertvalue { double, i1 } zeroinitializer, i1 %z, 1
 ; CHECK-NEXT:   %ins2 = insertvalue { double, i1 } %ins, i1 %z, 1
 
-; CHECK-NEXT:   store { double, i1 } %"ins2'ipiv", { double, i1 }* %1
+; CHECK-NEXT:   store { double, i1 } %ins2, { double, i1 }* %1
 ; CHECK-NEXT:   %[[a2:.+]] = bitcast { double, i1 }* %"y'" to i8*
 ; CHECK-NEXT:   %[[a3:.+]] = getelementptr inbounds i8, i8* %[[a2]], i64 8
 ; CHECK-NEXT:   %[[a4:.+]] = bitcast { double, i1 }* %1 to i8*

@@ -21,31 +21,29 @@ declare void @__enzyme_autodiff(void (i64*, i64*)*, ...)
 ; CHECK: define internal void @diffe2tester(i64* nocapture readonly "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %src, [2 x i64*] "enzyme_type_v"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %"src'", i64* nocapture writeonly "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %dst, [2 x i64*] "enzyme_type_v"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %"dst'")
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = extractvalue [2 x i64*] %"src'", 0
-; CHECK-NEXT:   %"val'ipl" = load i64, i64* %0, align 8, !alias.scope !0, !noalias !3
 ; CHECK-NEXT:   %1 = extractvalue [2 x i64*] %"src'", 1
-; CHECK-NEXT:   %"val'ipl1" = load i64, i64* %1, align 8, !alias.scope !6, !noalias !7
-; CHECK-NEXT:   %val = load i64, i64* %src, align 8, !alias.scope !8, !noalias !9
+; CHECK-NEXT:   %val = load i64, i64* %src, align 8, !alias.scope !0, !noalias !3
 ; CHECK-NEXT:   %2 = extractvalue [2 x i64*] %"dst'", 0
-; CHECK-NEXT:   %.sroa.15.0.extract.shift = lshr i64 %"val'ipl", 32
+; CHECK-NEXT:   %.sroa.15.0.extract.shift = lshr i64 %val, 32
 ; CHECK-NEXT:   %.sroa.15.0.extract.trunc = trunc i64 %.sroa.15.0.extract.shift to i32
 ; CHECK-NEXT:   %3 = bitcast i64* %2 to i8*
 ; CHECK-NEXT:   %4 = getelementptr inbounds i8, i8* %3, i64 4
 ; CHECK-NEXT:   %5 = bitcast i8* %4 to i32*
-; CHECK-NEXT:   store i32 %.sroa.15.0.extract.trunc, i32* %5, align 1, !alias.scope !10, !noalias !13
+; CHECK-NEXT:   store i32 %.sroa.15.0.extract.trunc, i32* %5, align 1, !alias.scope !6, !noalias !9
 ; CHECK-NEXT:   %6 = extractvalue [2 x i64*] %"dst'", 1
-; CHECK-NEXT:   %.sroa.1.0.extract.shift = lshr i64 %"val'ipl1", 32
+; CHECK-NEXT:   %.sroa.1.0.extract.shift = lshr i64 %val, 32
 ; CHECK-NEXT:   %.sroa.1.0.extract.trunc = trunc i64 %.sroa.1.0.extract.shift to i32
 ; CHECK-NEXT:   %7 = bitcast i64* %6 to i8*
 ; CHECK-NEXT:   %8 = getelementptr inbounds i8, i8* %7, i64 4
 ; CHECK-NEXT:   %9 = bitcast i8* %8 to i32*
-; CHECK-NEXT:   store i32 %.sroa.1.0.extract.trunc, i32* %9, align 1, !alias.scope !16, !noalias !17
-; CHECK-NEXT:   store i64 %val, i64* %dst, align 8, !alias.scope !18, !noalias !19
-; CHECK-NEXT:   %10 = load i64, i64* %2, align 8, !alias.scope !10, !noalias !13
-; CHECK-NEXT:   %11 = load i64, i64* %6, align 8, !alias.scope !16, !noalias !17
+; CHECK-NEXT:   store i32 %.sroa.1.0.extract.trunc, i32* %9, align 1, !alias.scope !12, !noalias !13
+; CHECK-NEXT:   store i64 %val, i64* %dst, align 8, !alias.scope !14, !noalias !15
+; CHECK-NEXT:   %10 = load i64, i64* %2, align 8, !alias.scope !6, !noalias !9
+; CHECK-NEXT:   %11 = load i64, i64* %6, align 8, !alias.scope !12, !noalias !13
 ; CHECK-NEXT:   %12 = bitcast i64* %2 to i32*
-; CHECK-NEXT:   store i32 0, i32* %12, align 8, !alias.scope !10, !noalias !13
+; CHECK-NEXT:   store i32 0, i32* %12, align 8, !alias.scope !6, !noalias !9
 ; CHECK-NEXT:   %13 = bitcast i64* %6 to i32*
-; CHECK-NEXT:   store i32 0, i32* %13, align 8, !alias.scope !16, !noalias !17
+; CHECK-NEXT:   store i32 0, i32* %13, align 8, !alias.scope !12, !noalias !13
 ; CHECK-NEXT:   %.sroa.0.4.insert.mask = and i64 %10, 4294967295
 ; CHECK-NEXT:   %.sroa.3.12.insert.mask = and i64 %11, 4294967295
 ; CHECK-NEXT:   %"val'de.sroa.0.0.extract.trunc" = trunc i64 %.sroa.0.4.insert.mask to i8
@@ -76,11 +74,11 @@ declare void @__enzyme_autodiff(void (i64*, i64*)*, ...)
 ; CHECK-NEXT:   %16 = bitcast i32 %cast.alloca.sroa.0.0.extract.trunc to float
 ; CHECK-NEXT:   %cast.alloca2.sroa.0.0.extract.trunc = trunc i64 %.sroa.3.12.insert.mask to i32
 ; CHECK-NEXT:   %17 = bitcast i32 %cast.alloca2.sroa.0.0.extract.trunc to float
-; CHECK-NEXT:   %18 = load float, float* %14, align 8, !alias.scope !0, !noalias !3
+; CHECK-NEXT:   %18 = load float, float* %14, align 8, !alias.scope !16, !noalias !17
 ; CHECK-NEXT:   %19 = fadd fast float %18, %16
-; CHECK-NEXT:   store float %19, float* %14, align 8, !alias.scope !0, !noalias !3
-; CHECK-NEXT:   %20 = load float, float* %15, align 8, !alias.scope !6, !noalias !7
+; CHECK-NEXT:   store float %19, float* %14, align 8, !alias.scope !16, !noalias !17
+; CHECK-NEXT:   %20 = load float, float* %15, align 8, !alias.scope !18, !noalias !19
 ; CHECK-NEXT:   %21 = fadd fast float %20, %17
-; CHECK-NEXT:   store float %21, float* %15, align 8, !alias.scope !6, !noalias !7
+; CHECK-NEXT:   store float %21, float* %15, align 8, !alias.scope !18, !noalias !19
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

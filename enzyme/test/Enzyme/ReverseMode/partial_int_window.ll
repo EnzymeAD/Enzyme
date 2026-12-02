@@ -20,9 +20,8 @@ declare void @__enzyme_autodiff(void (i64*, i64*)*, ...)
 
 ; CHECK: define internal void @diffetester(i64* nocapture readonly "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %src, i64* nocapture "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %"src'", i64* nocapture writeonly "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %dst, i64* nocapture "enzyme_type"="{[-1]:Pointer, [-1,0]:Float@float, [-1,4]:Integer}" %"dst'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %"val'ipl" = load i64, i64* %"src'", align 8, !alias.scope !0, !noalias !3
-; CHECK-NEXT:   %val = load i64, i64* %src, align 8, !alias.scope !3, !noalias !0
-; CHECK-NEXT:   %.sroa.1.0.extract.shift = lshr i64 %"val'ipl", 32
+; CHECK-NEXT:   %val = load i64, i64* %src, align 8, !alias.scope !0, !noalias !3
+; CHECK-NEXT:   %.sroa.1.0.extract.shift = lshr i64 %val, 32
 ; CHECK-NEXT:   %.sroa.1.0.extract.trunc = trunc i64 %.sroa.1.0.extract.shift to i32
 ; CHECK-NEXT:   %0 = bitcast i64* %"dst'" to i8*
 ; CHECK-NEXT:   %1 = getelementptr inbounds i8, i8* %0, i64 4
@@ -36,8 +35,8 @@ declare void @__enzyme_autodiff(void (i64*, i64*)*, ...)
 ; CHECK-NEXT:   %5 = bitcast i64* %"src'" to float*
 ; CHECK-NEXT:   %cast.alloca.sroa.0.0.extract.trunc = trunc i64 %.4.insert.mask to i32
 ; CHECK-NEXT:   %6 = bitcast i32 %cast.alloca.sroa.0.0.extract.trunc to float
-; CHECK-NEXT:   %7 = load float, float* %5, align 8, !alias.scope !0, !noalias !3
+; CHECK-NEXT:   %7 = load float, float* %5, align 8, !alias.scope !3, !noalias !0
 ; CHECK-NEXT:   %8 = fadd fast float %7, %6
-; CHECK-NEXT:   store float %8, float* %5, align 8, !alias.scope !0, !noalias !3
+; CHECK-NEXT:   store float %8, float* %5, align 8, !alias.scope !3, !noalias !0
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

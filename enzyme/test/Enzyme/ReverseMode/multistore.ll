@@ -26,11 +26,9 @@ entry:
 ; CHECK-NEXT:   %"ins2'de" = alloca { double, i32 }
 ; CHECK-NEXT:   store { double, i32 } zeroinitializer, { double, i32 }* %"ins2'de"
 ; CHECK-NEXT:   %[[i1:.+]] = alloca { double, i32 }
-; CHECK-NEXT:   %"ins'ipiv" = insertvalue { double, i32 } zeroinitializer, i32 %z, 1
 ; CHECK-NEXT:   %ins = insertvalue { double, i32 } undef, i32 %z, 1
-; CHECK-NEXT:   %"ins2'ipiv" = insertvalue { double, i32 } %"ins'ipiv", double 0.000000e+00, 0
 ; CHECK-NEXT:   %ins2 = insertvalue { double, i32 } %ins, double %x, 0
-; CHECK-NEXT:   store { double, i32 } %"ins2'ipiv", { double, i32 }* %[[i1]]
+; CHECK-NEXT:   store { double, i32 } %ins2, { double, i32 }* %[[i1]]
 ; CHECK-NEXT:   %[[i2:.+]] = bitcast { double, i32 }* %"y'" to i8*
 ; CHECK-NEXT:   %[[i3:.+]] = getelementptr inbounds i8, i8* %[[i2]], i64 8
 ; CHECK-NEXT:   %[[i4:.+]] = bitcast { double, i32 }* %[[i1]] to i8*

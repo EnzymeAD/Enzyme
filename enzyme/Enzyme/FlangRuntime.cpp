@@ -31,6 +31,24 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 
+// The CFI type codes come from flang's ISO_Fortran_binding.h when flang is
+// installed next to LLVM. Otherwise these are the values of LLVM flang.
+#if __has_include("flang/ISO_Fortran_binding.h")
+#include "flang/ISO_Fortran_binding.h"
+#else
+#define CFI_type_signed_char 1
+#define CFI_type_ptrdiff_t 24
+#define CFI_type_float 27
+#define CFI_type_double 28
+#define CFI_type_float_Complex 34
+#define CFI_type_double_Complex 35
+#define CFI_type_Bool 39
+#define CFI_type_cptr 41
+#define CFI_type_struct 42
+#define CFI_type_char16_t 43
+#define CFI_TYPE_LAST 49
+#endif
+
 using namespace llvm;
 
 namespace {
@@ -110,15 +128,6 @@ enum FlangTypeClass : int {
   Double = 2,
   /// Derived types and the other real and complex kinds.
   Unsupported = 3,
-};
-
-/// CFI type codes (flang/ISO_Fortran_binding.h) the helpers dispatch on.
-enum CFIType : int {
-  CFITypeFloat = 27,
-  CFITypeDouble = 28,
-  CFITypeFloatComplex = 34,
-  CFITypeDoubleComplex = 35,
-  CFITypeStruct = 42,
 };
 
 } // namespace
@@ -225,9 +234,10 @@ static Function *getOrInsertElementOffset(Module &M) {
     Value *Remaining = B.CreateLoad(L.IndexTy, Rest);
     B.CreateStore(B.CreateUDiv(Remaining, Extent), Rest);
     Value *Index = B.CreateURem(Remaining, Extent);
-    B.CreateStore(B.CreateAdd(B.CreateLoad(L.IndexTy, Offset),
-                              B.CreateMul(Index, L.dim(B, Descriptor, K, 2))),
-                  Offset);
+    Value *Stride = L.dim(B, Descriptor, K, 2);
+    Value *Step = B.CreateMul(Index, Stride);
+    Value *Sum = B.CreateAdd(B.CreateLoad(L.IndexTy, Offset), Step);
+    B.CreateStore(Sum, Offset);
   });
   B.CreateRet(B.CreateLoad(L.IndexTy, Offset));
   return F;
@@ -269,19 +279,19 @@ static Function *getOrInsertTypeClass(Module &M) {
   auto Add = [&](int Code, BasicBlock *BB) {
     S->addCase(ConstantInt::get(cast<IntegerType>(I32), Code), BB);
   };
-  // CFI_type_signed_char .. CFI_type_ptrdiff_t
-  for (int Code = 1; Code <= 24; ++Code)
+  // Integers.
+  for (int Code = CFI_type_signed_char; Code <= CFI_type_ptrdiff_t; ++Code)
     Add(Code, Inactive);
-  // CFI_type_Bool, CFI_type_char, CFI_type_cptr
-  for (int Code = 39; Code <= 41; ++Code)
+  // LOGICAL, CHARACTER and C pointers.
+  for (int Code = CFI_type_Bool; Code <= CFI_type_cptr; ++Code)
     Add(Code, Inactive);
-  // CFI_type_char16_t .. CFI_type_uint128_t
-  for (int Code = 43; Code <= 49; ++Code)
+  // Wide characters and, in newer flang, unsigned integers.
+  for (int Code = CFI_type_char16_t; Code <= CFI_TYPE_LAST; ++Code)
     Add(Code, Inactive);
-  Add(CFITypeFloat, Float);
-  Add(CFITypeFloatComplex, Float);
-  Add(CFITypeDouble, Double);
-  Add(CFITypeDoubleComplex, Double);
+  Add(CFI_type_float, Float);
+  Add(CFI_type_float_Complex, Float);
+  Add(CFI_type_double, Double);
+  Add(CFI_type_double_Complex, Double);
   return F;
 }
 
@@ -338,17 +348,19 @@ Function *getOrInsertFlangShadowAssignRealloc(Module &M, Function *Assign) {
   // The assignment (re)allocated `to` if its data moved or its shape
   // changed.
   IRBuilder<> B(BasicBlock::Create(L.C, "entry", F));
-  AllocaInst *Changed =
-      createSlot(B, B.CreateICmpNE(L.base(B, Primal), L.base(B, Before)));
+  Value *PrimalBase = L.base(B, Primal);
+  Value *BeforeBase = L.base(B, Before);
+  AllocaInst *Changed = createSlot(B, B.CreateICmpNE(PrimalBase, BeforeBase));
   emitLoop(B, L.rank(B, Primal), "dim", [&](IRBuilder<> &B, Value *K) {
-    Value *ExtentDiffers =
-        B.CreateICmpNE(L.dim(B, Primal, K, 1), L.dim(B, Before, K, 1));
-    B.CreateStore(
-        B.CreateOr(B.CreateLoad(B.getInt1Ty(), Changed), ExtentDiffers),
-        Changed);
+    Value *PrimalExtent = L.dim(B, Primal, K, 1);
+    Value *BeforeExtent = L.dim(B, Before, K, 1);
+    Value *ExtentDiffers = B.CreateICmpNE(PrimalExtent, BeforeExtent);
+    Value *SoFar = B.CreateLoad(B.getInt1Ty(), Changed);
+    B.CreateStore(B.CreateOr(SoFar, ExtentDiffers), Changed);
   });
-  Value *Needed = B.CreateOr(B.CreateLoad(B.getInt1Ty(), Changed),
-                             B.CreateIsNull(L.base(B, Shadow)));
+  Value *AnyChange = B.CreateLoad(B.getInt1Ty(), Changed);
+  Value *ShadowUnallocated = B.CreateIsNull(L.base(B, Shadow));
+  Value *Needed = B.CreateOr(AnyChange, ShadowUnallocated);
   BasicBlock *Realloc = BasicBlock::Create(L.C, "realloc", F);
   BasicBlock *Keep = BasicBlock::Create(L.C, "keep", F);
   B.CreateCondBr(Needed, Realloc, Keep);
@@ -361,7 +373,7 @@ Function *getOrInsertFlangShadowAssignRealloc(Module &M, Function *Assign) {
   B.SetInsertPoint(Realloc);
   BasicBlock *Error = BasicBlock::Create(L.C, "error", F);
   BasicBlock *Alloc = BasicBlock::Create(L.C, "alloc", F);
-  B.CreateCondBr(B.CreateICmpEQ(L.type(B, Primal), B.getInt32(CFITypeStruct)),
+  B.CreateCondBr(B.CreateICmpEQ(L.type(B, Primal), B.getInt32(CFI_type_struct)),
                  Error, Alloc);
   B.SetInsertPoint(Error);
   emitFatalError(B, L,
@@ -493,9 +505,11 @@ Function *getOrInsertFlangAssignReverse(Module &M) {
 
   B.SetInsertPoint(Check);
   Value *FromClassValue = B.CreateLoad(I32, FromClass);
-  Value *Bad = B.CreateOr(
-      B.CreateICmpEQ(ToClass, B.getInt32(FlangTypeClass::Unsupported)),
-      B.CreateICmpEQ(FromClassValue, B.getInt32(FlangTypeClass::Unsupported)));
+  Value *ToBad =
+      B.CreateICmpEQ(ToClass, B.getInt32(FlangTypeClass::Unsupported));
+  Value *FromBad =
+      B.CreateICmpEQ(FromClassValue, B.getInt32(FlangTypeClass::Unsupported));
+  Value *Bad = B.CreateOr(ToBad, FromBad);
   BasicBlock *Error = BasicBlock::Create(L.C, "error", F);
   BasicBlock *Dispatch = BasicBlock::Create(L.C, "dispatch", F);
   BasicBlock *Restore = BasicBlock::Create(L.C, "restore", F);
@@ -520,10 +534,10 @@ Function *getOrInsertFlangAssignReverse(Module &M) {
                           ConstantInt::get(L.IndexTy, 8),
                           ConstantInt::get(L.IndexTy, 4));
   };
-  Value *ComponentsTo =
-      B.CreateUDiv(L.elemLen(B, ShadowTo), CompBytes(ToClass));
-  Value *ComponentsFrom =
-      B.CreateUDiv(B.CreateLoad(L.IndexTy, FromLen), CompBytes(FromKey));
+  Value *ToLen = L.elemLen(B, ShadowTo);
+  Value *ComponentsTo = B.CreateUDiv(ToLen, CompBytes(ToClass));
+  Value *FromLenValue = B.CreateLoad(L.IndexTy, FromLen);
+  Value *ComponentsFrom = B.CreateUDiv(FromLenValue, CompBytes(FromKey));
   Value *Key = B.CreateAdd(B.CreateMul(ToClass, B.getInt32(4)), FromKey);
   // dto inactive: nothing to move.
   SwitchInst *S = B.CreateSwitch(Key, Restore);
@@ -595,8 +609,8 @@ Function *getOrInsertFlangMaskSave(Module &M) {
     });
     Value *True =
         B.CreateICmpNE(B.CreateLoad(B.getInt8Ty(), AnyByte), B.getInt8(0));
-    B.CreateStore(B.CreateZExt(True, B.getInt8Ty()),
-                  B.CreateInBoundsGEP(B.getInt8Ty(), Bits, I));
+    Value *Bit = B.CreateZExt(True, B.getInt8Ty());
+    B.CreateStore(Bit, B.CreateInBoundsGEP(B.getInt8Ty(), Bits, I));
   });
   B.CreateRet(Bits);
   return F;
