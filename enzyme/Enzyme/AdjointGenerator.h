@@ -2579,7 +2579,7 @@ public:
         TypeTree TT;
         if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
           TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
-        if (!TT.isKnown())
+        else
           TT = TR.query(orig_agg);
 
         unsigned start = 0;
