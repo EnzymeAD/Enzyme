@@ -1501,6 +1501,28 @@ void TypeAnalyzer::considerTBAA() {
         updateAnalysis(&I, TT, &I);
       }
 
+      // The frontend's type for the bytes a load or store accesses. Unlike the
+      // type of the memory behind the pointer's base, it does not depend on
+      // the accessed offset being within MaxTypeOffset.
+      if (isa<LoadInst>(I) || isa<StoreInst>(I)) {
+        if (auto MD = I.getMetadata("enzyme_truetype")) {
+          Value *Val = isa<LoadInst>(I) ? (Value *)&I : I.getOperand(0);
+          Value *Ptr = isa<LoadInst>(I) ? I.getOperand(0) : I.getOperand(1);
+          size_t Size = (DL.getTypeSizeInBits(Val->getType()) + 7) / 8;
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, Size, DL);
+          if (TT.isKnown()) {
+            // Only the accessed bytes of the memory are described: a type
+            // for "all offsets" of the value is one for those bytes alone.
+            TypeTree PT = TT;
+            if (TT[{-1}].isKnown())
+              PT = TT.ShiftIndices(DL, /*start*/ 0, Size, /*addOffset*/ 0);
+            PT |= TypeTree(BaseType::Pointer);
+            updateAnalysis(Ptr, PT.Only(-1, &I), &I);
+            updateAnalysis(Val, TT, &I);
+          }
+        }
+      }
+
       if (CallBase *call = dyn_cast<CallBase>(&I)) {
 #if LLVM_VERSION_MAJOR >= 14
         size_t num_args = call->arg_size();
