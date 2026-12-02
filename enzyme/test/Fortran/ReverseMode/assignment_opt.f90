@@ -1,4 +1,7 @@
 ! REQUIRES: fortran
+! ifx allocates through for_alloc_allocatable_handle, which Enzyme has no
+! derivative for.
+! UNSUPPORTED: ifx
 ! RUN: %fc -flto -O1 -c %loadFortran %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O1 %t.ll -o %t1 && %t1 | FileCheck %s
 ! RUN: %fc -flto -O2 -c %loadFortran %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O2 %t.ll -o %t1 && %t1 | FileCheck %s
 ! RUN: %fc -flto -O3 -c %loadFortran %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O3 %t.ll -o %t1 && %t1 | FileCheck %s
@@ -11,6 +14,7 @@
 
 program main
   use enzyme, only: enzyme_const, enzyme_dup, enzyme_autodiff
+  use, intrinsic :: iso_fortran_env, only: real64
   implicit none
   integer :: n
   real :: x(4), dx(4), y, dy
@@ -34,7 +38,7 @@ contains
     real, intent(in) :: x(n)
     real, intent(out) :: y
     real, allocatable :: t(:)
-    real(8), allocatable :: r(:)
+    real(real64), allocatable :: r(:)
     ! Section assignments do not reallocate, so flang inlines them.
     allocate(r(n), t(n))
     r(:) = x

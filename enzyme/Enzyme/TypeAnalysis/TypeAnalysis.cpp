@@ -1423,6 +1423,17 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
             }
           }
         }
+
+        // A constant GEP of the GEP U may be analyzed relative to Val, of
+        // which it is not a user.
+        if (auto GU = dyn_cast<GEPOperator>(U)) {
+          for (User *U2 : GU->users()) {
+            auto G2 = dyn_cast<GEPOperator>(U2);
+            if (G2 && G2 != Origin && G2->getPointerOperand() == GU &&
+                G2->hasAllConstantIndices())
+              addToWorkList(G2);
+          }
+        }
       }
     }
 
@@ -2193,119 +2204,6 @@ void TypeAnalyzer::visitGetElementPtrInst(GetElementPtrInst &gep) {
   visitGEPOperator(*cast<GEPOperator>(&gep));
 }
 
-void TypeAnalyzer::visitNegativeOffsetGEPChain(GEPOperator &gep,
-                                               int64_t offset) {
-  auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
-  auto inst = dyn_cast<Instruction>(&gep);
-
-  // The offsets of `gep` from `base`, one per known value of the indices of
-  // the GEPs walked so far.
-  std::set<int64_t> totals = {offset};
-  Value *base = gep.getPointerOperand();
-  bool seenVariable = false;
-  // How many GEPs to look through, to bound the work for long chains.
-  constexpr int MaxDepth = 4;
-  for (int depth = 0;; depth++) {
-    if (llvm::any_of(totals, [](int64_t t) { return t >= 0; }))
-      break;
-    if (depth == MaxDepth)
-      return;
-    auto P = dyn_cast<GEPOperator>(base);
-    if (!P || P->getNumIndices() == 0 ||
-        P->getPointerAddressSpace() != gep.getPointerAddressSpace())
-      return;
-    // As for `gep`: the offset is only an offset into the same object if the
-    // GEP is inbounds or its indices are integers.
-    if (!P->isInBounds())
-      for (auto I = P->idx_begin(), E = P->idx_end(); I != E; I++) {
-        auto CT = getAnalysis(*I).Inner0();
-        if (CT != BaseType::Integer && CT != BaseType::Anything)
-          return;
-      }
-
-    auto BitWidth = DL.getIndexSizeInBits(P->getPointerAddressSpace());
-    APInt constOffset(BitWidth, 0);
-#if LLVM_VERSION_MAJOR >= 20
-    SmallMapVector<Value *, APInt, 4> VariableOffsets;
-#else
-    MapVector<Value *, APInt> VariableOffsets;
-#endif
-    if (!collectOffset(P, DL, BitWidth, VariableOffsets, constOffset))
-      return;
-    if (!constOffset.isSignedIntN(64))
-      return;
-
-    std::set<int64_t> offsets = {constOffset.getSExtValue()};
-    if (VariableOffsets.size() != 0) {
-      // Combining the values of the indices of two GEPs of the chain would
-      // pair values of the same loop index from different iterations.
-      if (seenVariable || VariableOffsets.size() != 1)
-        return;
-      seenVariable = true;
-      auto &pair = VariableOffsets.front();
-      if (!pair.second.isSignedIntN(64))
-        return;
-      int64_t scale = pair.second.getSExtValue();
-      std::set<int64_t> scaled;
-      for (auto i :
-           fntypeinfo.knownIntegralValues(pair.first, DT, intseen, SE)) {
-        // As for a single GEP, do not consider negative indices.
-        if (i < 0)
-          continue;
-        scaled.insert(*offsets.begin() + scale * i);
-      }
-      offsets = std::move(scaled);
-    }
-    if (offsets.empty())
-      return;
-
-    std::set<int64_t> next;
-    for (auto t : totals)
-      for (auto o : offsets)
-        next.insert(t + o);
-    totals = std::move(next);
-    base = P->getPointerOperand();
-  }
-
-  TypeTree upTree;
-  TypeTree downTree;
-  TypeTree gepData0;
-  TypeTree baseData0;
-  if (direction & UP)
-    gepData0 = getAnalysis(&gep).Data0();
-  if (direction & DOWN)
-    baseData0 = getAnalysis(base).Data0();
-
-  bool seenIdx = false;
-  for (auto off : totals) {
-    if (off < 0 || off > std::numeric_limits<int>::max())
-      continue;
-    if (direction & DOWN) {
-      auto shft = baseData0.ShiftIndices(DL, /*init offset*/ (int)off,
-                                         /*max size*/ -1, /*newoffset*/ 0);
-      if (seenIdx)
-        downTree &= shft;
-      else
-        downTree = shft;
-    }
-    if (direction & UP) {
-      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                        /*new offset*/ (int)off);
-      if (seenIdx)
-        upTree |= shft;
-      else
-        upTree = shft;
-    }
-    seenIdx = true;
-  }
-  if (!seenIdx)
-    return;
-  if (direction & DOWN)
-    updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
-  if (direction & UP)
-    updateAnalysis(base, upTree.Only(-1, inst), &gep);
-}
-
 void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   auto inst = dyn_cast<Instruction>(&gep);
   if (isa<UndefValue>(gep.getPointerOperand())) {
@@ -2392,22 +2290,18 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
 
   // If one of these is known to be a pointer, propagate it if either in bounds
   // or all operands are integral/unknown
-  bool pointerPropagate = gep.isInBounds();
-  if (!pointerPropagate) {
-    bool allIntegral = true;
-    for (auto I = gep.idx_begin(), E = gep.idx_end(); I != E; I++) {
-      auto ind = I->get();
-      auto CT = getAnalysis(ind).Inner0();
-      if (CT != BaseType::Integer && CT != BaseType::Anything) {
-        allIntegral = false;
-        break;
-      }
+  auto canPropagatePointer = [&](GEPOperator &G) {
+    if (G.isInBounds())
+      return true;
+    for (auto I = G.idx_begin(), E = G.idx_end(); I != E; I++) {
+      auto CT = getAnalysis(I->get()).Inner0();
+      if (CT != BaseType::Integer && CT != BaseType::Anything)
+        return false;
     }
-    if (allIntegral)
-      pointerPropagate = true;
-  }
+    return true;
+  };
 
-  if (!pointerPropagate)
+  if (!canPropagatePointer(gep))
     return;
 
   if (direction & DOWN) {
@@ -2440,11 +2334,6 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
 
   TypeTree gepData0;
   TypeTree pointerData0;
-  if (direction & UP)
-    gepData0 = getAnalysis(&gep).Data0();
-  if (direction & DOWN)
-    pointerData0 = pointerAnalysis.Data0();
-
   auto BitWidth = DL.getIndexSizeInBits(gep.getPointerAddressSpace());
 
   APInt constOffset(BitWidth, 0);
@@ -2459,55 +2348,33 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   (void)legalOffset;
   assert(legalOffset);
 
-  // A later GEP of this one may step back by a constant (see below), and then
-  // relates the base pointer of this GEP to itself: revisit it as this GEP's
-  // base gains types.
-  if (direction & DOWN)
-    for (auto U : gep.users())
-      if (auto UG = dyn_cast<GEPOperator>(U))
-        if (UG->getPointerOperand() == &gep && UG->hasAllConstantIndices())
-          addToWorkList(UG);
-
-  // LLVM canonicalizes the address of an element of a 1-based array, a(i)
-  // at &a[i - 1], into a scaled GEP of the index followed by a negative
-  // constant byte offset:
+  // A type tree has no negative offsets, so a GEP that only steps back by a
+  // constant, as for &a[i - 1] in
   //   %hi = getelementptr [4 x i8], ptr %a, i64 %i
   //   %e  = getelementptr i8, ptr %hi, i64 -4
-  // A type tree has no negative offsets, so nothing would flow between %e and
-  // %hi. Relate %e to the base of the chain of GEPs instead, at the offsets
-  // of the whole chain that are not negative.
-  if (VariableOffsets.size() == 0 && constOffset.isNegative() &&
-      constOffset.isSignedIntN(32)) {
-    int64_t back = -constOffset.getSExtValue();
-    visitNegativeOffsetGEPChain(gep, -back);
-    // LICM may instead hoist the step back out of a loop, so that it is the
-    // base of the scaled GEP:
-    //   %lo = getelementptr i8, ptr %a, i64 -4
-    //   %e  = getelementptr float, ptr %lo, i64 %i    ; %i >= 1
-    // The bytes of %lo from offset 4 on are those of %a.
-    if (direction & UP)
-      updateAnalysis(gep.getPointerOperand(),
-                     getAnalysis(&gep)
-                         .Data0()
-                         .ShiftIndices(DL, /*init offset*/ (int)back,
-                                       /*max size*/ -1, /*new offset*/ 0)
-                         .Only(-1, inst),
-                     &gep);
-    if (direction & DOWN)
-      updateAnalysis(&gep,
-                     getAnalysis(gep.getPointerOperand())
-                         .Data0()
-                         .ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                       /*new offset*/ (int)back)
-                         .Only(-1, inst),
-                     &gep);
-  }
+  // is related to the base of the GEP it steps back from.
+  Value *base = gep.getPointerOperand();
+  bool rebased = false;
+  if (VariableOffsets.empty() && constOffset.isNegative())
+    if (auto prev = dyn_cast<GEPOperator>(base))
+      if (prev->getNumIndices() != 0 &&
+          prev->getPointerAddressSpace() == gep.getPointerAddressSpace() &&
+          canPropagatePointer(*prev) &&
+          collectOffset(prev, DL, BitWidth, VariableOffsets, constOffset)) {
+        base = prev->getPointerOperand();
+        rebased = true;
+      }
+
+  if (direction & UP)
+    gepData0 = getAnalysis(&gep).Data0();
+  if (direction & DOWN)
+    pointerData0 = getAnalysis(base).Data0();
 
   SmallVector<std::set<int>, 4> idnext;
 
   SmallPtrSet<BasicBlock *, 1> previousLoopInductionHeaders;
   {
-    Value *ptr = gep.getPointerOperand();
+    Value *ptr = base;
     while (true) {
       if (auto gepop = dyn_cast<GEPOperator>(ptr)) {
         for (auto I = gepop->idx_begin(), E = gepop->idx_end(); I != E; I++) {
@@ -2560,7 +2427,8 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   Value *firstIdx = *gep.idx_begin();
   if (VariableOffsets.size() == 0) {
     bool firstIsZero = cast<ConstantInt>(firstIdx)->getLimitedValue() == 0;
-    offsets.emplace_back(firstIsZero, (int)constOffset.getLimitedValue());
+    if (constOffset.isSignedIntN(32))
+      offsets.emplace_back(firstIsZero, (int)constOffset.getSExtValue());
   } else {
     bool firstIsZero = false;
     if (auto CI = dyn_cast<ConstantInt>(firstIdx))
@@ -2572,26 +2440,31 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         if (varpair.first == firstIdx)
           firstIsZero = const_value == 0;
       }
-      offsets.emplace_back(firstIsZero, (int)nextOffset.getLimitedValue());
+      if (nextOffset.isSignedIntN(32))
+        offsets.emplace_back(firstIsZero, (int)nextOffset.getSExtValue());
     }
   }
 
   bool seenIdx = false;
 
   for (auto [firstIsZero, off] : offsets) {
-    // TODO also allow negative offsets
-    if (off < 0)
+    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
+    if (off == std::numeric_limits<int>::min())
       continue;
+    int baseStart = std::max(off, 0);
+    int gepStart = std::max(-off, 0);
 
     int maxSize = -1;
-    if (firstIsZero && gep.getNumIndices() > 1) {
+    if (firstIsZero && !rebased && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
+      if (off < 0)
+        maxSize = std::max(maxSize + off, 0);
     }
 
     if (direction & DOWN) {
-      auto shft =
-          pointerData0.ShiftIndices(DL, /*init offset*/ off,
-                                    /*max size*/ maxSize, /*newoffset*/ 0);
+      auto shft = pointerData0.ShiftIndices(DL, /*init offset*/ baseStart,
+                                            /*max size*/ maxSize,
+                                            /*newoffset*/ gepStart);
       if (seenIdx)
         downTree &= shft;
       else
@@ -2599,8 +2472,9 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (direction & UP) {
-      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                        /*new offset*/ off);
+      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ gepStart,
+                                        /*max size*/ -1,
+                                        /*new offset*/ baseStart);
       if (seenIdx)
         upTree |= shft;
       else
@@ -2611,7 +2485,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   if (direction & DOWN)
     updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
   if (direction & UP)
-    updateAnalysis(gep.getPointerOperand(), upTree.Only(-1, inst), &gep);
+    updateAnalysis(base, upTree.Only(-1, inst), &gep);
 }
 
 void TypeAnalyzer::visitPHINode(PHINode &phi) {
