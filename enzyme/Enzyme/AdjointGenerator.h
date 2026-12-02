@@ -3677,12 +3677,9 @@ public:
     {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
       TypeTree vd;
-      // Only read for a constant size, which the annotation is taken to
-      // describe all of.
       if (auto MD = hasMetadata(&MS, "enzyme_truetype"))
-        if (isa<ConstantInt>(MS.getOperand(2)))
-          vd = TypeTree::fromTrueTypeMD(MD, size, DL);
-      if (!vd.isKnown())
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      else
         vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
       if (!vd.isKnownPastPointer()) {
@@ -4099,12 +4096,9 @@ public:
     {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
       TypeTree vd;
-      // Only read for a constant size, which the annotation is taken to
-      // describe all of.
-      if (auto MD = hasMetadata(&MTI, "enzyme_truetype"))
-        if (isa<ConstantInt>(new_size))
-          vd = TypeTree::fromTrueTypeMD(MD, size, DL);
-      if (!vd.isKnown()) {
+      if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      } else {
         vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
         vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0,
                                                                       size, 0);
