@@ -8,7 +8,8 @@
 //
 // Carries the type information that FIR has and LLVM IR lacks to Enzyme's
 // LLVM-level type analysis, which already reads `!enzyme_type` metadata on
-// globals and allocas (the layout of their memory).
+// globals and allocas (the layout of their memory) and `"enzyme_type"`
+// attributes on function arguments.
 //
 // The enzyme-fir-type-annotations pass runs at flang's FIROptLast extension
 // point, while FIR still knows the Fortran types (and the declares still name
@@ -21,7 +22,8 @@
 //
 // Annotated are only the objects whose untyped copies Enzyme cannot otherwise
 // type (MITgcm's tutorial_tracer_adjsens needs COMMON blocks and local
-// variables, OpenAD's ShallowWater module variables):
+// variables, OpenAD's ShallowWater module variables), and the descriptors of
+// dummy arguments:
 //   - COMMON blocks: the scalar type at each member offset, from all the
 //     declares of the unit, if they lay out all of the block and agree.
 //     This types, e.g., a memset that memcpyopt fused from the stores to
@@ -35,6 +37,10 @@
 //     (`flang_enzyme.local_types`), and the pass sets that as the bindc_name
 //     of each listed alloca. The translation of the attribute hands each
 //     entry to the translation of `enzyme.type` on the alloca of that name.
+//   - Dummy arguments passed by descriptor: the layout of the descriptor (an
+//     `"enzyme_type"` attribute on the argument), which follows from the
+//     declared type alone. Not the type of the data it describes, which may
+//     be part of a larger object of other types.
 //
 //===----------------------------------------------------------------------===//
 
@@ -45,6 +51,7 @@
 #include "Interfaces/EnzymeLogic.h"
 #include "Target/EnzymeToLLVMIRTranslation.h"
 
+#include "flang/Common/ISO_Fortran_binding_wrapper.h"
 #include "flang/Optimizer/Dialect/FIRDialect.h"
 #include "flang/Optimizer/Dialect/FIROps.h"
 #include "flang/Optimizer/Dialect/FIRType.h"
@@ -336,6 +343,51 @@ localType(Type ty, const DataLayout &dl) {
                         size ? *size : -1);
 }
 
+//===----------------------------------------------------------------------===//
+// Descriptors
+//===----------------------------------------------------------------------===//
+
+// The byte offsets of the fields of a descriptor: CFI_cdesc_t of
+// ISO_Fortran_binding.h, which flang's codegen lays out the same way
+// (flang/Optimizer/CodeGen/DescriptorModel.h). Each dim is a CFI_dim_t
+// { lower_bound, extent, sm (the stride in bytes) }.
+using Fortran::ISO::CFI_cdesc_t;
+using Fortran::ISO::CFI_dim_t;
+using Fortran::ISO::CFI_index_t;
+static constexpr int kDescBaseAddr = offsetof(CFI_cdesc_t, base_addr);
+static constexpr int kDescElemLen = offsetof(CFI_cdesc_t, elem_len);
+static constexpr int kDescVersion = offsetof(CFI_cdesc_t, version);
+static constexpr int kDescRank = offsetof(CFI_cdesc_t, rank);
+static constexpr int kDescType = offsetof(CFI_cdesc_t, type);
+static constexpr int kDescAttribute = offsetof(CFI_cdesc_t, attribute);
+static constexpr int kDescExtra = offsetof(CFI_cdesc_t, extra);
+static constexpr int kDescDims = offsetof(CFI_cdesc_t, dim);
+static constexpr int kDescDimFieldSize = sizeof(CFI_index_t);
+static constexpr int kDescDimFields = sizeof(CFI_dim_t) / sizeof(CFI_index_t);
+
+/// The type tree of a pointer to a descriptor of FIR type `box`: its base
+/// address a Pointer, the other fields of the header Integer, and so the
+/// fields of its dims if its rank is known. All of it follows from the
+/// declared type, whatever the descriptor describes, and covers only the
+/// bytes of the descriptor. Left alone are the data the base address points
+/// to (the actual argument of a dummy may be a section of a component, which
+/// other data of other types follow, and Enzyme's types have no extent) and
+/// the addendum of a derived type's descriptor after the dims.
+static enzyme::TypeTreeAttr descriptorType(fir::BaseBoxType box) {
+  MTypeTree desc;
+  desc.insert({kDescBaseAddr}, BaseType::Pointer);
+  for (int off : {kDescElemLen, kDescVersion, kDescRank, kDescType,
+                  kDescAttribute, kDescExtra})
+    desc.insert({off}, BaseType::Integer);
+  if (auto seq =
+          dyn_cast<fir::SequenceType>(fir::unwrapPassByRefType(box.getEleTy())))
+    if (!seq.hasUnknownShape()) // else assumed rank
+      for (unsigned i = 0; i < kDescDimFields * seq.getDimension(); ++i)
+        desc.insert({(int)(kDescDims + kDescDimFieldSize * i)},
+                    BaseType::Integer);
+  return enzyme::getTypeTreeAttr(box.getContext(), pointerTo(desc));
+}
+
 namespace {
 struct FIRTypeAnnotationsPass
     : public PassWrapper<FIRTypeAnnotationsPass, OperationPass<ModuleOp>> {
@@ -473,6 +525,25 @@ struct FIRTypeAnnotationsPass
         continue;
       global->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(),
                       enzyme::getTypeTreeAttr(ctx, pointerTo(everywhere(*t))));
+    }
+
+    // Dummy arguments passed by descriptor (assumed-shape, ALLOCATABLE and
+    // POINTER dummies): the layout of the descriptor. Without it, Enzyme
+    // cannot type the bounds and strides that index the data (e.g. the
+    // `mul nsw` of a stride in an assumed-shape loop at -O1). Module
+    // procedures also where they are only declared (from the module file),
+    // so that units agree; an external procedure only where it is defined,
+    // since a declaration may have been made up from the actual arguments of
+    // a call through an implicit interface.
+    for (auto fn : module.getOps<func::FuncOp>()) {
+      if (fn.isDeclaration() &&
+          fir::NameUniquer::deconstruct(fn.getSymName()).second.modules.empty())
+        continue;
+      for (auto [i, ty] : llvm::enumerate(fn.getFunctionType().getInputs()))
+        if (auto box = dyn_cast<fir::BaseBoxType>(fir::unwrapRefType(ty)))
+          if (!fn.getArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName()))
+            fn.setArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName(),
+                          descriptorType(box));
     }
 
     // Local variables: CHARACTER data (copied with untyped memcpys), and
