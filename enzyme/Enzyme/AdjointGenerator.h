@@ -28,6 +28,7 @@
 #define ENZYME_ADJOINT_GENERATOR_H
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -4035,6 +4036,63 @@ public:
     }
   }
 
+  /// The first run of bytes [begin, end) of a copy of `size` bytes typed by
+  /// `vd` that no type covers, that a typed byte follows, and that the
+  /// segments `toIterate` merge into a non-float segment, unless the run is
+  /// shorter than the element after it and so may be padding. A float there
+  /// would lose its derivative.
+  static std::optional<std::pair<size_t, size_t>> untypedDataInNonFloat(
+      const TypeTree &vd,
+      llvm::ArrayRef<std::tuple<llvm::Type *, size_t, size_t>> toIterate,
+      size_t size, const llvm::DataLayout &DL) {
+    if (vd[{-1}].isKnown())
+      return std::nullopt;
+    // A float or pointer is named by its first byte, an integer by each byte.
+    llvm::BitVector covered(size);
+    for (size_t i = 0; i < size; ++i) {
+      ConcreteType CT = vd[{(int)i}];
+      if (!CT.isKnown())
+        continue;
+      size_t extent = 1;
+      if (auto FT = CT.isFloat())
+        extent = (DL.getTypeSizeInBits(FT) + 7) / 8;
+      else if (CT == BaseType::Pointer)
+        extent = DL.getPointerSize();
+      covered.set(i, std::min(size, i + extent));
+    }
+    for (auto &&[floatTy, segStart, segSize] : toIterate) {
+      if (floatTy)
+        continue;
+      for (size_t i = segStart; i < segStart + segSize;) {
+        if (covered[i]) {
+          ++i;
+          continue;
+        }
+        size_t end = i;
+        while (end < size && !covered[end])
+          ++end;
+        if (end == size)
+          break;
+        // Padding is shorter than the alignment of the element after it: a
+        // float or pointer, or a run of integer bytes of at most 16.
+        ConcreteType next = vd[{(int)end}];
+        size_t nextSize = 1;
+        if (auto FT = next.isFloat())
+          nextSize = (DL.getTypeSizeInBits(FT) + 7) / 8;
+        else if (next == BaseType::Pointer)
+          nextSize = DL.getPointerSize();
+        else
+          while (nextSize < 16 && end + nextSize < size &&
+                 vd[{(int)(end + nextSize)}] == next)
+            ++nextSize;
+        if (end - i >= nextSize)
+          return std::make_pair(i, end);
+        i = end;
+      }
+    }
+    return std::nullopt;
+  }
+
   void visitMemTransferInst(llvm::MemTransferInst &MTI) {
     using namespace llvm;
     Value *isVolatile = gutils->getNewFromOriginal(MTI.getOperand(3));
@@ -4275,6 +4333,15 @@ public:
             break;
           start = nextStart;
         }
+        if (errorIfNoType)
+          if (auto gap = untypedDataInNonFloat(vd, toIterate, size, DL)) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of copy " << MTI << ": bytes ["
+               << gap->first << ", " << gap->second
+               << ") are untyped, before typed bytes";
+            EmitNoTypeError(str, MTI, gutils, BuilderZ);
+          }
       }
     }
 
