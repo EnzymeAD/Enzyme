@@ -5323,27 +5323,6 @@ llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
   return llvm::MDNode::get(md->getContext(), out);
 }
 
-size_t trueTypeExtent(const llvm::MDNode *md) {
-  size_t extent = 0;
-  for (size_t i = 0; i + 1 < md->getNumOperands(); i += 2) {
-    size_t offset =
-        llvm::cast<llvm::ConstantInt>(
-            llvm::cast<llvm::ConstantAsMetadata>(md->getOperand(i + 1))
-                ->getValue())
-            ->getZExtValue();
-    extent = std::max(extent, offset + 1);
-  }
-  return extent;
-}
-
-TypeTree parseTrueType(const llvm::MDNode *md, size_t start, size_t length,
-                       const llvm::DataLayout &DL) {
-  md = sliceTrueType(md, start, length);
-  if (!md)
-    return TypeTree();
-  return TypeTree::fromTrueTypeMD(md, length, DL);
-}
-
 void dumpModule(llvm::Module *mod) { llvm::errs() << *mod << "\n"; }
 
 void dumpValue(llvm::Value *val) { llvm::errs() << *val << "\n"; }

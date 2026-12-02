@@ -2425,8 +2425,8 @@ public:
     bool floatingInsertion = false;
     if (auto MD = hasMetadata(&IVI, "enzyme_truetype")) {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto TT = parseTrueType(
-          MD, 0, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
+      auto TT = TypeTree::fromTrueTypeMD(
+          MD, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
       for (auto &pair : TT.getMapping()) {
         if (pair.second.isFloat()) {
           floatingInsertion = true;
@@ -2578,7 +2578,7 @@ public:
         auto &dl = gutils->newFunc->getParent()->getDataLayout();
         TypeTree TT;
         if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
-          TT = parseTrueType(MD, 0, size1, dl);
+          TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
         if (!TT.isKnown())
           TT = TR.query(orig_agg);
 
@@ -3677,15 +3677,11 @@ public:
     {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
       TypeTree vd;
-      if (auto MD = hasMetadata(&MS, "enzyme_truetype")) {
-        // If of unknown length, the last type applies to the remaining bytes.
-        size_t tsize = size;
-        if (!isa<ConstantInt>(MS.getOperand(2)))
-          tsize = std::max(size, trueTypeExtent(MD));
-        vd = parseTrueType(MD, 0, tsize, DL);
-        if (vd.isKnown())
-          size = tsize;
-      }
+      // Only read for a constant size, which the annotation is taken to
+      // describe all of.
+      if (auto MD = hasMetadata(&MS, "enzyme_truetype"))
+        if (isa<ConstantInt>(MS.getOperand(2)))
+          vd = TypeTree::fromTrueTypeMD(MD, size, DL);
       if (!vd.isKnown())
         vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
@@ -4103,15 +4099,11 @@ public:
     {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
       TypeTree vd;
-      if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
-        // If of unknown length, the last type applies to the remaining bytes.
-        size_t tsize = size;
-        if (!isa<ConstantInt>(new_size))
-          tsize = std::max(size, trueTypeExtent(MD));
-        vd = parseTrueType(MD, 0, tsize, DL);
-        if (vd.isKnown())
-          size = tsize;
-      }
+      // Only read for a constant size, which the annotation is taken to
+      // describe all of.
+      if (auto MD = hasMetadata(&MTI, "enzyme_truetype"))
+        if (isa<ConstantInt>(new_size))
+          vd = TypeTree::fromTrueTypeMD(MD, size, DL);
       if (!vd.isKnown()) {
         vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
         vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0,
