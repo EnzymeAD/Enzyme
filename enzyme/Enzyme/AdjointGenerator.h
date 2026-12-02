@@ -4036,6 +4036,16 @@ public:
     }
   }
 
+  /// The number of bytes a type tree names by one offset: all of a float or
+  /// pointer, one byte of anything else.
+  static size_t bytesNamedBy(ConcreteType CT, const llvm::DataLayout &DL) {
+    if (llvm::Type *FT = CT.isFloat())
+      return (DL.getTypeSizeInBits(FT) + 7) / 8;
+    if (CT == BaseType::Pointer)
+      return DL.getPointerSize();
+    return 1;
+  }
+
   /// The first run of bytes [begin, end) of a copy of `size` bytes typed by
   /// `vd` that no type covers, that a typed byte follows, and that the
   /// segments `toIterate` merge into a non-float segment, unless the run is
@@ -4045,20 +4055,15 @@ public:
       const TypeTree &vd,
       llvm::ArrayRef<std::tuple<llvm::Type *, size_t, size_t>> toIterate,
       size_t size, const llvm::DataLayout &DL) {
+    // No element has a larger alignment, so no padding is longer.
+    constexpr size_t MaxAlignment = 16;
     if (vd[{-1}].isKnown())
       return std::nullopt;
-    // A float or pointer is named by its first byte, an integer by each byte.
     llvm::BitVector covered(size);
     for (size_t i = 0; i < size; ++i) {
       ConcreteType CT = vd[{(int)i}];
-      if (!CT.isKnown())
-        continue;
-      size_t extent = 1;
-      if (auto FT = CT.isFloat())
-        extent = (DL.getTypeSizeInBits(FT) + 7) / 8;
-      else if (CT == BaseType::Pointer)
-        extent = DL.getPointerSize();
-      covered.set(i, std::min(size, i + extent));
+      if (CT.isKnown())
+        covered.set(i, std::min(size, i + bytesNamedBy(CT, DL)));
     }
     for (auto &&[floatTy, segStart, segSize] : toIterate) {
       if (floatTy)
@@ -4073,19 +4078,15 @@ public:
           ++end;
         if (end == size)
           break;
-        // Padding is shorter than the alignment of the element after it: a
-        // float or pointer, or a run of integer bytes of at most 16.
+        // Padding is shorter than the alignment of the element after it, a
+        // float, a pointer or a run of integer bytes.
         ConcreteType next = vd[{(int)end}];
-        size_t nextSize = 1;
-        if (auto FT = next.isFloat())
-          nextSize = (DL.getTypeSizeInBits(FT) + 7) / 8;
-        else if (next == BaseType::Pointer)
-          nextSize = DL.getPointerSize();
-        else
-          while (nextSize < 16 && end + nextSize < size &&
-                 vd[{(int)(end + nextSize)}] == next)
-            ++nextSize;
-        if (end - i >= nextSize)
+        size_t nextBytes = bytesNamedBy(next, DL);
+        if (nextBytes == 1)
+          while (nextBytes < MaxAlignment && end + nextBytes < size &&
+                 vd[{(int)(end + nextBytes)}] == next)
+            ++nextBytes;
+        if (end - i >= nextBytes)
           return std::make_pair(i, end);
         i = end;
       }
