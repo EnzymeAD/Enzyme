@@ -2646,6 +2646,12 @@ llvm::Value *to_blas_fp_callconv(llvm::IRBuilder<> &B, llvm::Value *V,
                                  llvm::IRBuilder<> &entryBuilder,
                                  llvm::Twine const & = "");
 
+/// Create the BLAS floating-point constant `val` of type `fpType`. Complex
+/// BLAS types are represented as `<2 x fp>` vectors holding `{re, im}`, for
+/// which `ConstantFP::get` would splat `val` into both lanes and produce
+/// `val + val*im`. Here the real lane holds `val` and the imaginary lane zero.
+llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val);
+
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
                                   llvm::Value *arg_ld, llvm::Value *dim_1,
