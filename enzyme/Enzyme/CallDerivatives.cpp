@@ -2999,19 +2999,11 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           IRBuilder<> Builder2(&call);
           getReverseBuilder(Builder2);
           tape = lookup(tape, Builder2);
-          Value *file = Builder2.CreatePointerCast(
-              lookup(gutils->getNewFromOriginal(call.getArgOperand(2)),
-                     Builder2),
-              I8PtrTy);
-          Value *line = lookup(
-              gutils->getNewFromOriginal(call.getArgOperand(3)), Builder2);
           Function *reverse = getOrInsertFlangAssignReverse(M);
           for (unsigned w = 0; w < width; ++w) {
-            SmallVector<Value *, 6> args;
+            SmallVector<Value *, 4> args;
             for (unsigned i = 0; i < 4; ++i)
               args.push_back(Builder2.CreateExtractValue(tape, 4 * w + i));
-            args.push_back(file);
-            args.push_back(line);
             auto dcall = Builder2.CreateCall(reverse, args);
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
           }

@@ -44,7 +44,6 @@
 #define CFI_type_double_Complex 35
 #define CFI_type_Bool 39
 #define CFI_type_cptr 41
-#define CFI_type_struct 42
 #define CFI_type_char16_t 43
 #define CFI_TYPE_LAST 49
 #endif
@@ -345,9 +344,26 @@ Function *getOrInsertFlangShadowAssignRealloc(Module &M, Function *Assign) {
   Value *File = F->getArg(4);
   Value *Line = F->getArg(5);
 
+  // Only REAL and COMPLEX of kinds 4 and 8 have supported derivatives.
+  // Reject the other active types here, before code after the assignment
+  // can read a shadow that does not mirror the primal (e.g. the allocatable
+  // components of a derived type).
+  IRBuilder<> B(BasicBlock::Create(L.C, "entry", F));
+  Value *Type = L.type(B, Primal);
+  Value *Class = B.CreateCall(getOrInsertTypeClass(M), {Type});
+  BasicBlock *Error = BasicBlock::Create(L.C, "error", F);
+  BasicBlock *Supported = BasicBlock::Create(L.C, "supported", F);
+  B.CreateCondBr(B.CreateICmpEQ(Class, B.getInt32(FlangTypeClass::Unsupported)),
+                 Error, Supported);
+  B.SetInsertPoint(Error);
+  emitFatalError(B, L,
+                 "Enzyme: the derivative of a Fortran assignment supports "
+                 "REAL and COMPLEX of kinds 4 and 8 only",
+                 File, Line);
+
   // The assignment (re)allocated `to` if its data moved or its shape
   // changed.
-  IRBuilder<> B(BasicBlock::Create(L.C, "entry", F));
+  B.SetInsertPoint(Supported);
   Value *PrimalBase = L.base(B, Primal);
   Value *BeforeBase = L.base(B, Before);
   AllocaInst *Changed = createSlot(B, B.CreateICmpNE(PrimalBase, BeforeBase));
@@ -368,75 +384,64 @@ Function *getOrInsertFlangShadowAssignRealloc(Module &M, Function *Assign) {
   B.SetInsertPoint(Keep);
   B.CreateRet(ConstantPointerNull::get(L.I8PtrTy));
 
-  // The components of derived types hold descriptors, which zeroed memory
-  // does not: their derivatives are not supported.
-  B.SetInsertPoint(Realloc);
-  BasicBlock *Error = BasicBlock::Create(L.C, "error", F);
-  BasicBlock *Alloc = BasicBlock::Create(L.C, "alloc", F);
-  B.CreateCondBr(B.CreateICmpEQ(L.type(B, Primal), B.getInt32(CFI_type_struct)),
-                 Error, Alloc);
-  B.SetInsertPoint(Error);
-  emitFatalError(B, L,
-                 "Enzyme: the reverse pass of an assignment that allocates a "
-                 "derived type is not supported",
-                 File, Line);
-
   // Run the same assignment on the shadow, as the forward mode does, with
   // the old shadow data detached first: the runtime then allocates new
   // memory of the shape of `from` and does not free the old data, which the
   // reverse pass of earlier code may still need. Then zero the new memory.
-  B.SetInsertPoint(Alloc);
+  B.SetInsertPoint(Realloc);
   Value *Old = B.CreateCall(getOrInsertFlangDescriptorSave(M), {Shadow});
   B.CreateStore(ConstantPointerNull::get(L.I8PtrTy),
                 B.CreatePointerCast(Shadow, getUnqual(L.I8PtrTy)));
   B.CreateCall(
       M.getOrInsertFunction(Assign->getName(), Assign->getFunctionType()),
       {Shadow, From, File, Line});
-  Value *Bytes = B.CreateMul(B.CreateCall(getOrInsertElementCount(M), {Shadow}),
-                             L.elemLen(B, Shadow));
+  Value *Count = B.CreateCall(getOrInsertElementCount(M), {Shadow});
+  Value *Bytes = B.CreateMul(Count, L.elemLen(B, Shadow));
   B.CreateMemSet(L.base(B, Shadow), B.getInt8(0), Bytes, MaybeAlign());
   B.CreateRet(Old);
   return F;
 }
 
-static Function *getOrInsertAssignReverseKernel(Module &M, Type *ToTy,
-                                                Type *FromTy) {
+/// void __enzyme_flang_assign_reverse_<FPTy>(i8 *dto, i8 *dfrom, i64 n,
+///                                            i64 components)
+/// moves the adjoint of the \p n elements of \p components \p FPTy values
+/// each in dto to those of dfrom (if not null). dfrom has the element type of
+/// dto, and a rank-0 dfrom receives the adjoint of every element.
+static Function *getOrInsertAssignReverseKernel(Module &M, Type *FPTy) {
   DescriptorLayout L(M);
   bool NeedsBody;
   Function *F = getOrInsertHelper(
-      M,
-      ("__enzyme_flang_assign_reverse_" + fpName(ToTy) + "_" + fpName(FromTy))
-          .str(),
+      M, ("__enzyme_flang_assign_reverse_" + fpName(FPTy)).str(),
       FunctionType::get(Type::getVoidTy(L.C),
-                        {L.I8PtrTy, L.I8PtrTy, L.IndexTy, L.IndexTy, L.IndexTy},
-                        false),
+                        {L.I8PtrTy, L.I8PtrTy, L.IndexTy, L.IndexTy}, false),
       NeedsBody);
   if (!NeedsBody)
     return F;
   Value *ShadowTo = F->getArg(0);
   Value *ShadowFrom = F->getArg(1);
   Value *N = F->getArg(2);
-  Value *ComponentsTo = F->getArg(3);
-  Value *ComponentsFrom = F->getArg(4);
+  Value *Components = F->getArg(3);
 
+  // dto and dfrom may overlap, so the adjoint of dto goes through a
+  // temporary.
   IRBuilder<> B(BasicBlock::Create(L.C, "entry", F));
-  Value *Total = B.CreateMul(N, ComponentsTo);
-  uint64_t ToTyBytes = M.getDataLayout().getTypeStoreSize(ToTy);
-  Value *Temporary = B.CreatePointerCast(
-      B.CreateCall(
-          getMalloc(M),
-          {B.CreateMul(Total, ConstantInt::get(L.IndexTy, ToTyBytes))}),
-      getUnqual(ToTy));
+  Value *Total = B.CreateMul(N, Components);
+  uint64_t FPTyBytes = M.getDataLayout().getTypeStoreSize(FPTy);
+  Value *TotalBytes =
+      B.CreateMul(Total, ConstantInt::get(L.IndexTy, FPTyBytes));
+  Value *Allocation = B.CreateCall(getMalloc(M), {TotalBytes});
+  Value *Temporary = B.CreatePointerCast(Allocation, getUnqual(FPTy));
 
   emitLoop(B, N, "zero", [&](IRBuilder<> &B, Value *I) {
     Value *Element =
-        B.CreatePointerCast(elementAddress(B, L, ShadowTo, I), getUnqual(ToTy));
-    emitLoop(B, ComponentsTo, "zero.comp", [&](IRBuilder<> &B, Value *J) {
-      Value *Address = B.CreateInBoundsGEP(ToTy, Element, J);
-      Value *Saved = B.CreateInBoundsGEP(
-          ToTy, Temporary, B.CreateAdd(B.CreateMul(I, ComponentsTo), J));
-      B.CreateStore(B.CreateLoad(ToTy, Address), Saved);
-      B.CreateStore(Constant::getNullValue(ToTy), Address);
+        B.CreatePointerCast(elementAddress(B, L, ShadowTo, I), getUnqual(FPTy));
+    Value *First = B.CreateMul(I, Components);
+    emitLoop(B, Components, "zero.comp", [&](IRBuilder<> &B, Value *J) {
+      Value *Address = B.CreateInBoundsGEP(FPTy, Element, J);
+      Value *Index = B.CreateAdd(First, J);
+      Value *Saved = B.CreateInBoundsGEP(FPTy, Temporary, Index);
+      B.CreateStore(B.CreateLoad(FPTy, Address), Saved);
+      B.CreateStore(Constant::getNullValue(FPTy), Address);
     });
   });
 
@@ -444,27 +449,23 @@ static Function *getOrInsertAssignReverseKernel(Module &M, Type *ToTy,
   BasicBlock *Done = BasicBlock::Create(L.C, "done", F);
   B.CreateCondBr(B.CreateIsNull(ShadowFrom), Done, Accumulate);
   B.SetInsertPoint(Accumulate);
-  // REAL = COMPLEX takes the real part; COMPLEX = REAL has a zero imaginary
-  // part.
-  Value *Components =
-      B.CreateSelect(B.CreateICmpULT(ComponentsTo, ComponentsFrom),
-                     ComponentsTo, ComponentsFrom);
   emitLoop(B, N, "acc", [&](IRBuilder<> &B, Value *I) {
     Value *Element = B.CreatePointerCast(elementAddress(B, L, ShadowFrom, I),
-                                         getUnqual(FromTy));
+                                         getUnqual(FPTy));
+    Value *First = B.CreateMul(I, Components);
     emitLoop(B, Components, "acc.comp", [&](IRBuilder<> &B, Value *J) {
-      Value *Address = B.CreateInBoundsGEP(FromTy, Element, J);
-      Value *Saved = B.CreateInBoundsGEP(
-          ToTy, Temporary, B.CreateAdd(B.CreateMul(I, ComponentsTo), J));
-      Value *Adjoint = B.CreateFPCast(B.CreateLoad(ToTy, Saved), FromTy);
-      B.CreateStore(B.CreateFAdd(B.CreateLoad(FromTy, Address), Adjoint),
-                    Address);
+      Value *Address = B.CreateInBoundsGEP(FPTy, Element, J);
+      Value *Index = B.CreateAdd(First, J);
+      Value *Saved = B.CreateInBoundsGEP(FPTy, Temporary, Index);
+      Value *Adjoint = B.CreateLoad(FPTy, Saved);
+      Value *Previous = B.CreateLoad(FPTy, Address);
+      B.CreateStore(B.CreateFAdd(Previous, Adjoint), Address);
     });
   });
   B.CreateBr(Done);
 
   B.SetInsertPoint(Done);
-  B.CreateCall(getFree(M), {B.CreatePointerCast(Temporary, L.I8PtrTy)});
+  B.CreateCall(getFree(M), {Allocation});
   B.CreateRetVoid();
   return F;
 }
@@ -472,12 +473,10 @@ static Function *getOrInsertAssignReverseKernel(Module &M, Type *ToTy,
 Function *getOrInsertFlangAssignReverse(Module &M) {
   DescriptorLayout L(M);
   bool NeedsBody;
-  Type *I32 = Type::getInt32Ty(L.C);
   Function *F = getOrInsertHelper(
       M, "__enzyme_flang_assign_reverse",
-      FunctionType::get(
-          Type::getVoidTy(L.C),
-          {L.I8PtrTy, L.I8PtrTy, L.I8PtrTy, L.I8PtrTy, L.I8PtrTy, I32}, false),
+      FunctionType::get(Type::getVoidTy(L.C),
+                        {L.I8PtrTy, L.I8PtrTy, L.I8PtrTy, L.I8PtrTy}, false),
       NeedsBody);
   if (!NeedsBody)
     return F;
@@ -485,73 +484,32 @@ Function *getOrInsertFlangAssignReverse(Module &M) {
   Value *ShadowTo = F->getArg(1);
   Value *ShadowFrom = F->getArg(2);
   Value *Old = F->getArg(3);
-  Value *File = F->getArg(4);
-  Value *Line = F->getArg(5);
-  Function *Class = getOrInsertTypeClass(M);
 
+  // The flang runtime requires `to` and `from` to have the same type, and
+  // the augmented forward pass rejected unsupported types. An inactive type
+  // has no adjoint to move.
   IRBuilder<> B(BasicBlock::Create(L.C, "entry", F));
-  Value *ToClass = B.CreateCall(Class, {L.type(B, ShadowTo)});
-  // An inactive or missing dfrom receives nothing.
-  AllocaInst *FromClass =
-      createSlot(B, ConstantInt::get(I32, FlangTypeClass::Inactive));
-  AllocaInst *FromLen = createSlot(B, ConstantInt::get(L.IndexTy, 0));
-  BasicBlock *HasFrom = BasicBlock::Create(L.C, "from", F);
-  BasicBlock *Check = BasicBlock::Create(L.C, "check", F);
-  B.CreateCondBr(B.CreateIsNull(ShadowFrom), Check, HasFrom);
-  B.SetInsertPoint(HasFrom);
-  B.CreateStore(B.CreateCall(Class, {L.type(B, ShadowFrom)}), FromClass);
-  B.CreateStore(L.elemLen(B, ShadowFrom), FromLen);
-  B.CreateBr(Check);
-
-  B.SetInsertPoint(Check);
-  Value *FromClassValue = B.CreateLoad(I32, FromClass);
-  Value *ToBad =
-      B.CreateICmpEQ(ToClass, B.getInt32(FlangTypeClass::Unsupported));
-  Value *FromBad =
-      B.CreateICmpEQ(FromClassValue, B.getInt32(FlangTypeClass::Unsupported));
-  Value *Bad = B.CreateOr(ToBad, FromBad);
-  BasicBlock *Error = BasicBlock::Create(L.C, "error", F);
-  BasicBlock *Dispatch = BasicBlock::Create(L.C, "dispatch", F);
+  Value *Type = L.type(B, ShadowTo);
+  Value *Class = B.CreateCall(getOrInsertTypeClass(M), {Type});
   BasicBlock *Restore = BasicBlock::Create(L.C, "restore", F);
-  B.CreateCondBr(Bad, Error, Dispatch);
-
-  B.SetInsertPoint(Error);
-  emitFatalError(B, L,
-                 "Enzyme: the reverse pass of a Fortran assignment supports "
-                 "REAL and COMPLEX of kinds 4 and 8 only",
-                 File, Line);
-
-  // Call the kernel for the element types of dto and dfrom.
-  B.SetInsertPoint(Dispatch);
-  Value *FromInactive =
-      B.CreateICmpEQ(FromClassValue, B.getInt32(FlangTypeClass::Inactive));
-  Value *FromKey = B.CreateSelect(FromInactive, ToClass, FromClassValue);
-  Value *FromPtr = B.CreateSelect(
-      FromInactive, ConstantPointerNull::get(L.I8PtrTy), ShadowFrom);
-  Value *N = B.CreateCall(getOrInsertElementCount(M), {ShadowTo});
-  auto CompBytes = [&](Value *C) {
-    return B.CreateSelect(B.CreateICmpEQ(C, B.getInt32(FlangTypeClass::Double)),
-                          ConstantInt::get(L.IndexTy, 8),
-                          ConstantInt::get(L.IndexTy, 4));
-  };
-  Value *ToLen = L.elemLen(B, ShadowTo);
-  Value *ComponentsTo = B.CreateUDiv(ToLen, CompBytes(ToClass));
-  Value *FromLenValue = B.CreateLoad(L.IndexTy, FromLen);
-  Value *ComponentsFrom = B.CreateUDiv(FromLenValue, CompBytes(FromKey));
-  Value *Key = B.CreateAdd(B.CreateMul(ToClass, B.getInt32(4)), FromKey);
-  // dto inactive: nothing to move.
-  SwitchInst *S = B.CreateSwitch(Key, Restore);
-  Type *FPTys[] = {Type::getFloatTy(L.C), Type::getDoubleTy(L.C)};
-  for (int ToIndex = 0; ToIndex < 2; ++ToIndex)
-    for (int FromIndex = 0; FromIndex < 2; ++FromIndex) {
-      BasicBlock *BB = BasicBlock::Create(L.C, "kernel", F);
-      S->addCase(B.getInt32((ToIndex + 1) * 4 + (FromIndex + 1)), BB);
-      IRBuilder<> KB(BB);
-      KB.CreateCall(
-          getOrInsertAssignReverseKernel(M, FPTys[ToIndex], FPTys[FromIndex]),
-          {ShadowTo, FromPtr, N, ComponentsTo, ComponentsFrom});
-      KB.CreateBr(Restore);
-    }
+  SwitchInst *S = B.CreateSwitch(Class, Restore);
+  std::pair<FlangTypeClass, llvm::Type *> Kernels[] = {
+      {FlangTypeClass::Float, llvm::Type::getFloatTy(L.C)},
+      {FlangTypeClass::Double, llvm::Type::getDoubleTy(L.C)}};
+  for (auto [KernelClass, FPTy] : Kernels) {
+    BasicBlock *BB = BasicBlock::Create(L.C, "kernel", F);
+    S->addCase(B.getInt32(KernelClass), BB);
+    IRBuilder<> KB(BB);
+    Value *N = KB.CreateCall(getOrInsertElementCount(M), {ShadowTo});
+    // COMPLEX elements have two components.
+    Value *ElementBytes = L.elemLen(KB, ShadowTo);
+    uint64_t FPTyBytes = M.getDataLayout().getTypeStoreSize(FPTy);
+    Value *Components =
+        KB.CreateUDiv(ElementBytes, ConstantInt::get(L.IndexTy, FPTyBytes));
+    KB.CreateCall(getOrInsertAssignReverseKernel(M, FPTy),
+                  {ShadowTo, ShadowFrom, N, Components});
+    KB.CreateBr(Restore);
+  }
 
   // If the augmented forward pass gave the shadow of `to` new memory, free
   // it and restore the shadow descriptor from before the assignment.
@@ -561,8 +519,8 @@ Function *getOrInsertFlangAssignReverse(Module &M) {
   B.CreateCondBr(B.CreateIsNull(Old), Done, HasOld);
   B.SetInsertPoint(HasOld);
   B.CreateCall(getFree(M), {L.base(B, ShadowTo)});
-  B.CreateMemCpy(Shadow, MaybeAlign(), Old, MaybeAlign(),
-                 L.size(B, L.rank(B, Old)));
+  Value *OldSize = L.size(B, L.rank(B, Old));
+  B.CreateMemCpy(Shadow, MaybeAlign(), Old, MaybeAlign(), OldSize);
   B.CreateCall(getFree(M), {Old});
   B.CreateBr(Done);
 

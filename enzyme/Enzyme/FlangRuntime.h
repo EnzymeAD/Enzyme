@@ -118,7 +118,9 @@ llvm::Function *getOrInsertFlangDescriptorSave(llvm::Module &M);
 /// i8 *__enzyme_flang_shadow_realloc_<Assign>(i8 *shadow, i8 *from, i8 *to,
 ///                                            i8 *before, i8 *file, i32 line)
 /// runs after the assignment \p Assign of `from` to `to`, given a saved copy
-/// \p before of `to` from before it. If the assignment (re)allocated `to`,
+/// \p before of `to` from before it. It reports a fatal error if `to` has an
+/// element type other than REAL or COMPLEX of kinds 4 and 8 that may have a
+/// derivative, such as a derived type. If the assignment (re)allocated `to`,
 /// or the shadow is unallocated, it runs \p Assign on the shadow of `to`
 /// (with its data detached) and \p from, the shadow of `from` or `from`
 /// itself, zeroes the memory that this allocates, and returns a saved copy
@@ -127,7 +129,7 @@ llvm::Function *getOrInsertFlangShadowAssignRealloc(llvm::Module &M,
                                                     llvm::Function *Assign);
 
 /// void __enzyme_flang_assign_reverse(i8 *shadow, i8 *dto, i8 *dfrom,
-///                                    i8 *old, i8 *file, i32 line)
+///                                    i8 *old)
 /// is the reverse pass of `to = from`: it adds the adjoint of the elements
 /// of dto to those of dfrom (if not null) and zeroes it. dto and dfrom are
 /// saved shadow descriptors, and it frees them. If \p old is not null,

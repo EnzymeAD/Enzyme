@@ -27,7 +27,7 @@ program main
 
   dx = 0
   dy = 1
-  call enzyme_autodiff(convert, enzyme_const, n, enzyme_dup, x, dx, &
+  call enzyme_autodiff(sections, enzyme_const, n, enzyme_dup, x, dx, &
                        enzyme_dup, y, dy)
   print *, int(y)
   print *, int(dx(1)), int(dx(2)), int(dx(3)), int(dx(4))
@@ -58,23 +58,19 @@ contains
     end do
   end subroutine realloc
 
-  subroutine convert(n, x, y)
+  subroutine sections(n, x, y)
     integer, intent(in) :: n
     real, intent(in) :: x(n)
     real, intent(out) :: y
     real, allocatable :: t(:)
-    real(real64), allocatable :: r(:)
-    ! REAL(8) = REAL(4) into an allocated array.
-    allocate(r(n))
-    r = x
     ! Broadcast of a scalar.
     allocate(t(n))
     t = x(n)
-    t(1:2) = t(1:2) + real(r(1:2) * r(1:2))
+    t(1:2) = t(1:2) + x(1:2) * x(1:2)
     ! Overlapping sections.
     t(1:3) = t(2:4)
     y = sum(t, mask=t > 4.5)
-  end subroutine convert
+  end subroutine sections
 
   subroutine sum8(n, x, y)
     integer, intent(in) :: n
