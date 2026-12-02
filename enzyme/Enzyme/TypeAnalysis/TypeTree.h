@@ -1627,12 +1627,4 @@ TypeTree parseTrueType(const llvm::MDNode *md, size_t start, size_t length,
 /// describes is not known.
 size_t trueTypeExtent(const llvm::MDNode *md);
 
-/// Split the first `size` bytes described by the type tree `vd`, indexed by
-/// byte offset, into the runs of bytes whose derivative is handled alike. Each
-/// is a (floating point type or nullptr, start, length). `activeSrc` denotes
-/// that the data is copied from a source known to be active.
-std::vector<std::tuple<llvm::Type *, size_t, size_t>>
-typeSegments(const TypeTree &vd, size_t size, DerivativeMode Mode,
-             bool activeSrc);
-
 #endif

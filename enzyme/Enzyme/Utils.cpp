@@ -5344,64 +5344,6 @@ TypeTree parseTrueType(const llvm::MDNode *md, size_t start, size_t length,
   return TypeTree::fromTrueTypeMD(md, length, DL);
 }
 
-std::vector<std::tuple<llvm::Type *, size_t, size_t>>
-typeSegments(const TypeTree &vd, size_t size, DerivativeMode Mode,
-             bool activeSrc) {
-  std::vector<std::tuple<llvm::Type *, size_t, size_t>> toIterate;
-  size_t start = 0;
-  while (1) {
-    size_t nextStart = size;
-
-    auto dt = vd[{-1}];
-    for (size_t i = start; i < size; ++i) {
-      bool Legal = true;
-      auto tmp = dt;
-      auto next = vd[{(int)i}];
-      tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
-      // Prevent fusion of {Anything, Float} since anything is an int rule
-      // but float requires zeroing.
-      if ((dt == BaseType::Anything &&
-           (next != BaseType::Anything && next.isKnown())) ||
-          (next == BaseType::Anything &&
-           (dt != BaseType::Anything && dt.isKnown())))
-        Legal = false;
-      if (!Legal) {
-        if (Mode == DerivativeMode::ForwardMode ||
-            Mode == DerivativeMode::ForwardModeError) {
-          // if both are floats (of any type), forward mode is the same.
-          //   + [potentially zero if const, otherwise copy]
-          // if both are int/pointer (of any type), also the same
-          //   + copy
-          // if known non-constant, also the same
-          //   + copy
-          if ((dt.isFloat() == nullptr) == (next.isFloat() == nullptr)) {
-            Legal = true;
-          }
-          if (activeSrc) {
-            Legal = true;
-          }
-        }
-        if (!Legal) {
-          nextStart = i;
-          break;
-        }
-      } else
-        dt = tmp;
-    }
-    if (!dt.isKnown()) {
-      llvm::errs() << " vd:" << vd.str() << " start:" << start
-                   << " size: " << size << " dt:" << dt.str() << "\n";
-    }
-    assert(dt.isKnown());
-    toIterate.emplace_back(dt.isFloat(), start, nextStart - start);
-
-    if (nextStart == size)
-      break;
-    start = nextStart;
-  }
-  return toIterate;
-}
-
 void dumpModule(llvm::Module *mod) { llvm::errs() << *mod << "\n"; }
 
 void dumpValue(llvm::Value *val) { llvm::errs() << *val << "\n"; }
