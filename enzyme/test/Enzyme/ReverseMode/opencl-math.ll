@@ -114,79 +114,79 @@ entry:
 
 ; CHECK: define internal { double } @diffef_sqrt_d(double %x0, double %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = fcmp fast ueq double %x0, 0.000000e+00
-; CHECK-NEXT:   %1 = call fast double @_Z4sqrtd(double %x0)
-; CHECK-NEXT:   %2 = fmul fast double 2.000000e+00, %1
-; CHECK-NEXT:   %3 = fdiv fast double %differeturn, %2
-; CHECK-NEXT:   %4 = select fast i1 %0, double 0.000000e+00, double %3
-; CHECK-NEXT:   %5 = insertvalue { double } undef, double %4, 0
-; CHECK-NEXT:   ret { double } %5
+; CHECK-NEXT:   %[[i0:.+]] = fcmp fast ueq double %x0, 0.000000e+00
+; CHECK-NEXT:   %[[i1:.+]] = call fast double @_Z4sqrtd(double %x0)
+; CHECK-NEXT:   %[[i2:.+]] = fmul fast double 2.000000e+00, %[[i1]]
+; CHECK-NEXT:   %[[i3:.+]] = fdiv fast double %differeturn, %[[i2]]
+; CHECK-NEXT:   %[[i4:.+]] = select fast i1 %[[i0]], double 0.000000e+00, double %[[i3]]
+; CHECK-NEXT:   %[[i5:.+]] = insertvalue { double } undef, double %[[i4]], 0
+; CHECK-NEXT:   ret { double } %[[i5]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { float } @diffef_fabs_f(float %x0, float %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = fcmp fast olt float %x0, 0.000000e+00
-; CHECK-NEXT:   %1 = select fast i1 %0, float -1.000000e+00, float 1.000000e+00
-; CHECK-NEXT:   %2 = fmul fast float %differeturn, %1
-; CHECK-NEXT:   %3 = insertvalue { float } undef, float %2, 0
-; CHECK-NEXT:   ret { float } %3
+; CHECK-NEXT:   %[[i0:.+]] = fcmp fast olt float %x0, 0.000000e+00
+; CHECK-NEXT:   %[[i1:.+]] = select fast i1 %[[i0]], float -1.000000e+00, float 1.000000e+00
+; CHECK-NEXT:   %[[i2:.+]] = fmul fast float %differeturn, %[[i1]]
+; CHECK-NEXT:   %[[i3:.+]] = insertvalue { float } undef, float %[[i2]], 0
+; CHECK-NEXT:   ret { float } %[[i3]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { half } @diffef_sin_Dh(half %x0, half %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast half @llvm.cos.f16(half %x0)
-; CHECK-NEXT:   %1 = fmul fast half %differeturn, %0
-; CHECK-NEXT:   %2 = insertvalue { half } undef, half %1, 0
-; CHECK-NEXT:   ret { half } %2
+; CHECK-NEXT:   %[[i0:.+]] = call fast half @llvm.cos.f16(half %x0)
+; CHECK-NEXT:   %[[i1:.+]] = fmul fast half %differeturn, %[[i0]]
+; CHECK-NEXT:   %[[i2:.+]] = insertvalue { half } undef, half %[[i1]], 0
+; CHECK-NEXT:   ret { half } %[[i2]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { double } @diffef_tanh_d(double %x0, double %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast double @_Z4tanhd(double %x0)
-; CHECK-NEXT:   %1 = fmul fast double %0, %0
-; CHECK-NEXT:   %2 = fsub fast double 1.000000e+00, %1
-; CHECK-NEXT:   %3 = fmul fast double %differeturn, %2
-; CHECK-NEXT:   %4 = insertvalue { double } undef, double %3, 0
-; CHECK-NEXT:   ret { double } %4
+; CHECK-NEXT:   %[[i0:.+]] = call fast double @_Z4tanhd(double %x0)
+; CHECK-NEXT:   %[[i1:.+]] = fmul fast double %[[i0]], %[[i0]]
+; CHECK-NEXT:   %[[i2:.+]] = fsub fast double 1.000000e+00, %[[i1]]
+; CHECK-NEXT:   %[[i3:.+]] = fmul fast double %differeturn, %[[i2]]
+; CHECK-NEXT:   %[[i4:.+]] = insertvalue { double } undef, double %[[i3]], 0
+; CHECK-NEXT:   ret { double } %[[i4]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { double } @diffef_sinh_d(double %x0, double %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast double @_Z4coshd(double %x0)
-; CHECK-NEXT:   %1 = fmul fast double %differeturn, %0
-; CHECK-NEXT:   %2 = insertvalue { double } undef, double %1, 0
-; CHECK-NEXT:   ret { double } %2
+; CHECK-NEXT:   %[[i0:.+]] = call fast double @_Z4coshd(double %x0)
+; CHECK-NEXT:   %[[i1:.+]] = fmul fast double %differeturn, %[[i0]]
+; CHECK-NEXT:   %[[i2:.+]] = insertvalue { double } undef, double %[[i1]], 0
+; CHECK-NEXT:   ret { double } %[[i2]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { float } @diffef_cosh_f(float %x0, float %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast float @_Z4sinhf(float %x0)
-; CHECK-NEXT:   %1 = fmul fast float %differeturn, %0
-; CHECK-NEXT:   %2 = insertvalue { float } undef, float %1, 0
-; CHECK-NEXT:   ret { float } %2
+; CHECK-NEXT:   %[[i0:.+]] = call fast float @_Z4sinhf(float %x0)
+; CHECK-NEXT:   %[[i1:.+]] = fmul fast float %differeturn, %[[i0]]
+; CHECK-NEXT:   %[[i2:.+]] = insertvalue { float } undef, float %[[i1]], 0
+; CHECK-NEXT:   ret { float } %[[i2]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { half } @diffef_sinh_Dh(half %x0, half %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast half @_Z4coshDh(half %x0)
-; CHECK-NEXT:   %1 = fmul fast half %differeturn, %0
-; CHECK-NEXT:   %2 = insertvalue { half } undef, half %1, 0
-; CHECK-NEXT:   ret { half } %2
+; CHECK-NEXT:   %[[i0:.+]] = call fast half @_Z4coshDh(half %x0)
+; CHECK-NEXT:   %[[i1:.+]] = fmul fast half %differeturn, %[[i0]]
+; CHECK-NEXT:   %[[i2:.+]] = insertvalue { half } undef, half %[[i1]], 0
+; CHECK-NEXT:   ret { half } %[[i2]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal { float, float } @diffef_pow_f(float %x0, float %x1, float %differeturn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = fsub fast float %x1, 1.000000e+00
-; CHECK-NEXT:   %1 = call fast float @_Z3powff(float %x0, float %0)
-; CHECK-NEXT:   %2 = fmul fast float %x1, %1
-; CHECK-NEXT:   %3 = fmul fast float %differeturn, %2
-; CHECK-NEXT:   %4 = fcmp fast oeq float %x0, 0.000000e+00
-; CHECK-NEXT:   %5 = call fast float @_Z3powff(float %x0, float %x1)
-; CHECK-NEXT:   %6 = call fast float @llvm.log.f32(float %x0)
-; CHECK-NEXT:   %7 = fmul fast float %5, %6
-; CHECK-NEXT:   %8 = select fast i1 %4, float 0.000000e+00, float %7
-; CHECK-NEXT:   %9 = fmul fast float %differeturn, %8
-; CHECK-NEXT:   %10 = insertvalue { float, float } undef, float %3, 0
-; CHECK-NEXT:   %11 = insertvalue { float, float } %10, float %9, 1
-; CHECK-NEXT:   ret { float, float } %11
+; CHECK-NEXT:   %[[i0:.+]] = fsub fast float %x1, 1.000000e+00
+; CHECK-NEXT:   %[[i1:.+]] = call fast float @_Z3powff(float %x0, float %[[i0]])
+; CHECK-NEXT:   %[[i2:.+]] = fmul fast float %x1, %[[i1]]
+; CHECK-NEXT:   %[[i3:.+]] = fmul fast float %differeturn, %[[i2]]
+; CHECK-NEXT:   %[[i4:.+]] = fcmp fast oeq float %x0, 0.000000e+00
+; CHECK-NEXT:   %[[i5:.+]] = call fast float @_Z3powff(float %x0, float %x1)
+; CHECK-NEXT:   %[[i6:.+]] = call fast float @llvm.log.f32(float %x0)
+; CHECK-NEXT:   %[[i7:.+]] = fmul fast float %[[i5]], %[[i6]]
+; CHECK-NEXT:   %[[i8:.+]] = select fast i1 %[[i4]], float 0.000000e+00, float %[[i7]]
+; CHECK-NEXT:   %[[i9:.+]] = fmul fast float %differeturn, %[[i8]]
+; CHECK-NEXT:   %[[i10:.+]] = insertvalue { float, float } undef, float %[[i3]], 0
+; CHECK-NEXT:   %[[i11:.+]] = insertvalue { float, float } %[[i10]], float %[[i9]], 1
+; CHECK-NEXT:   ret { float, float } %[[i11]]
 ; CHECK-NEXT: }
