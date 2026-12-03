@@ -323,14 +323,19 @@ inline bool is_value_needed_in_reverse(
             continue;
           }
 
-          // If caching the outer allocation and have already set that this is
-          // not needed return early. This is necessary to avoid unnecessarily
-          // deciding stored values are needed if we have already decided to
-          // cache the whole allocation.
-          auto found = seen.find(std::make_pair(pair.first, QueryType::Primal));
-          if (found != seen.end() && !found->second) {
-            continue;
-          }
+          // If the min cut already decided that this allocation is not needed
+          // in the reverse pass, its stores are not replayed. This must be
+          // read from the decision itself and not from `seen`: an allocation
+          // whose query is still in progress is also unneeded in `seen`, but
+          // only as the inductive assumption. Skipping the allocation then
+          // would record the address of a store into it (which is derived
+          // from the allocation, so reached from its users) as unneeded, and
+          // that answer would outlive the assumption once a load is found to
+          // need the allocation.
+          if (auto AI = dyn_cast<Instruction>(pair.first))
+            if (gutils->unnecessaryIntermediates.count(AI)) {
+              continue;
+            }
 
           // Directly consider all the load uses to avoid an illegal inductive
           // recurrence. Specifically if we're asking if the alloca is used,
