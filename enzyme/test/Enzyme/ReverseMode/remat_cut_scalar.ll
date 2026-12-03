@@ -47,11 +47,11 @@ define void @test_value(ptr %x, ptr %dx, ptr %y, ptr %dy, ptr %p, i64 %j) {
 ; CHECK: define internal { i64, double } @augmented_g_value(
 ; CHECK: define internal void @diffeg_value(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %p, i64 %j, { i64, double } %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %a = alloca [4 x i64], i64 1, align 8
+; CHECK-NEXT:   [[A:%.+]] = alloca [4 x i64], i64 1, align 8
 ; CHECK-NEXT:   %v1 = extractvalue { i64, double } %tapeArg, 0
-; CHECK-NEXT:   %a1 = getelementptr i64, ptr %a, i64 %j
+; CHECK-NEXT:   %a1 = getelementptr i64, ptr [[A]], i64 %j
 ; CHECK-NEXT:   store i64 %v1, ptr %a1, align 8
-; CHECK-NEXT:   %l = load i64, ptr %a, align 8
+; CHECK-NEXT:   %l = load i64, ptr [[A]], align 8
 ; CHECK-NEXT:   %c = icmp sgt i64 %l, 0
 ; CHECK-NEXT:   br i1 %c
 
@@ -94,11 +94,11 @@ define void @test_index(ptr %x, ptr %dx, ptr %y, ptr %dy, ptr %p, i64 %j) {
 ; CHECK: define internal { i64, double } @augmented_g_index(
 ; CHECK: define internal void @diffeg_index(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %p, i64 %j, { i64, double } %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %a = alloca [4 x i64], i64 1, align 8
+; CHECK-NEXT:   [[A:%.+]] = alloca [4 x i64], i64 1, align 8
 ; CHECK-NEXT:   %i1 = extractvalue { i64, double } %tapeArg, 0
-; CHECK-NEXT:   %a1 = getelementptr i64, ptr %a, i64 %i1
+; CHECK-NEXT:   %a1 = getelementptr i64, ptr [[A]], i64 %i1
 ; CHECK-NEXT:   store i64 %j, ptr %a1, align 8
-; CHECK-NEXT:   %aj = getelementptr i64, ptr %a, i64 %j
+; CHECK-NEXT:   %aj = getelementptr i64, ptr [[A]], i64 %j
 ; CHECK-NEXT:   %l = load i64, ptr %aj, align 8
 ; CHECK-NEXT:   %c = icmp sgt i64 %l, 0
 ; CHECK-NEXT:   br i1 %c
@@ -142,9 +142,9 @@ define void @test_same(ptr %x, ptr %dx, ptr %y, ptr %dy, ptr %p, i64 %j) {
 ; CHECK: define internal { i64, double } @augmented_g_same(
 ; CHECK: define internal void @diffeg_same(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %p, i64 %j, { i64, double } %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %a = alloca [4 x i64], i64 1, align 8
+; CHECK-NEXT:   [[A:%.+]] = alloca [4 x i64], i64 1, align 8
 ; CHECK-NEXT:   %i1 = extractvalue { i64, double } %tapeArg, 0
-; CHECK-NEXT:   %a1 = getelementptr i64, ptr %a, i64 %i1
+; CHECK-NEXT:   %a1 = getelementptr i64, ptr [[A]], i64 %i1
 ; CHECK-NEXT:   store i64 %j, ptr %a1, align 8
 ; CHECK-NEXT:   %l = load i64, ptr %a1, align 8
 ; CHECK-NEXT:   %c = icmp sgt i64 %l, 0
@@ -193,8 +193,8 @@ define void @test_two(ptr %x, ptr %dx, ptr %y, ptr %dy, ptr %p, i64 %j) {
 ; CHECK: define internal { ptr, double } @augmented_g_two(
 ; CHECK: define internal void @diffeg_two(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %p, i64 %j, { ptr, double } %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %a = extractvalue { ptr, double } %tapeArg, 0
-; CHECK-NEXT:   %aj = getelementptr i64, ptr %a, i64 %j
+; CHECK-NEXT:   [[A:%.+]] = extractvalue { ptr, double } %tapeArg, 0
+; CHECK-NEXT:   %aj = getelementptr i64, ptr [[A]], i64 %j
 ; CHECK-NEXT:   %l = load i64, ptr %aj, align 8
 ; CHECK-NEXT:   %c = icmp sgt i64 %l, 0
 ; CHECK-NEXT:   br i1 %c

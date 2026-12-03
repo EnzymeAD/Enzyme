@@ -54,8 +54,8 @@ bb:
 ; which the reverse pass recreates.
 ; CHECK: define internal void @diffef(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'", i8* %tapeArg) 
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to i64*
-; CHECK-NEXT:   %i6 = load i64, i64* %0
+; CHECK-NEXT:   [[TAPE:%.+]] = bitcast i8* %tapeArg to i64*
+; CHECK-NEXT:   %i6 = load i64, i64* [[TAPE]]
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %i7 = alloca i64, i64 1, align 8
 ; CHECK-NEXT:   store i64 %i6, i64* %i7, align 8
