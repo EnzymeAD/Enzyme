@@ -14,9 +14,12 @@
 //                                              and library_ozaki_rel,dgemm
 //   poseidon-calibrate-library-cuda ozaki N reps MxK|MxNxK...
 //                                              library_ozaki_rect_rel rows:
-//                                              MxK nm<k>_m<M>k<K>, MxNxK
+//                                              MxK nm<k>_m<M>k<K> and
+//                                              dgemm_m<M>k<K>, MxNxK
 //                                              nm<k>_m<M>n<N>k<K> and
-//                                              dgemm_m<M>n<N>k<K>
+//                                              dgemm_m<M>n<N>k<K>; and
+//                                              library_direct_rect_rel,
+//                                              <in>_<acc>_<the same key>
 //   poseidon-calibrate-library-cuda direct N reps library_direct_rel,<in>_<acc>
 //   poseidon-calibrate-library-cuda tcec N reps    library_tcec_rel,fp16tcec
 //   poseidon-calibrate-library-cuda operand-min N reps <class>...
@@ -132,11 +135,24 @@ double *randomDevice(size_t n) {
   return d;
 }
 
-/// The column count the (M, K) Ozaki-II rows are measured at. They stand for
-/// a product whose column count is a run-time extent, on the assumption that
-/// its cost is linear in the column count; the conversion of A is paid once
-/// per call, so a call with few columns costs more per MAC than that, and a
-/// product of constant extents is measured at them instead (fullRows).
+/// The modes of __poseidon_direct_dgemm, in the class spelling of the rows,
+/// with the narrow format each rounds its operands to (none for FP32).
+const struct {
+  int Mode;
+  const char *Class;
+  const char *Format;
+} DirectClasses[] = {{kDirectFp16, "f16_f32", "f16"},
+                     {kDirectBf16, "bf16_f32", "bf16"},
+#ifndef __HIP__
+                     {kDirectTf32, "tf32_f32", "tf32"},
+#endif
+                     {kDirectFp32, "f32_f32", nullptr}};
+
+/// The column count the (M, K) rows are measured at. They stand for a product
+/// whose column count is a run-time extent, on the assumption that its cost
+/// is linear in the column count; the conversion of A is paid once per call,
+/// so a call with few columns costs more per MAC than that, and a product of
+/// constant extents is measured at them instead (fullRows).
 const int kRectCols = 12288;
 
 /// The time per MAC of `call` on a product with an M x K operand A and
@@ -156,7 +172,30 @@ double rectPerMac(const double *A, int M, int K, int cols, Call call) {
   return (double)t / ((double)M * cols * K);
 }
 
-/// Prints the Ozaki-II rows of (M, K), one per modulus count.
+/// Prints the native DGEMM row and the direct rows, one per mode, of a call
+/// with an M x K operand A and `cols` columns, keyed `key`.
+void dgemmAndDirectRows(const double *A, int M, int cols, int K,
+                        const char *key, double refPerMac) {
+  double rel =
+      rectPerMac(A, M, K, cols, [](const Gemm &g) { g.native(); }) / refPerMac;
+  fprintf(
+      stderr,
+      "poseidon-calibrate-library: rect dgemm M=%d Ncols=%d K=%d  rel = %.6f\n",
+      M, cols, K, rel);
+  printf("library_ozaki_rect_rel,dgemm_%s,%.6f\n", key, rel);
+  for (const auto &C : DirectClasses) {
+    rel = rectPerMac(A, M, K, cols, [&](const Gemm &g) { g.direct(C.Mode); }) /
+          refPerMac;
+    fprintf(stderr,
+            "poseidon-calibrate-library: rect direct %s M=%d Ncols=%d K=%d  "
+            "rel = %.6f\n",
+            C.Class, M, cols, K, rel);
+    printf("library_direct_rect_rel,%s_%s,%.6f\n", C.Class, key, rel);
+  }
+}
+
+/// Prints the rows of (M, K): Ozaki-II, one per modulus count, the native
+/// DGEMM and the direct modes.
 void rectRows(int M, int K, float tRef) {
   const double refPerMac = (double)tRef / ((double)N * N * N);
   double *A = randomDevice((size_t)M * K);
@@ -170,13 +209,16 @@ void rectRows(int M, int K, float tRef) {
             nm, M, kRectCols, K, rel);
     printf("library_ozaki_rect_rel,nm%u_m%dk%d,%.6f\n", nm, M, K, rel);
   }
+  char key[48];
+  snprintf(key, sizeof(key), "m%dk%d", M, K);
+  dgemmAndDirectRows(A, M, kRectCols, K, key, refPerMac);
   POSEIDON_GPU_CHECK(gpuFree(A));
 }
 
-/// Prints the Ozaki-II rows, one per modulus count, and the native DGEMM row of
-/// a call of exactly these extents: a call with few columns does not amortize
-/// the conversion of A, and a DGEMM with few columns runs far below the square
-/// rate.
+/// Prints the Ozaki-II rows, one per modulus count, the native DGEMM row and
+/// the direct rows of a call of exactly these extents: a call with few columns
+/// does not amortize the conversion of A, and a DGEMM with few columns runs far
+/// below the square rate.
 void fullRows(int M, int Ncols, int K, float tRef) {
   const double refPerMac = (double)tRef / ((double)N * N * N);
   double *A = randomDevice((size_t)M * K);
@@ -191,13 +233,9 @@ void fullRows(int M, int Ncols, int K, float tRef) {
     printf("library_ozaki_rect_rel,nm%u_m%dn%dk%d,%.6f\n", nm, M, Ncols, K,
            rel);
   }
-  double rel =
-      rectPerMac(A, M, K, Ncols, [](const Gemm &g) { g.native(); }) / refPerMac;
-  fprintf(
-      stderr,
-      "poseidon-calibrate-library: rect dgemm M=%d Ncols=%d K=%d  rel = %.6f\n",
-      M, Ncols, K, rel);
-  printf("library_ozaki_rect_rel,dgemm_m%dn%dk%d,%.6f\n", M, Ncols, K, rel);
+  char key[64];
+  snprintf(key, sizeof(key), "m%dn%dk%d", M, Ncols, K);
+  dgemmAndDirectRows(A, M, Ncols, K, key, refPerMac);
   POSEIDON_GPU_CHECK(gpuFree(A));
 }
 
@@ -251,19 +289,6 @@ int ozaki(int argc, char **argv, float tRef) {
       "library_ozaki_rel", "dgemm", [](const Gemm &g) { g.native(); }, tRef);
   return 0;
 }
-
-/// The modes of __poseidon_direct_dgemm, in the class spelling of the rows,
-/// with the narrow format each rounds its operands to (none for FP32).
-const struct {
-  int Mode;
-  const char *Class;
-  const char *Format;
-} DirectClasses[] = {{kDirectFp16, "f16_f32", "f16"},
-                     {kDirectBf16, "bf16_f32", "bf16"},
-#ifndef __HIP__
-                     {kDirectTf32, "tf32_f32", "tf32"},
-#endif
-                     {kDirectFp32, "f32_f32", nullptr}};
 
 /// The direct family: one row per reduced-precision mode.
 int direct(float tRef) {

@@ -90,17 +90,17 @@ static cl::opt<std::string>
 static cl::opt<std::string> Product(
     "product", cl::init(""), cl::value_desc("MxNxK[:layout],..."),
     cl::desc("Matrix products of constant extents, M x N output and K "
-             "reduction, whose rows the ozaki-rect arm (Ozaki-II and native "
-             "DGEMM) and, given the layout of B along K (browmajor strided, "
-             "bcolmajor contiguous), the inkernel arm measure at exactly "
-             "those extents. A compile's warning names the products whose "
-             "rows it lacks"));
+             "reduction, whose rows the ozaki-rect arm (Ozaki-II, native "
+             "DGEMM and direct) and, given the layout of B along K (browmajor "
+             "strided, bcolmajor contiguous), the inkernel arm measure at "
+             "exactly those extents. A compile's warning names the products "
+             "whose rows it lacks"));
 static cl::opt<std::string> OzakiRect(
     "ozaki-rect", cl::init(""), cl::value_desc("MxK,..."),
     cl::desc("(M, K) of host GEMMs whose column count is a run-time extent, "
-             "whose Ozaki-II rows the ozaki-rect arm measures at many "
-             "columns. A compile's warning names the shapes whose rows it "
-             "lacks"));
+             "whose Ozaki-II, native DGEMM and direct rows the ozaki-rect arm "
+             "measures at many columns. A compile's warning names the shapes "
+             "whose rows it lacks"));
 static cl::opt<unsigned>
     RefN("n", cl::init(2048), cl::value_desc("N"),
          cl::desc("Square reference shape the library arms and "
@@ -819,9 +819,8 @@ static SmallVector<ProductShape, 4> products() {
   return Out;
 }
 
-/// Measures the Ozaki-II and native DGEMM rows of the --product extents and
-/// the Ozaki-II rows of the --ozaki-rect (M, K). Rows of other shapes are
-/// kept.
+/// Measures the Ozaki-II, native DGEMM and direct rows of the --product
+/// extents and of the --ozaki-rect (M, K). Rows of other shapes are kept.
 static void armOzakiRect(StringRef Csv, const Device &D) {
   // Each shape as the library calibrator takes it, and the key of its rows.
   SmallVector<std::pair<std::string, std::string>, 8> Shapes;
@@ -848,11 +847,20 @@ static void armOzakiRect(StringRef Csv, const Device &D) {
   SmallVector<std::string, 8> Argv = {tool(D, Calibrator::Library), "ozaki",
                                       utostr(RefN), utostr(Reps)};
   const size_t Fixed = Argv.size();
+  // A shape counts as measured when its first Ozaki-II row, its native DGEMM
+  // row and its FP32 direct row are in the model.
+  const std::string FirstOzaki =
+      "library_ozaki_rect_rel,nm" + utostr(kOzakiIIModuliCounts[0]);
+  auto measured = [&](StringRef Key) {
+    return llvm::all_of(
+        ArrayRef<StringRef>{FirstOzaki, "library_ozaki_rect_rel,dgemm",
+                            "library_direct_rect_rel,f32_f32"},
+        [&](StringRef Row) {
+          return StringRef(Content).contains((Row + "_" + Key + ",").str());
+        });
+  };
   for (const auto &[Arg, Key] : Shapes) {
-    // A shape counts as measured when its first Ozaki-II row is in the model.
-    if (!Force &&
-        StringRef(Content).contains("nm" + utostr(kOzakiIIModuliCounts[0]) +
-                                    "_" + Key + ",")) {
+    if (!Force && measured(Key)) {
       outs() << "  = " << Arg << " already measured\n";
       continue;
     }
@@ -1342,9 +1350,10 @@ int main(int argc, char **argv) {
       "  stream           stream_load,<type>, stream_store,<type>,\n"
       "                   stream_combine,pnorm and ,band\n"
       "  ozaki            library_ozaki_rel,nm<8..14> and ,dgemm\n"
-      "  ozaki-rect       library_ozaki_rect_rel,nm<k>_m<M>n<N>k<K> and\n"
-      "                   ,dgemm_m<M>n<N>k<K> (--product),\n"
-      "                   ,nm<k>_m<M>k<K> (--ozaki-rect)\n"
+      "  ozaki-rect       library_ozaki_rect_rel,nm<k>_<shape> and\n"
+      "                   ,dgemm_<shape>, library_direct_rect_rel,\n"
+      "                   <in>_<acc>_<shape>; <shape> m<M>n<N>k<K>\n"
+      "                   (--product) or m<M>k<K> (--ozaki-rect)\n"
       "  tcec             library_tcec_rel,fp16tcec\n"
       "  direct           library_direct_rel,<in>_<acc>\n"
       "  inkernel         inkernel_rel,<class> and\n"
