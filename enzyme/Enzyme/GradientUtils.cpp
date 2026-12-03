@@ -1701,6 +1701,10 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
       if (!inst)
         continue;
       auto origInstParent = isOriginal(inst->getParent());
+      // Stack allocations recreated in the allocation block have no original
+      // block and are outside every loop.
+      if (!origInstParent && isa<AllocaInst>(inst))
+        continue;
       assert(origInstParent);
       const llvm::Loop *InstLoop = OrigLI->getLoopFor(origInstParent);
       if (!InstLoop) {
