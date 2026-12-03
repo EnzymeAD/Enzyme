@@ -512,8 +512,8 @@ SmallVector<SelectInst *, 4> DiffeGradientUtils::addToDiffe(
     ss << " addingType: null\n";
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-    CustomErrorHandler(ss.str().c_str(), wrap(val), ET_NoAccumulate, nullptr,
-                       nullptr, BR);
+    CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoAccumulate,
+                       nullptr, nullptr, BR);
     finishCallbackBuilder(BR, BuilderM);
   } else {
     DebugLoc loc;
@@ -688,8 +688,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         return addedSelects;
       } else if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ET_NoType, TR.analyzer,
-                           nullptr, BR);
+        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
+                           TR.analyzer, nullptr, BR);
         finishCallbackBuilder(BR, BuilderM);
         return addedSelects;
       } else {
@@ -722,8 +722,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
          << "\n";
       if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ET_NoType, TR.analyzer,
-                           nullptr, BR);
+        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
+                           TR.analyzer, nullptr, BR);
         finishCallbackBuilder(BR, BuilderM);
         return addedSelects;
       } else {
@@ -1133,8 +1133,8 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
          << " dif:" << *dif << " mask: " << *mask << " orig: " << *orig << "\n";
       if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(orig), ET_NoDerivative, this,
-                           nullptr, BR);
+        CustomErrorHandler(ss.str().c_str(), wrap(orig),
+                           ErrorType::NoDerivative, this, nullptr, BR);
         finishCallbackBuilder(BR, BuilderM);
         return;
       } else {

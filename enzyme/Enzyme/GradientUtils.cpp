@@ -488,8 +488,8 @@ Value *GradientUtils::getOrInsertTotalMultiplicativeProduct(Value *val,
         ss << " fn: " << *lc.header->getParent() << "\n";
 
         if (CustomErrorHandler) {
-          CustomErrorHandler(str.c_str(), wrap(PN), ET_InternalError, nullptr,
-                             nullptr, nullptr);
+          CustomErrorHandler(str.c_str(), wrap(PN), ErrorType::InternalError,
+                             nullptr, nullptr, nullptr);
         } else {
           EmitFailure("GetIndexError", PN->getDebugLoc(), PN, ss.str());
         }
@@ -3030,8 +3030,9 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
           ss << "ret: " << *ret << " - " << *ret->getType() << "\n";
           ss << "malloc: " << *malloc << "\n";
           if (CustomErrorHandler) {
-            CustomErrorHandler(str.c_str(), wrap(malloc), ET_InternalError,
-                               nullptr, nullptr, nullptr);
+            CustomErrorHandler(str.c_str(), wrap(malloc),
+                               ErrorType::InternalError, nullptr, nullptr,
+                               nullptr);
           } else {
             DebugLoc loc;
             if (auto I = dyn_cast<Instruction>(malloc))
@@ -4194,8 +4195,8 @@ bool GradientUtils::legalRecompute(const Value *val,
       ss << "phi: " << *phi << "\n";
       ss << "Invalid legalRecompute query on ficticious phi\n";
       if (CustomErrorHandler) {
-        CustomErrorHandler(str.c_str(), wrap(phi), ET_InternalError, nullptr,
-                           nullptr, nullptr);
+        CustomErrorHandler(str.c_str(), wrap(phi), ErrorType::InternalError,
+                           nullptr, nullptr, nullptr);
       } else {
         EmitFailure("InvalidLegalRecompute", phi->getDebugLoc(), phi, ss.str());
       }
@@ -6186,8 +6187,9 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       ss << *arg << "\n";
       if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res = unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                               ET_NoShadow, this, nullptr, BR));
+        Value *res =
+            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
+                                      ErrorType::NoShadow, this, nullptr, BR));
         finishCallbackBuilder(BR, BuilderM);
         return res;
       } else {
@@ -6208,8 +6210,9 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       ss << " md: " << *md << "\n";
       if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res = unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                               ET_NoShadow, this, nullptr, BR));
+        Value *res =
+            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
+                                      ErrorType::NoShadow, this, nullptr, BR));
         finishCallbackBuilder(BR, BuilderM);
         return res;
       } else {
@@ -6452,9 +6455,9 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                  << " const val: " << *op;
               if (CustomErrorHandler) {
                 LLVMBuilderRef BR = startCallbackBuilder(bb);
-                ivops[i] = unwrap(CustomErrorHandler(str.c_str(), wrap(arg),
-                                                     ET_MixedActivityError,
-                                                     this, wrap(op), BR));
+                ivops[i] = unwrap(CustomErrorHandler(
+                    str.c_str(), wrap(arg), ErrorType::MixedActivityError, this,
+                    wrap(op), BR));
                 finishCallbackBuilder(BR, bb);
               } else
                 EmitWarningAlways("MixedActivityError", *arg, ss.str(),
@@ -6570,7 +6573,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         if (CustomErrorHandler) {
           LLVMBuilderRef BR = startCallbackBuilder(bb);
           itval = unwrap(CustomErrorHandler(str.c_str(), wrap(arg),
-                                            ET_MixedActivityError, this,
+                                            ErrorType::MixedActivityError, this,
                                             wrap(tval), BR));
           finishCallbackBuilder(BR, bb);
         } else
@@ -6593,7 +6596,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         if (CustomErrorHandler) {
           LLVMBuilderRef BR = startCallbackBuilder(bb);
           ifval = unwrap(CustomErrorHandler(str.c_str(), wrap(arg),
-                                            ET_MixedActivityError, this,
+                                            ErrorType::MixedActivityError, this,
                                             wrap(fval), BR));
           finishCallbackBuilder(BR, bb);
         } else
@@ -6969,8 +6972,8 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
             if (CustomErrorHandler) {
               LLVMBuilderRef BR = startCallbackBuilder(pre);
               val = unwrap(CustomErrorHandler(str.c_str(), wrap(phi),
-                                              ET_MixedActivityError, this,
-                                              wrap(preval), BR));
+                                              ErrorType::MixedActivityError,
+                                              this, wrap(preval), BR));
               finishCallbackBuilder(BR, pre);
             } else
               EmitWarningAlways("MixedActivityError", *phi, ss.str(),
@@ -7045,8 +7048,8 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
             if (CustomErrorHandler) {
               LLVMBuilderRef BR = startCallbackBuilder(pre);
               val = unwrap(CustomErrorHandler(str.c_str(), wrap(phi),
-                                              ET_MixedActivityError, this,
-                                              wrap(preval), BR));
+                                              ErrorType::MixedActivityError,
+                                              this, wrap(preval), BR));
               finishCallbackBuilder(BR, pre);
             } else
               EmitWarningAlways("MixedActivityError", *phi, ss.str(),
@@ -7110,8 +7113,8 @@ end:;
     raw_string_ostream ss(str);
     ss << "cannot find shadow for " << *oval;
     LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-    auto iv = unwrap(CustomErrorHandler(str.c_str(), wrap(oval), ET_NoShadow,
-                                        this, nullptr, BR));
+    auto iv = unwrap(CustomErrorHandler(
+        str.c_str(), wrap(oval), ErrorType::NoShadow, this, nullptr, BR));
     finishCallbackBuilder(BR, BuilderM);
     if (iv) {
       invertedPointers.insert(
@@ -8005,8 +8008,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                        << "\n";
                     if (CustomErrorHandler) {
                       CustomErrorHandler(str.c_str(), wrap(li),
-                                         ET_InternalError, nullptr, nullptr,
-                                         nullptr);
+                                         ErrorType::InternalError, nullptr,
+                                         nullptr, nullptr);
                     } else {
                       EmitFailure("InsertedPHISCEV", li->getDebugLoc(), li,
                                   ss.str());
@@ -9226,8 +9229,9 @@ void GradientUtils::computeMinCache() {
           raw_string_ostream ss(str);
           ss << "Illegal cached pointer: " << *V << "\n";
           if (CustomErrorHandler) {
-            CustomErrorHandler(str.c_str(), wrap((Value *)V), ET_InternalError,
-                               nullptr, nullptr, nullptr);
+            CustomErrorHandler(str.c_str(), wrap((Value *)V),
+                               ErrorType::InternalError, nullptr, nullptr,
+                               nullptr);
           } else {
             EmitFailure(
                 "CachedPointerError", cast<Instruction>(V)->getDebugLoc(),
@@ -9307,8 +9311,8 @@ void GradientUtils::eraseFictiousPHIs() {
           ss << "  user: " << *U << "\n";
         }
         if (CustomErrorHandler) {
-          CustomErrorHandler(str.c_str(), wrap(pp), ET_InternalError, nullptr,
-                             nullptr, nullptr);
+          CustomErrorHandler(str.c_str(), wrap(pp), ErrorType::InternalError,
+                             nullptr, nullptr, nullptr);
         } else {
           ss << " newFunc:\n" << *newFunc << "\n";
           EmitFailure("IllegalReplacePHI", I->getDebugLoc(), I, str);
@@ -10129,7 +10133,7 @@ BasicBlock *GradientUtils::addReverseBlock(BasicBlock *currentBlock,
     ss << "vec.back(): " << *vec.back() << "\n";
     if (CustomErrorHandler) {
       CustomErrorHandler(str.c_str(), wrap((Value *)currentBlock),
-                         ET_InternalError, nullptr, nullptr, nullptr);
+                         ErrorType::InternalError, nullptr, nullptr, nullptr);
     } else {
       DebugLoc loc;
       if (hasTerminator(found->second)) {
@@ -10297,8 +10301,8 @@ int GradientUtils::getIndex(
     ss << " could not find index in mapping\n";
     if (CustomErrorHandler) {
       LLVMBuilderRef BR = startCallbackBuilder(B);
-      CustomErrorHandler(ss.str().c_str(), wrap(idx.first), ET_GetIndexError,
-                         this, nullptr, BR);
+      CustomErrorHandler(ss.str().c_str(), wrap(idx.first),
+                         ErrorType::GetIndexError, this, nullptr, BR);
       finishCallbackBuilder(BR, B);
     } else {
       EmitFailure("GetIndexError", idx.first->getDebugLoc(), idx.first,
@@ -10850,8 +10854,8 @@ void GradientUtils::cacheWholeAllocationInLoop(llvm::Instruction *orig,
        << " for each iteration of loop at " << L->getHeader()->getName()
        << ", unknown allocation size";
     if (CustomErrorHandler) {
-      CustomErrorHandler(ss.str().c_str(), wrap(orig), ET_NoDerivative, nullptr,
-                         nullptr, nullptr);
+      CustomErrorHandler(ss.str().c_str(), wrap(orig), ErrorType::NoDerivative,
+                         nullptr, nullptr, nullptr);
     } else {
       EmitFailure("CannotCacheAllocation", orig->getDebugLoc(), orig, ss.str());
     }

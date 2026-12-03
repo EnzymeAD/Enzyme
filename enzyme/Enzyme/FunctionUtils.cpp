@@ -664,8 +664,8 @@ void RecursivelyReplaceAddressSpace(
     ss << " + inst: " << *inst << "\n";
 
     if (CustomErrorHandler) {
-      CustomErrorHandler(s.c_str(), wrap(inst), ET_InternalError, nullptr,
-                         nullptr, nullptr);
+      CustomErrorHandler(s.c_str(), wrap(inst), ErrorType::InternalError,
+                         nullptr, nullptr, nullptr);
     } else {
       auto instI = cast<Instruction>(inst);
       ss << *instI->getParent()->getParent() << "\n";

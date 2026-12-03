@@ -1465,8 +1465,8 @@ public:
             if (CustomErrorHandler) {
               LLVMBuilderRef BR = startCallbackBuilder(BuilderZ);
               diff = unwrap(CustomErrorHandler(str.c_str(), wrap(&I),
-                                               ET_MixedActivityError, gutils,
-                                               wrap(orig_val), BR));
+                                               ErrorType::MixedActivityError,
+                                               gutils, wrap(orig_val), BR));
               finishCallbackBuilder(BR, BuilderZ);
               if (diff)
                 needs_writebarrier = true;
@@ -1718,8 +1718,8 @@ public:
                   if (CustomErrorHandler) {
                     LLVMBuilderRef BR = startCallbackBuilder(BuilderZ);
                     valueop = unwrap(CustomErrorHandler(
-                        str.c_str(), wrap(&I), ET_MixedActivityError, gutils,
-                        wrap(orig_val), BR));
+                        str.c_str(), wrap(&I), ErrorType::MixedActivityError,
+                        gutils, wrap(orig_val), BR));
                     finishCallbackBuilder(BR, BuilderZ);
                     if (valueop)
                       needs_writebarrier = true;
@@ -6232,8 +6232,9 @@ public:
              << " expected DUP_ARG or CONSTANT found " << wt
              << ", call = " << call << "\n";
           if (CustomErrorHandler) {
-            CustomErrorHandler(str.c_str(), wrap(&call), ET_InternalError,
-                               nullptr, nullptr, nullptr);
+            CustomErrorHandler(str.c_str(), wrap(&call),
+                               ErrorType::InternalError, nullptr, nullptr,
+                               nullptr);
           } else {
             EmitFailure("MismatchArgType", call.getDebugLoc(), &call, ss.str());
           }
@@ -6584,8 +6585,9 @@ public:
                 ss << "Failed to compute consistent cache index for operation: "
                    << call << "\n";
                 if (CustomErrorHandler) {
-                  CustomErrorHandler(str.c_str(), wrap(&call), ET_InternalError,
-                                     nullptr, nullptr, nullptr);
+                  CustomErrorHandler(str.c_str(), wrap(&call),
+                                     ErrorType::InternalError, nullptr, nullptr,
+                                     nullptr);
                 } else {
                   EmitFailure("GetIndexError", call.getDebugLoc(), &call,
                               ss.str());
@@ -6650,8 +6652,9 @@ public:
               ss << " call" << call << "\n";
               ss << " augmentcall" << *augmentcall << "\n";
               if (CustomErrorHandler) {
-                CustomErrorHandler(str.c_str(), wrap(&call), ET_InternalError,
-                                   nullptr, nullptr, nullptr);
+                CustomErrorHandler(str.c_str(), wrap(&call),
+                                   ErrorType::InternalError, nullptr, nullptr,
+                                   nullptr);
               } else {
                 EmitFailure("GetIndexError", call.getDebugLoc(), &call,
                             ss.str());

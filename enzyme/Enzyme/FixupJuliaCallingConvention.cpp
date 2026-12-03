@@ -190,8 +190,8 @@ bool needsReRooting(llvm::Argument *arg, bool &anyJLStore,
     std::string s;
     llvm::raw_string_ostream ss(s);
     ss << "Unknown user of sret-like argument\n";
-    CustomErrorHandler(ss.str().c_str(), wrap(I), ET_GCRewrite, wrap(cur),
-                       wrap(arg), nullptr);
+    CustomErrorHandler(ss.str().c_str(), wrap(I), ErrorType::GCRewrite,
+                       wrap(cur), wrap(arg), nullptr);
     legal = false;
     anyJLStore = true;
     break;
@@ -396,8 +396,8 @@ bool needsReRooting(llvm::Argument *arg, bool &anyJLStore,
           llvm::raw_string_ostream ss(s);
           ss << "Could not find use of stored value\n";
           ss << " sv: " << *sv << "\n";
-          CustomErrorHandler(ss.str().c_str(), wrap(sv), ET_GCRewrite, nullptr,
-                             wrap(arg), nullptr);
+          CustomErrorHandler(ss.str().c_str(), wrap(sv), ErrorType::GCRewrite,
+                             nullptr, wrap(arg), nullptr);
         }
         legal = false;
         break;
@@ -726,8 +726,8 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
         llvm::raw_string_ostream ss(s);
         ss << "Illegal GC setup in which rerooting is required\n";
         ss << " + F: " << *F << "\n";
-        CustomErrorHandler(s.c_str(), wrap(F), ET_InternalError, nullptr,
-                           nullptr, nullptr);
+        CustomErrorHandler(s.c_str(), wrap(F), ErrorType::InternalError,
+                           nullptr, nullptr, nullptr);
       }
       assert(!rerooting);
 #endif
@@ -884,8 +884,8 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
           ss << "    + Types[" << i << "] = " << *Types[i] << "\n";
         }
         ss << " F: " << *F << "\n";
-        CustomErrorHandler(s.c_str(), wrap(F), ET_InternalError, nullptr,
-                           nullptr, nullptr);
+        CustomErrorHandler(s.c_str(), wrap(F), ErrorType::InternalError,
+                           nullptr, nullptr, nullptr);
       }
       assert(numRooting == countF.count);
     }
@@ -1113,8 +1113,8 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
                   "sret ("
                << *sret << "), but no rereturned roots at index i=" << i
                << "\n";
-            CustomErrorHandler(s.c_str(), wrap(gep), ET_InternalError, nullptr,
-                               nullptr, nullptr);
+            CustomErrorHandler(s.c_str(), wrap(gep), ErrorType::InternalError,
+                               nullptr, nullptr, nullptr);
           }
 
           sretCount++;
@@ -1201,8 +1201,8 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
             ss << " + Function containing CI: "
                << CI->getParent()->getParent()->getName() << "\n";
             if (CustomErrorHandler) {
-              CustomErrorHandler(s.c_str(), wrap(CI), ET_InternalError, nullptr,
-                                 nullptr, nullptr);
+              CustomErrorHandler(s.c_str(), wrap(CI), ErrorType::InternalError,
+                                 nullptr, nullptr, nullptr);
             } else {
               EmitFailure("UnsupportedArgument", CI->getDebugLoc(), CI,
                           ss.str());
@@ -1281,8 +1281,8 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
             ss << " + Function containing CI: "
                << CI->getParent()->getParent()->getName() << "\n";
             if (CustomErrorHandler) {
-              CustomErrorHandler(s.c_str(), wrap(CI), ET_InternalError, nullptr,
-                                 nullptr, nullptr);
+              CustomErrorHandler(s.c_str(), wrap(CI), ErrorType::InternalError,
+                                 nullptr, nullptr, nullptr);
             } else {
               EmitFailure("UnsupportedArgument", CI->getDebugLoc(), CI,
                           ss.str());

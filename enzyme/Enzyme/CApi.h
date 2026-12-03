@@ -376,6 +376,25 @@ void EnzymeGradientUtilsAddToInvertedPointerDiffeTT(
     LLVMValueRef prediff, LLVMBuilderRef BuilderM, unsigned align,
     LLVMValueRef premask);
 
+#ifdef __cplusplus
+enum class ErrorType {
+  NoDerivative = 0,
+  NoShadow = 1,
+  IllegalTypeAnalysis = 2,
+  NoType = 3,
+  IllegalFirstPointer = 4,
+  InternalError = 5,
+  TypeDepthExceeded = 6,
+  MixedActivityError = 7,
+  IllegalReplaceFicticiousPHIs = 8,
+  GetIndexError = 9,
+  NoTruncate = 10,
+  GCRewrite = 11,
+  NaNError = 12,
+  ShowInternalError = 12,
+  NoAccumulate = 13,
+};
+#else
 typedef enum {
   ET_NoDerivative = 0,
   ET_NoShadow = 1,
@@ -393,6 +412,7 @@ typedef enum {
   ET_ShowInternalError = 12,
   ET_NoAccumulate = 13,
 } ErrorType;
+#endif
 
 // Callbacks that frontends may set to customize code generation.
 typedef LLVMValueRef (*CustomErrorHandlerFn)(const char *, LLVMValueRef,

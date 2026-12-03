@@ -86,8 +86,8 @@ void CacheUtility::erase(Instruction *I) {
     ss << *newFunc << "\n";
     ss << *I << "\n";
     if (CustomErrorHandler) {
-      CustomErrorHandler(str.c_str(), wrap(I), ET_InternalError, nullptr,
-                         nullptr, nullptr);
+      CustomErrorHandler(str.c_str(), wrap(I), ErrorType::InternalError,
+                         nullptr, nullptr, nullptr);
     } else {
       EmitFailure("GetIndexError", I->getDebugLoc(), I, ss.str());
     }
