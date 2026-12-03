@@ -314,6 +314,39 @@ struct SubViewOpInterfaceReverse
   }
 };
 
+// A memory space cast moves no data, so there is no adjoint to accumulate; the
+// shadow is the same cast applied to the source's shadow.
+struct MemorySpaceCastOpInterfaceReverse
+    : public ReverseAutoDiffOpInterface::ExternalModel<
+          MemorySpaceCastOpInterfaceReverse, memref::MemorySpaceCastOp> {
+  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
+                                         MGradientUtilsReverse *gutils,
+                                         SmallVector<Value> caches) const {
+    return success();
+  }
+
+  SmallVector<Value> cacheValues(Operation *op,
+                                 MGradientUtilsReverse *gutils) const {
+    return {};
+  }
+
+  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
+                                   MGradientUtilsReverse *gutils) const {
+    auto castOp = cast<memref::MemorySpaceCastOp>(op);
+    Value source = castOp.getSource();
+    if (gutils->isConstantValue(source))
+      return success();
+
+    auto newCast =
+        cast<memref::MemorySpaceCastOp>(gutils->getNewFromOriginal(op));
+    auto shadowCast = cast<memref::MemorySpaceCastOp>(builder.clone(*newCast));
+    shadowCast.getSourceMutable().assign(
+        gutils->invertPointerM(source, builder));
+    gutils->setInvertedPointer(castOp.getDest(), shadowCast.getDest());
+    return success();
+  }
+};
+
 class MemRefClonableTypeInterface
     : public ClonableTypeInterface::ExternalModel<MemRefClonableTypeInterface,
                                                   MemRefType> {
@@ -513,6 +546,8 @@ void mlir::enzyme::registerMemRefDialectAutoDiffInterface(
     memref::AllocOp::attachInterface<MemRefMallocLike>(*context);
     memref::StoreOp::attachInterface<StoreOpInterfaceReverse>(*context);
     memref::SubViewOp::attachInterface<SubViewOpInterfaceReverse>(*context);
+    memref::MemorySpaceCastOp::attachInterface<
+        MemorySpaceCastOpInterfaceReverse>(*context);
     memref::AllocOp::attachInterface<MemRefAllocOpInterface>(*context);
 
     memref::CastOp::attachInterface<OffsetViewInterface::Model<memref::CastOp>>(
