@@ -1,10 +1,15 @@
-; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s
-; RUN: %opt < %s %OPnewLoadEnzyme -passes="enzyme,verify" -S | %lli - | FileCheck %s --check-prefix=EVAL
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -passes="enzyme,verify" -S | %lli - | FileCheck %s --check-prefix=EVAL
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s --check-prefix=DEFAULT
 
-; The tape of @big holds 1280 scalars, too many to return by value, so it is
-; kept in heap memory: the augmented function returns a pointer, the caller
-; caches the pointer for each iteration, and the reverse pass loads and frees
-; the tape. The small tape of @small is still returned by value.
+; The tape of @big holds 1280 scalars, more than -enzyme-max-tape-fields, so
+; it is kept in heap memory: the augmented function returns a pointer, the
+; caller caches the pointer for each iteration, and the reverse pass loads and
+; frees the tape. The small tape of @small is still returned by value.
+; By default every tape is returned by value.
+
+; DEFAULT: define internal { <640 x double>, <640 x double> } @augmented_big(
+; DEFAULT: define internal void @diffebig(ptr nocapture %x, ptr nocapture %"x'", { <640 x double>, <640 x double> } %tapeArg)
 
 declare <640 x double> @llvm.sin.v640f64(<640 x double>)
 declare <4 x double> @llvm.sin.v4f64(<4 x double>)

@@ -208,6 +208,7 @@ extern "C" {
 /// Print additional debug info relevant to performance
 extern llvm::cl::opt<bool> EnzymePrintPerf;
 extern llvm::cl::opt<bool> EnzymeNonPower2Cache;
+extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
@@ -246,9 +247,10 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
 
 llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
 
-/// Whether a tape of type \p T has too many scalar fields to be returned by
-/// value. Such a tape is kept in heap memory and passed around by pointer,
-/// since code generation cannot lower aggregates with very many fields.
+/// Whether a tape of type \p T has more scalar fields than
+/// -enzyme-max-tape-fields allows to be returned by value. Such a tape is kept
+/// in heap memory and passed around by pointer, since code generation cannot
+/// lower aggregates with very many fields. Disabled by default.
 bool isLargeTapeType(llvm::Type *T);
 
 class GradientUtils;
