@@ -21,7 +21,6 @@
 // Functions of the LLVM flang runtime (flang-rt) that act on Fortran
 // descriptors: allocation, pointer association, initialization and copies.
 // Their forward-mode derivative is the same call on the shadow descriptors.
-// Also helpers for the reverse-mode derivatives of assignments and SUM.
 //
 //===----------------------------------------------------------------------===//
 
@@ -32,11 +31,16 @@
 
 #include <array>
 
-namespace llvm {
-class Function;
-class Module;
-class Type;
-} // namespace llvm
+// The CFI constants come from flang's ISO_Fortran_binding.h when flang is
+// installed next to LLVM. Otherwise these are the values of LLVM flang.
+#if __has_include("flang/ISO_Fortran_binding.h")
+#include "flang/ISO_Fortran_binding.h"
+#else
+#define CFI_MAX_RANK 15
+#define CFI_type_half_float 25
+#define CFI_type_float128_Complex 38
+#define CFI_type_struct 42
+#endif
 
 /// A flang runtime function whose derivative replays it on shadows.
 struct FlangShadowReplay {
@@ -113,46 +117,5 @@ getFlangShadowReplay(llvm::StringRef name) {
       return &R;
   return nullptr;
 }
-
-// Helpers for the reverse-mode derivatives of flang runtime functions. They
-// are emitted into \p M on first use and call the flang runtime. Descriptors
-// are passed as i8 pointers.
-
-/// i8 *__enzyme_flang_descriptor_save(i8 *desc, i8 *shadow) returns a
-/// malloc'ed descriptor of the shadow of the array of \p desc: it is pointer
-/// associated with \p desc, and has the base address of \p shadow.
-llvm::Function *getOrInsertFlangDescriptorSave(llvm::Module &M);
-
-/// i8 *__enzyme_flang_shadow_realloc(i8 *shadow, i8 *to, i8 *before,
-///                                   i8 *file, i32 line)
-/// runs after an assignment to `to`, given a saved descriptor \p before of
-/// `to` from before it. It reports a fatal error if `to` has
-/// a derived type. If the assignment (re)allocated `to`, or the shadow is
-/// unallocated, it moves the allocation of the shadow to a malloc'ed
-/// descriptor, which it returns, and makes the shadow a zeroed copy of `to`.
-/// Returns null otherwise.
-llvm::Function *getOrInsertFlangShadowRealloc(llvm::Module &M);
-
-/// void __enzyme_flang_assign_reverse(i8 *shadow, i8 *dto, i8 *dfrom,
-///                                    i8 *old)
-/// is the reverse pass of `to = from`: it adds the adjoint of the elements
-/// of dto to those of dfrom (if not null) and zeroes it. dto and dfrom are
-/// saved shadow descriptors, and it frees them. If \p old is not null,
-/// it then frees the data of dto and moves the allocation of \p old back to
-/// \p shadow.
-llvm::Function *getOrInsertFlangAssignReverse(llvm::Module &M);
-
-/// i8 *__enzyme_flang_mask_save(i8 *mask) returns a malloc'ed descriptor of
-/// a copy of \p mask; null if \p mask is null.
-llvm::Function *getOrInsertFlangMaskSave(llvm::Module &M);
-
-/// void __enzyme_flang_mask_free(i8 *mask) frees a saved mask (or null).
-llvm::Function *getOrInsertFlangMaskFree(llvm::Module &M);
-
-/// void __enzyme_flang_sum_reverse_<FPTy>(i8 *darray, i8 *mask, FPTy dret)
-/// adds \p dret to each element of \p darray (a saved shadow descriptor)
-/// that \p mask (a saved mask, or null for all elements) selects, and frees
-/// \p darray.
-llvm::Function *getOrInsertFlangSumReverse(llvm::Module &M, llvm::Type *FPTy);
 
 #endif // ENZYME_FLANG_RUNTIME_H
