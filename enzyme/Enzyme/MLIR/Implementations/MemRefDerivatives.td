@@ -10,6 +10,7 @@ def : ReadOnlyIdentityOp<"memref", "ReshapeOp", [0]>;
 def : ReadOnlyIdentityOp<"memref", "TransposeOp", [0]>;
 def : ReadOnlyIdentityOp<"memref", "ViewOp", [0]>;
 def : ReadOnlyIdentityOp<"memref", "SubViewOp", [0]>;
+def : ReadOnlyIdentityOp<"memref", "MemorySpaceCastOp", [0]>;
 
 def : InactiveOp<"memref", "DimOp">;
 def : AllocationOp<"memref", "AllocOp">;
