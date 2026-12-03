@@ -1183,7 +1183,8 @@ bool preserveNVVM(bool Begin, Module &M,
     // sinh and cosh are excluded for the reason the AIR ones are: see the
     // dedicated CallPatterns in InstructionDerivatives.td. tgamma is excluded
     // because its derivative calls digamma, which OpenCL C does not have.
-    auto addOpenCL = [&](const std::string &name, unsigned nargs) {
+    auto addOpenCL = [&](StringRef nameRef, unsigned nargs) {
+      std::string name = nameRef.str();
       std::string prefix = "_Z" + std::to_string(name.size()) + name;
       std::string mathname = name + T;
       auto mangled = [&](const char *code) {
@@ -1198,15 +1199,15 @@ bool preserveNVVM(bool Begin, Module &M,
         Implements[mangled("Dh")] =
             std::make_pair(mathname, "llvm." + name + ".f16");
     };
-    for (std::string name :
+    for (StringRef name :
          {"acos",  "acosh", "asin",  "asinh", "atan",  "atanh", "cbrt",
           "ceil",  "cos",   "cospi", "erf",   "erfc",  "exp",   "exp2",
           "exp10", "expm1", "fabs",  "floor", "log",   "log2",  "log10",
           "log1p", "logb",  "rint",  "round", "rsqrt", "sin",   "sinpi",
           "sqrt",  "tan",   "tanh",  "trunc"})
       addOpenCL(name, 1);
-    for (std::string name : {"atan2", "copysign", "fdim", "fmax", "fmin",
-                             "fmod", "hypot", "pow", "remainder"})
+    for (StringRef name : {"atan2", "copysign", "fdim", "fmax", "fmin", "fmod",
+                           "hypot", "pow", "remainder"})
       addOpenCL(name, 2);
     addOpenCL("fma", 3);
   }
