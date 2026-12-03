@@ -167,18 +167,20 @@ static Error reportEstimatedRow(Session &S, const RecognizedMatmul &m,
 //       strided along K, whose launch saturates the device; a product with
 //       few output columns or with B contiguous along K does not run at the
 //       rate it gives.
-//   library_ozaki_rect_rel,nm<k>_m<M>n<N>k<K> and ,dgemm_m<M>n<N>k<K>
+//   library_ozaki_rect_rel,nm<k>_m<M>n<N>k<K> and ,dgemm_m<M>n<N>k<K>,
+//   library_direct_rect_rel,<class>_m<M>n<N>k<K>
 //       A library call of constant extents (LibrarySite::runShape), measured
 //       at them.
-//   library_ozaki_rect_rel,nm<k>_m<M>k<K>
+//   library_ozaki_rect_rel,nm<k>_m<M>k<K> and ,dgemm_m<M>k<K>,
+//   library_direct_rect_rel,<class>_m<M>k<K>
 //       (M, K) of RecognizedMatmul::profileShape, for a library call whose
 //       extents are run-time values; measured at many columns.
-//   library_ozaki_rel,nm<k> and ,dgemm
-//       A square, read as they are, and for a square runShape. The estimate of
-//       a missing rectangular Ozaki-II row multiplies the square row by the
-//       padding of profileShape (squarePaddingRatio), that of a missing
-//       native DGEMM row is the square row.
-//   library_tcec_rel,fp16tcec and library_direct_rel,<class>
+//   library_ozaki_rel,nm<k> and ,dgemm, library_direct_rel,<class>
+//       A square, read as they are. The estimate of a missing rectangular
+//       Ozaki-II row multiplies the square row by the padding of profileShape
+//       (squarePaddingRatio), that of a missing native DGEMM or direct row is
+//       the square row.
+//   library_tcec_rel,fp16tcec
 //       Every shape.
 // The command that measures a device's cost model; the rows of the extents of
 // one product also take --product MxNxK[:layout], and the (M, K) rows
@@ -647,7 +649,44 @@ struct LibrarySite {
   // are listed above kCalibrate.
   std::optional<std::array<unsigned, 3>> runShape;
 };
+
+// The shape a library call's own rows are measured at: runShape when the call
+// has one, else profileShape, of which the rows key (M, K) only.
+struct LibraryShape {
+  std::array<unsigned, 3> extents;
+  bool constant;
+
+  bool square() const {
+    return extents[0] == extents[1] && extents[1] == extents[2];
+  }
+  // "MxNxK" or "MxK", as the calibration's arguments spell it.
+  std::string text() const {
+    const std::string M = std::to_string(extents[0]),
+                      N = std::to_string(extents[1]),
+                      K = std::to_string(extents[2]);
+    return constant ? M + "x" + N + "x" + K : M + "x" + K;
+  }
+  // "m<M>n<N>k<K>" or "m<M>k<K>", as the rows' keys spell it.
+  std::string key() const {
+    const std::string M = std::to_string(extents[0]),
+                      N = std::to_string(extents[1]),
+                      K = std::to_string(extents[2]);
+    return constant ? "m" + M + "n" + N + "k" + K : "m" + M + "k" + K;
+  }
+  // The command that measures the rows of this shape.
+  std::string measure() const {
+    if (square())
+      return std::string(kCalibrate);
+    return std::string(kCalibrate) +
+           (constant ? " --product " : " --ozaki-rect ") + text();
+  }
+};
 } // namespace
+
+static LibraryShape libraryShape(const RecognizedMatmul &m,
+                                 const LibrarySite &L) {
+  return {L.runShape ? *L.runShape : m.profileShape(), L.runShape.has_value()};
+}
 
 static Expected<LibrarySite> librarySite(Session &S,
                                          const RecognizedMatmul &m) {
@@ -753,18 +792,9 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
                    << '\n';
     return Error::success();
   }
-  const std::array<unsigned, 3> shape =
-      L.runShape ? *L.runShape : m.profileShape();
-  const bool square = shape[0] == shape[1] && shape[1] == shape[2];
-  // A call of constant extents is keyed by all three, as it is measured at
-  // them; one whose column count is a run-time extent by (M, K), whose rows
-  // are measured at many columns.
-  const std::string shapeM = std::to_string(shape[0]),
-                    shapeN = std::to_string(shape[1]),
-                    shapeK = std::to_string(shape[2]);
-  const std::string shapeKey = L.runShape
-                                   ? "m" + shapeM + "n" + shapeN + "k" + shapeK
-                                   : "m" + shapeM + "k" + shapeK;
+  const LibraryShape shape = libraryShape(m, L);
+  const bool square = shape.square();
+  const std::string shapeKey = shape.key();
   const std::string family =
       square ? "library_ozaki_rel" : "library_ozaki_rect_rel";
   const double padding = squarePaddingRatio(m);
@@ -786,11 +816,7 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
   // One row name for all the moduli of the shape.
   const std::string rows =
       family + ",nm<nm>" + (square ? std::string() : "_" + shapeKey);
-  std::string measure(kCalibrate);
-  if (L.runShape && !square)
-    measure += " --product " + shapeM + "x" + shapeN + "x" + shapeK;
-  else if (!square)
-    measure += " --ozaki-rect " + shapeM + "x" + shapeK;
+  const std::string measure = shape.measure();
   if (!estimated.empty())
     if (Error E = reportEstimatedRow(
             P.S, m, "ozaki-ii library call at nm=" + estimated, rows, measure,
@@ -839,10 +865,12 @@ static Error proposeLibrarySplit(const Product &P, MatmulUnit &cm) {
 // The direct scheme as __poseidon_direct_dgemm: each FP64 operand is rounded
 // once to the library's input format and one library GEMM accumulates in FP32
 // (runtime/gemm/Direct.cu). Same numerics as the in-kernel raise up to
-// accumulation order, but a distinct realized rate. Priced only from this
-// device's measured library_direct_rel,<class> row; absent the row it is not
-// proposed. The runtime repacks operands rather than padding to a square, so
-// no shape ratio is charged.
+// accumulation order, but a distinct realized rate. The packing and widening
+// cost per MAC grows as the extents shrink, so a call is priced from the row
+// measured at its shape (LibraryShape) when the model has one, else from the
+// square library_direct_rel,<class> row; absent both it is not proposed. The
+// runtime repacks operands rather than padding to a square, so no shape ratio
+// is charged.
 //
 // f32/f32 is cuBLAS's SGEMM, reached by changing the compute type alone; it
 // does not run on tensor cores and has no MMA tile, so its tile triple is 0.
@@ -857,56 +885,64 @@ static constexpr LibraryDirectVariant kLibraryDirectVariants[] = {
     {SchemeVariant::direct(NumberFormat::FP32, NumberFormat::FP32), 0, 0, 0},
 };
 
-static Error proposeLibraryDirect(const Product &P, MatmulUnit &cm) {
+static Error proposeLibraryDirect(const Product &P, const LibrarySite &L,
+                                  MatmulUnit &cm) {
+  const LibraryShape shape = libraryShape(P.m, L);
+  SmallVector<std::string, 4> estimated;
   for (const LibraryDirectVariant &d : kLibraryDirectVariants) {
     const std::string cls = schemeFormats(d.variant, '_');
-    if (proposeLibraryCall(P, cm, d.variant, d.tileM, d.tileN, d.tileK,
-                           {"library_direct_rel", cls}) !=
-        LibraryPrice::Missing)
+    switch (
+        proposeLibraryCall(P, cm, d.variant, d.tileM, d.tileN, d.tileK,
+                           {"library_direct_rect_rel", cls + "_" + shape.key(),
+                            std::make_pair("library_direct_rel", cls)})) {
+    case LibraryPrice::Measured:
       continue;
-    if (Error E = reportMissingRow(
-            P.S, P.m, Twine(schemeTag(d.variant)) + " " + cls + " library call",
-            "library_direct_rel," + cls, kCalibrate))
-      return E;
+    case LibraryPrice::Estimated:
+      if (!shape.square())
+        estimated.push_back(cls);
+      continue;
+    case LibraryPrice::Missing:
+      if (Error E = reportMissingRow(P.S, P.m,
+                                     Twine(schemeTag(d.variant)) + " " + cls +
+                                         " library call",
+                                     "library_direct_rel," + cls, kCalibrate))
+        return E;
+      continue;
+    }
+    llvm_unreachable("a library call is measured, estimated or missing");
   }
-  return Error::success();
+  if (estimated.empty())
+    return Error::success();
+  return reportEstimatedRow(
+      P.S, P.m,
+      "direct library call as " + join(estimated, ", ") + " at " + shape.text(),
+      "library_direct_rect_rel,<class>_" + shape.key(), shape.measure(),
+      "from the square 'library_direct_rel,<class>' row");
 }
 
 // The native product (__poseidon_native_dgemm), one cublasDgemm on the real
 // M x Ncols x K for every layout combination. Its per-MAC rate depends on the
-// shape, so a call whose extents are constants of this compile is priced from
-// the row measured at those extents when the model has one; any other from
-// the square row (see LibrarySite). The square row is not an upper bound for a
-// rectangular call, whose per-MAC rate is usually worse, so the warning names
-// the row that replaces the estimate.
+// shape, so a call is priced from the row measured at its shape
+// (LibraryShape) when the model has one, else from the square row. The square
+// row is not an upper bound for a rectangular call, whose per-MAC rate is
+// usually worse, so the warning names the row that replaces the estimate.
 static Error proposeLibraryNative(const Product &P, const LibrarySite &L,
                                   MatmulUnit &cm) {
   const RecognizedMatmul &m = P.m;
-  // Extents of this compile are priced from the row measured at them, a
-  // square one also from the square row.
-  const unsigned M = L.runShape ? (*L.runShape)[0] : 0,
-                 N = L.runShape ? (*L.runShape)[1] : 0,
-                 K = L.runShape ? (*L.runShape)[2] : 0;
-  const std::string shape =
-      std::to_string(M) + "x" + std::to_string(N) + "x" + std::to_string(K);
-  const std::string rectKey = "dgemm_m" + std::to_string(M) + "n" +
-                              std::to_string(N) + "k" + std::to_string(K);
-  LibraryRows rows{"library_ozaki_rel", "dgemm"};
-  if (L.runShape)
-    rows = {"library_ozaki_rect_rel", rectKey,
-            std::make_pair("library_ozaki_rel", "dgemm")};
-  const bool rectangular = L.runShape && !(M == N && N == K);
-  switch (
-      proposeLibraryCall(P, cm, SchemeVariant::native(), 16, 16, 16, rows)) {
+  const LibraryShape shape = libraryShape(m, L);
+  const std::string rectKey = "dgemm_" + shape.key();
+  switch (proposeLibraryCall(P, cm, SchemeVariant::native(), 16, 16, 16,
+                             {"library_ozaki_rect_rel", rectKey,
+                              std::make_pair("library_ozaki_rel", "dgemm")})) {
   case LibraryPrice::Measured:
     return Error::success();
   case LibraryPrice::Estimated:
-    if (!rectangular)
+    if (shape.square())
       return Error::success();
-    return reportEstimatedRow(P.S, m, "native-dgemm library call at " + shape,
-                              "library_ozaki_rect_rel," + rectKey,
-                              std::string(kCalibrate) + " --product " + shape,
-                              "from the square 'library_ozaki_rel,dgemm' row");
+    return reportEstimatedRow(
+        P.S, m, "native-dgemm library call at " + shape.text(),
+        "library_ozaki_rect_rel," + rectKey, shape.measure(),
+        "from the square 'library_ozaki_rel,dgemm' row");
   case LibraryPrice::Missing:
     return reportMissingRow(P.S, m, "native-dgemm library call",
                             "library_ozaki_rel,dgemm", kCalibrate);
@@ -1097,7 +1133,7 @@ static Error generateMatmulCandidates(Session &S,
           return E;
         if (Error E = proposeLibrarySplit(P, cm))
           return E;
-        if (Error E = proposeLibraryDirect(P, cm))
+        if (Error E = proposeLibraryDirect(P, L, cm))
           return E;
         if (Error E = proposeLibraryNative(P, L, cm))
           return E;

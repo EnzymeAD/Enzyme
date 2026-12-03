@@ -34,6 +34,7 @@
 ; RUN: cp %t/none.csv %t/rowonly.csv && echo 'library_ozaki_rect_rel,dgemm_m128n16k16,0.2' >> %t/rowonly.csv
 ; RUN: cp %cost_models/cm_sm_120_synthetic_library.csv %t/ozmk.csv && echo 'library_ozaki_rect_rel,nm14_m128k16,0.1' >> %t/ozmk.csv
 ; RUN: cp %cost_models/cm_sm_120_synthetic_library.csv %t/square.csv && echo 'library_ozaki_rect_rel,dgemm_m16n16k16,0.2' >> %t/square.csv
+; RUN: cp %cost_models/cm_sm_120_synthetic_library.csv %t/direct.csv && echo 'library_direct_rect_rel,f16_f32_m128n16k16,0.25' >> %t/direct.csv
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/c_sq -poseidon-print 2>&1 | FileCheck \
 ; RUN:   --check-prefixes=WARN,OZEST,SQ,NATIVE %s
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/oz.csv -poseidon-cache=%t/c_oz -poseidon-print 2>&1 | FileCheck --check-prefixes=WARN,SQ,OZAKI %s
@@ -43,6 +44,7 @@
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/high.csv -poseidon-cache=%t/c_high -poseidon-print 2>&1 | FileCheck --check-prefixes=HIGH,OZAKI \
 ; RUN:   --implicit-check-not='native-dgemm library call' %s
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/mk.csv -poseidon-cache=%t/c_mk -poseidon-print 2>&1 | FileCheck --check-prefixes=WARN,SQ,OZAKI %s
+; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/direct.csv -poseidon-cache=%t/c_direct -poseidon-print 2>&1 | FileCheck --check-prefix=DIRECT %s
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/rowonly.csv -poseidon-cache=%t/c_rowonly -poseidon-print 2>&1 | FileCheck --check-prefix=HIGH \
 ; RUN:   --implicit-check-not='native-dgemm library call' %s
 ; RUN: %{opt} -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/c_square \
@@ -77,10 +79,15 @@
 ; STRICT-RAISE: error: {{.*}}strict mode: in-kernel raise as tcec_n2_f16_f32, tcec_n3_f16_f32 has no measured 'inkernel_rel,<class>_m16n16k16_browmajor' row in {{.*}}strict.csv; poseidon-calibrate --gpu <id> --product 16x16x16:browmajor measures it
 
 ; OZEST: Poseidon: matrix product 0, 16x16x16: ozaki-ii library call at nm=8, 9, 10, 11, 12, 13, 14 is priced as the square product it embeds in (the square row times 64.00): this device's cost model carries no measured 'library_ozaki_rect_rel,nm<nm>_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
+; WARN: Poseidon: matrix product 0, 16x16x16: direct library call as f16_f32, bf16_f32, tf32_f32 at 128x16x16 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
 ; WARN: Poseidon: matrix product 0, 16x16x16: native-dgemm library call at 128x16x16 is priced from the square 'library_ozaki_rel,dgemm' row: this device's cost model carries no measured 'library_ozaki_rect_rel,dgemm_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
 ; SQ: native-dgemm cublas f64/f64  compCost/MAC=2.560000e+02  rel=5.000000e-01
 ; LOW: native-dgemm cublas f64/f64  compCost/MAC=2.560000e+01  rel=5.000000e-02
 ; HIGH: native-dgemm cublas f64/f64  compCost/MAC=1.024000e+02  rel=2.000000e-01
+
+; DIRECT: Poseidon: matrix product 0, 16x16x16: direct library call as bf16_f32, tf32_f32 at 128x16x16 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
+; DIRECT: direct-dispatch cublas f16/f32  compCost/MAC=1.280000e+02  rel=2.500000e-01
+; DIRECT-NEXT: direct-dispatch cublas bf16/f32  compCost/MAC=6.000000e+00  rel=1.171875e-02
 
 ; NATIVE: Applying solution for matmul[0] -> native-dgemm cublas f64/f64
 ; OZAKI: Applying solution for matmul[0] -> ozaki-ii nm=14 wmma m16n16k16 s8/s32
