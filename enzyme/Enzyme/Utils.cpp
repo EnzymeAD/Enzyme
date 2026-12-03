@@ -109,6 +109,12 @@ llvm::cl::opt<bool> EnzymeCheckDerivativeNaN(
 llvm::cl::opt<bool> EnzymeNonPower2Cache(
     "enzyme-non-power2-cache", cl::init(false), cl::Hidden,
     cl::desc("Disable caching of integers which are not a power of 2"));
+
+llvm::cl::opt<int> EnzymeMaxTapeFields(
+    "enzyme-max-tape-fields", cl::init(-1), cl::Hidden,
+    cl::desc("Keep a subcall tape with more scalar fields than this in heap "
+             "memory and pass it by pointer, instead of returning it by value "
+             "(-1: never)"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -635,6 +641,42 @@ llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C) {
   if (EnzymeDefaultTapeType)
     return cast<PointerType>(unwrap(EnzymeDefaultTapeType(wrap(&C))));
   return getInt8PtrTy(C);
+}
+
+/// Number of scalar fields in \p T, saturating at \p Limit.
+static uint64_t countScalarFields(Type *T, uint64_t Limit) {
+  if (auto ST = dyn_cast<StructType>(T)) {
+    uint64_t N = 0;
+    for (auto E : ST->elements()) {
+      N += countScalarFields(E, Limit);
+      if (N >= Limit)
+        return Limit;
+    }
+    return N;
+  }
+  uint64_t Count = 0;
+  Type *Elem = nullptr;
+  if (auto AT = dyn_cast<ArrayType>(T)) {
+    Count = AT->getNumElements();
+    Elem = AT->getElementType();
+  } else if (auto VT = dyn_cast<FixedVectorType>(T)) {
+    Count = VT->getNumElements();
+    Elem = VT->getElementType();
+  } else {
+    return 1;
+  }
+  uint64_t PerElem = countScalarFields(Elem, Limit);
+  if (PerElem == 0)
+    return 0;
+  // Both factors are at most Limit here, so the product cannot overflow.
+  return std::min(std::min(Count, Limit) * PerElem, Limit);
+}
+
+bool isLargeTapeType(Type *T) {
+  if (EnzymeMaxTapeFields < 0)
+    return false;
+  uint64_t Max = EnzymeMaxTapeFields;
+  return countScalarFields(T, Max + 1) > Max;
 }
 
 Function *getOrInsertExponentialAllocator(Module &M, Function *newFunc,
