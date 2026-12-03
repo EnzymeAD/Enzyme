@@ -14,10 +14,23 @@ entry:
   ret double %call
 }
 
+define double @tester3(double %y, double %x) {
+entry:
+  %call = call double @atan2(double %y, double %x)
+  ret double %call
+}
+
 define double @test_derivative(double %y, double %x) {
 entry:
   %0 = tail call double (...) @__enzyme_autodiff(double (double, double)* nonnull @tester, double %y, double %x)
   %1 = tail call double (...) @__enzyme_autodiff(double (double)* nonnull @tester2, double %y)
+  ret double %0
+}
+
+; With strong zero a zero adjoint stays zero where both arguments are zero.
+define double @test_strong_zero(double %y, double %x) {
+entry:
+  %0 = tail call double (...) @__enzyme_autodiff(double (double, double)* nonnull @tester3, metadata !"enzyme_strong_zero", double %y, double %x)
   ret double %0
 }
 
@@ -49,4 +62,20 @@ declare double @__enzyme_autodiff(...)
 ; CHECK-DAG:   %[[a3:.+]] = fdiv fast double %[[a2:.+]], %[[a1]]
 ; CHECK-DAG:   %[[a4:.+]] = insertvalue { double } undef, double %[[a3]], 0
 ; CHECK-NEXT:   ret { double } %[[a4]]
+; CHECK-NEXT: }
+
+; CHECK: define internal { double, double } @diffetester3(double %y, double %x, double %differeturn)
+; CHECK-NEXT: entry:
+; CHECK-DAG:   %[[sy:.+]] = fmul fast double %differeturn, %x
+; CHECK-DAG:   %[[qy:.+]] = fdiv fast double %[[sy]], %[[den:.+]]
+; CHECK-DAG:   %[[zy:.+]] = fcmp fast oeq double %[[sy]], 0.000000e+00
+; CHECK-DAG:   %[[dy:.+]] = select fast i1 %[[zy]], double 0.000000e+00, double %[[qy]]
+; CHECK-DAG:   %[[sx:.+]] = fmul fast double %differeturn, %y
+; CHECK-DAG:   %[[qx:.+]] = fdiv fast double %[[sx]], %[[den]]
+; CHECK-DAG:   %[[zx:.+]] = fcmp fast oeq double %[[sx]], 0.000000e+00
+; CHECK-DAG:   %[[gx:.+]] = select fast i1 %[[zx]], double 0.000000e+00, double %[[qx]]
+; CHECK-DAG:   %[[dx:.+]] = {{(fneg fast double)|(fsub fast double (-)?0.000000e\+00,)}} %[[gx]]
+; CHECK-DAG:   %[[r0:.+]] = insertvalue { double, double } undef, double %[[dy]], 0
+; CHECK-DAG:   %[[r1:.+]] = insertvalue { double, double } %[[r0]], double %[[dx]], 1
+; CHECK-NEXT:   ret { double, double } %[[r1]]
 ; CHECK-NEXT: }
