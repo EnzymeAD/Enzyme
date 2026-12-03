@@ -77,7 +77,7 @@ struct FlangRuntimeCalls {
   /// The size of a descriptor of the maximal rank, without addendum.
   uint64_t descriptorBytes() const {
     uint64_t IndexBytes = M.getDataLayout().getTypeStoreSize(IndexTy);
-    return 2 * PointerBytes + 8 + CFI_MAX_RANK * 3 * IndexBytes;
+    return 2 * PointerBytes + 8 + FlangMaxRank * 3 * IndexBytes;
   }
 
   Value *load(IRBuilder<> &B, Type *T, Value *Descriptor,
@@ -103,6 +103,14 @@ struct FlangRuntimeCalls {
   Value *type(IRBuilder<> &B, Value *Descriptor) const {
     return B.CreateSExt(
         load(B, B.getInt8Ty(), Descriptor, 2 * PointerBytes + 5), I32);
+  }
+
+  /// Whether the elements are REAL or COMPLEX.
+  Value *isDifferentiable(IRBuilder<> &B, Value *Descriptor) const {
+    Value *Type = type(B, Descriptor);
+    Value *AtLeast = B.CreateICmpSGE(Type, B.getInt32(FlangTypeHalfFloat));
+    Value *AtMost = B.CreateICmpSLE(Type, B.getInt32(FlangTypeFloat128Complex));
+    return B.CreateAnd(AtLeast, AtMost);
   }
 
   CallInst *call(IRBuilder<> &B, StringRef Name, Type *Ret,
@@ -150,7 +158,7 @@ struct FlangRuntimeCalls {
              {Shape, Descriptor, B.getInt32(8), Null, NoLine});
     return Shape;
   }
-  uint64_t shapeBytes() const { return 8 * CFI_MAX_RANK; }
+  uint64_t shapeBytes() const { return 8 * FlangMaxRank; }
   /// The number of bytes of the elements of a contiguous array.
   Value *dataBytes(IRBuilder<> &B, Value *Descriptor) const {
     Value *Elements = size(B, Descriptor);
@@ -186,7 +194,12 @@ struct FlangRuntimeCalls {
                              Value *Mold) const {
     Value *Rank = rank(B, Mold);
     callVoid(B, "_FortranAAllocatableApplyMold", {Allocatable, Mold, Rank});
-#if LLVM_VERSION_MAJOR >= 21
+#if LLVM_VERSION_MAJOR >= 22
+    CallInst *CI =
+        call(B, "_FortranAAllocatableAllocate", I32,
+             {Allocatable, Null, B.getTrue(), Null, Null, NoLine, Null});
+    CI->addParamAttr(2, Attribute::ZExt);
+#elif LLVM_VERSION_MAJOR >= 21
     CallInst *CI = call(B, "_FortranAAllocatableAllocate", I32,
                         {Allocatable, Null, B.getTrue(), Null, Null, NoLine});
     CI->addParamAttr(2, Attribute::ZExt);
@@ -201,49 +214,6 @@ struct FlangRuntimeCalls {
     CallInst *CI = call(B, "_FortranAMoveAlloc", I32,
                         {To, From, Null, B.getFalse(), Null, Null, NoLine});
     CI->addParamAttr(3, Attribute::ZExt);
-  }
-};
-
-/// Adds blocks to the reverse pass of the block that \p B emits into. The
-/// block that \p B is in at the end continues the reverse pass.
-struct ReverseBlocks {
-  GradientUtils *gutils;
-  IRBuilder<> &B;
-  BasicBlock *Forward;
-  BasicBlock *Tail = nullptr;
-  SmallVector<BasicBlock *, 8> Blocks;
-
-  ReverseBlocks(GradientUtils *gutils, IRBuilder<> &B) : gutils(gutils), B(B) {
-    BasicBlock *First = B.GetInsertBlock();
-    Forward = gutils->reverseBlockToPrimal[First];
-    if (B.GetInsertPoint() == First->end())
-      return;
-    Tail = First->splitBasicBlock(B.GetInsertPoint());
-    First->getTerminator()->eraseFromParent();
-    B.SetInsertPoint(First);
-  }
-
-  BasicBlock *create(const Twine &Name) {
-    BasicBlock *BB = BasicBlock::Create(B.getContext(), Name, gutils->newFunc);
-    Blocks.push_back(BB);
-    return BB;
-  }
-
-  ~ReverseBlocks() {
-    if (Tail) {
-      B.CreateBr(Tail);
-      B.SetInsertPoint(Tail, Tail->getFirstInsertionPt());
-      Blocks.push_back(Tail);
-    }
-    BasicBlock *Last = B.GetInsertBlock();
-    auto &Reverse = gutils->reverseBlocks[Forward];
-    for (BasicBlock *BB : Blocks) {
-      gutils->reverseBlockToPrimal[BB] = Forward;
-      if (BB != Last)
-        Reverse.push_back(BB);
-    }
-    if (Last != Reverse.back())
-      Reverse.push_back(Last);
   }
 };
 
@@ -3107,10 +3077,31 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           Value *shadowFrom =
               gutils->invertPointerM(call.getArgOperand(1), Builder2);
 
+          // The assignment of an inactive `from` gives the shadow of `to`
+          // its shape; its REAL and COMPLEX elements are then zeroed.
+#if LLVM_VERSION_MAJOR >= 19
+          bool fromActive = !gutils->isConstantValue(call.getArgOperand(1));
+#else
+          bool fromActive = true;
+#endif
+          FlangRuntimeCalls RT(*gutils->newFunc->getParent(),
+                               gutils->inversionAllocs);
           auto rule = [&](Value *sTo, Value *sFrom) {
             auto dcall = Builder2.CreateCall(called->getFunctionType(), called,
                                              {sTo, sFrom, file, line});
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+            if (fromActive)
+              return;
+            Value *shadow = Builder2.CreatePointerCast(sTo, RT.PtrTy);
+            Value *zero = RT.createTemporary(Builder2);
+            RT.copyIn(Builder2, zero, shadow);
+            Value *bytes = RT.dataBytes(Builder2, zero);
+            Value *differentiable = RT.isDifferentiable(Builder2, zero);
+            bytes = Builder2.CreateSelect(
+                differentiable, bytes, ConstantInt::get(bytes->getType(), 0));
+            Builder2.CreateMemSet(RT.base(Builder2, zero), Builder2.getInt8(0),
+                                  bytes, MaybeAlign());
+            RT.copyOut(Builder2, shadow, zero);
           };
           applyChainRule(Builder2, rule, shadowTo, shadowFrom);
 
@@ -3120,11 +3111,8 @@ bool AdjointGenerator::handleKnownCallDerivatives(
       }
 
       // The reverse pass adds the adjoint of `to` to that of `from` and
-      // zeroes it. Assignment to an allocatable may (re)allocate `to`: the
-      // augmented forward pass then moves the old shadow allocation aside,
-      // as the reverse pass of earlier code still needs it, and allocates
-      // the shadow anew. The reverse pass frees it and moves the old
-      // allocation back.
+      // zeroes it. The runtime calls it makes exist since flang 19.
+#if LLVM_VERSION_MAJOR >= 19
       if (Mode == DerivativeMode::ReverseModePrimal ||
           Mode == DerivativeMode::ReverseModeGradient ||
           Mode == DerivativeMode::ReverseModeCombined) {
@@ -3184,8 +3172,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             Value *sTo = lane(shadowTo, w);
             Value *unallocated = BuilderA.CreateIsNull(RT.base(BuilderA, sTo));
             Value *needed = BuilderA.CreateOr(changed, unallocated);
-            // The old allocation follows the saved descriptor. MOVE_ALLOC
-            // from an unallocated descriptor does nothing.
+            // A reallocation moves the old shadow allocation aside, behind
+            // the saved descriptor: the reverse pass of earlier code needs
+            // it. MOVE_ALLOC from an unallocated descriptor does nothing.
             Value *dTo = RT.malloc(BuilderA, 2 * RT.descriptorBytes());
             Value *old = BuilderA.CreateConstInBoundsGEP1_64(
                 BuilderA.getInt8Ty(), dTo, RT.descriptorBytes());
@@ -3234,23 +3223,21 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
             // Only REAL and COMPLEX elements have an adjoint to move, and a
             // derived type is not supported.
-            ReverseBlocks RB(gutils, Builder2);
-            BasicBlock *Adjoint = RB.create("flang.assign.adjoint");
-            BasicBlock *Other = RB.create("flang.assign.other");
-            BasicBlock *Error = RB.create("flang.assign.error");
-            BasicBlock *Restore = RB.create("flang.assign.restore");
+            BasicBlock *Adjoint = gutils->addReverseBlock(
+                Builder2.GetInsertBlock(), "flang.assign.adjoint");
+            BasicBlock *Other =
+                gutils->addReverseBlock(Adjoint, "flang.assign.other");
+            BasicBlock *Error =
+                gutils->addReverseBlock(Other, "flang.assign.error");
+            BasicBlock *Restore =
+                gutils->addReverseBlock(Error, "flang.assign.restore");
             Value *type = RT.type(Builder2, dTo);
-            Value *active = Builder2.CreateICmpSGE(
-                type, Builder2.getInt32(CFI_type_half_float));
-            active = Builder2.CreateAnd(
-                active,
-                Builder2.CreateICmpSLE(
-                    type, Builder2.getInt32(CFI_type_float128_Complex)));
+            Value *active = RT.isDifferentiable(Builder2, dTo);
             Builder2.CreateCondBr(active, Adjoint, Other);
 
             Builder2.SetInsertPoint(Other);
             Value *derived =
-                Builder2.CreateICmpEQ(type, Builder2.getInt32(CFI_type_struct));
+                Builder2.CreateICmpEQ(type, Builder2.getInt32(FlangTypeStruct));
             derived = Builder2.CreateOr(
                 derived, Builder2.CreateICmpSLT(type, Builder2.getInt32(0)));
             Builder2.CreateCondBr(derived, Error, Restore);
@@ -3332,6 +3319,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           eraseIfUnused(call, /*erase*/ true, /*check*/ false);
         return true;
       }
+#endif
     }
 
     // float _FortranASumReal4(const Descriptor &x, const char *source,
@@ -3369,6 +3357,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         return true;
       }
 
+#if LLVM_VERSION_MAJOR >= 19
       if (Mode == DerivativeMode::ReverseModePrimal ||
           Mode == DerivativeMode::ReverseModeGradient ||
           Mode == DerivativeMode::ReverseModeCombined) {
@@ -3433,16 +3422,20 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             Value *dX = Builder2.CreateExtractValue(tape, w);
             Value *d =
                 width > 1 ? gutils->extractMeta(Builder2, dret, w) : dret;
-            ReverseBlocks RB(gutils, Builder2);
+            // The last block continues the reverse pass.
+            BasicBlock *Last = Builder2.GetInsertBlock();
+            auto block = [&](const Twine &Name) {
+              Last = gutils->addReverseBlock(Last, Name);
+              return Last;
+            };
             // Adds the adjoint of the result to the elements of a
             // contiguous array.
-            auto add = [&](Value *selected) {
+            auto add = [&](Value *selected, BasicBlock *Loop,
+                           BasicBlock *Next) {
               Value *n = RT.size(Builder2, selected);
               Value *elements = Builder2.CreatePointerCast(
                   RT.base(Builder2, selected), getUnqual(FPTy));
               BasicBlock *Pre = Builder2.GetInsertBlock();
-              BasicBlock *Loop = RB.create("flang.sum.add");
-              BasicBlock *Next = RB.create("flang.sum.added");
               Builder2.CreateCondBr(
                   Builder2.CreateICmpSGT(n, Builder2.getInt64(0)), Loop, Next);
               Builder2.SetInsertPoint(Loop);
@@ -3459,20 +3452,26 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               Builder2.SetInsertPoint(Next);
             };
             // dx = dx + dret
-            auto addAll = [&]() {
+            auto addAll = [&](BasicBlock *Loop, BasicBlock *Next) {
               Value *copy = RT.createTemporary(Builder2);
               RT.copyIn(Builder2, copy, dX);
-              add(copy);
+              add(copy, Loop, Next);
               RT.copyOut(Builder2, dX, copy);
             };
             if (!hasMask) {
-              addAll();
+              BasicBlock *Loop = block("flang.sum.add");
+              BasicBlock *Next = block("flang.sum.added");
+              addAll(Loop, Next);
             } else {
-              BasicBlock *Present = RB.create("flang.sum.mask");
-              BasicBlock *Scalar = RB.create("flang.sum.scalar");
-              BasicBlock *All = RB.create("flang.sum.all");
-              BasicBlock *Masked = RB.create("flang.sum.masked");
-              BasicBlock *Done = RB.create("flang.sum.done");
+              BasicBlock *Present = block("flang.sum.mask");
+              BasicBlock *Scalar = block("flang.sum.scalar");
+              BasicBlock *All = block("flang.sum.all");
+              BasicBlock *AllLoop = block("flang.sum.all.add");
+              BasicBlock *AllNext = block("flang.sum.all.added");
+              BasicBlock *Masked = block("flang.sum.masked");
+              BasicBlock *MaskedLoop = block("flang.sum.masked.add");
+              BasicBlock *MaskedNext = block("flang.sum.masked.added");
+              BasicBlock *Done = block("flang.sum.done");
               Builder2.CreateCondBr(Builder2.CreateIsNull(mask), All, Present);
 
               Builder2.SetInsertPoint(Present);
@@ -3489,7 +3488,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               Builder2.CreateCondBr(any, All, Done);
 
               Builder2.SetInsertPoint(All);
-              addAll();
+              addAll(AllLoop, AllNext);
               Builder2.CreateBr(Done);
 
               // dx = UNPACK(PACK(dx, mask) + dret, mask, dx)
@@ -3497,7 +3496,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               Value *packed = RT.createTemporary(Builder2);
               RT.callVoid(Builder2, "_FortranAPack",
                           {packed, dX, mask, RT.Null, RT.Null, RT.NoLine});
-              add(packed);
+              add(packed, MaskedLoop, MaskedNext);
               Value *unpacked = RT.createTemporary(Builder2);
               RT.callVoid(Builder2, "_FortranAUnpack",
                           {unpacked, packed, mask, dX, RT.Null, RT.NoLine});
@@ -3523,6 +3522,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           eraseIfUnused(call);
         return true;
       }
+#endif
     }
 
     // void _FortranAEtime(const Descriptor *values, const Descriptor *time,
@@ -3645,14 +3645,15 @@ bool AdjointGenerator::handleKnownCallDerivatives(
            Mode == DerivativeMode::ForwardModeError) &&
           !gutils->isConstantInstruction(&call)) {
         SmallVector<int, 2> shadowed;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size() &&
-              !gutils->isConstantValue(call.getArgOperand(i)))
-            shadowed.push_back(i);
         unsigned expected = 0;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size())
-            expected++;
+        for (int i : replay->shadowArgs) {
+          if (i < 0 || (unsigned)i >= call.arg_size() ||
+              isa<ConstantPointerNull>(call.getArgOperand(i)))
+            continue;
+          expected++;
+          if (!gutils->isConstantValue(call.getArgOperand(i)))
+            shadowed.push_back(i);
+        }
         // All descriptors inactive: nothing to replay, the primal call is all
         // there is (e.g. allocating an inactive variable next to an active
         // one in the same statement).

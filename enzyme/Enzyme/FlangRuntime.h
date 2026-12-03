@@ -31,24 +31,21 @@
 
 #include <array>
 
-// The CFI constants come from flang's ISO_Fortran_binding.h when flang is
-// installed next to LLVM. Otherwise these are the values of LLVM flang.
-#if __has_include("flang/ISO_Fortran_binding.h")
-#include "flang/ISO_Fortran_binding.h"
-#else
-#define CFI_MAX_RANK 15
-#define CFI_type_half_float 25
-#define CFI_type_float128_Complex 38
-#define CFI_type_struct 42
-#endif
+// Constants of LLVM flang's ISO_Fortran_binding.h.
+enum : int {
+  FlangMaxRank = 15,
+  FlangTypeHalfFloat = 25,
+  FlangTypeFloat128Complex = 38,
+  FlangTypeStruct = 42,
+};
 
 /// A flang runtime function whose derivative replays it on shadows.
 struct FlangShadowReplay {
   const char *name;
   /// Arguments that are replaced by their shadows (descriptors, or the data
-  /// address of PointerAssociateScalar); -1 marks an unused slot. All other
-  /// arguments (bounds, type info, stat, errmsg, source location, molds) are
-  /// passed unchanged.
+  /// address of PointerAssociateScalar); -1 marks an unused slot, and a null
+  /// argument is absent. All other arguments (bounds, type info, stat, errmsg,
+  /// source location, molds) are passed unchanged.
   std::array<int, 3> shadowArgs;
   /// Whether the call allocates the data of argument 0: the new shadow memory
   /// is then zeroed, as the tangent of freshly allocated memory is zero.
@@ -100,7 +97,7 @@ static const FlangShadowReplay FlangShadowReplays[] = {
     {"_FortranACopyOutAssign", {0, 1, -1}, false},
     // transformational.h
     {"_FortranAShallowCopyDirect", {0, 1, -1}, false},
-    {"_FortranAPack", {0, 1, -1}, false},
+    {"_FortranAPack", {0, 1, 3}, false},
     {"_FortranASpread", {0, 1, -1}, false},
     {"_FortranAUnpack", {0, 1, 3}, false},
     // reduction.h

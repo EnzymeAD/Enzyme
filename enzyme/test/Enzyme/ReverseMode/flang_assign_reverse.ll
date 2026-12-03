@@ -1,4 +1,4 @@
-; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme" -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 19 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme" -S | FileCheck %s; fi
 
 ; The reverse mode of flang's _FortranAAssign calls the flang runtime: the
 ; augmented forward pass mirrors a (re)allocation of `to` in its shadow, and
@@ -20,7 +20,7 @@ entry:
   ret void
 }
 
-; CHECK-LABEL: define internal void @diffef(ptr %to, ptr %"to'", ptr %from, ptr %"from'")
+; CHECK-LABEL: define internal void @diffef(ptr %to, ptr %"to'", ptr {{.*}}%from, ptr {{.*}}%"from'")
 ; CHECK: call void @_FortranAShape(ptr %[[BEFORE:.+]], ptr %to, i32 8, ptr null, i32 0)
 ; CHECK: call void @_FortranAAssign(ptr %to, ptr %from, ptr null, i32 0)
 ; CHECK: call void @_FortranAShape(ptr %[[AFTER:.+]], ptr %to, i32 8, ptr null, i32 0)
