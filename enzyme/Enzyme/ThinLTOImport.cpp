@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThinLTOImport.h"
+#include "Utils.h"
 
 #if LLVM_VERSION_MAJOR >= 20
 
@@ -32,17 +33,13 @@ using namespace llvm;
 static constexpr const char *AnchorName = "enzyme.thinlto.imports";
 static constexpr const char *LocalSuffix = ".enzyme.thinlto";
 
-static Function *calledFunction(const CallBase &CB) {
-  return dyn_cast<Function>(CB.getCalledOperand()->stripPointerCasts());
-}
-
 /// Whether \p F is one of the __enzyme_* markers that Enzyme lowers calls to.
 static bool isEnzymeMarker(const Function &F) {
   return F.isDeclaration() && F.getName().contains("__enzyme_");
 }
 
 static bool isEnzymeCall(const CallBase &CB) {
-  Function *F = calledFunction(CB);
+  Function *F = getFunctionFromCall(&CB);
   return F && isEnzymeMarker(*F);
 }
 
@@ -64,7 +61,7 @@ static SmallSetVector<Function *, 8> functionsToDifferentiate(Module &M) {
   for (size_t I = 0; I < Fns.size(); ++I)
     for (Instruction &Inst : instructions(*Fns[I]))
       if (auto *CB = dyn_cast<CallBase>(&Inst))
-        if (Function *Callee = calledFunction(*CB))
+        if (Function *Callee = getFunctionFromCall(CB))
           Fns.insert(Callee);
   return Fns;
 }
