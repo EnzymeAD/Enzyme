@@ -17,9 +17,8 @@
 // function whose function_entry_count metadata lists their GUIDs, which the
 // module summary turns into critical call edges (the mechanism sample PGO uses
 // to replay its profiled imports). The post-link half drops the anchor and
-// makes an internal copy of each imported function to differentiate, and of
-// the imported functions it calls, so the copies survive
-// EliminateAvailableExternally until Enzyme runs.
+// makes the imported functions internal, as available_externally bodies are
+// dropped before Enzyme runs.
 //
 //===----------------------------------------------------------------------===//
 
@@ -27,21 +26,15 @@
 #define ENZYME_THINLTO_IMPORT_H
 
 #include "PassUtils.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/IR/PassManager.h"
 
-namespace llvm {
-class Module;
-}
+// Enzyme defers differentiation to the ThinLTO post-link from LLVM 20 on.
+#if LLVM_VERSION_MAJOR >= 20
 
-/// At ThinLTO pre-link: request the import of every function passed to an
-/// __enzyme_* call that this module only declares, and of the declarations
-/// that functions it defines and differentiates call.
-bool enzymeThinLTORequestImports(llvm::Module &M);
-
-/// At ThinLTO post-link: drop the anchor the pre-link added, and give every
-/// imported function to differentiate an internal copy.
-bool enzymeThinLTOLocalizeImports(llvm::Module &M);
-
+/// At ThinLTO pre-link, asks the thin link to import the functions that
+/// __enzyme_* calls differentiate. At ThinLTO post-link, keeps the bodies of
+/// the imported ones until Enzyme has run.
 class EnzymeThinLTOImportPass final
     : public PassParent<EnzymeThinLTOImportPass> {
   friend PassParent<EnzymeThinLTOImportPass>;
@@ -53,4 +46,6 @@ public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &);
 };
 
-#endif
+#endif // LLVM_VERSION_MAJOR >= 20
+
+#endif // ENZYME_THINLTO_IMPORT_H

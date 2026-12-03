@@ -3300,31 +3300,18 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // PB.registerVectorizerStartEPCallback(loadPass);
   PB.registerPipelineStartEPCallback(loadNVVM);
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
-
-#if LLVM_VERSION_MAJOR >= 20
-  // Functions imported by ThinLTO are available_externally, and the
-  // optimization pipeline drops those bodies (EliminateAvailableExternally)
-  // before the OptimizerEarly callback where the post-link run differentiates.
-  // Before the post-link simplification starts, give the imported functions
-  // that __enzyme_* calls differentiate internal copies, which are simplified
-  // along with the rest of the module and stay until Enzyme has run.
-  PB.registerPipelineEarlySimplificationEPCallback(
-      [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase Phase) {
-        if (EnzymeEnable && !EnzymeLTOPreLink &&
-            Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
-          MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ true));
-      });
-#endif
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
 #if LLVM_VERSION_MAJOR >= 20
   // ThinLTO post-link pipelines do not invoke PipelineStart or
-  // FullLinkTimeOptimizationEarly callbacks, so register PreserveNVVM in
-  // PipelineEarlySimplification before IPSCCP/GlobalOpt/GlobalDCE can erase
-  // internalized Enzyme registration globals or inline target functions.
+  // FullLinkTimeOptimizationEarly callbacks. The import has to run after
+  // PreserveNVVM, which loadNVVM registered first on this extension point.
   PB.registerPipelineEarlySimplificationEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase Phase) {
-        if (Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
-          MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
+        if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
+          return;
+        // The optimization pipeline drops the bodies of the functions ThinLTO
+        // imported before the OptimizerEarly callback that differentiates.
+        MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ true));
       });
 #else
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
