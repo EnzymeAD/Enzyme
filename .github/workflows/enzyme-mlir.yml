@@ -64,7 +64,7 @@ jobs:
       with:
         persist-credentials: false
         repository: 'llvm/llvm-project'
-        ref: '939349d63c9f68c22d1ee6a8c18037de5c615a04'
+        ref: 'cdf514d84f59742e829dd666208556ff4540dd2f'
         path: 'llvm-project'
 
     - name: Set BASE_DIR
