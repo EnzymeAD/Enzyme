@@ -108,6 +108,33 @@ inline bool is_value_needed_in_reverse(
   // Inductively claim we aren't needed (and try to find contradiction)
   seen[idx] = false;
 
+  // While a rematerializable allocation is claimed unneeded, the operands of
+  // the stores into it are answered as unneeded on its behalf. Those answers
+  // are wrong once the allocation turns out to be needed, so forget them.
+  struct ForgetAnswersIfNeeded {
+    std::map<UsageKey, bool> &Seen;
+    UsageKey Allocation;
+    bool IsRematerializableAllocation;
+    std::map<UsageKey, bool> SeenBeforeAllocation;
+    ~ForgetAnswersIfNeeded() {
+      if (!IsRematerializableAllocation || !Seen[Allocation])
+        return;
+      for (auto It = Seen.begin(); It != Seen.end();) {
+        if (!It->second && !SeenBeforeAllocation.count(It->first))
+          It = Seen.erase(It);
+        else
+          ++It;
+      }
+    }
+  } ForgetAnswers{
+      seen,
+      idx,
+      VT == QueryType::Primal && !OneLevel &&
+          gutils->rematerializableAllocations.count(const_cast<Value *>(inst)),
+      {}};
+  if (ForgetAnswers.IsRematerializableAllocation)
+    ForgetAnswers.SeenBeforeAllocation = seen;
+
   if (VT == QueryType::Primal) {
     if (auto op = dyn_cast<BinaryOperator>(inst)) {
       if (op->getOpcode() == Instruction::FDiv) {
