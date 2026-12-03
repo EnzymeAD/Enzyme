@@ -297,6 +297,9 @@ collectMemoryOps(Value *Arg, const DataLayout &DL,
         // Casts don't change offset
         ToProcess.push_back({CI, CurrentOffset});
       } else if (auto *Call = dyn_cast<CallInst>(Usr)) {
+        // The callee is not a data operand, and has no capture attribute.
+        if (Call->isCallee(&U))
+          return false;
         // Get the argument index from the Use
         unsigned ArgIdx = U.getOperandNo();
         if (isNoCapture(Call, ArgIdx)) {
