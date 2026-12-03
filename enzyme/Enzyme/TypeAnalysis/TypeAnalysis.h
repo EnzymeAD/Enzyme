@@ -58,6 +58,21 @@
 
 extern const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS;
 
+/// If Name is the Itanium mangling of an OpenCL C built-in that takes only
+/// floating-point scalars (_Z4sqrtd, _Z3powff, _Z3sinDh), return the name of
+/// the built-in, and an empty string otherwise.
+static inline llvm::StringRef getOpenCLMathName(llvm::StringRef Name) {
+  size_t Len;
+  if (!Name.consume_front("_Z") || Name.consumeInteger(10, Len) ||
+      Len >= Name.size())
+    return "";
+  llvm::StringRef Args = Name.substr(Len);
+  while (Args.consume_front("Dh") || Args.consume_front("f") ||
+         Args.consume_front("d"))
+    ;
+  return Args.empty() ? Name.substr(0, Len) : "";
+}
+
 static inline bool isMemFreeLibMFunction(llvm::StringRef str,
                                          llvm::Intrinsic::ID *ID = nullptr) {
   llvm::StringRef ogstr = str;
@@ -89,6 +104,8 @@ static inline bool isMemFreeLibMFunction(llvm::StringRef str,
       str = str.substr(0, str.size() - 4);
     if (startsWith(str, "fast_"))
       str = str.substr(5, str.size() - 5);
+  } else if (llvm::StringRef CLName = getOpenCLMathName(str); !CLName.empty()) {
+    str = CLName;
   }
   if (LIBM_FUNCTIONS.find(str.str()) != LIBM_FUNCTIONS.end()) {
     if (ID)
