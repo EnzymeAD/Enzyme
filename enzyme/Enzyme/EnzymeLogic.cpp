@@ -3572,6 +3572,18 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
         }
       }
     }
+    // A narrower integer load may type only the first byte of an integer, so
+    // an integer phi known to be an integer there, and of no other type at its
+    // other bytes, is an integer throughout and has no derivative.
+    if (!PNfloatType && orig->getType()->isIntegerTy() &&
+        PNtypeT[{0}] == BaseType::Integer) {
+      bool otherType = false;
+      for (size_t i = 1; i < size && !otherType; i++)
+        otherType = PNtypeT[{(int)i}].isKnown() &&
+                    PNtypeT[{(int)i}] != BaseType::Integer;
+      if (!otherType)
+        continue;
+    }
     if (!PNfloatType) {
       std::string str;
       raw_string_ostream ss(str);
