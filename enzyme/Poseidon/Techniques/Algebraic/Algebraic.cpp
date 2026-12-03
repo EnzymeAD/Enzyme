@@ -24,6 +24,7 @@
 #include "Support/Parallel.h"
 #include "Support/Utils.h"
 #include "Targets/Target.h"
+#include "Techniques/Algebraic/HerbieAnswers.h"
 #include "Techniques/Algebraic/HerbieRun.h"
 
 #include "llvm/ADT/MapVector.h"

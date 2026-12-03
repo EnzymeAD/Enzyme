@@ -13,7 +13,7 @@
 #include "Enzyme/PassUtils.h"
 #include "Model/Evaluators.h"
 #include "Support/Utils.h"
-#include "Techniques/Algebraic/HerbieRun.h"
+#include "Techniques/Algebraic/HerbieAnswers.h"
 
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Metadata.h"

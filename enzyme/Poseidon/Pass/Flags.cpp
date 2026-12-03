@@ -9,6 +9,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
+#include "Techniques/Algebraic/HerbieRun.h"
 
 #include "poseidon/poseidon.h"
 
@@ -216,10 +217,6 @@ static std::string value(const std::vector<unsigned> &v) {
 }
 template <typename T> static std::string value(T v) {
   return std::to_string(v);
-}
-
-std::string herbieProgram(const HerbieOptions &H) {
-  return H.Binary.empty() ? POSEIDON_HERBIE_DEFAULT_BINARY : H.Binary;
 }
 
 /// Appends to `out` the name and value of every option of `key`, in the order

@@ -263,6 +263,7 @@ set(POSEIDON_SRC
     Pass/Flags.cpp
     Techniques/Algebraic/Algebraic.cpp
     Core/FPCore.cpp
+    Techniques/Algebraic/HerbieAnswers.cpp
     Techniques/Algebraic/HerbieRun.cpp
     Support/Parallel.cpp
     Solve/DP.cpp
@@ -412,7 +413,7 @@ add_subdirectory(tools)
 
 # The Herbie the pass runs by default (tools/CMakeLists.txt).
 set_source_files_properties(
-  Pass/Flags.cpp
+  Techniques/Algebraic/HerbieRun.cpp
   PROPERTIES
     COMPILE_DEFINITIONS
     POSEIDON_HERBIE_DEFAULT_BINARY="${POSEIDON_HERBIE_BINARY_PATH}")

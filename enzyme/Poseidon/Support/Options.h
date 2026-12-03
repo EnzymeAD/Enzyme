@@ -164,10 +164,6 @@ struct Options {
 /// The options of this compile, read from the -poseidon-* flags.
 Options readOptions();
 
-/// The Herbie a compile runs: -poseidon-herbie-binary, else the one the build
-/// was configured with; empty when there is neither.
-std::string herbieProgram(const HerbieOptions &H);
-
 /// The first mistake in the flags' values: a flag outside its choices, or a
 /// number flag a solve reads that was given no number or an impossible one. A
 /// compile that uses no profile reads no number flag.
