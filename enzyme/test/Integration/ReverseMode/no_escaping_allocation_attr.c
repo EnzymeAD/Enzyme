@@ -25,4 +25,6 @@ void use(double *x) {
 // CHECK-DAG: declare void @unmarked({{.*}}) {{.*}}[[UNMARKED:#[0-9]+]]
 // CHECK-DAG: attributes [[EXT]] = { {{.*}}"enzyme_no_escaping_allocation"
 // CHECK-DAG: attributes [[LOCAL]] = { {{.*}}"enzyme_no_escaping_allocation"
-// CHECK-DAG: attributes [[UNMARKED]] = { {{[^"]*}}"no-trapping-math"
+// String attributes are printed in alphabetical order, so the first one of
+// @unmarked being one of these means it has no "enzyme_no_escaping_allocation".
+// CHECK-DAG: attributes [[UNMARKED]] = { {{[^"]*}}"{{frame-pointer|no-trapping-math}}"

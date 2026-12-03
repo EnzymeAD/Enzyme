@@ -860,8 +860,8 @@ bool preserveNVVM(bool Begin, Module &M,
         } else {
           llvm::errs() << "Param of __enzyme_no_escaping_allocation must be a "
                           "constant function"
-                       << g << "\n"
-                       << *V << "\n";
+                       << g << '\n'
+                       << *V << '\n';
           llvm_unreachable("__enzyme_no_escaping_allocation");
         }
       }
