@@ -2920,9 +2920,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
       // The reverse pass adds the adjoint of `to` to that of `from` and
       // zeroes it. Assignment to an allocatable may (re)allocate `to`: the
-      // augmented forward pass then runs the same assignment on the shadows,
-      // with the old shadow data detached, and zeroes the new memory. The
-      // reverse pass frees it and restores the shadow descriptor.
+      // augmented forward pass then moves the old shadow allocation aside
+      // and makes the shadow a zeroed copy of `to`. The reverse pass frees it
+      // and moves the old allocation back.
       if (Mode == DerivativeMode::ReverseModePrimal ||
           Mode == DerivativeMode::ReverseModeGradient ||
           Mode == DerivativeMode::ReverseModeCombined) {
@@ -2938,9 +2938,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         auto &M = *gutils->newFunc->getParent();
         Type *I8PtrTy = getInt8PtrTy(call.getContext());
         unsigned width = gutils->getWidth();
-        // Per lane: the shadow descriptor of `to`, the saved shadows of `to`
-        // and `from` (or null), and the saved shadow descriptor of `to`
-        // from before a reallocation (or null). The descriptors may be
+        // Per lane: the shadow descriptor of `to`, saved descriptors of the
+        // shadows of `to` and `from` (or null), and the shadow allocation of
+        // `to` from before a reallocation (or null). The descriptors may be
         // temporaries or change by the reverse pass.
         Type *TapeTy = ArrayType::get(I8PtrTy, 4 * width);
         IRBuilder<> BuilderA(newCall->getNextNode());
@@ -2948,16 +2948,16 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         if (Mode == DerivativeMode::ReverseModeGradient) {
           tape = BuilderA.CreatePHI(TapeTy, 0);
         } else {
-          Function *realloc = getOrInsertFlangShadowAssignRealloc(M, called);
+          Function *realloc = getOrInsertFlangShadowRealloc(M);
           Function *save = getOrInsertFlangDescriptorSave(M);
+          // `to` from before the assignment, to tell whether it allocated.
+          Value *toBefore = BuilderZ.CreatePointerCast(
+              gutils->getNewFromOriginal(origTo), I8PtrTy);
+          Value *before = BuilderZ.CreateCall(save, {toBefore, toBefore});
           Value *to = BuilderA.CreatePointerCast(
               gutils->getNewFromOriginal(origTo), I8PtrTy);
           Value *from = BuilderA.CreatePointerCast(
               gutils->getNewFromOriginal(origFrom), I8PtrTy);
-          // `to` from before the assignment, to tell whether it allocated.
-          Value *toBefore = BuilderZ.CreatePointerCast(
-              gutils->getNewFromOriginal(origTo), I8PtrTy);
-          Value *before = BuilderZ.CreateCall(save, {toBefore});
           Value *file = BuilderA.CreatePointerCast(
               gutils->getNewFromOriginal(call.getArgOperand(2)), I8PtrTy);
           Value *line = gutils->getNewFromOriginal(call.getArgOperand(3));
@@ -2972,13 +2972,13 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           tape = UndefValue::get(TapeTy);
           for (unsigned w = 0; w < width; ++w) {
             Value *sTo = lane(shadowTo, w);
-            Value *sFrom = fromActive ? lane(shadowFrom, w) : from;
-            Value *old = BuilderA.CreateCall(
-                realloc, {sTo, sFrom, to, before, file, line});
-            Value *dTo = BuilderA.CreateCall(save, {sTo});
+            Value *old =
+                BuilderA.CreateCall(realloc, {sTo, to, before, file, line});
+            Value *dTo = BuilderA.CreateCall(save, {to, sTo});
             Value *dFrom =
                 fromActive
-                    ? (Value *)BuilderA.CreateCall(save, {sFrom})
+                    ? (Value *)BuilderA.CreateCall(save,
+                                                   {from, lane(shadowFrom, w)})
                     : ConstantPointerNull::get(cast<PointerType>(I8PtrTy));
             tape = BuilderA.CreateInsertValue(tape, sTo, 4 * w);
             tape = BuilderA.CreateInsertValue(tape, dTo, 4 * w + 1);
@@ -3078,14 +3078,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             Value *sX =
                 width > 1 ? gutils->extractMeta(BuilderZ, shadowX, w) : shadowX;
             Value *sXPtr = BuilderZ.CreatePointerCast(sX, I8PtrTy);
-            Value *saved = BuilderZ.CreateCall(save, {sXPtr});
+            Value *saved = BuilderZ.CreateCall(save, {x, sXPtr});
             tape = BuilderZ.CreateInsertValue(tape, saved, w);
           }
           Value *mask = BuilderZ.CreatePointerCast(
               gutils->getNewFromOriginal(call.getArgOperand(4)), I8PtrTy);
-          Value *bits =
-              BuilderZ.CreateCall(getOrInsertFlangMaskSave(M), {mask, x});
-          tape = BuilderZ.CreateInsertValue(tape, bits, width);
+          Value *savedMask =
+              BuilderZ.CreateCall(getOrInsertFlangMaskSave(M), {mask});
+          tape = BuilderZ.CreateInsertValue(tape, savedMask, width);
           if (auto I = dyn_cast<Instruction>(tape))
             gutils->TapesToPreventRecomputation.insert(I);
         }
@@ -3097,23 +3097,21 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           IRBuilder<> Builder2(&call);
           getReverseBuilder(Builder2);
           tape = lookup(tape, Builder2);
-          Value *bits = Builder2.CreateExtractValue(tape, width);
+          Value *mask = Builder2.CreateExtractValue(tape, width);
           Function *reverse = getOrInsertFlangSumReverse(M, call.getType());
           Value *dret = diffe(&call, Builder2);
           for (unsigned w = 0; w < width; ++w) {
             Value *d =
                 width > 1 ? gutils->extractMeta(Builder2, dret, w) : dret;
             auto dcall = Builder2.CreateCall(
-                reverse, {Builder2.CreateExtractValue(tape, w), bits, d});
+                reverse, {Builder2.CreateExtractValue(tape, w), mask, d});
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
           }
           setDiffe(
               &call,
               Constant::getNullValue(gutils->getShadowType(call.getType())),
               Builder2);
-          Builder2.CreateCall(
-              M.getOrInsertFunction("free", Builder2.getVoidTy(), I8PtrTy),
-              {bits});
+          Builder2.CreateCall(getOrInsertFlangMaskFree(M), {mask});
         }
         if (Mode == DerivativeMode::ReverseModeGradient)
           eraseIfUnused(call);
