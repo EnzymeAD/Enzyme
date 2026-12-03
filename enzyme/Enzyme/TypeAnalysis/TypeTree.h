@@ -77,7 +77,7 @@ template <> struct TypeTreeTraits<llvm::Type *> {
       return;
     if (CustomErrorHandler) {
       CustomErrorHandler("TypeAnalysisDepthLimit", wrap(Orig),
-                         ErrorType::TypeDepthExceeded, &Tree, nullptr, nullptr);
+                         ET_TypeDepthExceeded, &Tree, nullptr, nullptr);
     } else if (Orig) {
       EmitWarning("TypeAnalysisDepthLimit", *Orig, *Orig,
                   " not handling more than ", EnzymeMaxTypeDepth,

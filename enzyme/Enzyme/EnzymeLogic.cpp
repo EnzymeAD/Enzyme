@@ -2775,8 +2775,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                 if (CustomErrorHandler) {
                   LLVMBuilderRef BR = startCallbackBuilder(BuilderZ);
                   invertri = unwrap(CustomErrorHandler(
-                      str.c_str(), wrap(ri), ErrorType::MixedActivityError,
-                      gutils, wrap(orig_oldval), BR));
+                      str.c_str(), wrap(ri), ET_MixedActivityError, gutils,
+                      wrap(orig_oldval), BR));
                   finishCallbackBuilder(BR, BuilderZ);
                 } else
                   EmitWarningAlways("MixedActivityError", *ri, ss.str(),
@@ -3375,9 +3375,9 @@ void createTerminator(DiffeGradientUtils *gutils, BasicBlock *oBB,
                << " const val: " << *ret;
             if (CustomErrorHandler) {
               LLVMBuilderRef BR = startCallbackBuilder(nBuilder);
-              invertedPtr = unwrap(CustomErrorHandler(
-                  str.c_str(), wrap(inst), ErrorType::MixedActivityError,
-                  gutils, wrap(ret), BR));
+              invertedPtr = unwrap(CustomErrorHandler(str.c_str(), wrap(inst),
+                                                      ET_MixedActivityError,
+                                                      gutils, wrap(ret), BR));
               finishCallbackBuilder(BR, nBuilder);
             } else
               EmitWarningAlways("MixedActivityError", *inst, ss.str(),
@@ -5606,8 +5606,8 @@ public:
     if (CustomErrorHandler) {
       IRBuilder<> Builder2(getNewFromOriginal(&I));
       LLVMBuilderRef BR = startCallbackBuilder(Builder2);
-      CustomErrorHandler(ss.str().c_str(), wrap(&I), ErrorType::NoTruncate,
-                         this, nullptr, BR);
+      CustomErrorHandler(ss.str().c_str(), wrap(&I), ET_NoTruncate, this,
+                         nullptr, BR);
       finishCallbackBuilder(BR, Builder2);
       return;
     } else {
@@ -5992,8 +5992,8 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
     if (CustomErrorHandler) {
       LLVMBuilderRef BR =
           context.ip ? startCallbackBuilder(*context.ip) : nullptr;
-      CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(totrunc), BR);
+      CustomErrorHandler(ss.str().c_str(), wrap(toshow), ET_NoDerivative,
+                         nullptr, wrap(totrunc), BR);
       if (BR)
         finishCallbackBuilder(BR, *context.ip);
       return NewF;
@@ -6085,8 +6085,8 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
     if (CustomErrorHandler) {
       LLVMBuilderRef BR =
           context.ip ? startCallbackBuilder(*context.ip) : nullptr;
-      CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(tobatch), BR);
+      CustomErrorHandler(ss.str().c_str(), wrap(toshow), ET_NoDerivative,
+                         nullptr, wrap(tobatch), BR);
       if (BR)
         finishCallbackBuilder(BR, *context.ip);
       return NewF;
@@ -6384,8 +6384,8 @@ EnzymeLogic::CreateTrace(RequestContext context, llvm::Function *totrace,
     if (CustomErrorHandler) {
       LLVMBuilderRef BR =
           context.ip ? startCallbackBuilder(*context.ip) : nullptr;
-      CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(totrace), BR);
+      CustomErrorHandler(ss.str().c_str(), wrap(toshow), ET_NoDerivative,
+                         nullptr, wrap(totrace), BR);
       if (BR)
         finishCallbackBuilder(BR, *context.ip);
       auto newFunc = tutils->newFunc;

@@ -1371,7 +1371,7 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
       ss << " origin=" << *Origin;
 
     if (CustomErrorHandler) {
-      CustomErrorHandler(str.c_str(), wrap(Val), ErrorType::IllegalTypeAnalysis,
+      CustomErrorHandler(str.c_str(), wrap(Val), ET_IllegalTypeAnalysis,
                          (void *)this, wrap(Origin), nullptr);
     }
     if (auto I = dyn_cast<Instruction>(Val)) {
@@ -1478,7 +1478,7 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
     ss << "enzyme_type " << TT.str() << " names offset " << pair.first[0]
        << " beyond the " << RegSize << " bytes of " << *Val << " in " << I;
     if (CustomErrorHandler)
-      CustomErrorHandler(str.c_str(), wrap(&I), ErrorType::IllegalTypeAnalysis,
+      CustomErrorHandler(str.c_str(), wrap(&I), ET_IllegalTypeAnalysis,
                          (void *)TA, wrap(Val), nullptr);
     EmitFailure("BadEnzymeType", I.getDebugLoc(), &I, ss.str());
     llvm::report_fatal_error("Canonicalization failed");
@@ -2325,8 +2325,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     if (!legal) {
       if (CustomErrorHandler)
         CustomErrorHandler("Could not keep minus one", wrap(&gep),
-                           ErrorType::IllegalTypeAnalysis, this, nullptr,
-                           nullptr);
+                           ET_IllegalTypeAnalysis, this, nullptr, nullptr);
       else {
         dump();
         llvm::errs() << " could not perform minus one for gep'd: " << gep
@@ -2605,8 +2604,8 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
                    << " rhs: " << getAnalysis(BO->getOperand(0)).str() << "\n";
                 if (CustomErrorHandler) {
                   CustomErrorHandler(str.c_str(), wrap(BO),
-                                     ErrorType::IllegalTypeAnalysis,
-                                     (void *)this, wrap(BO), nullptr);
+                                     ET_IllegalTypeAnalysis, (void *)this,
+                                     wrap(BO), nullptr);
                 }
                 EmitFailure("IllegalUpdateAnalysis", BO->getDebugLoc(), BO,
                             ss.str());
@@ -2632,8 +2631,8 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
                    << "\n";
                 if (CustomErrorHandler) {
                   CustomErrorHandler(str.c_str(), wrap(BO),
-                                     ErrorType::IllegalTypeAnalysis,
-                                     (void *)this, wrap(BO), nullptr);
+                                     ET_IllegalTypeAnalysis, (void *)this,
+                                     wrap(BO), nullptr);
                 }
                 EmitFailure("IllegalUpdateAnalysis", BO->getDebugLoc(), BO,
                             ss.str());
@@ -2700,9 +2699,8 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
         ss << "Illegal binopIn(consts): " << *bo << " lhs: " << vd1.str()
            << " rhs: " << vd2.str() << "\n";
         if (CustomErrorHandler) {
-          CustomErrorHandler(str.c_str(), wrap(bo),
-                             ErrorType::IllegalTypeAnalysis, (void *)this,
-                             wrap(bo), nullptr);
+          CustomErrorHandler(str.c_str(), wrap(bo), ET_IllegalTypeAnalysis,
+                             (void *)this, wrap(bo), nullptr);
         }
         EmitFailure("IllegalUpdateAnalysis", bo->getDebugLoc(), bo, ss.str());
         report_fatal_error("Performed illegal updateAnalysis");
@@ -3419,8 +3417,8 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
           ss << "val: " << *Args[0];
         ss << "origin: " << *origin;
         CustomErrorHandler(str.c_str(), wrap(Args[0] ? Args[0] : origin),
-                           ErrorType::IllegalTypeAnalysis, (void *)this,
-                           wrap(origin), nullptr);
+                           ET_IllegalTypeAnalysis, (void *)this, wrap(origin),
+                           nullptr);
       }
       RHS.checkedOrIn(Data, /*PointerIntSame*/ false, LegalOr);
       if (CustomErrorHandler && !LegalOr) {
@@ -3430,9 +3428,8 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
            << " new: " << Data.str() << "\n";
         ss << "val: " << *Args[1];
         ss << "origin: " << *origin;
-        CustomErrorHandler(str.c_str(), wrap(Args[1]),
-                           ErrorType::IllegalTypeAnalysis, (void *)this,
-                           wrap(origin), nullptr);
+        CustomErrorHandler(str.c_str(), wrap(Args[1]), ET_IllegalTypeAnalysis,
+                           (void *)this, wrap(origin), nullptr);
       }
     }
     if (direction & DOWN)
@@ -3503,7 +3500,7 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
                  << "\n";
               if (CustomErrorHandler) {
                 CustomErrorHandler(str.c_str(), wrap(origin),
-                                   ErrorType::IllegalTypeAnalysis, (void *)this,
+                                   ET_IllegalTypeAnalysis, (void *)this,
                                    wrap(origin), nullptr);
               }
               EmitFailure("IllegalUpdateAnalysis", origin->getDebugLoc(),
@@ -3665,9 +3662,8 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
         ss << "Illegal binopIn(down): " << Opcode << " lhs: " << Result.str()
            << " rhs: " << AnalysisRHS.str() << "\n";
         if (CustomErrorHandler) {
-          CustomErrorHandler(str.c_str(), wrap(origin),
-                             ErrorType::IllegalTypeAnalysis, (void *)this,
-                             wrap(origin), nullptr);
+          CustomErrorHandler(str.c_str(), wrap(origin), ET_IllegalTypeAnalysis,
+                             (void *)this, wrap(origin), nullptr);
         }
         EmitFailure("IllegalUpdateAnalysis", origin->getDebugLoc(), origin,
                     ss.str());
@@ -3968,9 +3964,8 @@ void TypeAnalyzer::visitMemTransferCommon(llvm::CallBase &MTI) {
        << getAnalysis(MTI.getArgOperand(1)).str() << "\n";
 
     if (CustomErrorHandler) {
-      CustomErrorHandler(str.c_str(), wrap(&MTI),
-                         ErrorType::IllegalTypeAnalysis, (void *)this,
-                         wrap(&MTI), nullptr);
+      CustomErrorHandler(str.c_str(), wrap(&MTI), ET_IllegalTypeAnalysis,
+                         (void *)this, wrap(&MTI), nullptr);
     }
     EmitFailure("IllegalUpdateAnalysis", MTI.getDebugLoc(), &MTI, ss.str());
     report_fatal_error("Performed illegal updateAnalysis");
@@ -4651,9 +4646,8 @@ void TypeAnalyzer::visitIntrinsicInst(llvm::IntrinsicInst &I) {
       ss << "Illegal binopIn(intr): " << I << " lhs: " << vd.str()
          << " rhs: " << getAnalysis(I.getOperand(1)).str() << "\n";
       if (CustomErrorHandler) {
-        CustomErrorHandler(str.c_str(), wrap(&I),
-                           ErrorType::IllegalTypeAnalysis, (void *)this,
-                           wrap(&I), nullptr);
+        CustomErrorHandler(str.c_str(), wrap(&I), ET_IllegalTypeAnalysis,
+                           (void *)this, wrap(&I), nullptr);
       }
       EmitFailure("IllegalUpdateAnalysis", I.getDebugLoc(), &I, ss.str());
       report_fatal_error("Performed illegal updateAnalysis");
@@ -4930,8 +4924,7 @@ void analyzeIntelSubscriptIntrinsic(IntrinsicInst &II, TypeAnalyzer &TA) {
     if (!legal) {
       if (CustomErrorHandler)
         CustomErrorHandler("Could not keep minus one", wrap(&II),
-                           ErrorType::IllegalTypeAnalysis, &TA, nullptr,
-                           nullptr);
+                           ET_IllegalTypeAnalysis, &TA, nullptr, nullptr);
       else {
         TA.dump();
         llvm::errs()
@@ -7405,7 +7398,7 @@ ConcreteType TypeResults::firstPointer(size_t num, Value *val, Instruction *I,
       ss << "Illegal firstPointer, num: " << num << " q: " << q.str() << "\n";
       ss << " at " << *val << " from " << *I << "\n";
       if (CustomErrorHandler) {
-        CustomErrorHandler(str.c_str(), wrap(I), ErrorType::IllegalFirstPointer,
+        CustomErrorHandler(str.c_str(), wrap(I), ET_IllegalFirstPointer,
                            &analyzer, nullptr, nullptr);
       }
       llvm::errs() << ss.str() << "\n";

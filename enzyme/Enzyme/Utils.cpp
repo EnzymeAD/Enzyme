@@ -4545,7 +4545,7 @@ llvm::Value *SanitizeDerivatives(llvm::Value *val, llvm::Value *toset,
       B.SetInsertPoint(bad);
       if (CustomErrorHandler) {
         LLVMBuilderRef BR = startCallbackBuilder(B);
-        CustomErrorHandler("NaN Error", wrap(inp), ErrorType::NaNError, nullptr,
+        CustomErrorHandler("NaN Error", wrap(inp), ET_NaNError, nullptr,
                            wrap(msg_ptr), BR);
         finishCallbackBuilder(BR, B);
       } else {
@@ -4873,8 +4873,8 @@ llvm::Value *transpose(std::string floatType, IRBuilder<> &B, llvm::Value *V,
     llvm::raw_string_ostream ss(s);
     ss << "cannot handle unknown trans blas value\n" << V;
     if (CustomErrorHandler) {
-      CustomErrorHandler(ss.str().c_str(), nullptr, ErrorType::NoDerivative,
-                         nullptr, nullptr, nullptr);
+      CustomErrorHandler(ss.str().c_str(), nullptr, ET_NoDerivative, nullptr,
+                         nullptr, nullptr);
     } else {
       EmitFailure("unknown trans blas value", B.getCurrentDebugLocation(),
                   B.GetInsertBlock()->getParent(), ss.str());
@@ -5176,9 +5176,9 @@ llvm::Value *EmitNoDerivativeError(const std::string &message,
                                    llvm::Value *condition) {
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(Builder2);
-    Value *res = unwrap(CustomErrorHandler(message.c_str(), wrap(&inst),
-                                           ErrorType::NoDerivative, gutils,
-                                           wrap(condition), BR));
+    Value *res =
+        unwrap(CustomErrorHandler(message.c_str(), wrap(&inst), ET_NoDerivative,
+                                  gutils, wrap(condition), BR));
     finishCallbackBuilder(BR, Builder2);
     return res;
   } else if (EnzymeRuntimeError) {
@@ -5220,8 +5220,8 @@ bool EmitNoDerivativeError(const std::string &message, Value *todiff,
   if (CustomErrorHandler) {
     LLVMBuilderRef BR =
         context.ip ? startCallbackBuilder(*context.ip) : nullptr;
-    CustomErrorHandler(message.c_str(), wrap(toshow), ErrorType::NoDerivative,
-                       nullptr, wrap(todiff), BR);
+    CustomErrorHandler(message.c_str(), wrap(toshow), ET_NoDerivative, nullptr,
+                       wrap(todiff), BR);
     if (BR)
       finishCallbackBuilder(BR, *context.ip);
     return true;
@@ -5262,7 +5262,7 @@ void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(Builder2);
-    CustomErrorHandler(message.c_str(), wrap(&inst), ErrorType::NoType,
+    CustomErrorHandler(message.c_str(), wrap(&inst), ET_NoType,
                        gutils->TR.analyzer, nullptr, BR);
     finishCallbackBuilder(BR, Builder2);
   } else if (EnzymeRuntimeError) {

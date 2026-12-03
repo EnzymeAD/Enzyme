@@ -376,7 +376,28 @@ void EnzymeGradientUtilsAddToInvertedPointerDiffeTT(
     LLVMValueRef prediff, LLVMBuilderRef BuilderM, unsigned align,
     LLVMValueRef premask);
 
+typedef enum {
+  ET_NoDerivative = 0,
+  ET_NoShadow = 1,
+  ET_IllegalTypeAnalysis = 2,
+  ET_NoType = 3,
+  ET_IllegalFirstPointer = 4,
+  ET_InternalError = 5,
+  ET_TypeDepthExceeded = 6,
+  ET_MixedActivityError = 7,
+  ET_IllegalReplaceFicticiousPHIs = 8,
+  ET_GetIndexError = 9,
+  ET_NoTruncate = 10,
+  ET_GCRewrite = 11,
+  ET_NaNError = 12,
+  ET_ShowInternalError = 12,
+  ET_NoAccumulate = 13,
+} ErrorType;
+
 // Callbacks that frontends may set to customize code generation.
+typedef LLVMValueRef (*CustomErrorHandlerFn)(const char *, LLVMValueRef,
+                                             ErrorType, const void *,
+                                             LLVMValueRef, LLVMBuilderRef);
 typedef LLVMValueRef (*CustomAllocatorFn)(LLVMBuilderRef, LLVMTypeRef,
                                           LLVMValueRef /*Count*/,
                                           LLVMValueRef /*Align*/, uint8_t,
@@ -399,6 +420,7 @@ typedef void (*EnzymeShadowAllocRewriteFn)(LLVMValueRef, void *, LLVMValueRef,
                                            uint64_t, LLVMValueRef, uint8_t);
 typedef LLVMValueRef (*EnzymeFixupReturnFn)(LLVMBuilderRef, LLVMValueRef);
 
+extern CustomErrorHandlerFn CustomErrorHandler;
 extern CustomAllocatorFn CustomAllocator;
 extern CustomDeallocatorFn CustomDeallocator;
 extern CustomZeroFn CustomZero;

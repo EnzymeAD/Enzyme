@@ -2751,7 +2751,7 @@ static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
       os << "            ss << \"found: \" << *found->second << \"\\n\";\n";
       os << "            if (CustomErrorHandler) {\n";
       os << "              CustomErrorHandler(str.c_str(), wrap(&(" << origName
-         << ")), ErrorType::InternalError,\n";
+         << ")), ET_InternalError,\n";
       os << "                                 nullptr, nullptr, nullptr);\n";
       os << "            } else {\n";
       os << "              EmitFailure(\"PHIError\", (" << origName
@@ -2782,7 +2782,7 @@ static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
       os << "            ss << \"found: \" << *found->second << \"\\n\";\n";
       os << "            if (CustomErrorHandler) {\n";
       os << "              CustomErrorHandler(str.c_str(), wrap(&(" << origName
-         << ")), ErrorType::InternalError,\n";
+         << ")), ET_InternalError,\n";
       os << "                                 nullptr, nullptr, nullptr);\n";
       os << "            } else {\n";
       os << "              EmitFailure(\"PHIError\", (" << origName

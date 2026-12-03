@@ -2542,8 +2542,8 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             if (CustomErrorHandler) {
               LLVMBuilderRef BR = startCallbackBuilder(BuilderZ);
               dval = unwrap(CustomErrorHandler(str.c_str(), wrap(&call),
-                                               ErrorType::MixedActivityError,
-                                               gutils, wrap(valOp), BR));
+                                               ET_MixedActivityError, gutils,
+                                               wrap(valOp), BR));
               finishCallbackBuilder(BR, BuilderZ);
             } else
               EmitWarningAlways("MixedActivityError", call, ss.str(),
