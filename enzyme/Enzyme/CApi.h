@@ -24,6 +24,10 @@
 #ifndef ENZYME_CAPI_H
 #define ENZYME_CAPI_H
 
+#ifndef __cplusplus
+#error "CApi.h uses C++ types and must be compiled as C++"
+#endif
+
 #include "llvm-c/Core.h"
 #include "llvm-c/DataTypes.h"
 // #include "llvm-c/Initialization.h"
@@ -376,7 +380,6 @@ void EnzymeGradientUtilsAddToInvertedPointerDiffeTT(
     LLVMValueRef prediff, LLVMBuilderRef BuilderM, unsigned align,
     LLVMValueRef premask);
 
-#ifdef __cplusplus
 enum class ErrorType {
   NoDerivative = 0,
   NoShadow = 1,
@@ -394,25 +397,6 @@ enum class ErrorType {
   ShowInternalError = 12,
   NoAccumulate = 13,
 };
-#else
-typedef enum {
-  ET_NoDerivative = 0,
-  ET_NoShadow = 1,
-  ET_IllegalTypeAnalysis = 2,
-  ET_NoType = 3,
-  ET_IllegalFirstPointer = 4,
-  ET_InternalError = 5,
-  ET_TypeDepthExceeded = 6,
-  ET_MixedActivityError = 7,
-  ET_IllegalReplaceFicticiousPHIs = 8,
-  ET_GetIndexError = 9,
-  ET_NoTruncate = 10,
-  ET_GCRewrite = 11,
-  ET_NaNError = 12,
-  ET_ShowInternalError = 12,
-  ET_NoAccumulate = 13,
-} ErrorType;
-#endif
 
 // Callbacks that frontends may set to customize code generation.
 typedef LLVMValueRef (*CustomErrorHandlerFn)(const char *, LLVMValueRef,
