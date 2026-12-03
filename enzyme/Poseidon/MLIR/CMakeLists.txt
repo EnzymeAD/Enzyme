@@ -27,15 +27,15 @@ add_mlir_library(
   MLIRIR
   MLIRMathDialect
   MLIRPass
-  MLIRTensorDialect
-  PoseidonHerbie)
+  MLIRTensorDialect)
+# The Herbie runner's headers, named from Poseidon's source directory.
+target_include_directories(
+  MLIRPoseidonTransforms
+  PRIVATE ${POSEIDON_SOURCE_DIR})
 
-set_source_files_properties(
-  PoseidonRewrite.cpp
-  PROPERTIES COMPILE_DEFINITIONS HERBIE_BINARY="${POSEIDON_HERBIE_BINARY_PATH}")
-
+# The tool links the Herbie runner the plugin links (../CMakeLists.txt).
 add_llvm_executable(poseidon-mlir-opt poseidon-mlir-opt.cpp
-                    PARTIAL_SOURCES_INTENDED)
+                    $<TARGET_OBJECTS:poseidon_herbie> PARTIAL_SOURCES_INTENDED)
 llvm_update_compile_flags(poseidon-mlir-opt)
 target_link_libraries(
   poseidon-mlir-opt

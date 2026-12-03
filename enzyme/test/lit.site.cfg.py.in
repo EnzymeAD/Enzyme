@@ -66,6 +66,31 @@ if len("@ENZYME_BINARY_DIR@") == 0:
   eclang += "-I " + os.path.dirname(os.path.abspath(__file__)) + "/Integration" 
 
 config.substitutions.append(('%eopt', emopt))
+etranslate = config.enzyme_obj_root + "/Enzyme/MLIR/enzymemlir-translate/enzymemlir-translate"
+if len("@ENZYME_BINARY_DIR@") == 0:
+  etranslate = os.path.dirname(os.path.abspath(__file__)) + "/../enzymemlir-translate"
+config.substitutions.append(('%etranslate', etranslate))
+if os.path.exists(etranslate):
+  config.available_features.add('enzymemlir-translate')
+
+# flang -fc1 has no search path for the intrinsic modules when they live in the
+# driver's resource directory, so pass the driver's. A flang that rejects
+# -print-file-name, or prints a bare name, needs no path.
+# TODO: Revisit once flang's intrinsic module layout has settled upstream.
+flang = config.llvm_tools_dir + "/flang"
+flang_fc1 = flang + " -fc1"
+if os.path.exists(flang):
+  import subprocess
+  try:
+    builtins_mod = subprocess.check_output(
+        [flang, "-print-file-name=__fortran_builtins.mod"], text=True,
+        stderr=subprocess.DEVNULL).strip()
+    if os.path.isabs(builtins_mod):
+      flang_fc1 += " -fintrinsic-modules-path=" + os.path.dirname(builtins_mod)
+  except subprocess.CalledProcessError:
+    pass
+config.substitutions.append(('%flang_fc1', flang_fc1))
+
 config.substitutions.append(('%llvmver', config.llvm_ver))
 config.substitutions.append(('%FileCheck', config.llvm_tools_dir + "/FileCheck"))
 config.substitutions.append(('%clang', eclang))
@@ -116,6 +141,23 @@ if len("@ENZYME_BINARY_DIR@") == 0:
 config.substitutions.append(('%loadClangEnzyme', oldPM if int(config.llvm_ver) < 15 else newPM))
 config.substitutions.append(('%newLoadClangEnzyme', newPM))
 
+# LLDEnzyme, the plugin meant for opt/lld. Unlike LLVMEnzyme it is built with
+# ENZYME_RUNPASS, so it registers the pass builder extension points and can be
+# used to run the pipelines a linker would (e.g. -passes='lto<O2>'). ClangEnzyme
+# cannot be used here: it registers clang plugins whose symbols opt lacks.
+loadLLDEnzymeOpt = ''
+if len("@ENZYME_BINARY_DIR@") != 0:
+  loadLLDEnzymeOpt = (' -load-pass-plugin=@ENZYME_BINARY_DIR@/Enzyme/LLDEnzyme-'
+                      + config.llvm_ver + config.llvm_shlib_ext)
+config.substitutions.append(('%loadLLDEnzymeOpt', loadLLDEnzymeOpt))
+
+loadTestCallHandler = ''
+if len("@ENZYME_BINARY_DIR@") != 0 and "@ENZYME_TEST_PLUGIN_ENABLED@" == "1":
+  loadTestCallHandler = (' -load=@ENZYME_BINARY_DIR@/test/EnzymeTestCallHandler-'
+                         + config.llvm_ver + config.llvm_shlib_ext)
+  config.available_features.add('enzyme_test_plugin')
+config.substitutions.append(('%loadTestCallHandler', loadTestCallHandler))
+
 config.substitutions.append(('%hasMPFR', has_mpfr))
 
 # Fortran-specific configuration
@@ -140,11 +182,38 @@ if "@ENZYME_MPI_FORTRAN_ENABLED@" == "1":
         config.environment['HOME'] = os.environ['HOME']
 
 # Built by ENZYME_FLANG=ON; lets flang run Enzyme itself instead of piping IR to opt.
+# -Xflang -load also registers Enzyme's options, so that -mllvm -enzyme-* parses.
+flangEnzyme = ('@ENZYME_BINARY_DIR@/Enzyme/FlangEnzyme-'
+               + config.llvm_ver + config.llvm_shlib_ext)
 config.substitutions.append(('%loadFlangEnzyme',
-                             ' -fpass-plugin=@ENZYME_BINARY_DIR@/Enzyme/FlangEnzyme-'
-                             + config.llvm_ver + config.llvm_shlib_ext))
+                             ' -fpass-plugin=' + flangEnzyme
+                             + ' -Xflang -load -Xflang ' + flangEnzyme))
 if "@ENZYME_FLANG_ENABLED@" == "1" and os.path.basename(config.fc).startswith("flang"):
     config.available_features.add('flangenzyme')
+
+# The config file FlangEnzyme-XX.cfg next to the plugin loads Enzyme into flang
+# and, for -flto, into lld; the flangenzyme_lld feature needs an ld.lld beside
+# the Fortran compiler or on the PATH.
+config.substitutions.append(('%flangEnzymeConfig',
+                             ' --config=@ENZYME_BINARY_DIR@/Enzyme/FlangEnzyme-'
+                             + config.llvm_ver + '.cfg'))
+if 'flangenzyme' in config.available_features:
+    import shutil
+    fc_dir = os.path.dirname(shutil.which(config.fc) or config.fc)
+    if (os.path.exists(os.path.join(fc_dir, 'ld.lld'))
+            or shutil.which('ld.lld') is not None):
+        config.available_features.add('flangenzyme_lld')
+
+# %flang_enzyme runs `flang -fc1` with FlangEnzymeMLIR loaded. The
+# flang_enzyme_mlir feature needs flang's pass pipeline callbacks (LLVM 24+).
+flang_enzyme_plugin = '@ENZYME_BINARY_DIR@/Enzyme/MLIR/Flang/FlangEnzymeMLIR-' + config.llvm_ver + config.llvm_shlib_ext
+if len("@ENZYME_BINARY_DIR@") == 0:
+  flang_enzyme_plugin = os.path.dirname(os.path.abspath(__file__)) + "/../Enzyme/MLIR/Flang/FlangEnzymeMLIR-" + config.llvm_ver + config.llvm_shlib_ext
+config.substitutions.append(('%flang_enzyme',
+  flang_fc1 + " -load " + flang_enzyme_plugin))
+if (int(config.llvm_ver) >= 24 and os.path.exists(flang)
+        and os.path.exists(flang_enzyme_plugin)):
+    config.available_features.add('flang_enzyme_mlir')
 
 # Let the main config do the real work.
 cfgfile = "@ENZYME_SOURCE_DIR@/test/lit.cfg.py"

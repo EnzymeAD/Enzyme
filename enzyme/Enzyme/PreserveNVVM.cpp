@@ -30,6 +30,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -42,7 +43,10 @@
 
 #include "llvm/Pass.h"
 
+#include "DesulAtomics.h"
+
 #include "llvm/Transforms/Utils.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <map>
 
@@ -1044,7 +1048,8 @@ bool preserveNVVM(bool Begin, Module &M,
           "normcdfinv", "normcdf", "lgamma",    "ldexp",  "scalbn", "frexp",
           "modf",       "fmod",    "remainder", "remquo", "powi",   "tgamma",
           "round",      "fdim",    "ilogb",     "logb",   "isinf",  "pow",
-          "sqrt",       "finite",  "fabs",      "fmax"}) {
+          "sqrt",       "rsqrt",   "finite",    "fabs",   "fmax",   "fmin",
+          "copysign"}) {
       std::string nvname = "__nv_" + name;
       std::string llname = "llvm." + name + ".";
       std::string mathname = name;
@@ -1105,8 +1110,8 @@ bool preserveNVVM(bool Begin, Module &M,
 
       Implements[nvname] = std::make_pair(mathname, llname);
     }
-    // Metal AIR (air.<name>.f32 / air.<name>.f64 -- Metal has no long
-    // double, so there is no third T variant here).
+    // Metal AIR (air.<name>.f32 / air.<name>.f64, plus air.<name>.f16 when
+    // T == "f" -- Metal has no long double, so there is no third T variant).
     // tanh/cosh/sinh (and their fast_ forms) are deliberately excluded here:
     // CallPattern matching (see InstructionDerivatives.td) runs against this
     // same enzyme_math-substituted name, so tagging air.tanh.f32 here would
@@ -1114,14 +1119,21 @@ bool preserveNVVM(bool Begin, Module &M,
     // companion is hardcoded to the libm name "coshf", not "air.cosh.f32" --
     // rather than through the dedicated air.tanh.f32 CallPattern that exists
     // specifically to keep the companion AIR-native.
-    for (std::string name : {"sin", "cos", "tan", "asin", "acos", "atan",
-                             "atan2", "exp", "exp2", "log", "log2", "log10",
-                             "log1p", "expm1", "sqrt", "cbrt", "pow", "fma"}) {
+    for (std::string name :
+         {"sin",   "cos",   "tan",   "asin",  "acos",  "atan",
+          "atan2", "asinh", "acosh", "atanh", "sinpi", "cospi",
+          "exp",   "exp2",  "log",   "log2",  "log10", "log1p",
+          "expm1", "sqrt",  "rsqrt", "cbrt",  "pow",   "fma"}) {
       std::string airname = "air." + name + (T == "f" ? ".f32" : ".f64");
       std::string llname = "llvm." + name + "." + (T == "f" ? "f32" : "f64");
       std::string mathname = name + T;
 
       Implements[airname] = std::make_pair(mathname, llname);
+      if (T == "f") {
+        std::string air16 = "air." + name + ".f16";
+        std::string ll16 = "llvm." + name + ".f16";
+        Implements[air16] = std::make_pair(mathname, ll16);
+      }
     }
     // Metal AIR fast-math variants (air.fast_<name>.f32 -- Metal only
     // exposes fast math for float). These map to the same mathname/llname
@@ -1132,8 +1144,9 @@ bool preserveNVVM(bool Begin, Module &M,
     // their non-fast forms above.
     if (T == "f") {
       for (std::string name :
-           {"log", "exp", "sin", "cos", "tan", "sqrt", "asin", "acos", "atan",
-            "atan2", "acosh", "asinh"}) {
+           {"log",  "log2", "log10", "exp",   "exp2",  "pow",   "sin",
+            "cos",  "tan",  "sinpi", "cospi", "sqrt",  "rsqrt", "asin",
+            "acos", "atan", "atan2", "acosh", "asinh", "atanh"}) {
         std::string airname = "air.fast_" + name + ".f32";
         std::string llname = "llvm." + name + ".f32";
         std::string mathname = name + T;
@@ -1149,6 +1162,7 @@ bool preserveNVVM(bool Begin, Module &M,
     }
   }
 #endif
+  SmallPtrSet<Constant *, 4> compilerUsed;
   for (auto &F : M) {
     auto found = Implements.find(F.getName());
     if (found != Implements.end()) {
@@ -1157,7 +1171,11 @@ bool preserveNVVM(bool Begin, Module &M,
         // As a side effect, enforces arguments
         // cannot be erased.
         F.addFnAttr("implements", found->second.second);
-        F.addFnAttr("implements2", found->second.first);
+        // Half-precision AIR functions share mathname with f32 for enzyme_math
+        // dispatch; omit implements2 so ReplaceFunctionImplementation never
+        // replaces float libm calls with half-precision AIR functions.
+        if (!endsWith(F.getName(), ".f16"))
+          F.addFnAttr("implements2", found->second.first);
         F.addFnAttr("enzyme_math", found->second.first);
         changed |= preserveLinkage(Begin, F);
       }
@@ -1188,8 +1206,19 @@ bool preserveNVVM(bool Begin, Module &M,
         changed |= preserveLinkage(Begin, F);
       }
     }
+    // Desul's linear atomic fetch_oper templates are lowered to atomicrmw by
+    // Enzyme (see LowerDesulAtomicFetchOper); keep them out of line until then.
+    if (Begin && !F.empty() &&
+        desul_atomics::classifyLinearFetchOper(F.getName()) !=
+            desul_atomics::LinearFetchOp::None) {
+      changed |= preserveLinkage(Begin, F);
+    }
     if (!Begin && F.hasFnAttribute("prev_fixup")) {
       changed = true;
+      if (F.hasFnAttribute("prev_compiler_used")) {
+        F.removeFnAttr("prev_compiler_used");
+        compilerUsed.insert(&F);
+      }
       F.removeFnAttr("prev_fixup");
       if (F.hasFnAttribute("prev_always_inline")) {
         F.addFnAttr(Attribute::AlwaysInline);
@@ -1204,6 +1233,43 @@ bool preserveNVVM(bool Begin, Module &M,
       F.getFnAttribute("prev_linkage").getValueAsString().getAsInteger(10, val);
       F.setLinkage((Function::LinkageTypes)val);
     }
+  }
+#if LLVM_VERSION_MAJOR >= 20
+  // Only the LTO pre-link end pass, used from LLVM 20, adds these entries.
+  if (!compilerUsed.empty())
+    removeFromUsedLists(M, [&](Constant *C) { return compilerUsed.count(C); });
+#endif
+  return changed;
+}
+
+// The end of an LTO pre-link pipeline that deferred differentiation. Every
+// function Begin made external goes back to its original linkage: otherwise
+// each object file would define a strong copy of the static and inline
+// functions a rule names, and linking two of them fails on duplicate symbols.
+// Those that could now be dropped as unused are kept alive through
+// llvm.compiler.used until the post-link end pass, which also restores the
+// inlining attributes left in place here.
+static bool preserveNVVMLTOPreLinkEnd(Module &M) {
+  bool changed = false;
+  SmallVector<GlobalValue *, 4> keep;
+  for (auto &F : M) {
+    if (!F.hasFnAttribute("prev_fixup") ||
+        F.hasFnAttribute("prev_compiler_used"))
+      continue;
+    int64_t val;
+    F.getFnAttribute("prev_linkage").getValueAsString().getAsInteger(10, val);
+    auto L = (Function::LinkageTypes)val;
+    changed |= F.getLinkage() != L;
+    F.setLinkage(L);
+    if (GlobalValue::isDiscardableIfUnused(L) &&
+        !GlobalValue::isAvailableExternallyLinkage(L)) {
+      F.addFnAttr("prev_compiler_used");
+      keep.push_back(&F);
+    }
+  }
+  if (!keep.empty()) {
+    appendToCompilerUsed(M, keep);
+    changed = true;
   }
   return changed;
 }
@@ -1262,7 +1328,9 @@ extern "C" void AddPreserveNVVMPass(LLVMPassManagerRef PM, uint8_t Begin) {
 
 PreserveNVVMNewPM::Result
 PreserveNVVMNewPM::run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM) {
-  bool changed = preserveNVVM(Begin, M, PreserveCustomRuleLinkage);
+  bool changed = (!Begin && LTOPreLink)
+                     ? preserveNVVMLTOPreLinkEnd(M)
+                     : preserveNVVM(Begin, M, PreserveCustomRuleLinkage);
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 llvm::AnalysisKey PreserveNVVMNewPM::Key;

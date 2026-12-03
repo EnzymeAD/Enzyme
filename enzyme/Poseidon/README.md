@@ -1,331 +1,371 @@
 # Poseidon
 
-Accelerators concentrate their arithmetic throughput in reduced-precision
-units. On an RTX 5090 an FP64 multiply-add runs at 1/64 of the FP32 rate and a
-fraction of what the tensor cores deliver, so a scientific kernel written
-CPU-first in FP64 and ported as a parallel loop realizes a small share of the
-machine. Poseidon is an LLVM pass that takes such a program together with an
-accuracy target and rewrites it to run as fast as that target allows: it
-profiles the program once on the accelerator to learn each floating-point
-instruction's value range, execution count and gradient-weighted sensitivity,
-then searches per-instruction precision changes, algebraic rewrites from
-Herbie, floating-point expansions, tensor-core raises of scalar reduction
-loops, and emulated high-accuracy matrix products (error correction, Ozaki-II),
-prices every candidate against a cost model measured on the target device, and
-solves for the cheapest assignment whose modelled error stays inside the target.
-
-## Layout
-
-Poseidon is a subproject of the Enzyme repository, built from the same CMake
-tree with `-DENZYME_POSEIDON=ON`:
-
-```
-enzyme/Poseidon/            the pass (Plugin.cpp and the sources beside it)
-  runtime/                  profiler and GEMM dispatch runtimes the driver links
-  tools/                    poseidon-clang driver, poseidon-calibrate, poseidon-explain,
-                            Herbie platform
-  cost_models/              the paper's RTX 5090 model and its Herbie platform
-enzyme/include/poseidon/    the one public header
-enzyme/test/Poseidon/       lit suite: check-poseidon, check-poseidon-integration
-```
-
-## Requirements
-
-- **LLVM**, with its clang. The plugin is built against one LLVM and loaded by
-  that LLVM's clang. This tree is built and tested against LLVM 24
-  (`e56c2cefc3e7`, the commit Enzyme's CI pins); the paper's numbers were
-  produced with LLVM 23 (`a70419505471`), and the apt packages of LLVM 21 and
-  22 build the CPU path.
-- **Enzyme**: the one in this tree. Enzyme differentiates the probes the
-  profiler places, so it is needed for profile generation; a profile-use
-  compile does not load it. The two fixes on the paper path (NVPTX barrier
-  operands in the adjoint on LLVM 21+, a TypeAnalysis guard against zero-sized
-  globals) are commits on this branch.
-- **MPFR** (with GMP): the accuracy model evaluates candidates against an
-  arbitrary-precision reference.
-- **CUDA** 12.x or 13.x for the GPU path (cuBLAS, and cuSOLVER for the
-  eigensolver benchmark). Poseidon builds and runs its CPU tests without CUDA.
-- **Herbie**, for the algebraic rewrites. The build compiles upstream
-  [herbie-fp/herbie](https://github.com/herbie-fp/herbie) at the commit
-  `cmake/Herbie.cmake` pins (Racket 8.15 and Rust are then needed);
-  `-DPOSEIDON_HERBIE_BINARY=<path>` reuses an existing one instead. Herbie
-  results are cached under the digest of the binary that produced them and
-  are searched again under any other.
+Poseidon is a profile-guided numerical optimizer, built as an LLVM pass plugin
+next to Enzyme. Given an accuracy target, it rewrites the floating-point code a
+program marks to run as fast as the target allows: algebraic rewrites found by
+Herbie, precision changes, floating-point expansions, and on GPUs matrix
+products raised to tensor cores or emulated with Ozaki-II. It judges every
+candidate on the values a profiling run of the program recorded, with Enzyme
+differentiating the probes. It optimizes host code in C and C++ and GPU code
+in CUDA and HIP; what each target has is listed under
+[How it works](#how-it-works).
 
 ## Build
 
+Poseidon needs LLVM 21 or newer, built with clang, and MPFR and GMP. Its
+algebraic rewrites run Herbie: `-DPOSEIDON_HERBIE_BINARY=<herbie>` names a
+prebuilt one, and `-DPOSEIDON_BUILD_HERBIE=ON` builds it from source, which
+takes Rust and Racket. A build without Herbie proposes no algebraic rewrites
+and says so in a remark (`-Rpass-missed=poseidon`); asking for them with
+`-poseidon-enable-algebraic` is then an error, unless the `-poseidon-cache`
+directory holds Herbie's answers from another build.
+
+The CUDA runtimes are built when CMake finds a CUDA compiler
+(`-DPOSEIDON_ENABLE_CUDA=On` requires one, `Off` builds none), for the GPUs of
+the machine, or on a machine without one for sm_75, sm_80 and sm_90 and as PTX
+for newer ones (`-DCMAKE_CUDA_ARCHITECTURES` chooses others). The HIP runtimes are
+built when `-DPOSEIDON_ROCM_PATH=<rocm>` names a ROCm installation, for the
+processor `-DPOSEIDON_AMDGPU_ARCH` names (default `gfx942`); the
+error-corrected GEMM runtime when `-DPOSEIDON_CUMPSGEMM_ROOT=<checkout>` names
+a built cuMpSGEMM.
+
 ```sh
 cmake -G Ninja -S enzyme -B build \
-    -DCMAKE_C_COMPILER=<llvm-build>/bin/clang \
-    -DCMAKE_CXX_COMPILER=<llvm-build>/bin/clang++ \
     -DLLVM_DIR=<llvm-build>/lib/cmake/llvm \
     -DENZYME_POSEIDON=ON
 ninja -C build
+ninja -C build check-poseidon
 ```
 
-This builds Enzyme's plugins, `build/Poseidon/lib/Poseidon-<ver>.so`, the
-runtimes and the tools under `build/Poseidon/{lib,bin}`. The driver finds the
-Enzyme plugin of the same build tree. `ninja -C build check-poseidon` runs the
-regression tests and `check-poseidon-integration` the ones that compile and
-run CUDA.
+The build installs the drivers `poseidon-clang` and `poseidon-clang++`, the
+tools `poseidon-calibrate`, `poseidon-kappa` and `poseidon-explain`, the header
+`poseidon/poseidon.h`, the runtimes and a CMake package.
 
 ## Use
 
-Three actions, modelled on clang's PGO. Mark the computation to optimize,
-profile it once on a small problem, then compile with a target. A function on
-the host and a kernel on the GPU are marked the same way:
+### 1. Mark the code to optimize
 
 ```c
 #include "poseidon/poseidon.h"
 
-POSEIDON_OPTIMIZE void kick(double *v, const double *a, double dt, int n) { ... }
-POSEIDON_OPTIMIZE __global__ void force(double *a, const double *x, int n) { ... }
-POSEIDON_OPTIMIZE_TAU(1e-12) __global__ void advance(double *x, const double *v, int n) { ... }
+POSEIDON_OPTIMIZE void step(const double *x, double *y, int n) { ... }
+POSEIDON_OPTIMIZE_TAU(1e-10) __global__ void force(const double *p, double *f) { ... }
 
-int main() { ...; poseidon_metric("energy drift", drift); }
+double r = __poseidon_optimize(energy, x, n); /* this call alone */
 ```
+
+A site is a function marked `POSEIDON_OPTIMIZE` (a host or device function, a
+kernel or a lambda), or one call made through `__poseidon_optimize`. The
+`_TAU` forms give a site an accuracy target of its own.
+`-poseidon-kernels=<regex>` makes every matching kernel a site without a
+change to the source.
+
+### 2. Measure the device
+
+Candidates are priced from a cost model of the device the program runs on. No
+model ships with Poseidon: each host CPU and GPU is measured once, and a
+compile finds its model by the module's target CPU.
 
 ```sh
-poseidon-clang++ -poseidon-profile-generate app.cu -o app
-./app small_problem                  # writes ./poseidon.profile
-poseidon-clang++ -poseidon-profile-use -poseidon-tau=1e-7 app.cu -o app_opt
+poseidon-calibrate --cpu native   # this host, for compiles with -march=native
+poseidon-calibrate --cpu x86-64   # this host, for compiles without -march
+poseidon-calibrate --gpu 0        # GPU 0, CUDA or HIP
 ```
 
-The ways to opt in, simplest first:
+The models go to `~/.cache/poseidon`. Measuring a host CPU takes the Python
+package `llvmlite`. [tools/calibrate/README.md](tools/calibrate/README.md)
+describes the model and every measurement.
 
-1. `POSEIDON_OPTIMIZE` on a function or kernel, and `-poseidon-tau=<t>` on the
-   optimizing compile. Every call of the function is the site: its whole body
-   is profiled and rewritten, and nothing else in the application changes.
-   Start here.
-2. `POSEIDON_OPTIMIZE_TAU(t)`: the same with that site's own target, which wins
-   over `-poseidon-tau`. For sites that need different accuracy. `t` may be a
-   literal, a macro or a constant expression.
-3. `__poseidon_optimize(fn, args...)`, or `__poseidon_optimize_tau(t, fn,
-   args...)` with that call's own target: one call instead of every call. The
-   call has its own profile, target and rewritten copy of `fn`, so two calls of
-   one function can be rewritten differently, and other calls of `fn` run it as
-   written; no shadows are needed. `fn` names a host function defined in the
-   same translation unit, and `t` is a compile-time constant.
-4. `-poseidon-kernels=<regex>|all`: GPU kernels opted in without editing the
-   source (library code); only the ones above `-poseidon-min-cost-share` of the
-   profiled cost are optimized.
-5. `poseidon_metric(name, value)`, once at the end of the profiling run: the
-   quantity the target refers to, so the solver can spend error where it does
-   not reach that quantity. The profiling run measures how far it moves when
-   each site is perturbed. Optional.
-6. `__poseidon_fp_optimize(fn, args...)`: one call with explicit Enzyme
-   activities and shadows; see [Advanced: one call with shadows](#advanced-one-call-with-shadows).
-
-```c
-double e = __poseidon_optimize(energy, x, n);       /* this call is a site */
-__poseidon_optimize_tau(1e-12, kick, v, a, dt, n);  /* with its own target */
-```
-
-Precedence: the site's own target (`POSEIDON_OPTIMIZE_TAU`,
-`__poseidon_optimize_tau`, or `poseidon_tau` in the call) > `-poseidon-tau` >
-none. The target is the same number wherever
-it is written: moving it from the flag into the source never changes what a
-site emits. A site with no target is solved against
-`-poseidon-comp-cost-budget` instead; at its default of 0 that is the most
-accurate rewrite costing no more than the code as written, which may be the
-code as written. `poseidon-clang++ -poseidon-help` lists the user flags, and
-any other `-poseidon-<flag>` reaches the pass.
-
-A marked host function, or one called through `__poseidon_optimize`, returns
-nothing, a floating-point scalar or an integer, and takes pointers,
-floating-point scalars and integers; any other signature is left as written
-with a warning. Its profiling build sizes the shadow of every pointer argument
-from the allocation it points into: any heap allocation in the process (the
-driver links a profiling runtime that records them), and the globals and stack
-arrays of the translation units that hold a site. A pointer into anything else
-stops the profiling run, naming the function and the argument. A profile is
-read back by a compile at any -O level as long as the site's code has the same
-canonical form there; when it does not (for example `std::sqrt` is a libm call
-at -O1 and an intrinsic at -O2), the compile says so and asks for a new
-profile.
-
-The accuracy target is empirical, not a formally verified bound.
-`-poseidon-tau` is compared against an error the accuracy model estimates by
-sampling inputs inside the profiled ranges and comparing the candidate against
-a high-precision reference, weighted by the profiled sensitivity. It is an
-estimate over a sampled domain on a profiled workload, not a certified bound
-over all inputs, and a deployment whose inputs leave the profiled ranges is
-outside what was modelled.
-
-### Advanced: one call with shadows
-
-`__poseidon_fp_optimize(fn, args...)` makes one call the site like
-`__poseidon_optimize`, for pointers the profiler cannot size or a custom seed.
-The arguments are `fn`'s, each pointer followed by a shadow of the same size
-that the caller allocates, zeroed for inputs and filled with 1.0 for outputs,
-as Enzyme's `enzyme_dup` takes them; `poseidon_tau, t` among them sets that
-call's target:
-
-```cpp
-template <typename R, typename... T> R __poseidon_fp_optimize(void *, T...);
-extern int enzyme_dup, poseidon_tau;
-
-__poseidon_fp_optimize<void>((void *)kernel, poseidon_tau, 1e-10,
-                             enzyme_dup, x, dx, enzyme_dup, out, dout, n);
-```
-
-A function that carries `POSEIDON_OPTIMIZE` is a site at every call already,
-and naming it in `__poseidon_optimize` or `__poseidon_fp_optimize` as well is
-a compile error.
-
-## The cost model
-
-Poseidon prices every candidate from a CSV measured on the device the code will
-run on; a model measured elsewhere reproduces that device's decisions.
-`poseidon-calibrate` measures one, the way `llvm-profdata` prepares a profile:
+### 3. Profile
 
 ```sh
-poseidon-calibrate --gpu 0            # writes ~/.cache/poseidon/cm_<arch>_<gpu>.csv
-poseidon-calibrate --gpu 0 --check    # validate the resolved model against this device
+poseidon-clang -O2 -poseidon-profile-generate app.c -o app
+./app small-input
 ```
 
-A compile that is not given `-poseidon-cost-model=<csv>` looks one up by the
-module's target-cpu, in `~/.cache/poseidon` and then in what the installation
-ships; zero or several matches abort naming the tool. `cost_models/README.md`
-describes the row families and what each calibration arm measures.
+The run writes the profile of each site to `./poseidon.profile`, to the
+directory `-poseidon-profile-generate=<dir>` names, or to the one
+`POSEIDON_PROFILE_DIR` names when the program runs. A small problem is
+enough when its values are of the kind the large ones compute. A program
+that declares its result with `poseidon_metric(name, value)` runs under
+`poseidon-kappa -- ./app small-input` instead, which measures each site's
+condition number against that result in 1 + 3 x <sites> more runs. Profiling
+host code needs glibc.
 
-## What a compile decided
+### 4. Optimize
 
-Poseidon reports through LLVM's optimization remarks under the pass name
-`poseidon`, at the source location of the code concerned:
+```sh
+poseidon-clang -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.c -o app_opt
+poseidon-clang++ -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.cu -o app_opt
+```
 
-- `-Rpass=poseidon`: each applied rewrite, as C, with the technique (series
-  approximation and the profiled range it was validated on, regime split,
-  operations moved to another precision, matrix-product scheme), the change of
-  the modelled error and of the modelled cost, and its id.
-- `-Rpass-missed=poseidon`: each subgraph left as written and why, and at most
-  three rejected alternatives per subgraph with the reason (modelled error
-  above the target, dominated, not cheaper, Herbie returned nothing, ...).
-- `-Rpass-analysis=poseidon`: the site's target, modelled error and cost
-  before and after, and each subgraph's profile (input ranges, executions,
-  sensitivity).
+`-poseidon-tau` is the relative accuracy target of every site without its own.
+It bounds a site's modelled relative error, a sum over the parts of the site:
+a matrix product contributes its relative output error (none as written), an
+FP subgraph its output error weighted by the profiled sensitivities and
+divided by the site's summed sensitivity. The cheapest set of rewrites that
+keeps the error within the target is applied. The set is solved exactly;
+`-poseidon-early-prune` solves an approximation instead, faster on sites with
+many units, which drops a partial set for a cheaper, no less accurate one that
+the later choices admit alike.
+`-poseidon-cost-budget=<share>` instead bounds the share of a site's profiled
+cost a rewrite may add, or with a negative share has to save. Herbie results
+and solved tables are kept in `./.poseidon` (`-poseidon-cache=<dir>`), so a
+repeated compile does not search again.
 
-`-fsave-optimization-record` writes the same remarks as YAML, with the
-expression, rewrite, error and cost as separate arguments.
+`-poseidon-error-sum=<signed|absolute|squares>` names how the accuracy model
+sums an operation's rounding errors over its executions, three alternative
+models:
 
-`-poseidon-explain=<dir>` (also implied by `-poseidon-report-path`) writes
-`<func>.explain.json` per site, schema `poseidon-explain/1`. Every number in it
-is the solver's own; a field the solve did not compute (for example a modelled
-error when the DP table came from the cache) is omitted.
+| value | weight of an operation | reads the errors of its executions as | profile lines |
+|---|---|---|---|
+| `signed` | the signed sum of its profiled gradients | one error repeated with one sign, so gradients of opposite sign cancel | `SumGrad` |
+| `absolute` | the sum of their magnitudes | each counted with its full magnitude | `SumAbsGrad` |
+| `squares` | the root of the sum of their squares | independent, adding as a root-sum-of-squares | `SumSqGrad`, `SumSqSens` |
 
-| field | content |
+Under `squares` a candidate that rounds a few values is not credited with the
+cancellation of one that rounds every value, and the parts of a site add as a
+root-sum-of-squares too: the target bounds the root of the sum of their squared
+errors. Without the flag the last of the three whose lines the profile records
+is used. A value whose lines the profile does not record stops the compile.
+
+### 5. See what changed
+
+`-poseidon-explain=<dir>` writes `<function>.explain.json` for every site: what
+its solve changed, considered and rejected, at source locations.
+`poseidon-explain <dir>` prints it as a report, and with `--format source` or
+`diff` as the source with the applied rewrites in it, placed through the AST of
+the clang `poseidon-clang++` runs (`--clang` names another). `-Rpass=poseidon`
+reports the decisions as compiler remarks.
+
+`poseidon-clang -poseidon-help` lists the common flags, and
+`poseidon-clang -mllvm -help-hidden -c -x c /dev/null` every `-poseidon-<flag>`.
+
+### CMake
+
+A project that does not compile through `poseidon-clang` links the interface
+target of an action after `find_package(Poseidon CONFIG)`:
+`Poseidon::ProfileGenerate`, `Poseidon::ProfileUse` or `Poseidon::Plain`. Each
+loads the plugins and links the runtimes of the action; a profile-use build
+names its profile and target through `POSEIDON_MLLVM`:
+
+```cmake
+find_package(Poseidon CONFIG REQUIRED)
+target_link_libraries(app PRIVATE Poseidon::ProfileUse)
+target_compile_options(app PRIVATE
+  "SHELL:${POSEIDON_MLLVM} -poseidon-profile-use=${PROFILE_DIR}"
+  "SHELL:${POSEIDON_MLLVM} -poseidon-tau=1e-8")
+```
+
+`POSEIDON_GPU_RUNTIME`, set before `find_package`, names the GPU runtime the
+targets link: `CUDA`, `HIP`, or `NONE` for a project of host code alone; by
+default the one this Poseidon was built for. A project that loads Enzyme's
+plugin in its own options links `Poseidon::EnzymeOptions` where it does, or
+adds `POSEIDON_ENZYME_OPTIONS`: the options a HIP compile passes Enzyme.
+
+## How it works
+
+### Targets
+
+| Technique | Host | NVPTX (CUDA) | AMDGPU (HIP) |
+|---|---|---|---|
+| Algebraic rewrites (Herbie) | yes | yes | yes |
+| Precision changes, floating-point expansions | yes | yes | yes |
+| Matrix product raised to tensor cores in the kernel | no | yes | no |
+| Matrix product as a library call: native, Ozaki-II, direct | no | yes | yes, without TF32 |
+| Matrix product as a library call: TCEC (cuMpSGEMM) | no | when built with it | no |
+
+The host has no matrix-product technique. A kernel's launch takes one library
+call: when the solve selects library calls for two matrix products of one
+kernel on separate loops, the compile stops with an error that names the
+kernel.
+
+Profiling records host sites with the host profiler and device sites with the
+device profiler, whose probes the plugin links into each device module it
+compiles for profile generation.
+
+### Source layout
+
+| Folder | What it holds |
 |---|---|
-| `function` | `name` (demangled), `symbol`, `ir` (the solved clone), `site` and `loc` locations |
-| `target` | `tau` and `tau_from` (`site` or `flag`), or `budget`; `cost_model`, `selector` |
-| `result` | `cost_before`, `cost_after`, `modelled_rel_error_as_written`, `modelled_rel_error`, `applied` (ids) |
-| `subgraphs[]` | `id`, `kind` (`subgraph` or `matmul`), `loc`, `cost`, `executions`, `ops[]` (`opcode`, `type`, `loc`, `executions`, `sensitivity`, `gradient`, `min`, `max`), `inputs[]` (`var`, `name`, `loc`, `type`, `min`, `max`), `outputs[]` (`name`, `loc`, `fpcore`, `c`, the `ops` and `inputs` it depends on), `original` (`fpcore`, `c`), `herbie[]` (per core: precision, status), `left_as_written` |
-| `subgraphs[].alternatives[]` | `id` (what `-poseidon-apply-rewrites` takes), `kind` (`algebraic`, `precision`, `expansion`, `matmul`), `summary`, `fpcore`, `c`, `approx`, `approx_note`, `changes`, `cost_delta`, `modelled_error`, `herbie_error_bits` (`before`, `after`), `status` (`applied`, `pareto`, `rejected`), `reason` |
-| `pareto[]` | `budget` (what `-poseidon-comp-cost-budget` takes), `cost`, `modelled_rel_error`, `applied`, `selected` |
+| `Core/` | What the rest is written against: the expression graph of a site and its FPCore and C forms (`FPNode`, `FPCore`), the number formats (`NumberFormat`), how the accuracy model sums a site's rounding errors (`ErrorMoment.h`), the compile of a module and the states it holds for the later layers (`Session.h`), the optimization unit the solver chooses among (`Unit.h`), and a site's solve and what a technique provides the pass (`Technique.h`) |
+| `Model/` | The models every technique shares: the measured cost table and the cost of code over it, the sampling of a subgraph's inputs, the evaluation of an expression graph at a point, in floating point and exactly, and the unit over one FP subgraph priced on its samples (`SubgraphUnit.h`) |
+| `Techniques/` | One folder per technique, each with its own pricing and accuracy model: `Algebraic/` (Herbie), `Precision/` (narrowing and floating-point expansions), `Matmul/` (matrix products on tensor cores or as library calls); `Techniques.cpp` lists them |
+| `Solve/` | A site's FP subgraphs, the collection and pricing of its units, the DP over them (`Solve.h`), pins, and the explanation of the result |
+| `Sites/`, `Profile/` | Finding and outlining sites, their canonical form and launch manifest; profile generation and the reading of profiles |
+| `Pass/`, `Targets/`, `Support/` | The pass pipeline and its options; what the pass knows of each target; shared helpers |
+| `runtime/`, `tools/` | The libraries a compiled program links (profilers, GEMM runtimes); `poseidon-clang`, `poseidon-calibrate`, `poseidon-explain`, `poseidon-kappa` |
 
-Locations are `{file, line, col}`; modelled errors are relative and in the
-unit `-poseidon-tau` is given in. An applied algebraic alternative reads
+The units are an algebraic unit, a precision unit or a matmul unit, one kind
+per technique; the solver sees each as an optimization unit whose candidates
+carry a cost change and an error change. A technique joins the pass as a
+subclass of `Technique` in its own folder, which the list in
+`Techniques/Techniques.cpp` names: the kind of its units, the option that turns
+it on, and the steps of a compile it takes part in, from proposing units for a
+site to rewriting the host half; a step it does not override does nothing.
+What it keeps for a site or a compile is a state of its own type, which the
+site or the session holds in a slot, made on first use. The session holds the
+states of the other layers the same way: the site records, the launch manifest,
+the cost model and the pins.
+Each unit writes its own part of the explanation of a solve and words the
+remarks of its own candidates; the explanation (`Solve/Explain.cpp`) adds what
+every kind of candidate has.
 
-```json
-{"id": "R0_1", "kind": "algebraic", "precision": "binary64", "status": "applied",
- "fpcore": "#s(approx (/ (- 1 (cos v0)) (* v0 v0)) #s(literal 1/2 binary64))",
- "c": "0.5", "approx": true,
- "approx_note": "series approximation of (1.0 - cos(x[i])) / (x[i] * x[i])",
- "cost_delta": -3576832, "modelled_error": 1.16e-16,
- "reason": "part of the cheapest solution that meets the target"}
-```
+### Passes
 
-`tools/explain/poseidon-explain <file|dir> --format F` (Python 3, installed in
-`bin/`) presents these files: `report` (a table per source location with the
-alternatives, the profile and the Pareto points with the flag that selects
-each), `source` (the source with each rewrite spliced in as C, using clang's
-AST to find the expression), `diff`, `remarks` (`file:line:col: note:` lines),
-`fpcore` (before and after, for Herbie) and `json`.
+The plugin adds its passes at five extension points of the new pass manager.
+At PipelineStart, before the inliner can fold a site into its callers, a
+`POSEIDON_OPTIMIZE` host function is outlined as a site, a device function's
+site is handed to the kernels that call it, and the launch stubs of the host
+half of a CUDA or HIP compile are rewritten from the launch manifest (below).
+At OptimizerEarly, in a module with a site, the canonical prefix runs first:
+the start of Enzyme's own pipeline, so that the profile-generate and the
+profile-use compile number a site's instructions alike. Its loop
+canonicalization is Enzyme's code: the plugin calls into the Enzyme plugin
+the compile loaded, and in a compile that loaded none opens Enzyme's LLVM
+plugin, which adds no pass. The site pass follows
+(profile generation instruments each site; profile use builds its units,
+prices and models them, solves, and rewrites), then the always-inliner, since
+nothing later folds the outlined bodies and the rewritten clones back. At
+OptimizerLast a deferred site, whose body is a derivative Enzyme produces, is
+handled once Enzyme has lowered that request. Under profile generation Enzyme
+then runs once more, by its pipeline name, to lower the derivative request the
+instrumented site emits; in both compiles the function simplification pipeline
+runs again over the kernels that carried the site's marker, which kept its
+arguments in memory until then. The finalizing pass then checks that no
+derivative request is left, links the device profiler, writes the launch
+manifest, and builds the output from the module as written. An LTO link runs
+the same passes at the full-LTO extension points. For `opt`, the pipeline names
+are `poseidon`, `poseidon-deferred-sites` and `poseidon-finalize`.
 
-## Compiler Explorer
+The module as written is a copy of the module taken at PipelineStart in a
+profile-use compile with a site. The canonical prefix, the outlined site bodies
+and, on a GPU, math kept out of line change the code of every function of the
+module, not only of those a rewrite reached. The copy is compiled with the
+default pipeline as a compile without a profile, and only the functions a
+rewrite reached are taken from the rewritten module into it, so every other
+function is the code a compile without Poseidon emits. There is no such copy
+under profile generation, in the host half of a GPU compile, in a joint solve
+(`-poseidon-solve-jointly`), or at an LTO link.
 
-`tools/explorer/` puts Poseidon in Compiler Explorer. `poseidon-ce.sh` is the
-compiler it calls: it builds the program with profiling, runs it once, and
-compiles it again under `-poseidon-tau` (default 1e-6); every other
-`-poseidon-<flag>` reaches the pass. The `Dockerfile` builds a standalone
-explorer from the release tarball the `Poseidon Explorer` workflow publishes
-(`nightly-poseidon`), with C++ only, the example `examples/c++/` and plain
-clang next to Poseidon for comparison.
+### Device and host halves
 
-The tarball carries no cost model: the machine that runs the explorer measures
-its own once, with `calibrate/microbm_cpu.py` from the tarball (or
-`tools/calibrate/`; it needs `numpy` and `llvmlite` and runs for hours), and
-the explorer is given it explicitly:
+clang compiles a CUDA or HIP source in two processes, the device half first.
+Where the host half has to change a kernel launch (under profile generation, to
+launch a profiled kernel with the shadows of its pointer arguments; under
+profile use, to replace a matrix product's launch with a library call), the
+device half hands the launches of its sites to the host half in a small
+manifest. `poseidon-clang` keeps it in a temporary directory that lives as
+long as the compile. A build that compiles the two halves in separate
+invocations finds it in the `-poseidon-cache` directory, or in the one
+`-poseidon-launch-dir` names; both invocations then run on one machine.
 
-```sh
-python3 microbm_cpu.py --native-arch x86-64 --out cm_x86-64_explorer.csv
-cd enzyme/Poseidon/tools/explorer
-POSEIDON_COST_MODEL=<dir>/cm_x86-64_explorer.csv docker compose up -d --build   # http://localhost:10240
-```
+### The cache directory
 
-`--build-arg POSEIDON_TARBALL=<url>` takes another tarball. To run a local
-build instead, lay it out with `package.sh <build> <cost-model.csv|-> <dir>`
-and mount it over the downloaded one; its LLVM must be one the image has a
-clang for (`LLVM_VERSION`, default 21):
+`-poseidon-cache=<dir>`, by default `./.poseidon` in the working directory of
+the compile, holds Herbie's answers, each site's solved table and the
+matrix-accuracy estimates, each filed under a digest of what it was computed
+from, so that a changed input misses it. A compile thus reads files that are
+not on its command line, the profile among them: a compiler cache such as
+ccache, which keys an object by its command line and source, can serve an
+object compiled against another profile, and a distributed build runs the
+compile where neither the profile nor the cache directory is. Poseidon's
+compiles are therefore run without either.
 
-```sh
-docker run -d -p 10240:10240 -v <dir>:/opt/compiler-explorer/poseidon:ro \
-  -v <csv>:/opt/compiler-explorer/poseidon/cost_models/cm_x86-64_explorer.csv:ro poseidon-explorer
-```
+Herbie's searches are bounded by counts, the `-poseidon-herbie-num-*` flags,
+which are part of the key, and by wall-clock limits, its per-core `--timeout`
+(`-poseidon-herbie-timeout`) and `-poseidon-herbie-subgraph-timeout`, which are
+not. A compile on a loaded machine can reach a limit and get fewer rewrites for
+itself. An answer a limit cut short is never cached, so the next compile asks
+Herbie again; the table solved from it is filed under its candidates and
+serves only a compile that gets the same answers.
 
-Without a cost model every Poseidon compile stops with an error that names
-the missing file; none is substituted.
+### Environment
 
-The explorer compiles for a
-generic x86-64 CPU with a cost model measured for one, so it shows host
-functions marked `POSEIDON_OPTIMIZE` and calls made through
-`__poseidon_optimize`; GPU kernels need a local build. The examples cover the
-marker, per-function targets, per-call sites and a regime split, and each
-prints the values of an unmarked copy next to Poseidon's. Compile with `-O1` or
-higher. Herbie results are kept in `POSEIDON_CE_CACHE`
-(default `/tmp/poseidon-ce-cache`) and reused by later compiles; `package.sh`
-ships the examples' results so their first compile does not search. The
-defaults suit a shared machine: at most `POSEIDON_CE_MAX_SEARCHES` (2)
-compiles profile and search at once, and one that finds both slots taken for
-3 seconds is compiled as written with a note to try again; a search gets
-`POSEIDON_CE_SOLVE_SECONDS` (60), two Herbie workers and
-`POSEIDON_CE_SOLVE_MEMORY_MB` (4096) of address space per process, and past
-either limit the program is compiled as written. The profiling run, which is
-the user's program outside the explorer's sandbox, gets
-`POSEIDON_CE_PROFILE_SECONDS` (10) and `POSEIDON_CE_PROFILE_MEMORY_MB` (1024).
-`test-explorer.py --url http://localhost:10240` checks a running explorer
-through its REST API.
+| Variable | Read by | Meaning |
+|---|---|---|
+| `POSEIDON_PROFILE_DIR` | profiler runtime | Where a profiling run writes its profiles and `metric.txt`; default `./poseidon.profile` |
+| `POSEIDON_PROFILE_HEAP_MB` | device profiler | Device heap for the profiled kernels' reverse passes; default 4096 |
+| `POSEIDON_KAPPA` | profiler runtime | `0` declines the condition numbers of a declared metric; `child` marks a run of the measurement (set by `poseidon-kappa`) |
+| `POSEIDON_KAPPA_LADDER` | profiler runtime, `poseidon-kappa` | The relative perturbations of the measurement; default `1e-8,1e-6,1e-4` |
+| `POSEIDON_KAPPA_SITE`, `POSEIDON_KAPPA_EPS`, `POSEIDON_KAPPA_SITES` | profiler runtime | Set by `poseidon-kappa`: the site a run of the measurement perturbs and by how much, and the file a profiling run lists its profile directory and sites in |
+| `POSEIDON_COST_MODEL` | plugin | The cost model when no `-poseidon-cost-model` names one |
+| `XDG_CACHE_HOME`, `HOME` | plugin, `poseidon-calibrate` | The user cache of cost models, `$XDG_CACHE_HOME/poseidon` or `~/.cache/poseidon` |
+| `POSEIDON_PLUGIN`, `POSEIDON_ENZYME_PLUGIN` | `poseidon-clang` | The plugins to load in place of those of the build |
+| `POSEIDON_ECHO` | `poseidon-clang` | Set to any value, prints the clang command it runs |
+| `HIP_PATH`, `ROCM_PATH` | `poseidon-clang` | The ROCm installation of a HIP compile without `--hip-path` or `--rocm-path` |
+| `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` | `poseidon-calibrate` | The GPU to measure without `--gpu` |
+| `TMPDIR` | `poseidon-kappa`, `poseidon-clang`, `poseidon-calibrate`, plugin | Where the runs of the measurement keep their scratch directories, `poseidon-clang` its launch directory and response file, `poseidon-calibrate` its temporary files and in-kernel work directory, and a compile the input files and output directories of its Herbie runs; default `/tmp` |
 
-The explorer calls the wrapper as `clang++`, so the Poseidon compiler has every
-view plain clang has: LLVM IR, optimization remarks, the optimization pipeline
-(Poseidon's own passes included), control flow graph, AST, preprocessor output,
-stack usage and the linked binary. Flags that only shape that output reach the
-final compile, not the profiling build. The compiler output keeps the solver's
-decisions and the remarks (`-Rpass=poseidon -Rpass-analysis=poseidon` are on),
-which the editor marks as notes; `-poseidon-print` shows everything. The
-wrapper leaves the compile's `<func>.explain.json` next to its output (unless
-`POSEIDON_CE_EXPLAIN=0`), and the tools Poseidon report, Poseidon source,
-Poseidon diff and Poseidon FPCore show it through `poseidon-explain`.
-`llvm-mca` and `nm` are available for both compilers, and the Templates menu has
-an assembly diff of plain clang against clang + Poseidon.
+### File formats
 
-## Artifacts
+| File | Written by | Read by | Specified in |
+|---|---|---|---|
+| Profile, `<site>.fpprofile` | profiler runtime; `poseidon-kappa` adds the condition number | plugin | `runtime/profile/ProfileFormat.h` |
+| Declared metric, `metric.txt` | profiler runtime | `poseidon-kappa` | `runtime/profile/ProfileFormat.h` |
+| Sites to measure, the file `POSEIDON_KAPPA_SITES` names | profiler runtime | `poseidon-kappa` | `runtime/profile/ProfileFormat.h` |
+| Cost model, `cm_<arch>_<device>.csv` and its Herbie platform | `poseidon-calibrate` | plugin | `tools/calibrate/README.md` |
+| Explanation, `<function>.explain.json` | plugin (`-poseidon-explain`) | `poseidon-explain`, `poseidon-calibrate` | `Solve/Explain.h` |
+| Launch manifest | device half of a GPU compile | host half | `Sites/LaunchManifest.h` |
+| Herbie answer, in the cache directory | plugin | plugin | `Techniques/Algebraic/HerbieRun.cpp` |
+| Solved table (DP), in the cache directory | plugin | plugin | `Solve/SolveSites.cpp`, `Support/CacheKey.h` |
 
-The reproduction packages of the papers (`artifacts/cgo2027`, `artifacts/cgo2026`,
-`artifacts/mfem-workshop-2026`, each with its own `README.md` and
-`expected_results.md`) are kept in the PRONTOLab/Poseidon-dev tree, not on the
-Enzyme branch.
+### Platform
 
-## Citation
+Poseidon is built and tested on Linux. Profiling host code links a library
+that replaces `malloc` and its family for the whole process, to know the
+extent of every allocation a site's pointer reaches; it calls glibc's own
+allocator underneath, so it takes glibc. A profiling run that declared a
+metric names the command to measure it from `/proc/self/cmdline`, and
+`poseidon-kappa` runs the program with POSIX `fork` and `exec`. The GPU
+runtimes and profilers take CUDA or ROCm; a HIP build is for one processor.
 
-    @inproceedings{poseidon-gpu,
-      title  = {Floating up the Peak: Automatic Numerical Rewriting Enables Fast
-                and Tensorized Accelerator Code},
-      note   = {To appear, CGO 2027},
-    }
+## Third-party code and references
 
-The framework this extends is the CPU Poseidon of CGO 2026, "Thinking Fast
-and Correct: Automated Rewriting of Numerical Code through Compiler Augmentation".
+### Code under other licenses
+
+These passages are a subset of another project. Each file says so in its
+header, with the project's license text.
+
+| Code | Location | Source | License | Relation |
+| --- | --- | --- | --- | --- |
+| Two-component expansion routines | `Techniques/Precision/ExpansionRoutines.h` | [MultiFloats.jl](https://github.com/dzhang314/MultiFloats.jl), commit 28041a3 | MIT | Translated from Julia, operation for operation |
+| Three- and four-component expansion routines, two-component division | `Techniques/Precision/ExpansionRoutines.h` | [mX_real](https://github.com/RIKEN-RCCS/mX_real) (its QxW routines), commit 72a35d6 | BSD 2-Clause | Translated, operation for operation |
+| Herbie platform declarations | `tools/calibrate/herbie_platform.py` | [Herbie](https://github.com/herbie-fp/herbie) `src/platforms/c.rkt`, commit 884621a | MIT | The declarations' form, with the cost model's costs and operations |
+| Reference routines of a test | `test/Poseidon/Inputs/expansion_match/multifloats_subset.h` | MultiFloats.jl, commit 28041a3 | MIT | Translated from Julia, statement for statement |
+| Reference routines of a test | `test/Poseidon/Inputs/expansion_match/mx_real_subset.h` | mX_real, commit 72a35d6 | BSD 2-Clause | QxW routines verbatim; mX_real's operator dispatch condensed |
+
+The expansion routines are compiled into the plugin, so a binary distribution
+of it carries mX_real's notice, as its license's second clause asks.
+
+### Published algorithms
+
+These reimplement a published algorithm; no code is taken from the reference
+implementation named.
+
+| Code | Location | Algorithm | Reference implementation |
+| --- | --- | --- | --- |
+| Ozaki-II GEMM runtime | `runtime/gemm/OzakiII.cu`, `runtime/gemm/SchemeConstants.h` | K. Ozaki, Y. Uchino, T. Imamura, [arXiv:2504.08009](https://arxiv.org/abs/2504.08009); fast-mode scaling as in GEMMul8 v3.1.1, which attributes it to S. Kawakami, D. Takahashi, [arXiv:2606.29129](https://arxiv.org/abs/2606.29129) | [GEMMul8](https://github.com/RIKEN-RCCS/GEMMul8) v3.1.1 (MIT): its constants and residue method, computed from their definitions, so that results agree bit for bit |
+| Host simulation of the GEMM runtimes | `Techniques/Matmul/Simulation.cpp` | The Ozaki-II runtime above; TCEC, H. Ootomo, R. Yokota, IJHPCA 36(4), 2022 | GEMMul8 v3.1.1, cuMpSGEMM (MIT): their arithmetic, modeled |
+| In-kernel split scheme | `Techniques/Matmul/RealizeInKernel.cpp` | The two-slice split of S. Markidis et al. (IPDPSW 2018), with the residual scaled as Ootomo and Yokota scale it, generalized to N slices | none |
+
+### Dependencies
+
+| Dependency | License | Used for | Needed |
+| --- | --- | --- | --- |
+| LLVM and Clang | Apache-2.0 WITH LLVM-exception | The pass plugin's IR and the drivers | Always |
+| Enzyme | Apache-2.0 WITH LLVM-exception | Differentiating the profiling probes, as a co-loaded plugin; the loop canonicalization of a site | Always |
+| MPFR | LGPL-3.0-or-later | The accuracy model's high-precision reference; linked into the plugin | Always |
+| GMP | LGPL-3.0-or-later or GPL-2.0-or-later | MPFR's arithmetic; linked into the plugin | Always |
+| Herbie | MIT | Algebraic rewrites; run as a separate process, with FPCore in and out | Optional: without it, no algebraic rewrites |
+| CUDA toolkit: CUDA runtime, cuBLAS | NVIDIA CUDA Toolkit EULA | The CUDA runtimes and profiler, linked | For CUDA targets |
+| ROCm: HIP runtime, hipBLAS | MIT | The HIP runtimes and profiler, linked | For HIP targets |
+| cuMpSGEMM | MIT | The TCEC GEMM runtime, linked | Optional (`POSEIDON_CUMPSGEMM_ROOT`): without it, no TCEC candidate |
+| llvmlite | BSD 2-Clause | `poseidon-calibrate`'s host CPU microbenchmark | For host CPU cost models |
+| Python 3 | PSF-2.0 | `poseidon-calibrate`'s scripts, `poseidon-explain`, the tests | For those tools |
 
 ## License
 
-Apache License v2.0 with LLVM Exceptions, the repository's `LICENSE`.
+Apache License v2.0 with LLVM Exceptions, the repository's `LICENSE`, except
+the passages listed under
+[Code under other licenses](#code-under-other-licenses).

@@ -8,7 +8,8 @@
 //===----------------------------------------------------------------------===//
 //
 // What poseidon-rewrite reads back from Herbie: its results.json, and the
-// expressions in it. Herbie itself is run by ../HerbieRun.h.
+// expressions in it. Herbie itself is run by
+// ../Techniques/Algebraic/HerbieRun.h.
 //
 //===----------------------------------------------------------------------===//
 

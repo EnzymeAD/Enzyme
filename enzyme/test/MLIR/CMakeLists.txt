@@ -6,6 +6,7 @@ add_subdirectory(OptimizeAD)
 add_subdirectory(Passes)
 add_subdirectory(Impulse)
 add_subdirectory(ReverseMode)
+add_subdirectory(FIR)
 
 # Run regression and unit tests
 add_lit_testsuite(
@@ -14,6 +15,7 @@ add_lit_testsuite(
   ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS
   enzymemlir-opt
+  enzymemlir-translate
   ARGS
   -v)
 

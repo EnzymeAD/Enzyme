@@ -5,11 +5,12 @@
 // RUN:   %s -o %t/first.mlir 2> %t/first.err
 // RUN: FileCheck %s < %t/first.mlir
 // RUN: FileCheck %s --check-prefix=FIRST < %t/first.err
+// RUN: ls %t/c/herbie_default_*.json | count 2
 // RUN: %poseidon_mlir_opt --mlir-disable-threading \
 // RUN:   --poseidon-rewrite="run-herbie herbie-binary=%S/Inputs/run_herbie/fake-herbie.sh herbie-threads=1 herbie-cache=%t/c" \
 // RUN:   %s -o %t/again.mlir 2> %t/again.err
 // RUN: diff %t/first.mlir %t/again.mlir
-// RUN: FileCheck %s --check-prefix=AGAIN < %t/again.err
+// RUN: FileCheck %s --check-prefix=AGAIN --allow-empty < %t/again.err
 // RUN: %poseidon_mlir_opt \
 // RUN:   --poseidon-rewrite="run-herbie herbie-binary=%S/Inputs/run_herbie/fake-herbie.sh herbie-threads=2 herbie-cache=%t/c2" \
 // RUN:   %s 2> /dev/null | FileCheck %s
@@ -58,21 +59,17 @@ func.func @single(%x: tensor<4xf64>) -> tensor<4xf64> {
   return %0 : tensor<4xf64>
 }
 
-// FIRST:      [poseidon] Herbie @log_one_plus: 1 FPCore(s) in 1 process(es)
+// The first run asks Herbie about @log_one_plus and @two_outputs, one run
+// each, and leaves one cache file for each; @single is not sent.
 // FIRST:      fake-herbie: (FPCore (x0) :name "log_one_plus/0" :precision binary64 (log (+ 1 x0)))
-// FIRST:      Saved Herbie output to cache file {{.*}}/c/cachedHerbieOutput_default_
-// FIRST:      [poseidon] Herbie @two_outputs: 2 FPCore(s) in 1 process(es)
-// FIRST:      fake-herbie: (FPCore (x0) :name "two_outputs/0" :precision binary64 (exp x0))
+// FIRST-NEXT: fake-herbie: (FPCore (x0) :name "two_outputs/0" :precision binary64 (exp x0))
 // FIRST-NEXT: fake-herbie: (FPCore (x0) :name "two_outputs/1" :precision binary64 (sqrt (- (exp x0) 1)))
-// FIRST-NOT:  Herbie @single
+// FIRST-NOT:  fake-herbie:
 
 // Run again, Herbie is not: both answers are read from the cache.
-// AGAIN:      Using cached Herbie output from {{.*}}/c/cachedHerbieOutput_default_
-// AGAIN:      Using cached Herbie output from {{.*}}/c/cachedHerbieOutput_default_
 // AGAIN-NOT:  fake-herbie:
 
-// MISSING: Execution failed:
-// MISSING: error: poseidon-rewrite: could not run Herbie ({{.*}}no-such-herbie)
+// MISSING: error: poseidon-rewrite: {{.*}}there is no Herbie at {{.*}}no-such-herbie
 
 // With herbie-results as well, the file answers and Herbie is not run: the
 // last RUN line names a Herbie that does not exist.

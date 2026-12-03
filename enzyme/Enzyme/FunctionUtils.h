@@ -75,6 +75,12 @@ extern llvm::cl::opt<bool> EnzymeAlwaysInlineDiff;
 // an error, or write to inaccesible memory.
 bool DetectReadonlyOrThrow(llvm::Module &M);
 
+namespace llvm {
+class PassBuilder;
+}
+
+llvm::PassBuilder makePassBuilder(llvm::LLVMContext &Ctx);
+
 class PreProcessCache {
 public:
   PreProcessCache();
@@ -409,8 +415,28 @@ void RecursivelyReplaceAddressSpace(llvm::Value *AI, llvm::Value *rep,
 
 void ReplaceFunctionImplementation(llvm::Module &M);
 
+void CanonicalizeLoops(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
+
+void RemoveRedundantPHI(llvm::Function *F, llvm::FunctionAnalysisManager &FAM);
+
+void SplitPHIs(llvm::Function &F);
+
+void LowerDesulAtomicFetchOper(llvm::Function &F);
+
+void SimplifyMPIQueries(llvm::Function &NewF,
+                        llvm::FunctionAnalysisManager &FAM);
+
 /// Is the use of value val as an argument of call CI potentially captured
 bool couldFunctionArgumentCapture(llvm::CallInst *CI, llvm::Value *val);
+
+/// Whether parameter argno carries the function's result: an sret (also one
+/// still marked for Enzyme.jl's calling-convention fixup), a Julia sret union,
+/// or the roots of a returned value.
+bool isReturnLikeParam(const llvm::Function &F, unsigned argno);
+
+/// The same for a call site, consulting the callee when the call matches its
+/// signature.
+bool isReturnLikeParam(const llvm::CallBase &CB, unsigned argno);
 
 llvm::FunctionType *getFunctionTypeForClone(
     llvm::FunctionType *FTy, DerivativeMode mode, unsigned width,

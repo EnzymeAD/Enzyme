@@ -14,8 +14,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "HerbieResults.h"
-#include "HerbieRun.h"
 #include "Passes.h"
+#include "Support/Options.h"
+#include "Techniques/Algebraic/HerbieRun.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -475,11 +476,6 @@ SmallVector<Value> usableInputs(const Chain &chain, Value output) {
   return usable;
 }
 
-// The Herbie executable configured at build time.
-#ifndef HERBIE_BINARY
-#define HERBIE_BINARY ""
-#endif
-
 struct PoseidonRewrite
     : public poseidon::impl::PoseidonRewritePassBase<PoseidonRewrite> {
   using PoseidonRewritePassBase::PoseidonRewritePassBase;
@@ -506,57 +502,65 @@ struct PoseidonRewrite
     return std::move(*parsed);
   }
 
-  // How run-herbie runs Herbie.
-  FailureOr<herbie::HerbieRunOptions> herbieOptions(func::FuncOp func) const {
-    herbie::HerbieRunOptions opts;
-    opts.Program = herbieBinary.empty() ? std::string(HERBIE_BINARY)
-                                        : herbieBinary.getValue();
-    if (opts.Program.empty())
+  // How run-herbie runs Herbie: the runner's options, which are the LLVM
+  // plugin's, and the platform Herbie searches against.
+  struct HerbieSetup {
+    herbie::Options options;
+    herbie::HerbiePlatform platform;
+  };
+
+  FailureOr<HerbieSetup> herbieSetup(func::FuncOp func) const {
+    HerbieSetup setup;
+    // What is not set here is as the LLVM plugin runs Herbie by default.
+    herbie::Options &opts = setup.options;
+    opts.Herbie.Binary = herbieBinary.getValue();
+    if (herbie::herbieProgram(opts.Herbie).empty())
       return func.emitError()
              << "poseidon-rewrite: run-herbie without herbie-binary, and no "
                 "Herbie was configured at build time";
     // A platform given as a file is passed as its path, and its contents are
     // part of the cache key; otherwise it is a name Herbie knows.
-    opts.Platform.Name = "default";
+    setup.platform.Name = "default";
     StringRef platform = herbiePlatform.getValue();
     if (platform.contains('/') || platform.ends_with(".rkt")) {
-      opts.Platform.Path = platform.str();
-      opts.Platform.Digest = herbie::readFileDigest(platform);
-      if (opts.Platform.Digest.empty())
+      setup.platform.Path = platform.str();
+      setup.platform.Digest = herbie::readFileDigest(platform);
+      if (setup.platform.Digest.empty())
         return func.emitError() << "poseidon-rewrite: herbie-platform "
                                 << platform << ": cannot read";
     } else if (!platform.empty()) {
-      opts.Platform.Name = platform.str();
+      setup.platform.Name = platform.str();
     }
-    opts.Seed = herbieSeed;
-    // The search the LLVM plugin runs by default.
-    opts.NumPoints = 1024;
-    opts.NumIters = 6;
-    opts.NumEnodes = 8000;
+    opts.Model.RandomSeed = herbieSeed;
     // One budget for the function, which each core's own timeout is also
     // held to.
-    opts.SubgraphTimeout = herbieTimeout;
-    opts.CoreTimeout = herbieTimeout ? herbieTimeout : 9999;
-    opts.NumThreads = herbieThreads;
-    opts.Processes = 0;
-    opts.CacheDir = herbieCache;
-    return opts;
+    opts.Herbie.SubgraphTimeout = herbieTimeout;
+    opts.Herbie.Threads = herbieThreads;
+    opts.Cache.Dir = herbieCache.getValue();
+    return setup;
   }
 
   // Runs Herbie on one function's cores. Its answers by core name; none when
   // it ran out of time; failure when it could not run.
   FailureOr<Answers> askHerbie(func::FuncOp func,
                                const std::vector<std::string> &cores,
-                               const herbie::HerbieRunOptions &opts) const {
-    herbie::HerbieRunResult run;
-    {
+                               const HerbieSetup &setup) const {
+    llvm::Expected<herbie::HerbieRunResult> asked = [&] {
       // One function at a time: Herbie already spreads one function's cores
-      // over herbie-threads processes, and the runner's record of binary
-      // digests is not safe to fill from two threads at once.
+      // over herbie-threads processes.
       static std::mutex herbieLock;
       std::lock_guard<std::mutex> guard(herbieLock);
-      run = herbie::runHerbie(cores, opts, ("@" + func.getSymName()).str());
+      herbie::HerbieBinaryDigests digests;
+      return herbie::runHerbie(cores, setup.options, setup.platform,
+                               /*TaylorTerms=*/std::nullopt,
+                               ("@" + func.getSymName()).str(), digests);
+    }();
+    if (!asked) {
+      func.emitError() << "poseidon-rewrite: "
+                       << llvm::toString(asked.takeError());
+      return failure();
     }
+    const herbie::HerbieRunResult &run = *asked;
     switch (run.Result) {
     case herbie::HerbieRunResult::Outcome::Ok:
       break;
@@ -564,11 +568,18 @@ struct PoseidonRewrite
       func.emitWarning() << "poseidon-rewrite: Herbie ran out of time ("
                          << herbieTimeout << " s); left as is";
       return Answers();
+    case herbie::HerbieRunResult::Outcome::Crashed:
+      func.emitWarning() << "poseidon-rewrite: Herbie crashed (" << run.Crash
+                         << "); left as is";
+      return Answers();
     case herbie::HerbieRunResult::Outcome::Failed:
       func.emitError() << "poseidon-rewrite: could not run Herbie ("
-                       << opts.Program << ")";
+                       << herbie::herbieProgram(setup.options.Herbie)
+                       << "): " << run.Failure;
       return failure();
     }
+    if (!run.Warning.empty())
+      func.emitWarning() << "poseidon-rewrite: " << run.Warning;
     std::string error;
     std::optional<Answers> parsed =
         poseidon::parseHerbieResults(run.ResultsJson, error);
@@ -672,11 +683,11 @@ struct PoseidonRewrite
         return signalPassFailure();
       answers = std::move(*read);
     } else if (runHerbie) {
-      FailureOr<herbie::HerbieRunOptions> opts = herbieOptions(func);
-      if (failed(opts))
+      FailureOr<HerbieSetup> setup = herbieSetup(func);
+      if (failed(setup))
         return signalPassFailure();
       if (!cores.empty()) {
-        FailureOr<Answers> asked = askHerbie(func, cores, *opts);
+        FailureOr<Answers> asked = askHerbie(func, cores, *setup);
         if (failed(asked))
           return signalPassFailure();
         answers = std::move(*asked);
