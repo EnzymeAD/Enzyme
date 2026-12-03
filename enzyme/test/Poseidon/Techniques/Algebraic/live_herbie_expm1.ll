@@ -1,11 +1,13 @@
 ; REQUIRES: herbie
-; RUN: %opt < %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%S/Inputs/expm1div_profiles -poseidon-early-prune -poseidon-enable-algebraic=true -poseidon-herbie-binary=%herbie_binary -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -poseidon-print -S 2>&1 | FileCheck %s
+; RUN: %opt < %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%S/Inputs/expm1div_profiles -poseidon-early-prune -poseidon-enable-algebraic=true -poseidon-herbie-binary=%herbie_binary -poseidon-herbie-timeout=300 -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -poseidon-print -S 2>&1 | FileCheck %s
 
 ; Live Herbie on (exp(x) - 1) / x. The binary64 search answers expm1(x) / x
 ; behind a guard for |x| <= 2^-52, an arm no sample of [-1, 2] reaches, which
 ; is priced on points drawn inside it; that rewrite and the expm1 rewrite of
 ; the binary32 search are pinned with their prices and modelled errors. The
-; rest depends on the release.
+; rest depends on the release. The timeout fails the test within minutes when
+; Herbie does not answer, which takes seconds; the default waits half an hour
+; for each of the two cores.
 
 declare double @llvm.exp.f64(double)
 
