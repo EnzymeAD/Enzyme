@@ -962,6 +962,21 @@ OldAllocationSize(Value *Ptr, CallInst *Loc, Function *NewF, IntegerType *T,
       }
     }
 
+    // The Rust reallocation shims take (ptr, old_size, align, new_size), so
+    // the size of the allocation being resized is passed alongside it and need
+    // not be found by chasing the pointer back to where it was allocated.
+    if (auto Arg = dyn_cast<Argument>(next.first)) {
+      StringRef Name = NewF->getName();
+      Name.consume_front("preprocess_");
+      if (Arg->getArgNo() == 0 && NewF->arg_size() == 4 &&
+          NewF->getArg(1)->getType()->isIntegerTy() &&
+          isRustReallocationFunction(Name)) {
+        B.SetInsertPoint(next.second);
+        B.CreateStore(B.CreateZExtOrTrunc(NewF->getArg(1), T), AI);
+        continue;
+      }
+    }
+
     if (auto LI = dyn_cast<LoadInst>(next.first)) {
       bool success = false;
       for (Instruction *prev = LI->getPrevNode(); prev != nullptr;

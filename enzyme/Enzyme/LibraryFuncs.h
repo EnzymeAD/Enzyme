@@ -67,6 +67,15 @@ static inline bool isRustDeallocationFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_dealloc");
 }
 
+/// Return whether Name is a Rust heap reallocation shim. These are called as
+/// (ptr, old_size, align, new_size), where old_size is the size of the
+/// allocation ptr currently refers to.
+static inline bool isRustReallocationFunction(llvm::StringRef Name) {
+  return isRustRuntimeFunction(Name, "__rust_realloc") ||
+         isRustRuntimeFunction(Name, "__rdl_realloc") ||
+         isRustRuntimeFunction(Name, "__rg_realloc");
+}
+
 /// Return whether Name is a Rust allocator linkage marker shim.
 static inline bool isRustNoAllocShimFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_no_alloc_shim_is_unstable") ||
