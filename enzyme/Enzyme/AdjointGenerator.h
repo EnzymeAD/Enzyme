@@ -204,6 +204,14 @@ public:
     return forwardReplayReads[alloc] = res;
   }
 
+  /// Whether the rematerializable allocation `alloc` is within a loop, and is
+  /// therefore created anew by the reverse pass each time it enters the loop
+  /// to rematerialize it.
+  bool isAllocatedInLoop(const llvm::Value *alloc) {
+    auto AI = llvm::dyn_cast<llvm::Instruction>(alloc);
+    return AI && gutils->OrigLI->getLoopFor(AI->getParent());
+  }
+
   /// Whether the rematerializable allocation `alloc`, and the stores into it,
   /// must exist in the replay of the forward pass done by the reverse function
   /// of split mode, in addition to its rematerialization in a loop of the
@@ -216,11 +224,14 @@ public:
         const_cast<llvm::Value *>(alloc));
     if (found == gutils->rematerializableAllocations.end())
       return false;
-    // TODO an allocation within a loop only exists in the rematerialized loop
-    // of the reverse pass, and not in the replay.
-    if (auto AI = llvm::dyn_cast<llvm::Instruction>(alloc))
-      if (gutils->OrigLI->getLoopFor(AI->getParent()))
-        return false;
+    // TODO a stack allocation within a loop only exists in the rematerialized
+    // loop of the reverse pass. Preserving it in the replay requires the
+    // reverse pass to keep referring to the rematerialized allocation instead,
+    // and the replay to release the stack after each iteration.
+    if (isAllocatedInLoop(alloc) &&
+        (llvm::isa<llvm::AllocaInst>(alloc) ||
+         hasMetadata(llvm::cast<llvm::Instruction>(alloc), "enzyme_fromstack")))
+      return false;
     return forwardReplayReadsRematerialization(alloc, found->second);
   }
 
