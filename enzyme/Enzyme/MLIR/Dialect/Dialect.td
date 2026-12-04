@@ -46,6 +46,10 @@ def Enzyme_Dialect : Dialect {
     static StringRef getTypeTreeAttrName() { return "enzyme.type"; }
     static StringRef getArgTypeTreesAttrName() { return "enzyme.arg_types"; }
     static StringRef getRetTypeTreesAttrName() { return "enzyme.ret_types"; }
+    /// Name of the type tree of the bytes a load or store accesses, as the
+    /// frontend declared them, translated to `!enzyme_truetype` (its offsets
+    /// are byte offsets into the access; [-1] means all of its bytes).
+    static StringRef getTrueTypeAttrName() { return "enzyme.truetype"; }
   }];
 }
 
