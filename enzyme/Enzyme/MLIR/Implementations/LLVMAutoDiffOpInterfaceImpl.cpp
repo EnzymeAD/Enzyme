@@ -340,6 +340,8 @@ struct MemsetForwardInterface
   }
 };
 
+} // namespace
+
 // What Enzyme's type analysis reads off a TBAA type name.
 static MConcreteType typeFromTBAAName(MLIRContext *context, StringRef name) {
   if (name == "long long" || name == "long" || name == "int" || name == "bool")
@@ -397,6 +399,7 @@ static MTypeTree memsetTypes(LLVM::MemsetOp memset, MGradientUtils *gutils) {
   return gutils->TR.query(memset.getDst()).Data0();
 }
 
+namespace {
 // A run of bytes a memset writes that hold one kind of thing.
 struct MemsetSegment {
   bool isFloat;
@@ -404,6 +407,7 @@ struct MemsetSegment {
   // Unused for the last segment, which runs to the end of the memset.
   uint64_t size;
 };
+} // namespace
 
 // Splits the memory a memset writes into runs of floating-point and of other
 // (pointer or integer) data, as AdjointGenerator::visitMemSetCommon does.
@@ -470,6 +474,7 @@ static void memsetShadowSegment(OpBuilder &builder, LLVM::MemsetOp memset,
                          memset.getIsVolatile());
 }
 
+namespace {
 // The reverse-mode side of the same statement, which unlike forward mode has
 // to know what the memory holds, as AdjointGenerator::visitMemSetCommon does:
 //
