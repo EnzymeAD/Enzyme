@@ -1365,9 +1365,10 @@ bool preserveNVVM(bool Begin, Module &M,
 // function Begin made external goes back to its original linkage: otherwise
 // each object file would define a strong copy of the static and inline
 // functions a rule names, and linking two of them fails on duplicate symbols.
-// Those that could now be dropped as unused are kept alive through
-// llvm.compiler.used until the post-link end pass, which also restores the
-// inlining attributes left in place here.
+// Their definitions are kept alive through llvm.compiler.used, also the
+// external ones, which a later internalize may make droppable, until the
+// post-link end pass, which also restores the inlining attributes left in place
+// here.
 static bool preserveNVVMLTOPreLinkEnd(Module &M) {
   bool changed = false;
   SmallVector<GlobalValue *, 4> keep;
@@ -1380,8 +1381,7 @@ static bool preserveNVVMLTOPreLinkEnd(Module &M) {
     auto L = (Function::LinkageTypes)val;
     changed |= F.getLinkage() != L;
     F.setLinkage(L);
-    if (GlobalValue::isDiscardableIfUnused(L) &&
-        !GlobalValue::isAvailableExternallyLinkage(L)) {
+    if (!F.isDeclaration() && !GlobalValue::isAvailableExternallyLinkage(L)) {
       F.addFnAttr("prev_compiler_used");
       keep.push_back(&F);
     }
