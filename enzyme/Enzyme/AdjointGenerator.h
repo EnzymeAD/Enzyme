@@ -5848,6 +5848,24 @@ public:
     CallInst *newCall = cast<CallInst>(gutils->getNewFromOriginal(&call));
     Module &M = *call.getParent()->getParent()->getParent();
 
+    // Neither the callee's derivative nor a call through its shadow would
+    // receive the operands and the tape where it expects them.
+    if (called && called->getFunctionType() != call.getFunctionType()) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "Cannot differentiate a call whose function type "
+         << *call.getFunctionType() << " differs from that of its callee "
+         << called->getName() << ", " << *called->getFunctionType()
+         << ", call = " << call;
+      EmitNoDerivativeError(ss.str(), call, gutils, BuilderZ);
+      if (Mode == DerivativeMode::ReverseModeGradient ||
+          Mode == DerivativeMode::ForwardModeSplit)
+        eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+      else
+        eraseIfUnused(call);
+      return;
+    }
+
     bool foreignFunction = called == nullptr;
 
     FnTypeInfo nextTypeInfo(called);

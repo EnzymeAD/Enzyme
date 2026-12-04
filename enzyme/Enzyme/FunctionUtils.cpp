@@ -36,6 +36,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
@@ -3772,6 +3773,62 @@ static bool CanonicalizeGCPreserveEnds(Function &F,
   return changed;
 }
 
+/// Rewrite direct calls whose function type is not their callee's to the
+/// callee's type, when the callee is a definition and the call only passes
+/// extra trailing arguments, which the callee ignores. The IR linker leaves
+/// such calls when it merges the declarations of a Fortran routine called
+/// through implicit interfaces with disagreeing argument lists.
+static void CanonicalizeMismatchedCalls(Function &F) {
+  SmallVector<CallInst *, 1> ToRewrite;
+  for (Instruction &I : instructions(F)) {
+    auto *CI = dyn_cast<CallInst>(&I);
+    if (!CI)
+      continue;
+    auto *Callee = dyn_cast<Function>(CI->getCalledOperand());
+    if (!Callee || Callee->empty())
+      continue;
+    FunctionType *CalleeTy = Callee->getFunctionType();
+    FunctionType *CallTy = CI->getFunctionType();
+    if (CalleeTy == CallTy || CalleeTy->isVarArg() || CallTy->isVarArg() ||
+        CI->isMustTailCall() || CI->hasOperandBundles())
+      continue;
+    if (CalleeTy->getReturnType() != CallTy->getReturnType())
+      continue;
+    unsigned N = CalleeTy->getNumParams();
+    if (CI->arg_size() < N)
+      continue;
+    bool Compatible = true;
+    for (unsigned i = 0; i < N; i++)
+      if (CalleeTy->getParamType(i) != CI->getArgOperand(i)->getType()) {
+        Compatible = false;
+        break;
+      }
+    if (Compatible)
+      ToRewrite.push_back(CI);
+  }
+
+  for (auto *CI : ToRewrite) {
+    auto *Callee = cast<Function>(CI->getCalledOperand());
+    unsigned N = Callee->getFunctionType()->getNumParams();
+    SmallVector<Value *, 4> Args(CI->arg_begin(), CI->arg_begin() + N);
+    AttributeList Attrs = CI->getAttributes();
+    SmallVector<AttributeSet, 4> ParamAttrs;
+    for (unsigned i = 0; i < N; i++)
+      ParamAttrs.push_back(Attrs.getParamAttrs(i));
+    IRBuilder<> B(CI);
+    CallInst *NewCI = B.CreateCall(Callee->getFunctionType(), Callee, Args);
+    NewCI->takeName(CI);
+    NewCI->setCallingConv(CI->getCallingConv());
+    NewCI->setTailCallKind(CI->getTailCallKind());
+    NewCI->setAttributes(AttributeList::get(
+        CI->getContext(), Attrs.getFnAttrs(), Attrs.getRetAttrs(), ParamAttrs));
+    NewCI->copyMetadata(*CI);
+    NewCI->setDebugLoc(CI->getDebugLoc());
+    CI->replaceAllUsesWith(NewCI);
+    CI->eraseFromParent();
+  }
+}
+
 Function *PreProcessCache::preprocessForClone(Function *F,
                                               DerivativeMode mode) {
 
@@ -3887,6 +3944,8 @@ Function *PreProcessCache::preprocessForClone(Function *F,
           0, B.CreateAdd(Call->getArgOperand(0), Call->getArgOperand(1)));
     }
   }
+
+  CanonicalizeMismatchedCalls(*NewF);
 
   // Assume allocations do not return null
   {
