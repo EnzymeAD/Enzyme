@@ -534,22 +534,6 @@ static bool isZero(llvm::Constant *cst) {
   return cst->isZeroValue();
 #endif
 }
-void DiffeGradientUtils::emitNoAddingTypeFailure(const std::string &message,
-                                                 IRBuilder<> &BuilderM) {
-  // As EmitNoTypeError does for an instruction, append the function and its
-  // type analysis.
-  std::string str;
-  raw_string_ostream ss(str);
-  ss << message << "\n";
-  ss << "fn: " << *oldFunc << "\n";
-  TR.dump(ss);
-  if (DebugLoc Loc = BuilderM.getCurrentDebugLocation())
-    EmitFailure("CannotDeduceType", Loc, oldFunc, ss.str());
-  else
-    EmitFailure("CannotDeduceType", oldFunc->getSubprogram(), oldFunc,
-                ss.str());
-}
-
 SmallVector<SelectInst *, 4>
 DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
                                Type *addingType, ArrayRef<Value *> idxs,
@@ -681,6 +665,18 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
   }
 
   assert(dif->getType() == old->getType());
+
+  // A value which is not an instruction (e.g. an argument) has no location of
+  // its own to report an error at, so use one of its uses, or failing that the
+  // start of the function.
+  auto errorLocation = [&]() -> Instruction * {
+    for (auto U : val->users())
+      if (auto UI = dyn_cast<Instruction>(U))
+        if (UI->getFunction() == oldFunc)
+          return UI;
+    return &*oldFunc->getEntryBlock().begin();
+  };
+
   Value *res = nullptr;
   if (old->getType()->isIntOrIntVectorTy() || old->getType()->isPointerTy()) {
     if (!addingType) {
@@ -709,7 +705,7 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         finishCallbackBuilder(BR, BuilderM);
         return addedSelects;
       } else {
-        emitNoAddingTypeFailure(ss.str(), BuilderM);
+        EmitNoTypeError(ss.str(), *errorLocation(), this, BuilderM);
         return addedSelects;
       }
     }
@@ -745,7 +741,7 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         if (auto inst = dyn_cast<Instruction>(val))
           EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
         else
-          emitNoAddingTypeFailure(ss.str(), BuilderM);
+          EmitNoTypeError(ss.str(), *errorLocation(), this, BuilderM);
         return addedSelects;
       }
     }

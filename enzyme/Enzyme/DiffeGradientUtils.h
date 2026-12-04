@@ -88,12 +88,6 @@ public:
 
   llvm::AllocaInst *getDifferential(llvm::Value *val);
 
-  /// Report that the type a derivative should be added as could not be
-  /// deduced, for a value which is not an instruction (e.g. an argument) and
-  /// so has no location of its own to report the error at.
-  void emitNoAddingTypeFailure(const std::string &message,
-                               llvm::IRBuilder<> &BuilderM);
-
 public:
   llvm::Value *diffe(llvm::Value *val, llvm::IRBuilder<> &BuilderM);
 
