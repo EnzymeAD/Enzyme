@@ -534,6 +534,22 @@ static bool isZero(llvm::Constant *cst) {
   return cst->isZeroValue();
 #endif
 }
+void DiffeGradientUtils::emitNoAddingTypeFailure(const std::string &message,
+                                                 IRBuilder<> &BuilderM) {
+  // As EmitNoTypeError does for an instruction, append the function and its
+  // type analysis.
+  std::string str;
+  raw_string_ostream ss(str);
+  ss << message << "\n";
+  ss << "fn: " << *oldFunc << "\n";
+  TR.dump(ss);
+  if (DebugLoc Loc = BuilderM.getCurrentDebugLocation())
+    EmitFailure("CannotDeduceType", Loc, oldFunc, ss.str());
+  else
+    EmitFailure("CannotDeduceType", oldFunc->getSubprogram(), oldFunc,
+                ss.str());
+}
+
 SmallVector<SelectInst *, 4>
 DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
                                Type *addingType, ArrayRef<Value *> idxs,
@@ -693,9 +709,7 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         finishCallbackBuilder(BR, BuilderM);
         return addedSelects;
       } else {
-        TR.dump(ss);
-        llvm::errs() << ss.str() << "\n";
-        llvm_unreachable("Cannot deduce adding type");
+        emitNoAddingTypeFailure(ss.str(), BuilderM);
         return addedSelects;
       }
     }
@@ -730,10 +744,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         DebugLoc loc;
         if (auto inst = dyn_cast<Instruction>(val))
           EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
-        else {
-          llvm::errs() << ss.str() << "\n";
-          llvm_unreachable("Cannot deduce adding type");
-        }
+        else
+          emitNoAddingTypeFailure(ss.str(), BuilderM);
         return addedSelects;
       }
     }
