@@ -1993,10 +1993,21 @@ void restoreCache(
   // This most occur after all the replacements have been made
   // in the previous loop, lest a loop bound being unwrapped use
   // a value being replaced.
-  for (auto pair : newIToNextI) {
-    auto newi = pair.first;
-    auto nexti = pair.second;
-    for (auto V : unwrapToOrig[newi]) {
+  DenseMap<Instruction *, Value *> unwrappedToNext;
+  for (auto pair : newIToNextI)
+    for (auto V : unwrapToOrig[pair.first])
+      unwrappedToNext[V] = pair.second;
+
+  // Visit the unwrapped loads in program order. Values looked up while
+  // unwrapping are cached per block, so an earlier load must be replaced
+  // before a later one in the same block can reuse them.
+  for (auto &BB : *gutils->newFunc) {
+    for (auto &I : make_early_inc_range(BB)) {
+      auto found = unwrappedToNext.find(&I);
+      if (found == unwrappedToNext.end())
+        continue;
+      auto V = found->first;
+      auto nexti = found->second;
       ValueToValueMapTy available;
       if (auto MD = hasMetadata(V, "enzyme_available")) {
         for (auto &pair : MD->operands()) {
