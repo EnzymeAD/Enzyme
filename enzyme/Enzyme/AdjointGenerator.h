@@ -233,8 +233,10 @@ public:
   bool isRematerializedStoreUnusedInForwardReplay(
       llvm::Instruction &I, const llvm::Value *alloc,
       const GradientUtils::Rematerializer &rmat) {
-    assert(Mode == DerivativeMode::ReverseModeGradient);
-    assert(rmat.stores.count(&I));
+    assert(Mode == DerivativeMode::ReverseModeGradient &&
+           "only the split reverse function replays the forward pass");
+    assert(rmat.stores.count(&I) &&
+           "instruction does not store into the allocation");
     // Not rematerialized in a loop, this store is the rematerialization.
     if (!rmat.LI)
       return false;
