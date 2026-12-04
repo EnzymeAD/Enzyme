@@ -665,7 +665,6 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
   }
 
   assert(dif->getType() == old->getType());
-
   Value *res = nullptr;
   if (old->getType()->isIntOrIntVectorTy() || old->getType()->isPointerTy()) {
     if (!addingType) {
@@ -684,13 +683,11 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
       for (auto idx : idxs)
         ss << *idx << ",";
       ss << "}\n";
-      // The builder is at the location of the instruction being differentiated,
-      // which is what requires this add.
-      if (auto inst = dyn_cast<Instruction>(val))
-        EmitNoTypeError(ss.str(), *inst, this, BuilderM);
-      else
-        EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(),
-                        this, BuilderM);
+      // Report this at the location of the builder, which is that of the
+      // instruction being differentiated: it is what requires the add, rather
+      // than the value whose type is unknown.
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
       return addedSelects;
     }
     assert(addingType);
@@ -714,21 +711,9 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
          << " old: " << *old << " dif: " << *dif << "\n"
          << " oldBitSize: " << oldBitSize << " newBitSize: " << newBitSize
          << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        DebugLoc loc;
-        if (auto inst = dyn_cast<Instruction>(val))
-          EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
-        else
-          EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(),
-                          this, BuilderM);
-        return addedSelects;
-      }
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
+      return addedSelects;
     }
 
     Value *bcold = old;

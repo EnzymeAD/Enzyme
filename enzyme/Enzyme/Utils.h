@@ -416,15 +416,17 @@ llvm::Value *EmitNoDerivativeError(const std::string &message,
 bool EmitNoDerivativeError(const std::string &message, llvm::Value *todiff,
                            RequestContext &ctx);
 
-void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
-                     GradientUtils *gutils, llvm::IRBuilder<> &B);
-
-/// As above, for a value which is not an instruction (e.g. an argument) and so
-/// has no location of its own. The error is reported at Loc, in the function
-/// gutils is differentiating.
+/// Report that a type needed to differentiate could not be deduced. val is
+/// the value whose type is unknown, which need not be an instruction (e.g. an
+/// argument), and Loc is where to report the error, in the function of val if
+/// it is an instruction and the one gutils is differentiating otherwise.
 void EmitNoTypeError(const std::string &, llvm::Value &val,
                      const llvm::DebugLoc &Loc, GradientUtils *gutils,
                      llvm::IRBuilder<> &B);
+
+/// As above, reported at the location of inst.
+void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
+                     GradientUtils *gutils, llvm::IRBuilder<> &B);
 
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();
