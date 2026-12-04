@@ -119,6 +119,12 @@ jobs:
 
   zizmor:
     name: GitHub Actions linting
+    # The action uploads its findings to code scanning, which rejects them
+    # with "ref not found" once the branch they were produced for is gone.
+    # That is routine for merge queue branches and happens for pushes to
+    # short-lived branches, so only run for pull requests and for main; pull
+    # requests still cover every change.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

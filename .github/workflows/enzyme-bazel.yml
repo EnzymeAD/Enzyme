@@ -1,7 +1,11 @@
 name: Bazel
 
-# TODO: Fix and re-enable this workflow
-# on:
+# TODO: Fix and re-enable this workflow. Until then it only runs when
+# dispatched by hand: a workflow file without an `on:` key is invalid, and
+# GitHub reports a failed run of it for every push to every branch.
+on:
+  workflow_dispatch:
+# The triggers to restore:
 #   push:
 #     branches:
 #       - main
