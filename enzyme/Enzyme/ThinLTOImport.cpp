@@ -211,13 +211,33 @@ static bool packRegistry(Module &M) {
   return true;
 }
 
+/// Keeps the shadows that \p M defines for other object files external. Enzyme
+/// gives a global visible to other object files the common shadow
+/// `<name>_shadow` (see getOrCreateCommonGlobalShadow), and a program may
+/// define that symbol itself to read or seed derivatives. The thin link does
+/// not see the accesses Enzyme adds later, and would otherwise internalize a
+/// shadow that the program only writes (its seed) or only reads (its result)
+/// into a separate copy per module.
+static bool keepShadowDefinitions(Module &M) {
+  SmallVector<GlobalValue *, 4> Shadows;
+  for (GlobalVariable &GV : M.globals())
+    if (!GV.isDeclaration() && !GV.hasLocalLinkage() && !GV.isConstant() &&
+        GV.getName().ends_with("_shadow"))
+      Shadows.push_back(&GV);
+  if (Shadows.empty())
+    return false;
+  appendToCompilerUsed(M, Shadows);
+  return true;
+}
+
 /// Requests the import of the functions to differentiate that \p M only
 /// declares, and of the registry of another module. The importer follows the
 /// call edges of an imported function on its own, with a size threshold that
 /// decays per level.
 static bool requestImports(Module &M) {
-  // Normally packed already, unless the pipeline skipped that step.
+  // Normally done already, unless the pipeline skipped that step.
   bool Changed = packRegistry(M);
+  Changed |= keepShadowDefinitions(M);
   DenseSet<GlobalValue::GUID> GUIDs;
   for (Function *F : functionsToDifferentiate(M))
     if (F->isDeclaration() && !F->isIntrinsic() && !isEnzymeMarker(*F))
@@ -384,6 +404,7 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   switch (S) {
   case Step::PackRegistry:
     Changed = packRegistry(M);
+    Changed |= keepShadowDefinitions(M);
     break;
   case Step::RequestImports:
     Changed = requestImports(M);
