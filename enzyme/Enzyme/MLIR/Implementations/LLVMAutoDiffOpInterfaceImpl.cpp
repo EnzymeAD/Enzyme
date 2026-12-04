@@ -11,7 +11,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Dialect/Dialect.h"
 #include "Dialect/LLVMExt/LLVMExt.h"
+#include "Dialect/Ops.h"
 #include "Implementations/CoreDialectsAutoDiffImplementations.h"
 #include "Interfaces/AutoDiffOpInterface.h"
 #include "Interfaces/AutoDiffTypeInterface.h"
@@ -334,6 +336,233 @@ struct MemsetForwardInterface
     // unneeded (enzyme_dupnoneed) need not write the primal half at all.
     if (gutils->primalStoreElidable(memset.getDst()))
       gutils->erase(newOp);
+    return success();
+  }
+};
+
+// What Enzyme's type analysis reads off a TBAA type name.
+static MConcreteType typeFromTBAAName(MLIRContext *context, StringRef name) {
+  if (name == "long long" || name == "long" || name == "int" || name == "bool")
+    return BaseType::Integer;
+  if (name == "any pointer" || name == "vtable pointer")
+    return BaseType::Pointer;
+  if (name == "float")
+    return MConcreteType(Type(Float32Type::get(context)));
+  if (name == "double")
+    return MConcreteType(Type(Float64Type::get(context)));
+  return BaseType::Unknown;
+}
+
+// The types of the memory a TBAA type descriptor describes, by byte offset
+// from `base`: a scalar is that type at every offset, a struct is the types
+// of its members at theirs.
+static void addTBAAType(LLVM::TBAATypeDescriptorAttr desc, int64_t base,
+                        bool nested, MTypeTree &tree) {
+  MConcreteType type = typeFromTBAAName(desc.getContext(), desc.getId());
+  if (type.isKnown()) {
+    tree.insert({nested ? (int)base : -1}, type);
+    return;
+  }
+  for (LLVM::TBAAMemberAttr member : desc.getMembers())
+    if (auto sub = dyn_cast<LLVM::TBAATypeDescriptorAttr>(member.getTypeDesc()))
+      addTBAAType(sub, base + member.getOffset(), /*nested=*/true, tree);
+}
+
+// The types of the memory a memset writes, by byte offset from its
+// destination. In order of preference:
+//  * what the frontend said of this memset, as an `enzyme.type` attribute
+//    holding the type tree of the memory written;
+//  * what its TBAA tag says is accessed;
+//  * what type analysis knows of the memory the destination points to.
+static MTypeTree memsetTypes(LLVM::MemsetOp memset, MGradientUtils *gutils) {
+  MTypeTree tree;
+  if (auto attr = memset->getAttrOfType<enzyme::TypeTreeAttr>(
+          enzyme::EnzymeDialect::getTypeTreeAttrName())) {
+    for (auto [offset, subtree] :
+         llvm::zip(attr.getOffsets(), attr.getSubtrees())) {
+      if (subtree.getKind() == BaseType::Float)
+        tree.insert({(int)offset}, MConcreteType(subtree.getFloatType()));
+      else if (subtree.getKind() != BaseType::Unknown)
+        tree.insert({(int)offset}, MConcreteType(subtree.getKind()));
+    }
+    return tree;
+  }
+  if (ArrayAttr tags = memset.getTBAATagsOrNull()) {
+    for (Attribute tag : tags)
+      if (auto tagAttr = dyn_cast<LLVM::TBAATagAttr>(tag))
+        addTBAAType(tagAttr.getAccessType(), 0, /*nested=*/false, tree);
+    if (!tree.getMapping().empty())
+      return tree;
+  }
+  return gutils->TR.query(memset.getDst()).Data0();
+}
+
+// A run of bytes a memset writes that hold one kind of thing.
+struct MemsetSegment {
+  bool isFloat;
+  uint64_t start;
+  // Unused for the last segment, which runs to the end of the memset.
+  uint64_t size;
+};
+
+// Splits the memory a memset writes into runs of floating-point and of other
+// (pointer or integer) data, as AdjointGenerator::visitMemSetCommon does.
+// Returns nothing if the type of some part of it is not known.
+static std::optional<SmallVector<MemsetSegment, 1>>
+memsetSegments(LLVM::MemsetOp memset, MGradientUtils *gutils) {
+  MTypeTree types = memsetTypes(memset, gutils);
+
+  // A memset of a length not known here is taken to be of one type.
+  uint64_t size = 1;
+  APInt constLen;
+  if (matchPattern(memset.getLen(), m_ConstantInt(&constLen)))
+    size = constLen.getZExtValue();
+  // As is one whose every byte is said to be the same.
+  if (types.getMapping().size() == 1 &&
+      types.getMapping().begin()->first == std::vector<int>{-1})
+    size = 1;
+
+  SmallVector<MemsetSegment, 1> segments;
+  uint64_t start = 0;
+  while (true) {
+    uint64_t nextStart = size;
+    MConcreteType type = types[{-1}];
+    for (uint64_t i = start; i < size; ++i) {
+      bool legal = true;
+      type.checkedOrIn(types[{(int)i}], /*PointerIntSame=*/true, legal);
+      if (!legal) {
+        nextStart = i;
+        break;
+      }
+    }
+    if (!type.isKnown())
+      return std::nullopt;
+    segments.push_back(
+        {static_cast<bool>(type.isFloat()), start, nextStart - start});
+    if (nextStart >= size)
+      break;
+    start = nextStart;
+  }
+  return segments;
+}
+
+// Clears or fills one segment of the shadow of a memset's destination.
+static void memsetShadowSegment(OpBuilder &builder, LLVM::MemsetOp memset,
+                                const MemsetSegment &segment, bool isLast,
+                                Value shadow, Value val, Value len) {
+  Location loc = memset.getLoc();
+  Type lenTy = len.getType();
+  auto constant = [&](uint64_t v) -> Value {
+    return LLVM::ConstantOp::create(builder, loc, lenTy,
+                                    builder.getIntegerAttr(lenTy, v));
+  };
+  Value segLen = constant(segment.size);
+  if (isLast)
+    segLen = segment.start == 0
+                 ? len
+                 : Value(LLVM::SubOp::create(builder, loc, len,
+                                             constant(segment.start)));
+  if (segment.start != 0)
+    shadow =
+        LLVM::GEPOp::create(builder, loc, shadow.getType(), builder.getI8Type(),
+                            shadow, ValueRange{constant(segment.start)});
+  LLVM::MemsetOp::create(builder, loc, shadow, val, segLen,
+                         memset.getIsVolatile());
+}
+
+// The reverse-mode side of the same statement, which unlike forward mode has
+// to know what the memory holds, as AdjointGenerator::visitMemSetCommon does:
+//
+//  * Floating-point data. What the memset wrote depends on no input, so
+//    whatever adjoint the memory has gathered by the time the reverse sweep
+//    gets back here belongs to nothing: it is cleared, as the adjoint of a
+//    store clears the slot it overwrote. The forward sweep leaves the shadow
+//    alone, since it may hold an adjoint the caller seeded.
+//
+//  * Pointers and integers. Their shadow is structural -- shadow memory holds
+//    shadow pointers at the same spots -- and has no adjoint to accumulate:
+//    the forward sweep fills the shadow as the primal is filled, and the
+//    reverse sweep does nothing.
+//
+// A memset of memory whose type is not known is an error.
+struct MemsetReverseInterface
+    : public ReverseAutoDiffOpInterface::ExternalModel<MemsetReverseInterface,
+                                                       LLVM::MemsetOp> {
+  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
+                                         MGradientUtilsReverse *gutils,
+                                         SmallVector<Value> caches) const {
+    auto memset = cast<LLVM::MemsetOp>(op);
+    if (!caches.empty()) {
+      auto segments = memsetSegments(memset, gutils);
+      Value shadow = gutils->popCache(caches[0], builder);
+      Value len = gutils->popCache(caches[1], builder);
+      Value zero = LLVM::ConstantOp::create(builder, op->getLoc(),
+                                            memset.getVal().getType(),
+                                            builder.getI8IntegerAttr(0));
+      for (auto &segment : *segments)
+        if (segment.isFloat)
+          memsetShadowSegment(builder, memset, segment,
+                              &segment == &segments->back(), shadow, zero, len);
+    }
+
+    // A memset into memory whose primal contents the caller declared
+    // unneeded (enzyme_dupnoneed) need not happen in the augmented forward
+    // pass either.
+    if (gutils->primalStoreElidable(memset.getDst()))
+      gutils->erase(gutils->getNewFromOriginal(op));
+    return success();
+  }
+
+  // The shadow pointer and the length, if the reverse sweep has floating-point
+  // data to clear.
+  SmallVector<Value> cacheValues(Operation *op,
+                                 MGradientUtilsReverse *gutils) const {
+    auto memset = cast<LLVM::MemsetOp>(op);
+    if (gutils->isConstantValue(memset.getDst()) ||
+        !gutils->isConstantValue(memset.getVal()))
+      return {};
+    auto segments = memsetSegments(memset, gutils);
+    if (!segments || llvm::none_of(*segments, [](const MemsetSegment &s) {
+          return s.isFloat;
+        }))
+      return {};
+    OpBuilder cacheBuilder(gutils->getNewFromOriginal(op));
+    return {gutils->initAndPushCache(
+                gutils->invertPointerM(memset.getDst(), cacheBuilder),
+                cacheBuilder),
+            gutils->initAndPushCache(
+                gutils->getNewFromOriginal(memset.getLen()), cacheBuilder)};
+  }
+
+  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
+                                   MGradientUtilsReverse *gutils) const {
+    auto memset = cast<LLVM::MemsetOp>(op);
+    if (gutils->isConstantValue(memset.getDst()))
+      return success();
+
+    // See MemsetForwardInterface: nothing produces the adjoint of a splatted
+    // byte today.
+    if (!gutils->isConstantValue(memset.getVal()))
+      return op->emitError()
+             << "could not compute the adjoint of a memset whose value is "
+                "differentiated "
+             << *op;
+
+    auto segments = memsetSegments(memset, gutils);
+    if (!segments)
+      return op->emitError() << "cannot deduce type of memset " << *op;
+
+    auto newOp = cast<LLVM::MemsetOp>(gutils->getNewFromOriginal(op));
+    Value shadow;
+    for (auto &segment : *segments) {
+      if (segment.isFloat)
+        continue;
+      if (!shadow)
+        shadow = gutils->invertPointerM(memset.getDst(), builder);
+      memsetShadowSegment(builder, memset, segment,
+                          &segment == &segments->back(), shadow, newOp.getVal(),
+                          newOp.getLen());
+    }
     return success();
   }
 };
@@ -1129,6 +1358,7 @@ void mlir::enzyme::registerLLVMDialectAutoDiffInterface(
     LLVM::DbgLabelOp::attachInterface<
         NoAdjointReverseInterface<LLVM::DbgLabelOp>>(*context);
     LLVM::MemsetOp::attachInterface<MemsetForwardInterface>(*context);
+    LLVM::MemsetOp::attachInterface<MemsetReverseInterface>(*context);
     LLVM::MemcpyOp::attachInterface<MemcpyForwardInterface>(*context);
     LLVM::SelectOp::attachInterface<SelectActivityInterface>(*context);
     LLVM::StoreOp::attachInterface<LLVMStoreLike>(*context);
