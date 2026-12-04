@@ -65,15 +65,15 @@ outer.latch:
 !0 = !{ptr @dg}
 
 ; Every tape value read back at the exit of %head is indexed by a loop-limit
-; load of the same block that precedes it.
+; load of the same block that precedes it; the second one in %invertinner
+; reuses the first.
 
 ; CHECK: define internal fastcc void @diffesub(
 ; CHECK: invertinner:
 ; CHECK: %[[L1:.+]] = load i64, ptr %loopLimit_cache, align 8, !invariant.group
 ; CHECK-NEXT: %[[G1:.+]] = getelementptr inbounds i32, ptr %{{.+}}, i64 %[[L1]]
 ; CHECK-NEXT: load i32, ptr %[[G1]]
-; CHECK: %[[L2:.+]] = load i64, ptr %loopLimit_cache, align 8, !invariant.group
-; CHECK-NEXT: %[[G2:.+]] = getelementptr inbounds i32, ptr %{{.+}}, i64 %[[L2]]
+; CHECK: %[[G2:.+]] = getelementptr inbounds i32, ptr %{{.+}}, i64 %[[L1]]
 ; CHECK-NEXT: load i32, ptr %[[G2]]
 ; CHECK: invertouter.latch:
 ; CHECK: %[[L3:.+]] = load i64, ptr %loopLimit_cache, align 8, !invariant.group
