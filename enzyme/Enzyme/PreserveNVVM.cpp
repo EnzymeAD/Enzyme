@@ -272,7 +272,8 @@ template <const char *handlername, DerivativeMode Mode, int numargs>
 static void
 handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
                        SmallVectorImpl<GlobalVariable *> &globalsToErase,
-                       bool PreserveCustomRuleLinkage) {
+                       bool Begin, bool PreserveCustomRuleLinkage) {
+  bool KeepRegistration = false;
   if (g.hasInitializer()) {
     if (auto CA = dyn_cast<ConstantAggregate>(g.getInitializer())) {
       if (CA->getNumOperands() < numargs) {
@@ -306,6 +307,11 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
             llvm_unreachable(handlername);
           }
         }
+
+        // Linking a declaration against its definition drops the metadata set
+        // below, so the registration itself has to reach the module that
+        // defines the function.
+        KeepRegistration = Begin && Fs[0]->isDeclaration();
 
         SmallSet<size_t, 1> byref;
 
@@ -503,7 +509,8 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
                  << numargs << " " << g << "\n";
     llvm_unreachable(handlername);
   }
-  globalsToErase.push_back(&g);
+  if (!KeepRegistration)
+    globalsToErase.push_back(&g);
 }
 
 /// Return the function a registration global names first, if any.
@@ -780,17 +787,17 @@ bool preserveNVVM(bool Begin, Module &M,
     if (g.getName().contains(gradient_handler_name)) {
       handleCustomDerivative<gradient_handler_name,
                              DerivativeMode::ReverseModeGradient, 3>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     } else if (g.getName().contains(derivative_handler_name)) {
       handleCustomDerivative<derivative_handler_name,
                              DerivativeMode::ForwardMode, 2>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     } else if (g.getName().contains(splitderivative_handler_name)) {
       handleCustomDerivative<splitderivative_handler_name,
                              DerivativeMode::ForwardModeSplit, 3>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     }
     if (g.getName().contains("__enzyme_inactive_global")) {
