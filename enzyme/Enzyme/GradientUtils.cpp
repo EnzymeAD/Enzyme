@@ -755,6 +755,20 @@ BasicBlock *GradientUtils::isOriginal(const BasicBlock *newinst) const {
   return cast_or_null<BasicBlock>(isOriginal((const Value *)newinst));
 }
 
+/// Return whether \p V, cached for the insertion block of \p B, may be used at
+/// the insertion point of \p B. unwrap_cache and lookup_cache are keyed by
+/// block only, but values may be requested in the middle of a block in any
+/// order, so a cached instruction of that block that does not precede the
+/// insertion point does not dominate it.
+static bool cachedValueAvailableAt(llvm::Value *V, const IRBuilder<> &B) {
+  auto I = dyn_cast<Instruction>(V);
+  if (!I || I->getParent() != B.GetInsertBlock())
+    return true;
+  if (B.GetInsertPoint() == B.GetInsertBlock()->end())
+    return true;
+  return I->comesBefore(&*B.GetInsertPoint());
+}
+
 Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
                               const ValueToValueMapTy &available,
                               UnwrapMode unwrapMode, BasicBlock *scope,
@@ -842,7 +856,8 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
               llvm::errs() << "unwrap_cache[cidx]: " << *cachedValue << "\n";
             }
             assert(cachedValue->getType() == val->getType());
-            return cachedValue;
+            if (cachedValueAvailableAt(cachedValue, BuilderM))
+              return cachedValue;
           }
         }
       }
@@ -7304,7 +7319,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
     auto result = lookup_cache[BuilderM.GetInsertBlock()][val];
     if (result == nullptr) {
       lookup_cache[BuilderM.GetInsertBlock()].erase(val);
-    } else {
+    } else if (cachedValueAvailableAt(result, BuilderM)) {
       assert(result);
       assert(result->getType());
       result = BuilderM.CreateBitCast(result, val->getType());
@@ -7426,7 +7441,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
     auto result = lookup_cache[BuilderM.GetInsertBlock()][val];
     if (result == nullptr) {
       lookup_cache[BuilderM.GetInsertBlock()].erase(val);
-    } else {
+    } else if (cachedValueAvailableAt(result, BuilderM)) {
       assert(result);
       assert(result->getType());
       result = BuilderM.CreateBitCast(result, val->getType());
