@@ -962,21 +962,6 @@ OldAllocationSize(Value *Ptr, CallInst *Loc, Function *NewF, IntegerType *T,
       }
     }
 
-    // The Rust reallocation shims take (ptr, old_size, align, new_size), so
-    // the size of the allocation being resized is passed alongside it and need
-    // not be found by chasing the pointer back to where it was allocated.
-    if (auto Arg = dyn_cast<Argument>(next.first)) {
-      StringRef Name = NewF->getName();
-      Name.consume_front("preprocess_");
-      if (Arg->getArgNo() == 0 && NewF->arg_size() == 4 &&
-          NewF->getArg(1)->getType()->isIntegerTy() &&
-          isRustReallocationFunction(Name)) {
-        B.SetInsertPoint(next.second);
-        B.CreateStore(B.CreateZExtOrTrunc(NewF->getArg(1), T), AI);
-        continue;
-      }
-    }
-
     if (auto LI = dyn_cast<LoadInst>(next.first)) {
       bool success = false;
       for (Instruction *prev = LI->getPrevNode(); prev != nullptr;
@@ -1241,6 +1226,7 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
   }
 
   SmallVector<CallInst *, 4> ToConvert;
+  SmallVector<CallInst *, 4> RustToConvert;
   std::map<CallInst *, Value *> reallocSizes;
   IntegerType *T = nullptr;
 
@@ -1253,6 +1239,9 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
             IRBuilder<> B(CI->getNextNode());
             T = cast<IntegerType>(CI->getArgOperand(1)->getType());
             reallocSizes[CI] = B.CreatePHI(T, 0);
+          } else if (isRustReallocationFunction(F->getName()) &&
+                     CI->arg_size() == 4) {
+            RustToConvert.push_back(CI);
           }
         }
       }
@@ -1336,6 +1325,53 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
   }
 
   for (auto CI : ToConvert) {
+    CI->eraseFromParent();
+  }
+
+  // __rust_realloc(ptr, old_size, align, new_size) is passed the size of the
+  // allocation it resizes, so it can be rewritten where it is called, without
+  // looking for the allocation or differentiating the allocator behind it:
+  //    void* next = __rust_alloc(new_size, align);
+  //    memcpy(next, ptr, min(old_size, new_size));
+  //    __rust_dealloc(ptr, old_size, align);
+  for (auto CI : RustToConvert) {
+    Module *M = NewF->getParent();
+    IRBuilder<> B(CI);
+
+    Value *p = CI->getArgOperand(0);
+    Value *old = CI->getArgOperand(1);
+    Value *align = CI->getArgOperand(2);
+    Value *req = CI->getArgOperand(3);
+
+    StringRef ReallocName = CI->getCalledFunction()->getName();
+    auto AllocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_alloc", *M),
+        FunctionType::get(CI->getType(), {req->getType(), align->getType()},
+                          /*isVarArg*/ false));
+    auto DeallocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_dealloc", *M),
+        FunctionType::get(Type::getVoidTy(M->getContext()),
+                          {p->getType(), old->getType(), align->getType()},
+                          /*isVarArg*/ false));
+
+    CallInst *next = B.CreateCall(AllocFunc, {req, align});
+    next->setCallingConv(CI->getCallingConv());
+    next->setDebugLoc(CI->getDebugLoc());
+
+    Value *copied = B.CreateSelect(B.CreateICmpULT(old, req), old, req);
+    Value *nargs[] = {next, p, copied, ConstantInt::getFalse(CI->getContext())};
+    Type *tys[] = {next->getType(), p->getType(), copied->getType()};
+    auto memcpyF = getIntrinsicDeclaration(M, Intrinsic::memcpy, tys);
+    auto mem = cast<CallInst>(B.CreateCall(memcpyF, nargs));
+    mem->setCallingConv(memcpyF->getCallingConv());
+    mem->setDebugLoc(CI->getDebugLoc());
+
+    CallInst *dealloc = B.CreateCall(DeallocFunc, {p, old, align});
+    dealloc->setCallingConv(CI->getCallingConv());
+    dealloc->setDebugLoc(CI->getDebugLoc());
+
+    next->takeName(CI);
+    CI->replaceAllUsesWith(next);
     CI->eraseFromParent();
   }
 
