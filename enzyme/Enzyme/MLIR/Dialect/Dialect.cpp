@@ -93,7 +93,7 @@ static LogicalResult verifyTypeTreeArray(Operation *op, NamedAttribute attr,
 LogicalResult EnzymeDialect::verifyOperationAttribute(Operation *op,
                                                       NamedAttribute attr) {
   StringRef name = attr.getName();
-  if (name == getTypeTreeAttrName()) {
+  if (name == getTypeTreeAttrName() || name == getTrueTypeAttrName()) {
     if (!isa<TypeTreeAttr>(attr.getValue()))
       return op->emitError() << name << " must be a type tree";
     return success();

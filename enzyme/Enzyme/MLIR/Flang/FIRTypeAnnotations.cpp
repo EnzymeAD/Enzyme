@@ -41,6 +41,11 @@
 //     `"enzyme_type"` attribute on the argument), which follows from the
 //     declared type alone. Not the type of the data it describes, which may
 //     be part of a larger object of other types.
+//   - Loads and stores of REAL and COMPLEX values: the type of the bytes they
+//     access (`enzyme.truetype`, translated to `!enzyme_truetype`). This
+//     types the element accesses of memory that has no layout above, e.g.
+//     explicit-shape dummy arrays and members of mixed or large COMMON
+//     blocks, without saying anything about the rest of that memory.
 //
 //===----------------------------------------------------------------------===//
 
@@ -603,6 +608,27 @@ struct FIRTypeAnnotationsPass
         fn->setAttr(FlangEnzymeDialect::getLocalTypesAttrName(),
                     DictionaryAttr::get(ctx, locals));
     }
+
+    auto accessType = [&](Type ty) -> enzyme::TypeTreeAttr {
+      if (auto ct = dyn_cast<mlir::ComplexType>(ty))
+        ty = ct.getElementType();
+      if (!isa<FloatType>(ty))
+        return {};
+      std::optional<std::pair<MConcreteType, int64_t>> t = scalarType(ty, dl);
+      if (!t)
+        return {};
+      return enzyme::getTypeTreeAttr(ctx, everywhere(t->first));
+    };
+    StringRef trueType = enzyme::EnzymeDialect::getTrueTypeAttrName();
+    module.walk([&](Operation *op) {
+      if (auto load = dyn_cast<fir::LoadOp>(op)) {
+        if (auto tt = accessType(load.getType()))
+          load->setAttr(trueType, tt);
+      } else if (auto store = dyn_cast<fir::StoreOp>(op)) {
+        if (auto tt = accessType(store.getValue().getType()))
+          store->setAttr(trueType, tt);
+      }
+    });
   }
 };
 } // namespace
