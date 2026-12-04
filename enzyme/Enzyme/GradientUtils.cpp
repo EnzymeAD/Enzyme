@@ -1700,11 +1700,11 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
       auto inst = dyn_cast<Instruction>(val);
       if (!inst)
         continue;
-      auto origInstParent = isOriginal(inst->getParent());
-      // Stack allocations recreated in the allocation block have no original
-      // block and are outside every loop.
-      if (!origInstParent && isa<AllocaInst>(inst))
+      // inversionAllocs is merged into the entry block, so its values are in
+      // no loop.
+      if (inversionAllocs && inst->getParent() == inversionAllocs)
         continue;
+      auto origInstParent = isOriginal(inst->getParent());
       assert(origInstParent);
       const llvm::Loop *InstLoop = OrigLI->getLoopFor(origInstParent);
       if (!InstLoop) {
