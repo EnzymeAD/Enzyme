@@ -4,13 +4,13 @@
 // only passes to __enzyme_autodiff would stay a declaration there. The pre-link
 // run asks for it to be imported, together with the functions it calls.
 
-// The pre-link module requests `f` and `big` through an anchor function whose
-// profile metadata lists their GUIDs, which the module summary turns into call
-// edges.
+// The pre-link module requests `f`, `big` and the registry of other modules
+// through an anchor function whose profile metadata lists their GUIDs, which
+// the module summary turns into call edges.
 // RUN: if [ %llvmver -ge 20 ]; then %clang -std=c11 -O2 -flto=thin %loadClangEnzyme -c %s -S -emit-llvm -o - | FileCheck %s --check-prefix=PRELINK; fi
 // PRELINK: @llvm.compiler.used = {{.*}}@enzyme.thinlto.imports
 // PRELINK: define internal void @enzyme.thinlto.imports() {{.*}}!prof ![[PROF:[0-9]+]]
-// PRELINK: ![[PROF]] = !{!"function_entry_count", i64 1, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}}
+// PRELINK: ![[PROF]] = !{!"function_entry_count", i64 1, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}}
 
 // `f` and `g` each live in their own object file; d/dx (x*x)*x = 3*x^2 = 12.
 // `local` is defined beside the call and calls `big`, which is imported from

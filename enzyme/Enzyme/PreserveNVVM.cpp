@@ -529,8 +529,7 @@ static Function *getRegisteredFunction(GlobalVariable &G) {
   return dyn_cast<Function>(V);
 }
 
-bool preserveNVVM(bool Begin, Module &M,
-                  bool PreserveCustomRuleLinkage = true) {
+bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
   bool changed = false;
   constexpr static const char gradient_handler_name[] =
       "__enzyme_register_gradient";
@@ -1088,6 +1087,19 @@ bool preserveNVVM(bool Begin, Module &M,
     }
   }
 
+  // Like a custom rule, any other registration of a function or global that
+  // this module only declares has to reach the module that defines it, as
+  // linking the declaration against its definition drops what was lowered.
+  if (Begin)
+    llvm::erase_if(toErase, [](GlobalVariable *G) {
+      if (!G->hasInitializer())
+        return false;
+      Value *V = G->getInitializer();
+      while (isa<ConstantExpr, ConstantAggregate>(V))
+        V = cast<Constant>(V)->getOperand(0);
+      auto *Target = dyn_cast<GlobalValue>(V);
+      return Target && Target->isDeclaration();
+    });
   for (auto G : toErase) {
     for (auto name : {"llvm.used", "llvm.compiler.used"}) {
       if (auto V = M.getGlobalVariable(name)) {
