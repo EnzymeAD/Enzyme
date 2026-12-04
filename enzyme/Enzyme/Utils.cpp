@@ -5300,21 +5300,25 @@ bool EmitNoDerivativeError(const std::string &message, Value *todiff,
   return false;
 }
 
-void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
-                     GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
+void EmitNoTypeError(const std::string &message, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &Builder2) {
+  auto inst = dyn_cast<Instruction>(&val);
+  Function *F = inst ? inst->getParent()->getParent() : gutils->oldFunc;
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(Builder2);
-    CustomErrorHandler(message.c_str(), wrap(&inst), ErrorType::NoType,
+    CustomErrorHandler(message.c_str(), wrap(&val), ErrorType::NoType,
                        gutils->TR.analyzer, nullptr, BR);
     finishCallbackBuilder(BR, Builder2);
   } else if (EnzymeRuntimeError) {
-    auto &M = *inst.getParent()->getParent()->getParent();
+    auto &M = *F->getParent();
     FunctionType *FT = FunctionType::get(Type::getInt32Ty(M.getContext()),
                                          {getInt8PtrTy(M.getContext())}, false);
     std::string str;
     raw_string_ostream ss(str);
     ss << message << "\n";
-    emit_backtrace(&inst, ss);
+    if (inst)
+      emit_backtrace(inst, ss);
     auto msg = getString(M, ss.str());
     auto PutsF = M.getOrInsertFunction("puts", FT);
     Builder2.CreateCall(PutsF, msg);
@@ -5328,16 +5332,21 @@ void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
                         ConstantInt::get(Type::getInt32Ty(M.getContext()), 1));
   } else {
     // Without a custom handler, append the function and its type analysis.
-    // (A custom handler is given the analyzer and the instruction and can
-    // produce these itself, if and as much as it wants.)
+    // (A custom handler is given the analyzer and the value and can produce
+    // these itself, if and as much as it wants.)
     std::string str;
     raw_string_ostream ss(str);
     ss << message << "\n";
-    ss << "fn: " << *inst.getParent()->getParent() << "\n";
+    ss << "fn: " << *F << "\n";
     if (gutils)
       gutils->TR.dump(ss);
-    EmitFailure("CannotDeduceType", inst.getDebugLoc(), &inst, ss.str());
+    EmitFailure("CannotDeduceType", Loc, F, ss.str());
   }
+}
+
+void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
+                     GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
+  EmitNoTypeError(message, inst, inst.getDebugLoc(), gutils, Builder2);
 }
 
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
