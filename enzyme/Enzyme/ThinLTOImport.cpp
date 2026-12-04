@@ -230,6 +230,48 @@ static bool keepShadowDefinitions(Module &M) {
   return true;
 }
 
+/// Named metadata that pairs interposable global definitions with their
+/// !enzyme_type.
+static constexpr const char *GlobalTypesName = "enzyme.thinlto.global_types";
+
+/// Records the !enzyme_type of the interposable global definitions of \p M,
+/// such as Fortran COMMON blocks. A ThinLTO backend turns the copies of such a
+/// global that do not prevail into declarations, which keep no metadata but
+/// !guid; restoreGlobalTypes gives the type back.
+static bool recordGlobalTypes(Module &M) {
+  if (M.getNamedMetadata(GlobalTypesName))
+    return false;
+  SmallVector<MDNode *, 8> Entries;
+  for (GlobalVariable &GV : M.globals())
+    if (!GV.isDeclaration() && GV.isInterposable())
+      if (MDNode *T = GV.getMetadata("enzyme_type"))
+        Entries.push_back(
+            MDNode::get(M.getContext(), {ValueAsMetadata::get(&GV), T}));
+  if (Entries.empty())
+    return false;
+  NamedMDNode *NMD = M.getOrInsertNamedMetadata(GlobalTypesName);
+  for (MDNode *E : Entries)
+    NMD->addOperand(E);
+  return true;
+}
+
+/// Gives each global of \p M that recordGlobalTypes recorded and that has no
+/// !enzyme_type the recorded one, and drops the record.
+static bool restoreGlobalTypes(Module &M) {
+  NamedMDNode *NMD = M.getNamedMetadata(GlobalTypesName);
+  if (!NMD)
+    return false;
+  for (MDNode *E : NMD->operands()) {
+    // The entry of a global that was deleted holds null.
+    auto *VAM = dyn_cast_or_null<ValueAsMetadata>(E->getOperand(0).get());
+    auto *GV = VAM ? dyn_cast<GlobalVariable>(VAM->getValue()) : nullptr;
+    if (GV && !GV->getMetadata("enzyme_type"))
+      GV->setMetadata("enzyme_type", cast<MDNode>(E->getOperand(1)));
+  }
+  NMD->eraseFromParent();
+  return true;
+}
+
 /// Requests the import of the functions to differentiate that \p M only
 /// declares, and of the registry of another module. The importer follows the
 /// call edges of an imported function on its own, with a size threshold that
@@ -238,6 +280,7 @@ static bool requestImports(Module &M) {
   // Normally done already, unless the pipeline skipped that step.
   bool Changed = packRegistry(M);
   Changed |= keepShadowDefinitions(M);
+  Changed |= recordGlobalTypes(M);
   DenseSet<GlobalValue::GUID> GUIDs;
   for (Function *F : functionsToDifferentiate(M))
     if (F->isDeclaration() && !F->isIntrinsic() && !isEnzymeMarker(*F))
@@ -380,7 +423,8 @@ static bool unpackRegistry(Module &M,
 
 static bool localizeImports(Module &M) {
   SmallSetVector<Function *, 8> ImportedRules;
-  bool Changed = unpackRegistry(M, ImportedRules);
+  bool Changed = restoreGlobalTypes(M);
+  Changed |= unpackRegistry(M, ImportedRules);
   if (Function *Anchor = M.getFunction(AnchorName)) {
     removeFromUsedLists(M, [&](Constant *C) { return C == Anchor; });
     Anchor->eraseFromParent();
@@ -405,6 +449,7 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   case Step::PackRegistry:
     Changed = packRegistry(M);
     Changed |= keepShadowDefinitions(M);
+    Changed |= recordGlobalTypes(M);
     break;
   case Step::RequestImports:
     Changed = requestImports(M);
