@@ -67,6 +67,13 @@ static inline bool isRustDeallocationFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_dealloc");
 }
 
+/// Return whether Name is the Rust heap reallocation shim, which is called as
+/// (ptr, old_size, align, new_size), where old_size is the size of the
+/// allocation ptr currently refers to.
+static inline bool isRustReallocationFunction(llvm::StringRef Name) {
+  return isRustRuntimeFunction(Name, "__rust_realloc");
+}
+
 /// Return whether Name is a Rust allocator linkage marker shim.
 static inline bool isRustNoAllocShimFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_no_alloc_shim_is_unstable") ||
@@ -108,6 +115,35 @@ getRustDeallocationFunctionName(llvm::StringRef AllocationName,
       return Candidate.getName().str();
   }
   return "__rust_dealloc";
+}
+
+/// Return the name in ModuleRef of the Rust allocator shim UnmangledName
+/// (__rust_alloc or __rust_dealloc) which belongs with the reallocation shim
+/// ReallocationName.
+static inline std::string
+getRustReallocationCounterpartName(llvm::StringRef ReallocationName,
+                                   llvm::StringRef UnmangledName,
+                                   llvm::Module &ModuleRef) {
+  if (ReallocationName == "__rust_realloc")
+    return UnmangledName.str();
+  if (startsWith(ReallocationName, "_R")) {
+    // Rust v0 mangling writes an identifier as its length, an underscore if it
+    // starts with one or with a digit, and the identifier itself.
+    std::string Mangled = ReallocationName.str();
+    llvm::StringRef ReallocToken = "14___rust_realloc";
+    size_t ReallocPos = Mangled.find(ReallocToken.data());
+    if (ReallocPos != std::string::npos) {
+      Mangled.replace(ReallocPos, ReallocToken.size(),
+                      std::to_string(UnmangledName.size()) + "_" +
+                          UnmangledName.str());
+      return Mangled;
+    }
+  }
+  for (llvm::Function &Candidate : ModuleRef) {
+    if (isRustRuntimeFunction(Candidate.getName(), UnmangledName))
+      return Candidate.getName().str();
+  }
+  return UnmangledName.str();
 }
 
 class GradientUtils;
