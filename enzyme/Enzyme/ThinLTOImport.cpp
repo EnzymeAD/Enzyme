@@ -104,9 +104,14 @@ static bool requestImports(Module &M) {
   }
   // The module summary gives these GUIDs call edges of hotness Critical, which
   // raises the size threshold for importing them.
+#if LLVM_VERSION_MAJOR >= 24
+  Anchor->setMetadata(LLVMContext::MD_prof,
+                      MDBuilder(Ctx).createFunctionEntryCount(1, &GUIDs));
+#else
   Anchor->setMetadata(
       LLVMContext::MD_prof,
       MDBuilder(Ctx).createFunctionEntryCount(1, /*Synthetic=*/false, &GUIDs));
+#endif
   return true;
 }
 
