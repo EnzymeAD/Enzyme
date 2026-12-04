@@ -38,6 +38,7 @@ subroutine swap(u, v, n, flip, r)
   double precision :: x(1000)
   real :: s
   integer :: k, i
+  ! allow(common-block)
   common /mixed/ name, x, k, s
   do i = 1, n
     if (flip) then
@@ -51,9 +52,10 @@ end subroutine swap
 
 ! allow(procedure-not-in-module)
 subroutine cplx(z, n, w)
+  use, intrinsic :: iso_fortran_env, only: real64
   implicit none
   integer, intent(in) :: n
-  complex(kind=8), intent(in) :: z(n)
+  complex(real64), intent(in) :: z(n)
   double precision, intent(out) :: w
   w = real(z(n))
 end subroutine cplx
