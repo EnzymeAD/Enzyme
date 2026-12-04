@@ -4120,8 +4120,13 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // allocation (but not always the other way around.
           if (AllocationLoop)
             assert(found->second.LI);
+          // The forward replay of the reverse pass only needs its own copy of
+          // a loop level allocation if a load of it decides a branch there.
+          bool replayOnlyInReverse =
+              Mode == DerivativeMode::ReverseModeGradient && AllocationLoop &&
+              !found->second.isLoadedForControlFlow(unnecessaryInstructions);
           if (auto MD = hasMetadata(&call, "enzyme_fromstack")) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop) {
+            if (replayOnlyInReverse) {
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             } else {
@@ -4133,7 +4138,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // No need to free GC.
           if (EnzymeJuliaAddrLoad && isa<PointerType>(call.getType()) &&
               cast<PointerType>(call.getType())->getAddressSpace() == 10) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (replayOnlyInReverse)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4161,7 +4166,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   "enzyme_cache_free",
                   MDNode::get(freecall->getContext(), {ident}));
             }
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (replayOnlyInReverse)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4901,7 +4906,12 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           eraseIfUnused(call);
           return true;
         } else if (Mode == DerivativeMode::ReverseModeGradient) {
-          eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+          // A loop level allocation whose load decides a branch of the
+          // forward replay is allocated there as well, and freed there.
+          auto *alloc = dyn_cast<Instruction>(rmat.first);
+          if (!alloc || !gutils->OrigLI->getLoopFor(alloc->getParent()) ||
+              !rmat.second.isLoadedForControlFlow(unnecessaryInstructions))
+            eraseIfUnused(call, /*erase*/ true, /*check*/ false);
           return true;
         } else {
           assert(Mode == DerivativeMode::ReverseModeCombined);

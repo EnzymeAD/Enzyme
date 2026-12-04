@@ -288,6 +288,31 @@ public:
           stores(stores.begin(), stores.end()),
           frees(frees.begin(), frees.end()), LI(LI),
           nonRepeatableWritingCall(nonRepeatableWritingCall) {}
+
+    /// Whether a load of the value decides a terminator, through
+    /// instructions not in \p Unnecessary, so that a replay of the original
+    /// control flow reads the value.
+    bool isLoadedForControlFlow(
+        const llvm::SmallPtrSetImpl<const llvm::Instruction *> &Unnecessary)
+        const {
+      llvm::SmallVector<const llvm::Instruction *, 8> Todo;
+      llvm::SmallPtrSet<const llvm::Instruction *, 8> Seen;
+      for (auto load : loads)
+        if (!Unnecessary.count(load))
+          Todo.push_back(load);
+      while (!Todo.empty()) {
+        auto *I = Todo.pop_back_val();
+        if (!Seen.insert(I).second)
+          continue;
+        if (I->isTerminator())
+          return true;
+        for (auto U : I->users())
+          if (auto *UI = llvm::dyn_cast<llvm::Instruction>(U))
+            if (!Unnecessary.count(UI))
+              Todo.push_back(UI);
+      }
+      return false;
+    }
   };
 
   struct ShadowRematerializer {
