@@ -5340,6 +5340,39 @@ void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
   }
 }
 
+void EmitNoTypeError(const std::string &message, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &Builder2) {
+  if (CustomErrorHandler) {
+    LLVMBuilderRef BR = startCallbackBuilder(Builder2);
+    CustomErrorHandler(message.c_str(), wrap(&val), ErrorType::NoType,
+                       gutils->TR.analyzer, nullptr, BR);
+    finishCallbackBuilder(BR, Builder2);
+  } else if (EnzymeRuntimeError) {
+    auto &M = *gutils->oldFunc->getParent();
+    FunctionType *FT = FunctionType::get(Type::getInt32Ty(M.getContext()),
+                                         {getInt8PtrTy(M.getContext())}, false);
+    auto msg = getString(M, message + "\n");
+    auto PutsF = M.getOrInsertFunction("puts", FT);
+    Builder2.CreateCall(PutsF, msg);
+
+    FunctionType *FT2 =
+        FunctionType::get(Type::getVoidTy(M.getContext()),
+                          {Type::getInt32Ty(M.getContext())}, false);
+
+    auto ExitF = M.getOrInsertFunction("exit", FT2);
+    Builder2.CreateCall(ExitF,
+                        ConstantInt::get(Type::getInt32Ty(M.getContext()), 1));
+  } else {
+    std::string str;
+    raw_string_ostream ss(str);
+    ss << message << "\n";
+    ss << "fn: " << *gutils->oldFunc << "\n";
+    gutils->TR.dump(ss);
+    EmitFailure("CannotDeduceType", Loc, gutils->oldFunc, ss.str());
+  }
+}
+
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length) {
   // Each (type, offset) entry describes the bytes from its offset up to the

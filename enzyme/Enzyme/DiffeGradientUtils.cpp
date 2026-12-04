@@ -666,17 +666,6 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
 
   assert(dif->getType() == old->getType());
 
-  // A value which is not an instruction (e.g. an argument) has no location of
-  // its own to report an error at, so use one of its uses, or failing that the
-  // start of the function.
-  auto errorLocation = [&]() -> Instruction * {
-    for (auto U : val->users())
-      if (auto UI = dyn_cast<Instruction>(U))
-        if (UI->getFunction() == oldFunc)
-          return UI;
-    return &*oldFunc->getEntryBlock().begin();
-  };
-
   Value *res = nullptr;
   if (old->getType()->isIntOrIntVectorTy() || old->getType()->isPointerTy()) {
     if (!addingType) {
@@ -695,19 +684,14 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
       for (auto idx : idxs)
         ss << *idx << ",";
       ss << "}\n";
-      if (auto inst = dyn_cast<Instruction>(val)) {
+      // The builder is at the location of the instruction being differentiated,
+      // which is what requires this add.
+      if (auto inst = dyn_cast<Instruction>(val))
         EmitNoTypeError(ss.str(), *inst, this, BuilderM);
-        return addedSelects;
-      } else if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        EmitNoTypeError(ss.str(), *errorLocation(), this, BuilderM);
-        return addedSelects;
-      }
+      else
+        EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(),
+                        this, BuilderM);
+      return addedSelects;
     }
     assert(addingType);
     assert(addingType->isFPOrFPVectorTy());
@@ -741,7 +725,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
         if (auto inst = dyn_cast<Instruction>(val))
           EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
         else
-          EmitNoTypeError(ss.str(), *errorLocation(), this, BuilderM);
+          EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(),
+                          this, BuilderM);
         return addedSelects;
       }
     }

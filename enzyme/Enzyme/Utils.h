@@ -419,6 +419,13 @@ bool EmitNoDerivativeError(const std::string &message, llvm::Value *todiff,
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
 
+/// As above, for a value which is not an instruction (e.g. an argument) and so
+/// has no location of its own. The error is reported at Loc, in the function
+/// gutils is differentiating.
+void EmitNoTypeError(const std::string &, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &B);
+
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();
 
