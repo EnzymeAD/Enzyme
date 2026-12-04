@@ -4819,6 +4819,138 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
+/// True if Enzyme shadows a global with initializer \p C by an all-zero
+/// constant: floats are zeroed, while integers and pointers keep (or map to)
+/// nonzero values.
+static bool hasZeroShadowInitializer(const Constant *C) {
+  if (C->isNullValue() || isa<UndefValue>(C) || isa<ConstantFP>(C))
+    return true;
+  if (auto CD = dyn_cast<ConstantDataSequential>(C))
+    return CD->getElementType()->isFloatingPointTy();
+  if (isa<ConstantAggregate>(C)) {
+    for (auto &Op : C->operands())
+      if (!hasZeroShadowInitializer(cast<Constant>(Op)))
+        return false;
+    return true;
+  }
+  return false;
+}
+
+/// True if values of type \p T may hold pointers. Types other than integers,
+/// floating point and aggregates of them count as pointers.
+static bool typeHasPointer(Type *T) {
+  if (T->isPointerTy())
+    return true;
+  if (auto AT = dyn_cast<ArrayType>(T))
+    return typeHasPointer(AT->getElementType());
+  if (auto VT = dyn_cast<VectorType>(T))
+    return typeHasPointer(VT->getElementType());
+  if (auto ST = dyn_cast<StructType>(T)) {
+    for (auto E : ST->elements())
+      if (typeHasPointer(E))
+        return true;
+    return false;
+  }
+  return !T->isFloatingPointTy() && !T->isIntegerTy();
+}
+
+/// True if \p GV is a local global that was external before the ThinLTO
+/// thin link internalized it, e.g. because the summary found it write-only or
+/// read-only and gave each importing module its own copy. The `!guid` of such
+/// a global is still the GUID of its external name, while a global that was
+/// local in the source has a GUID that includes its file name.
+static bool wasInternalizedByThinLTO(const GlobalVariable *GV) {
+  // Set by the function importer on write-only and read-only variables.
+  for (Attribute A : GV->getAttributes())
+    if (A.isStringAttribute() && A.getKindAsString() == "thinlto-internalize")
+      return true;
+#if LLVM_VERSION_MAJOR >= 21
+  auto MD = dyn_cast_or_null<MDTuple>(GV->getMetadata("guid"));
+  if (!MD || MD->getNumOperands() != 1)
+    return false;
+  auto CI = mdconst::dyn_extract<ConstantInt>(MD->getOperand(0));
+  return CI && CI->getZExtValue() ==
+                   GlobalValue::getGUIDAssumingExternalLinkage(GV->getName());
+#else
+  return false;
+#endif
+}
+
+/// Create the shadow of a global \p GV visible to other object files as a
+/// zero-initialized common symbol named `<name>_shadow`. Every object file that
+/// differentiates through \p GV (or declares it) emits the same symbol and the
+/// linker merges them, taking the largest size and alignment, so a separately
+/// compiled (ThinLTO) program shares a single shadow without any registration.
+/// A program may also define `<name>_shadow` itself, e.g. to read or seed the
+/// derivative, and that strong definition wins over the common ones.
+///
+/// A global that ThinLTO internalized (see wasInternalizedByThinLTO) still
+/// names one object of the program, so it gets the same common shadow.
+///
+/// Returns nullptr when such a shadow is not valid, and the caller then keeps
+/// the per-module shadow: globals local in the source, constant globals,
+/// thread-local or non-default address spaces, a shadow that is not all zero
+/// (pointers or integers in the initializer), and a declaration whose contents
+/// may hold pointers (by type or by type analysis \p TT).
+static GlobalVariable *getOrCreateCommonGlobalShadow(GlobalVariable *GV,
+                                                     const TypeTree *TT) {
+  if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
+      GV->hasSection())
+    return nullptr;
+  if (GV->hasLocalLinkage() && !wasInternalizedByThinLTO(GV))
+    return nullptr;
+  Type *T = GV->getValueType();
+  if (!T->isSized() || typeHasPointer(T))
+    return nullptr;
+  if (GV->hasInitializer()) {
+    if (!hasZeroShadowInitializer(GV->getInitializer()))
+      return nullptr;
+  }
+  if (TT) {
+    for (auto &Entry : TT->getMapping())
+      if (Entry.second == BaseType::Pointer)
+        return nullptr;
+  }
+  Module &M = *GV->getParent();
+  const DataLayout &DL = M.getDataLayout();
+  if (DL.getTypeAllocSize(T).isZero())
+    return nullptr;
+
+  std::string name = (GV->getName() + "_shadow").str();
+  Align align = std::max(GV->getAlign().valueOrOne(), DL.getPreferredAlign(GV));
+  GlobalVariable *shadow = M.getNamedGlobal(name);
+  if (shadow) {
+    // A shadow the program declares or defines, or one created earlier for
+    // another function. Reuse it if it is external and covers all of GV.
+    if (shadow->hasLocalLinkage() || shadow->isConstant() ||
+        shadow->isThreadLocal() ||
+        shadow->getAddressSpace() != GV->getAddressSpace())
+      return nullptr;
+    if (!shadow->isDeclaration()) {
+      Type *ST = shadow->getValueType();
+      if (!ST->isSized() || DL.getTypeAllocSize(ST).getFixedValue() <
+                                DL.getTypeAllocSize(T).getFixedValue())
+        return nullptr;
+      return shadow;
+    }
+    // Defining a declaration of the same type as common keeps a definition
+    // elsewhere in the program prevailing.
+    if (shadow->getValueType() != T)
+      return nullptr;
+  } else {
+    shadow = new GlobalVariable(
+        M, T, /*isConstant*/ false, GlobalValue::ExternalLinkage, nullptr, name,
+        GV, GlobalValue::NotThreadLocal, GV->getAddressSpace());
+  }
+  shadow->setLinkage(GlobalValue::CommonLinkage);
+  shadow->setInitializer(Constant::getNullValue(T));
+  shadow->setAlignment(std::max(shadow->getAlign().valueOrOne(), align));
+  shadow->setVisibility(GV->getVisibility());
+  shadow->setDSOLocal(!GV->hasLocalLinkage() && GV->isDSOLocal());
+  shadow->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
+  return shadow;
+}
+
 Constant *GradientUtils::GetOrCreateShadowConstant(
     RequestContext context, EnzymeLogic &Logic, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, Constant *oval, DerivativeMode mode, bool runtimeActivity,
@@ -4909,6 +5041,16 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     int AddrSpace = cast<PointerType>(arg->getType())->getAddressSpace();
     if (isGPUArch(TT) && AddrSpace == SharedAddrSpace) {
       assert(0 && "shared memory not handled in meta global");
+    }
+
+    if (width == 1) {
+      if (auto shadow = getOrCreateCommonGlobalShadow(arg, nullptr)) {
+        arg->setMetadata("enzyme_shadow",
+                         MDTuple::get(shadow->getContext(),
+                                      {ConstantAsMetadata::get(shadow)}));
+        Logic.replaceLocalGlobalShadows(arg, {shadow});
+        return shadow;
+      }
     }
 
     // Create global variable locally if not externally visible
@@ -6126,6 +6268,20 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         shadow->setAlignment(arg->getAlign());
         shadow->setUnnamedAddr(arg->getUnnamedAddr());
         return shadow;
+      }
+
+      if (getWidth() == 1) {
+        auto TTG = TR.query(arg).Lookup(
+            DL.getTypeAllocSize(arg->getValueType()).getFixedValue(), DL);
+        if (auto shadow = getOrCreateCommonGlobalShadow(arg, &TTG)) {
+          arg->setMetadata("enzyme_shadow",
+                           MDTuple::get(shadow->getContext(),
+                                        {ConstantAsMetadata::get(shadow)}));
+          Logic.replaceLocalGlobalShadows(arg, {shadow});
+          invertedPointers.insert(std::make_pair(
+              (const Value *)oval, InvertedPointerVH(this, shadow)));
+          return shadow;
+        }
       }
 
       // Create global variable locally if not externally visible
