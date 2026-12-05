@@ -99,17 +99,13 @@ static GlobalValue *rootGlobal(Value *V) {
 /// Whether \p Name is that of a registration global PreserveNVVM handles.
 static bool isRegistrationName(StringRef Name) {
   // TODO: also pack the shadow table global of #3330.
-  static constexpr StringLiteral Kinds[] = {"__enzyme_register_gradient",
-                                            "__enzyme_register_derivative",
-                                            "__enzyme_register_splitderivative",
-                                            "__enzyme_inactivefn",
-                                            "__enzyme_inactivenoblockfn",
-                                            "__enzyme_nofree",
-                                            "__enzyme_no_escaping_allocation",
-                                            "__enzyme_function_like",
-                                            "__enzyme_allocation_like",
-                                            "__enzyme_sparse_accumulate",
-                                            "__enzyme_inactive_global"};
+  static constexpr StringLiteral Kinds[] = {
+      "__enzyme_register_gradient",        "__enzyme_register_derivative",
+      "__enzyme_register_splitderivative", "__enzyme_inactivefn",
+      "__enzyme_inactivenoblockfn",        "__enzyme_nofree",
+      "__enzyme_no_escaping_allocation",   "__enzyme_function_like",
+      "__enzyme_allocation_like",          "__enzyme_sparse_accumulate",
+      "__enzyme_inactive_global"};
   return llvm::any_of(Kinds, [&](StringRef K) { return Name.contains(K); });
 }
 
