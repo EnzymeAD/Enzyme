@@ -506,6 +506,22 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
   globalsToErase.push_back(&g);
 }
 
+/// Return the function a registration global names first, if any.
+static Function *getRegisteredFunction(GlobalVariable &G) {
+  if (!G.hasInitializer())
+    return nullptr;
+  Value *V = G.getInitializer();
+  while (true) {
+    if (auto *CE = dyn_cast<ConstantExpr>(V))
+      V = CE->getOperand(0);
+    else if (auto *CA = dyn_cast<ConstantAggregate>(V))
+      V = CA->getOperand(0);
+    else
+      break;
+  }
+  return dyn_cast<Function>(V);
+}
+
 bool preserveNVVM(bool Begin, Module &M,
                   bool PreserveCustomRuleLinkage = true) {
   bool changed = false;
@@ -515,6 +531,26 @@ bool preserveNVVM(bool Begin, Module &M,
       "__enzyme_register_derivative";
   constexpr static const char splitderivative_handler_name[] =
       "__enzyme_register_splitderivative";
+  auto IsCustomRule = [](GlobalVariable &G) {
+    return G.getName().contains(gradient_handler_name) ||
+           G.getName().contains(derivative_handler_name) ||
+           G.getName().contains(splitderivative_handler_name);
+  };
+
+  // Preserve custom rule targets before anything else. A function may also be
+  // named by another registration (__enzyme_nofree, an annotation, ...), and
+  // whichever preserves it first decides its linkage and attributes.
+  if (Begin && PreserveCustomRuleLinkage) {
+    for (GlobalVariable &G : M.globals())
+      if (IsCustomRule(G))
+        if (Function *F = getRegisteredFunction(G))
+          changed |= preserveCustomRuleTarget(Begin, *F);
+    // The globals are erased once handled, leaving only metadata for a later
+    // run such as the post-link one of a deferred LTO pipeline.
+    for (Function &F : M)
+      if (hasCustomRuleMetadata(&F))
+        changed |= preserveCustomRuleTarget(Begin, F);
+  }
 
   // Flang cannot construct the constant function/string aggregate used by
   // __enzyme_function_like. The Fortran binding instead passes a function and
@@ -726,9 +762,7 @@ bool preserveNVVM(bool Begin, Module &M,
     }
 
   for (GlobalVariable &g : M.globals()) {
-    bool customRule = g.getName().contains(gradient_handler_name) ||
-                      g.getName().contains(derivative_handler_name) ||
-                      g.getName().contains(splitderivative_handler_name);
+    bool customRule = IsCustomRule(g);
     if (customRule && !PreserveCustomRuleLinkage)
       continue;
     if (customRule || g.getName().contains("__enzyme_nofree") ||
@@ -737,23 +771,8 @@ bool preserveNVVM(bool Begin, Module &M,
         g.getName().contains("__enzyme_sparse_accumulate") ||
         g.getName().contains("__enzyme_function_like") ||
         g.getName().contains("__enzyme_allocation_like")) {
-      if (g.hasInitializer()) {
-        Value *V = g.getInitializer();
-        while (1) {
-          if (auto CE = dyn_cast<ConstantExpr>(V)) {
-            V = CE->getOperand(0);
-            continue;
-          }
-          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
-            V = CA->getOperand(0);
-            continue;
-          }
-          break;
-        }
-        if (auto F = dyn_cast<Function>(V))
-          changed |= customRule ? preserveCustomRuleTarget(Begin, *F)
-                                : preserveLinkage(Begin, *F);
-      }
+      if (Function *F = getRegisteredFunction(g))
+        changed |= preserveLinkage(Begin, *F);
     }
   }
   SmallVector<GlobalVariable *, 1> toErase;
@@ -1059,13 +1078,6 @@ bool preserveNVVM(bool Begin, Module &M,
         toErase.push_back(&g);
         changed = true;
       }
-    }
-  }
-
-  if (Begin && PreserveCustomRuleLinkage) {
-    for (Function &F : M) {
-      if (hasCustomRuleMetadata(&F))
-        changed |= preserveCustomRuleTarget(Begin, F);
     }
   }
 
