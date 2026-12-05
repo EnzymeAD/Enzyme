@@ -210,14 +210,13 @@ bool preserveLinkage(bool Begin, Function &F, bool Inlining = true,
   return true;
 }
 
-/// Preserve a function whose derivative comes from a custom rule rather than
-/// from its primal body. Unless enzyme_custom_full_attributes states that the
-/// primal body already reflects all memory effects of its rule, give a defined
-/// target interposable weak linkage until differentiation completes so
-/// interprocedural passes cannot infer body-only attributes or fold call sites
-/// against the primal body.
+/// Preserve a function whose derivative was registered through
+/// __enzyme_register_derivative and friends, and so comes from that rule rather
+/// than from its primal body. Give a defined target interposable weak linkage
+/// until differentiation completes so interprocedural passes cannot infer
+/// body-only attributes or fold call sites against the primal body.
 static bool preserveCustomRuleTarget(bool Begin, Function &F) {
-  if (F.empty() || F.hasFnAttribute("enzyme_custom_full_attributes"))
+  if (F.empty())
     return preserveLinkage(Begin, F);
   return preserveLinkage(Begin, F, /*Inlining=*/true,
                          /*CopyCalleeAttrs=*/false,
@@ -255,10 +254,7 @@ static void handleFunctionLike(bool Begin, Value *Target,
 
   F->addAttribute(AttributeList::FunctionIndex,
                   Attribute::get(F->getContext(), "enzyme_math", FunctionName));
-  if (FunctionName == "enzyme_custom")
-    preserveCustomRuleTarget(Begin, *F);
-  else
-    preserveLinkage(Begin, *F);
+  preserveLinkage(Begin, *F);
 }
 
 // Return true if the module has a triple indicating an nvptx target, false
@@ -739,6 +735,7 @@ bool preserveNVVM(bool Begin, Module &M,
         g.getName().contains("__enzyme_no_escaping_allocation") ||
         g.getName().contains("__enzyme_inactivefn") ||
         g.getName().contains("__enzyme_sparse_accumulate") ||
+        g.getName().contains("__enzyme_function_like") ||
         g.getName().contains("__enzyme_allocation_like")) {
       if (g.hasInitializer()) {
         Value *V = g.getInitializer();
@@ -1067,7 +1064,7 @@ bool preserveNVVM(bool Begin, Module &M,
 
   if (Begin && PreserveCustomRuleLinkage) {
     for (Function &F : M) {
-      if (getFuncName(&F) == "enzyme_custom" || hasCustomRuleMetadata(&F))
+      if (hasCustomRuleMetadata(&F))
         changed |= preserveCustomRuleTarget(Begin, F);
     }
   }
