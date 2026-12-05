@@ -178,24 +178,49 @@ bool copyForwardedCalleeAttrs(Function &F) {
   return changed;
 }
 
-//! Returns whether changed.
-bool preserveLinkage(bool Begin, Function &F, bool Inlining = true) {
-  if (Begin && !F.hasFnAttribute("prev_fixup")) {
-    F.addFnAttr("prev_fixup");
-    if (F.hasFnAttribute(Attribute::AlwaysInline))
-      F.addFnAttr("prev_always_inline");
-    if (F.hasFnAttribute(Attribute::NoInline))
-      F.addFnAttr("prev_no_inline");
-    if (Inlining) {
-      F.removeFnAttr(Attribute::AlwaysInline);
-      F.addFnAttr(Attribute::NoInline);
-      copyForwardedCalleeAttrs(F);
+/// Preserve a function until differentiation has run, returning whether it
+/// changed.
+bool preserveLinkage(bool Begin, Function &F, bool Inlining = true,
+                     bool CopyCalleeAttrs = true,
+                     Function::LinkageTypes ReplacementLinkage =
+                         Function::LinkageTypes::ExternalLinkage) {
+  if (!Begin)
+    return false;
+  if (F.hasFnAttribute("prev_fixup")) {
+    if (ReplacementLinkage == Function::LinkageTypes::WeakAnyLinkage &&
+        F.getLinkage() != ReplacementLinkage) {
+      F.setLinkage(ReplacementLinkage);
+      return true;
     }
-    F.addFnAttr("prev_linkage", std::to_string(F.getLinkage()));
-    F.setLinkage(Function::LinkageTypes::ExternalLinkage);
-    return true;
+    return false;
   }
-  return false;
+  F.addFnAttr("prev_fixup");
+  if (F.hasFnAttribute(Attribute::AlwaysInline))
+    F.addFnAttr("prev_always_inline");
+  if (F.hasFnAttribute(Attribute::NoInline))
+    F.addFnAttr("prev_no_inline");
+  if (Inlining) {
+    F.removeFnAttr(Attribute::AlwaysInline);
+    F.addFnAttr(Attribute::NoInline);
+    if (CopyCalleeAttrs)
+      copyForwardedCalleeAttrs(F);
+  }
+  F.addFnAttr("prev_linkage", std::to_string(F.getLinkage()));
+  F.setLinkage(ReplacementLinkage);
+  return true;
+}
+
+/// Preserve a function whose derivative was registered through
+/// __enzyme_register_derivative and friends, and so comes from that rule rather
+/// than from its primal body. Give a defined target interposable weak linkage
+/// until differentiation completes so interprocedural passes cannot infer
+/// body-only attributes or fold call sites against the primal body.
+static bool preserveCustomRuleTarget(bool Begin, Function &F) {
+  if (F.empty())
+    return preserveLinkage(Begin, F);
+  return preserveLinkage(Begin, F, /*Inlining=*/true,
+                         /*CopyCalleeAttrs=*/false,
+                         Function::LinkageTypes::WeakAnyLinkage);
 }
 
 static void handleFunctionLike(bool Begin, Value *Target,
@@ -481,6 +506,22 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
   globalsToErase.push_back(&g);
 }
 
+/// Return the function a registration global names first, if any.
+static Function *getRegisteredFunction(GlobalVariable &G) {
+  if (!G.hasInitializer())
+    return nullptr;
+  Value *V = G.getInitializer();
+  while (true) {
+    if (auto *CE = dyn_cast<ConstantExpr>(V))
+      V = CE->getOperand(0);
+    else if (auto *CA = dyn_cast<ConstantAggregate>(V))
+      V = CA->getOperand(0);
+    else
+      break;
+  }
+  return dyn_cast<Function>(V);
+}
+
 bool preserveNVVM(bool Begin, Module &M,
                   bool PreserveCustomRuleLinkage = true) {
   bool changed = false;
@@ -490,6 +531,26 @@ bool preserveNVVM(bool Begin, Module &M,
       "__enzyme_register_derivative";
   constexpr static const char splitderivative_handler_name[] =
       "__enzyme_register_splitderivative";
+  auto IsCustomRule = [](GlobalVariable &G) {
+    return G.getName().contains(gradient_handler_name) ||
+           G.getName().contains(derivative_handler_name) ||
+           G.getName().contains(splitderivative_handler_name);
+  };
+
+  // Preserve custom rule targets before anything else. A function may also be
+  // named by another registration (__enzyme_nofree, an annotation, ...), and
+  // whichever preserves it first decides its linkage and attributes.
+  if (Begin && PreserveCustomRuleLinkage) {
+    for (GlobalVariable &G : M.globals())
+      if (IsCustomRule(G))
+        if (Function *F = getRegisteredFunction(G))
+          changed |= preserveCustomRuleTarget(Begin, *F);
+    // The globals are erased once handled, leaving only metadata for a later
+    // run such as the post-link one of a deferred LTO pipeline.
+    for (Function &F : M)
+      if (hasCustomRuleMetadata(&F))
+        changed |= preserveCustomRuleTarget(Begin, F);
+  }
 
   // Flang cannot construct the constant function/string aggregate used by
   // __enzyme_function_like. The Fortran binding instead passes a function and
@@ -701,9 +762,7 @@ bool preserveNVVM(bool Begin, Module &M,
     }
 
   for (GlobalVariable &g : M.globals()) {
-    bool customRule = g.getName().contains(gradient_handler_name) ||
-                      g.getName().contains(derivative_handler_name) ||
-                      g.getName().contains(splitderivative_handler_name);
+    bool customRule = IsCustomRule(g);
     if (customRule && !PreserveCustomRuleLinkage)
       continue;
     if (customRule || g.getName().contains("__enzyme_nofree") ||
@@ -712,22 +771,8 @@ bool preserveNVVM(bool Begin, Module &M,
         g.getName().contains("__enzyme_sparse_accumulate") ||
         g.getName().contains("__enzyme_function_like") ||
         g.getName().contains("__enzyme_allocation_like")) {
-      if (g.hasInitializer()) {
-        Value *V = g.getInitializer();
-        while (1) {
-          if (auto CE = dyn_cast<ConstantExpr>(V)) {
-            V = CE->getOperand(0);
-            continue;
-          }
-          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
-            V = CA->getOperand(0);
-            continue;
-          }
-          break;
-        }
-        if (auto F = dyn_cast<Function>(V))
-          changed |= preserveLinkage(Begin, *F);
-      }
+      if (Function *F = getRegisteredFunction(g))
+        changed |= preserveLinkage(Begin, *F);
     }
   }
   SmallVector<GlobalVariable *, 1> toErase;
