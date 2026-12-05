@@ -237,10 +237,13 @@ set(POSEIDON_SRC
     Profile/InstrumentSite.cpp
     Pass/AsWritten.cpp
     Pass/Pipeline.cpp
+    Model/Evaluators.cpp
     Solve/Explain.cpp
     Pass/Flags.cpp
     Core/FPCore.cpp
+    Support/Parallel.cpp
     Solve/DP.cpp
+    Support/UniformReal.cpp
     Profile/Instrument.cpp
     Sites/LaunchManifest.cpp
     Solve/Optimize.cpp
@@ -248,10 +251,12 @@ set(POSEIDON_SRC
     Sites/SiteIdentity.cpp
     Core/NumberFormat.cpp
     Profile/ProfileReader.cpp
+    Model/Sampling.cpp
     Solve/SolveSites.cpp
     Solve/Pins.cpp
     Solve/Subgraphs.cpp
     Core/Unit.cpp
+    Model/SubgraphUnit.cpp
     Techniques/Techniques.cpp
     Core/FPNode.cpp
     Support/Utils.cpp
@@ -332,7 +337,8 @@ target_include_directories(
 # Every operation of the plugin is rounded as written, so that its accuracy
 # estimates, and the decisions made from them, are the same on every host: a
 # compiler fuses a multiply and an add where the host's base instruction set
-# has a fused multiply-add (AArch64) and not where it has none (x86-64).
+# has a fused multiply-add (AArch64) and not where it has none (x86-64). The
+# sampler reproduces the standard library's uniform reals bit for bit.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(
     ${POSEIDON_PLUGIN_TARGET}
