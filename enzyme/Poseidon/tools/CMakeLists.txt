@@ -6,6 +6,10 @@ include(Herbie)
 
 # --- poseidon-clang
 
+poseidon_gemm_cuda_link_files(_rt_libs)
+# Comma-separated: a compile definition is no CMake list.
+string(JOIN "," POSEIDON_DRIVER_GEMM_LIBS ${_rt_libs})
+
 # One binary, two names: the C or the C++ clang, chosen from argv[0].
 set(LLVM_LINK_COMPONENTS Option Support TargetParser)
 add_llvm_executable(poseidon-clang driver/poseidon-clang.cpp)
@@ -28,6 +32,7 @@ target_compile_definitions(
     POSEIDON_DRIVER_INSTALL_INCLUDEDIR="${CMAKE_INSTALL_INCLUDEDIR}"
     POSEIDON_DRIVER_PROFILER_CUDA=$<BOOL:${POSEIDON_HAS_CUDA}>
     POSEIDON_DRIVER_PROFILER_HIP=$<BOOL:${POSEIDON_HAS_HIP}>
+    POSEIDON_DRIVER_GEMM_LIBS="${POSEIDON_DRIVER_GEMM_LIBS}"
     POSEIDON_DRIVER_CUDA_ROOT="${POSEIDON_CUDA_ROOT}"
     POSEIDON_DRIVER_ROCM_ROOT="${POSEIDON_ROCM_PATH}")
 clang_target_link_libraries(poseidon-clang PRIVATE clangDriver)

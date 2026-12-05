@@ -50,6 +50,10 @@ set(POSEIDON_ROCM_PATH ""
     CACHE PATH "ROCm installation HIP compiles use (--rocm-path)")
 set(POSEIDON_AMDGPU_ARCH gfx942
     CACHE STRING "AMD GPU processor of the HIP builds (--offload-arch)")
+# The error-corrected GEMM runtime (TCEC) is cuMpSGEMM's, built when
+# POSEIDON_CUMPSGEMM_ROOT names a built checkout of it.
+set(POSEIDON_CUMPSGEMM_ROOT ""
+    CACHE PATH "Built cuMpSGEMM checkout of the TCEC runtime")
 
 # --- What the build has
 
@@ -158,13 +162,20 @@ if(NOT POSEIDON_AMDGPU_ARCH MATCHES "^gfx[0-9a-f]+$")
       "POSEIDON_AMDGPU_ARCH='${POSEIDON_AMDGPU_ARCH}' is not "
       "one AMD GPU processor (gfx942, gfx90a, ...)")
 endif()
+if(POSEIDON_CUMPSGEMM_ROOT AND NOT POSEIDON_HAS_CUDA)
+  message(FATAL_ERROR "POSEIDON_CUMPSGEMM_ROOT needs the CUDA runtimes")
+endif()
 
 # Which GPU runtimes this build has, for the runtimes, the tools and the tests.
 set(POSEIDON_HAS_HIP OFF)
 if(POSEIDON_ROCM_PATH)
   set(POSEIDON_HAS_HIP ON)
 endif()
-foreach(_runtime CUDA HIP)
+set(POSEIDON_HAS_TCEC OFF)
+if(POSEIDON_CUMPSGEMM_ROOT)
+  set(POSEIDON_HAS_TCEC ON)
+endif()
+foreach(_runtime CUDA HIP TCEC)
   set(POSEIDON_HAS_${_runtime} ${POSEIDON_HAS_${_runtime}}
       CACHE INTERNAL "Whether this build has the ${_runtime} runtime")
 endforeach()

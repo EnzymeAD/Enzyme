@@ -452,6 +452,25 @@ linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
     Link.push_back("-lposeidon_profile_cuda");
   // poseidon_metric, and the profiler the instrumented code calls into.
   Link.push_back("-lposeidon_profile");
+  if (R.ProfileUse && CUDA && !CudaRoot.empty()) {
+    // A rewrite may dispatch a matrix product to any of the GEMM runtimes;
+    // they export disjoint symbols and only the chosen one runs.
+    Link.push_back("-lposeidon_gemm_cuda");
+    AsNeeded("-lcublas");
+    // Libraries of the runtime outside the toolkit (cuMpSGEMM, which defines
+    // cuBLAS's GEMM entry points, so after cuBLAS), found again where they
+    // were built. -Xlinker, since after a -x cuda clang compiles a file input.
+    SmallVector<StringRef, 2> RuntimeLibs;
+    StringRef(POSEIDON_DRIVER_GEMM_LIBS).split(RuntimeLibs, ',', -1, false);
+    for (StringRef Lib : RuntimeLibs)
+      Link.append({"-Xlinker", Lib.str(), "-Xlinker", "-rpath", "-Xlinker",
+                   sys::path::parent_path(Lib).str()});
+  }
+  if (R.ProfileUse && HIP && !RocmRoot.empty()) {
+    // Ozaki-II and the direct products on hipBLAS; TCEC has no HIP build.
+    Link.push_back("-lposeidon_gemm_hip");
+    AsNeeded("-lhipblas");
+  }
   // The archives are C++; the C driver links no C++ library of its own.
   if (!CXX)
     Link.append({Inv.StdLib == "libc++" ? "-lc++" : "-lstdc++", "-lm"});
