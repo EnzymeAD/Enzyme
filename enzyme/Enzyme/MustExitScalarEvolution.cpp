@@ -488,8 +488,10 @@ ScalarEvolution::ExitLimit MustExitScalarEvolution::computeExitLimitFromICmp(
         RHS = getAddExpr(sv, SCEV::FlagNUW);
     }
 #if LLVM_VERSION_MAJOR >= 24
+    auto Guards = ScalarEvolution::LoopGuards::collectOnDemand(L, *this);
     ExitLimit EL = ScalarEvolution::howManyLessThans(
-        LHS, RHS, L, IsSigned, /*Invert=*/true, ControlsExit, AllowPredicates);
+        LHS, RHS, L, Guards, IsSigned, /*Invert=*/true, ControlsExit,
+        AllowPredicates);
 #else
     ExitLimit EL = howManyGreaterThans(LHS, RHS, L, IsSigned, ControlsExit,
                                        AllowPredicates);
@@ -548,11 +550,11 @@ namespace {
 
 struct ExtendOpTraitsBase {
 #if LLVM_VERSION_MAJOR >= 24
-  typedef const SCEV *(ScalarEvolution::*GetExtendExprTy)(SCEVUse, Type *,
-                                                          unsigned);
+  typedef SCEVUse (ScalarEvolution::*GetExtendExprTy)(SCEVUse, Type *,
+                                                      unsigned);
 #else
   typedef const SCEV *(ScalarEvolution::*GetExtendExprTy)(const SCEV *, Type *,
-                                                          unsigned);
+                                                           unsigned);
 #endif
 };
 

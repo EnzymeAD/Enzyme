@@ -661,7 +661,7 @@ DebugLoc GradientUtils::getNewFromOriginal(const DebugLoc L) const {
 
 Value *GradientUtils::getNewFromOriginal(const Value *originst) const {
   assert(originst);
-  if (isa<ConstantData>(originst))
+  if (isa<Constant>(originst))
     return const_cast<Value *>(originst);
   auto f = originalToNewFn.find(originst);
   if (f == originalToNewFn.end()) {
