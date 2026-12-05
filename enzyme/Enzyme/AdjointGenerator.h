@@ -132,22 +132,125 @@ public:
       gutils->eraseWithPlaceholder(newi, &I, "_replacementA", erase);
   }
 
-  /// Whether to preserve, for now, the store-like instruction I into the
-  /// allocation alloc, which the reverse pass rematerializes in a loop, in the
-  /// replay of the forward pass done by the reverse function of split mode.
-  /// The replay may read the allocation, which is only known once the function
-  /// has been generated: see GradientUtils::eraseUnreadForwardReplayStores.
-  bool preserveRematerializedStoreForForwardReplay(llvm::Instruction &I,
-                                                   llvm::Value *alloc) {
-    assert(Mode == DerivativeMode::ReverseModeGradient &&
-           "only the split reverse function replays the forward pass");
+  /// Results of forwardReplayReadsRematerialization.
+  std::map<const llvm::Value *, bool> forwardReplayReads;
+
+  /// The reverse function of split mode (ReverseModeGradient) begins by
+  /// replaying a skeleton of the forward pass: its control flow, the stores
+  /// into allocations rematerialized there, and whatever these are computed
+  /// from. That replay is what fills any cache which the reverse function makes
+  /// for itself rather than reading from the tape: which predecessor a block
+  /// was entered from (see GradientUtils::branchToCorrespondingTarget), or a
+  /// value the reverse pass cannot recompute (see GradientUtils::lookupM).
+  ///
+  /// A store into an allocation which is rematerialized in a loop is run again
+  /// upon entering that loop in the reverse pass, which makes the store in the
+  /// replay redundant, unless the replay itself loads from the allocation.
+  /// Return whether it does, namely whether a value loaded from the
+  /// rematerializable allocation `alloc` reaches, without being read from the
+  /// tape instead:
+  ///   * the condition of a branch or switch preserved in the replay,
+  ///   * a phi preserved in the replay, which the reverse pass caches from
+  ///     there if it cannot tell the predecessor it was entered from,
+  ///   * a store preserved in the replay to rematerialize an allocation, or
+  ///   * the size of an allocation.
+  /// Which caches the reverse function makes for itself is only decided while
+  /// generating it, so this assumes that any such branch or phi is used.
+  bool forwardReplayReadsRematerialization(
+      const llvm::Value *alloc, const GradientUtils::Rematerializer &rmat) {
+    using namespace llvm;
+    auto cached = forwardReplayReads.find(alloc);
+    if (cached != forwardReplayReads.end())
+      return cached->second;
+
+    // Whether I is neither erased from the replay, nor read from the tape.
+    auto computedInReplay = [&](const Instruction *I) {
+      if (oldUnreachable.count(const_cast<BasicBlock *>(I->getParent())))
+        return false;
+      if (unnecessaryInstructions.count(I))
+        return false;
+      auto krc = gutils->knownRecomputeHeuristic.find(I);
+      return krc == gutils->knownRecomputeHeuristic.end() || krc->second;
+    };
+
+    SmallVector<const Instruction *, 8> todo;
+    SmallPtrSet<const Instruction *, 8> seen;
+    for (auto LI : rmat.loads)
+      todo.push_back(LI);
+    for (auto &LC : rmat.loadLikeCalls)
+      todo.push_back(LC.loadCall);
+
+    bool res = false;
+    while (!todo.empty() && !res) {
+      auto cur = todo.pop_back_val();
+      if (!seen.insert(cur).second)
+        continue;
+      if (!computedInReplay(cur))
+        continue;
+      for (auto U : cur->users()) {
+        auto I = dyn_cast<Instruction>(U);
+        if (!I || unnecessaryInstructions.count(I))
+          continue;
+        if (isAnyBranch(I) || isa<SwitchInst>(I) || isa<AllocaInst>(I) ||
+            isAllocationCall(I, gutils->TLI) ||
+            (isa<PHINode>(I) && computedInReplay(I))) {
+          res = true;
+          break;
+        }
+        if (I->mayWriteToMemory()) {
+          for (const auto &pair : gutils->rematerializableAllocations)
+            if (gutils->allocationsToBeRematerialized.count(pair.first) &&
+                pair.second.stores.count(I)) {
+              res = true;
+              break;
+            }
+          if (res)
+            break;
+          continue;
+        }
+        todo.push_back(I);
+      }
+    }
+    return forwardReplayReads[alloc] = res;
+  }
+
+  /// Whether the rematerializable allocation `alloc`, and the stores into it,
+  /// must exist in the replay of the forward pass done by the reverse function
+  /// of split mode, in addition to its rematerialization in a loop of the
+  /// reverse pass, since that replay loads from it (see
+  /// forwardReplayReadsRematerialization).
+  bool isRematerializationUsedInForwardReplay(const llvm::Value *alloc) {
+    if (Mode != DerivativeMode::ReverseModeGradient)
+      return false;
+    auto found = gutils->rematerializableAllocations.find(
+        const_cast<llvm::Value *>(alloc));
+    if (found == gutils->rematerializableAllocations.end())
+      return false;
     // TODO an allocation within a loop only exists in the rematerialized loop
     // of the reverse pass, and not in the replay.
     if (auto AI = llvm::dyn_cast<llvm::Instruction>(alloc))
       if (gutils->OrigLI->getLoopFor(AI->getParent()))
         return false;
-    gutils->forwardReplayRematerializationStores[alloc].push_back(&I);
-    return true;
+    return forwardReplayReadsRematerialization(alloc, found->second);
+  }
+
+  /// Whether the store-like instruction I, which writes to an allocation being
+  /// rematerialized, has no purpose within the reverse function of split mode
+  /// and can thus be erased regardless of whether its value was deemed needed.
+  /// This is the case if the reverse pass runs the store again upon entering
+  /// the loop it rematerializes the allocation in, and nothing in the replay of
+  /// the forward pass loads what was stored.
+  bool isRematerializedStoreUnusedInForwardReplay(
+      llvm::Instruction &I, const llvm::Value *alloc,
+      const GradientUtils::Rematerializer &rmat) {
+    assert(Mode == DerivativeMode::ReverseModeGradient &&
+           "only the split reverse function replays the forward pass");
+    assert(rmat.stores.count(&I) &&
+           "instruction does not store into the allocation");
+    // Not rematerialized in a loop, this store is the rematerialization.
+    if (!rmat.LI)
+      return false;
+    return !isRematerializationUsedInForwardReplay(alloc);
   }
 
   /// Which pass(es) emit the shadow counterpart of the store-like
@@ -1339,11 +1442,12 @@ public:
         // inside the loop level rematerialization, we do still need the
         // reverse passes ``fake primal'' store and therefore write barrier.
         // The same holds for a loop level rematerialization which the replay
-        // of the forward pass may read.
+        // of the forward pass loads from.
         if (gutils->allocationsToBeRematerialized.count(pair.first) &&
             pair.second.stores.count(&SI) &&
             (!pair.second.LI || !pair.second.LI->contains(&SI) ||
-             preserveRematerializedStoreForForwardReplay(SI, pair.first))) {
+             !isRematerializedStoreUnusedInForwardReplay(SI, pair.first,
+                                                         pair.second))) {
           forceErase = false;
         }
       }
@@ -3582,8 +3686,9 @@ public:
     if (Mode == DerivativeMode::ReverseModeGradient) {
       for (const auto &pair : gutils->rematerializableAllocations) {
         if (gutils->allocationsToBeRematerialized.count(pair.first) &&
-            pair.second.stores.count(&MS) && pair.second.LI &&
-            !preserveRematerializedStoreForForwardReplay(MS, pair.first)) {
+            pair.second.stores.count(&MS) &&
+            isRematerializedStoreUnusedInForwardReplay(MS, pair.first,
+                                                       pair.second)) {
           forceErase = true;
         }
       }
