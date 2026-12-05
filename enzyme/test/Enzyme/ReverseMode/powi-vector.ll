@@ -29,7 +29,7 @@ declare <2 x double> @__enzyme_autodiff(...)
 ; CHECK: define internal { <2 x double> } @diffetester(<2 x double> %x, i32 %y, <2 x double> %differeturn)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[cmp:.+]] = icmp eq i32 %y, 0
-; CHECK-NEXT:   %[[splatinsert:.+]] = insertelement <2 x i32> poison, i32 %y, i64 0
+; CHECK-NEXT:   %[[splatinsert:.+]] = insertelement <2 x i32> poison, i32 %y, i{{(32|64)}} 0
 ; CHECK-NEXT:   %[[splat:.+]] = shufflevector <2 x i32> %[[splatinsert]], <2 x i32> poison, <2 x i32> zeroinitializer
 ; CHECK-NEXT:   %[[sitofp:.+]] = sitofp <2 x i32> %[[splat]] to <2 x double>
 ; CHECK-NEXT:   %[[ym1:.+]] = sub i32 %y, 1
@@ -44,7 +44,7 @@ declare <2 x double> @__enzyme_autodiff(...)
 ; CHECK: define internal { <2 x double> } @diffetester.1(<2 x double> %x, i32 %y, <2 x double> %differeturn)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[cmp:.+]] = icmp eq i32 %y, 0
-; CHECK-NEXT:   %[[splatinsert:.+]] = insertelement <2 x i32> poison, i32 %y, i64 0
+; CHECK-NEXT:   %[[splatinsert:.+]] = insertelement <2 x i32> poison, i32 %y, i{{(32|64)}} 0
 ; CHECK-NEXT:   %[[splat:.+]] = shufflevector <2 x i32> %[[splatinsert]], <2 x i32> poison, <2 x i32> zeroinitializer
 ; CHECK-NEXT:   %[[sitofp:.+]] = sitofp <2 x i32> %[[splat]] to <2 x double>
 ; CHECK-NEXT:   %[[ym1:.+]] = sub i32 %y, 1
