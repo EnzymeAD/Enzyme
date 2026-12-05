@@ -18,6 +18,7 @@
 #include "Sites/Markers.h"
 #include "Sites/Site.h"
 #include "Sites/SiteIdentity.h"
+#include "Solve/Solve.h"
 #include "Support/Diagnostics.h"
 #include "Support/Utils.h"
 #include "Targets/MathLibrary.h"
@@ -240,6 +241,13 @@ struct OptimizePass : PassParent<OptimizePass> {
     if (!optimized)
       return stopOnError(S, M, optimized.takeError());
     changed |= *optimized;
+
+    if (O.Solver.SolveJointly) {
+      Expected<bool> joint = solveJointly(S, M);
+      if (!joint)
+        return stopOnError(S, M, joint.takeError());
+      changed |= *joint;
+    }
     return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
   static bool isRequired() { return true; }
@@ -415,6 +423,9 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
     if (Error E = optimizeSites(S, markers, calls).takeError())
       return stopOnError(S, M, std::move(E));
     SmallVector<WeakVH, 4> lowered(calls.begin(), calls.end());
+    if (O.Solver.SolveJointly)
+      if (Error E = solveJointly(S, M).takeError())
+        return stopOnError(S, M, std::move(E));
     // A site that kept its body calls the body as the pipeline left it rather
     // than its canonical form.
     for (WeakVH &handle : lowered)
@@ -494,6 +505,27 @@ struct LowerSitesPass : PassParent<LowerSitesPass> {
   static bool isRequired() { return true; }
 };
 
+// Clones a module with a site in a profile-use compile, at PipelineStart and
+// before LowerSitesPass, so that every function no rewrite reaches is emitted
+// from a compile as written: the canonical prefix, site bodies kept out of
+// line and, on a device, libdevice math kept out of line change the code of
+// every function of the module. The host half of a CUDA or HIP compilation
+// holds no site, and its launch stubs are rewritten at PipelineStart, where no
+// rewrite is recorded.
+struct AsWrittenSnapshotPass : PassParent<AsWrittenSnapshotPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+    Session &S = sessionOf(M, MAM);
+    const Options &O = S.Opts;
+    if (S.Stopped || S.IsAsWritten || isOffloadHostHalf(M) || !hasSite(O, M))
+      return PreservedAnalyses::all();
+    if (O.Profiling.usesProfile() && !O.Profiling.generatesProfile() &&
+        !O.Solver.SolveJointly)
+      S.AsWritten = snapshotAsWritten(M);
+    return PreservedAnalyses::all();
+  }
+  static bool isRequired() { return true; }
+};
+
 struct FinalizePass : PassParent<FinalizePass> {
   PassBuilder *PB = nullptr;
   OptimizationLevel Level = OptimizationLevel::O3;
@@ -550,6 +582,10 @@ struct FinalizePass : PassParent<FinalizePass> {
     });
     for (Function *F : rewritten)
       inlineDeviceMath(*F);
+    if (std::unique_ptr<Module> Copy = std::move(S.AsWritten))
+      if (PB)
+        replaceWithAsWritten(M, std::move(Copy), S, *PB, Level, *Phase,
+                             rewritten.getArrayRef());
     return PreservedAnalyses::none();
   }
   static bool isRequired() { return true; }
@@ -638,7 +674,9 @@ static void addCanonicalPrefix(ModulePassManager &MPM,
 }
 
 static void registerPasses(PassBuilder &PB) {
-  // Every pass reads the options from the session of the module it runs on.
+  // Every pass reads the options from the session of the module it runs on, so
+  // the module compiled as written, whose session carries its own, runs the
+  // same pipeline.
   PB.registerAnalysisRegistrationCallback(
       [O = readOptions(), &PB](ModuleAnalysisManager &MAM) {
         MAM.registerPass([&] { return SessionAnalysis(O, PB); });
@@ -651,6 +689,7 @@ static void registerPasses(PassBuilder &PB) {
   };
   PB.registerPipelineStartEPCallback(
       [loadHostStub](ModulePassManager &MPM, OptimizationLevel Level) {
+        MPM.addPass(AsWrittenSnapshotPass());
         loadHostStub(MPM, Level);
       });
 
@@ -666,11 +705,17 @@ static void registerPasses(PassBuilder &PB) {
   };
   PassBuilder *PBp = &PB;
   // DeferredSitePass precedes FinalizePass so that FinalizePass's check for
-  // unlowered requests sees the second Enzyme run of a deferred site.
+  // unlowered requests sees the second Enzyme run of a deferred site. The
+  // module as written is compiled with the default pipeline of the phase the
+  // module is in: a compile from source, also one that writes LTO bitcode. An
+  // LTO link has no module as written.
   auto loadFinalize = [PBp](ModulePassManager &MPM, OptimizationLevel Level,
                             ThinOrFullLTOPhase Phase) {
+    const bool fromSource = Phase == ThinOrFullLTOPhase::None ||
+                            Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
+                            Phase == ThinOrFullLTOPhase::FullLTOPreLink;
     MPM.addPass(DeferredSitePass(PBp, Level, Phase));
-    MPM.addPass(FinalizePass(PBp, Level, Phase));
+    MPM.addPass(FinalizePass(fromSource ? PBp : nullptr, Level, Phase));
   };
 
   PB.registerOptimizerEarlyEPCallback(

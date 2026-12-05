@@ -223,6 +223,8 @@ include(${CLANG_CMAKE_DIR}/AddClang.cmake)
 set(POSEIDON_SRC
     Support/CacheKey.cpp
     Sites/Canonicalize.cpp
+    Model/CostModel.cpp
+    Model/CostTable.cpp
     Targets/MathLibrary.cpp
     Targets/Target.cpp
     Targets/NVPTX.cpp
@@ -233,14 +235,22 @@ set(POSEIDON_SRC
     Sites/Annotations.cpp
     Sites/CallSites.cpp
     Profile/InstrumentSite.cpp
+    Pass/AsWritten.cpp
     Pass/Pipeline.cpp
+    Solve/Explain.cpp
     Pass/Flags.cpp
     Core/FPCore.cpp
+    Solve/DP.cpp
     Profile/Instrument.cpp
     Sites/LaunchManifest.cpp
+    Solve/Optimize.cpp
     Sites/Site.cpp
     Sites/SiteIdentity.cpp
     Core/NumberFormat.cpp
+    Profile/ProfileReader.cpp
+    Solve/SolveSites.cpp
+    Solve/Pins.cpp
+    Solve/Subgraphs.cpp
     Core/Unit.cpp
     Techniques/Techniques.cpp
     Core/FPNode.cpp
