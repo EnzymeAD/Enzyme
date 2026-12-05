@@ -608,6 +608,11 @@ public:
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
     auto vd = TR.query(&I);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
+      if (TT.isKnown())
+        vd = TT;
+    }
 
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
@@ -1385,6 +1390,11 @@ public:
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
     auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+      if (TT.isKnown())
+        vd = TT;
+    }
 
     if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {
@@ -2216,9 +2226,18 @@ public:
           cast<VectorType>(SVI.getOperand(0)->getType())->getElementCount();
       assert(!count.isScalable());
       size_t l1 = count.getKnownMinValue();
-      uint64_t instidx = 0;
 
-      for (size_t idx : SVI.getShuffleMask()) {
+      for (auto en : llvm::enumerate(SVI.getShuffleMask())) {
+        size_t instidx = en.index();
+        int maskidx = en.value();
+        // A poison or undef mask lane reads no operand element.
+#if LLVM_VERSION_MAJOR > 16
+        if (maskidx == PoisonMaskElem)
+#else
+        if (maskidx == UndefMaskElem)
+#endif
+          continue;
+        size_t idx = maskidx;
         auto opnum = (idx < l1) ? 0 : 1;
         auto opidx = (idx < l1) ? idx : (idx - l1);
 
@@ -2250,7 +2269,6 @@ public:
             }
           }
         }
-        ++instidx;
       }
       setDiffe(&SVI,
                Constant::getNullValue(gutils->getShadowType(SVI.getType())),
@@ -2406,10 +2424,11 @@ public:
 
     bool floatingInsertion = false;
     if (auto MD = hasMetadata(&IVI, "enzyme_truetype")) {
-      auto toIterate = parseTrueType(MD, Mode, false);
-      for (auto &tuple : toIterate) {
-        Type *ty = std::get<0>(tuple);
-        if (ty && ty->isFloatingPointTy()) {
+      auto &DL = gutils->newFunc->getParent()->getDataLayout();
+      auto TT = TypeTree::fromTrueTypeMD(
+          MD, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
+      for (auto &pair : TT.getMapping()) {
+        if (pair.second.isFloat()) {
           floatingInsertion = true;
           break;
         }
@@ -2556,36 +2575,23 @@ public:
 
       if (!gutils->isConstantValue(orig_agg)) {
 
-        const auto &TT = TR.query(orig_agg);
-        const MDNode *MD = hasMetadata(&IVI, "enzyme_truetype");
+        auto &dl = gutils->newFunc->getParent()->getDataLayout();
+        TypeTree TT;
+        if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
+          TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
+        else
+          TT = TR.query(orig_agg);
 
         unsigned start = 0;
 
         Value *dindex = nullptr;
 
-        auto &dl = gutils->newFunc->getParent()->getDataLayout();
         while (1) {
           unsigned nextStart = size1;
 
           auto dt = TT[{-1}];
           for (size_t i = start; i < size1;) {
             auto nex = TT[{(int)i}];
-            if (MD) {
-              for (size_t j = 0; j < MD->getNumOperands(); j += 2) {
-                ConcreteType base(
-                    llvm::cast<llvm::MDString>(MD->getOperand(j))->getString(),
-                    MD->getContext());
-                auto offset = llvm::cast<llvm::ConstantInt>(
-                                  llvm::cast<llvm::ConstantAsMetadata>(
-                                      MD->getOperand(j + 1))
-                                      ->getValue())
-                                  ->getSExtValue();
-                if (offset == (int64_t)i) {
-                  nex = base;
-                  break;
-                }
-              }
-            }
             if ((nex == BaseType::Anything && dt.isFloat()) ||
                 (dt == BaseType::Anything && nex.isFloat())) {
               nextStart = i;
@@ -3668,11 +3674,13 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MS, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode, false);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MS, "enzyme_truetype"))
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      else
+        vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
       if (!vd.isKnownPastPointer()) {
         // If unknown type results, and zeroing known undef allocation, consider
@@ -4085,24 +4093,25 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode,
-                                !gutils->isConstantValue(orig_src) &&
-                                    !gutils->runtimeActivity);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
-      vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0, size,
-                                                                    0);
-      for (size_t i = 0; i < MTI.getNumOperands(); i++)
-        if (MTI.getOperand(i) == orig_dst)
-          if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
-            auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
-            auto TT =
-                TypeTree::parse(attr.getValueAsString(), MTI.getContext());
-            vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
-            break;
-          }
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      } else {
+        vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
+        vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0,
+                                                                      size, 0);
+        for (size_t i = 0; i < MTI.getNumOperands(); i++)
+          if (MTI.getOperand(i) == orig_dst)
+            if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
+              auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
+              auto TT =
+                  TypeTree::parse(attr.getValueAsString(), MTI.getContext());
+              vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
+              break;
+            }
+      }
 
       bool errorIfNoType = true;
       if ((Mode == DerivativeMode::ForwardMode ||
@@ -4596,6 +4605,9 @@ public:
       case Intrinsic::nvvm_membar_gl:
       case Intrinsic::nvvm_membar_sys:
       case Intrinsic::amdgcn_s_barrier:
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+#endif
         return false;
       default:
         if (gutils->isConstantInstruction(&I))
@@ -4733,6 +4745,11 @@ public:
         return false;
       }
 
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+        return false;
+#endif
+
       case Intrinsic::vector_reduce_fmax: {
         if (vdiff && !gutils->isConstantValue(orig_ops[0])) {
           auto prev = lookup(gutils->getNewFromOriginal(orig_ops[0]), Builder2);
@@ -4848,6 +4865,10 @@ public:
         setDiffe(&I, dif, Builder2);
         return false;
       }
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+        return false;
+#endif
       default:
         if (!gutils->isConstantValue(&I)) {
           auto toset =
@@ -6240,6 +6261,9 @@ public:
     }
 
     Value *tape = nullptr;
+    // Whether the subcall's heap tape is passed to its reverse pass as a
+    // pointer, rather than being loaded here.
+    bool tapeByRef = false;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6682,6 +6706,16 @@ public:
            Mode == DerivativeMode::ForwardModeSplit) &&
           shouldFree()) {
         assert(tape);
+        // A large tape stays in memory: the reverse pass of the subcall
+        // loads and frees it, so that it is never passed by value.
+        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
+                    isLargeTapeType(fnandtapetype->tapeType);
+      }
+      if (fnandtapetype && fnandtapetype->tapeType &&
+          (Mode == DerivativeMode::ReverseModeCombined ||
+           Mode == DerivativeMode::ReverseModeGradient ||
+           Mode == DerivativeMode::ForwardModeSplit) &&
+          shouldFree() && !tapeByRef) {
         auto tapep = BuilderZ.CreatePointerCast(
             tape, getPointerType(
                       fnandtapetype->tapeType,
@@ -6774,7 +6808,7 @@ public:
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
               .additionalType = tape ? tape->getType() : nullptr,
-              .forceAnonymousTape = false,
+              .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
               .strongZero = gutils->strongZero},

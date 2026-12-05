@@ -39,26 +39,27 @@ bb:
 
 ; CHECK: define internal i8* @augmented_f(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'")
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %malloccall1 = tail call noalias nonnull dereferenceable(8) dereferenceable_or_null(8) i8* @malloc(i64 8)
-; CHECK-NEXT:   %tapemem = bitcast i8* %malloccall1 to i8**
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(8) dereferenceable_or_null(8) i8* @malloc(i64 8)
-; CHECK-NEXT:   store i8* %malloccall, i8** %tapemem
-; CHECK-NEXT:   %i7 = bitcast i8* %malloccall to i64*
+; CHECK-NEXT:   %tapemem = bitcast i8* %malloccall to i64*
+; CHECK-NEXT:   %i7 = alloca i64, i64 1, align 8
 ; CHECK-NEXT:   %i5 = call [1 x i64] @augmented_a2(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'")
 ; CHECK-NEXT:   %i6 = extractvalue [1 x i64] %i5, 0
+; CHECK-NEXT:   store i64 %i6, i64* %tapemem
 ; CHECK-NEXT:   store i64 %i6, i64* %i7, align 8
 ; CHECK-NEXT:   call void @augmented_a3(i64* %arg, i64* %"arg'", i64* %i7)
-; CHECK-NEXT:   ret i8* %malloccall1
+; CHECK-NEXT:   ret i8* %malloccall
 ; CHECK-NEXT: }
 
+; The stored value is cached rather than the allocation it is stored into,
+; which the reverse pass recreates.
 ; CHECK: define internal void @diffef(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'", i8* %tapeArg) 
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to i8**
-; CHECK-NEXT:   %malloccall = load i8*, i8** %0
+; CHECK-NEXT:   [[TAPE:%.+]] = bitcast i8* %tapeArg to i64*
+; CHECK-NEXT:   %i6 = load i64, i64* [[TAPE]]
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
-; CHECK-NEXT:   %i7 = bitcast i8* %malloccall to i64*
+; CHECK-NEXT:   %i7 = alloca i64, i64 1, align 8
+; CHECK-NEXT:   store i64 %i6, i64* %i7, align 8
 ; CHECK-NEXT:   call void @diffea3(i64* %arg, i64* %"arg'", i64* %i7)
 ; CHECK-NEXT:   call void @diffea2(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'")
-; CHECK-NEXT:   call void @free(i8* %malloccall)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

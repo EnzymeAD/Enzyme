@@ -193,8 +193,8 @@ void MEnzymeLogic::handlePredecessors(
                   iface.getSuccessorBlockArgument(op.getOperandNumber()))
             if (!gutils->isConstantValue(op.get()) &&
                 (*blk_idx).getOwner() == oBB) {
-              auto idx = (*blk_idx).getArgNumber();
-              if (diffes[idx]) {
+              auto argIdx = (*blk_idx).getArgNumber();
+              if (diffes[argIdx]) {
 
                 Value rev_idx_c =
                     arith::ConstantIntOp::create(revBuilder, loc, idx - 1, 32);
@@ -204,8 +204,8 @@ void MEnzymeLogic::handlePredecessors(
                     arith::CmpIOp::create(revBuilder, loc,
                                           arith::CmpIPredicate::eq, flag,
                                           rev_idx_c),
-                    diffes[idx],
-                    cast<AutoDiffTypeInterface>(diffes[idx].getType())
+                    diffes[argIdx],
+                    cast<AutoDiffTypeInterface>(diffes[argIdx].getType())
                         .createNullValue(revBuilder, loc));
 
                 gutils->addToDiffe(op.get(), to_prop, revBuilder);

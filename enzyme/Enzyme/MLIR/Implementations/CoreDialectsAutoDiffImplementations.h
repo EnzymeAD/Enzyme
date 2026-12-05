@@ -203,9 +203,8 @@ public:
 
   LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
                                    MGradientUtilsReverse *gutils) const {
-    (void)allocationForwardHandler(op, builder, (MGradientUtils *)gutils,
-                                   /*zero*/ true);
-    return success();
+    return allocationForwardHandler(op, builder, (MGradientUtils *)gutils,
+                                    /*zero*/ true);
   }
 };
 

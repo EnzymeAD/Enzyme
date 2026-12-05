@@ -452,7 +452,11 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   if (ID != Intrinsic::not_intrinsic) {
     if (ID == Intrinsic::lifetime_start || ID == Intrinsic::lifetime_end ||
-        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore) {
+        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore
+#if LLVM_VERSION_MAJOR >= 20
+        || ID == Intrinsic::fake_use
+#endif
+    ) {
       return false;
     }
 #if LLVM_VERSION_MAJOR > 20
@@ -1063,6 +1067,28 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         }
         if (hasNoCache((*mp.begin()).V)) {
           continue;
+        }
+        {
+          auto next = (*mp.begin()).V;
+          // A pointer into a rematerializable allocation cannot be cached:
+          // the reverse pass either recreates the allocation, which the
+          // cached pointer would not point into, or caches it whole, and
+          // derives the pointer from that. Keep caching V (for instance an
+          // index of the pointer).
+          if (!gutils->rematerializableAllocations.count(next) &&
+              next->getType()->isPointerTy() &&
+              gutils->rematerializableAllocations.count(getBaseObject(next)))
+            continue;
+          // V is an operand of a store into a rematerializable allocation
+          // (or is needed to compute one). Caching V lets the reverse pass
+          // recreate the allocation, whereas moving the cut onto the
+          // allocation keeps the allocation itself alive until the reverse
+          // pass, on top of caching the pointer to it. Only do so if that
+          // requires caching fewer times than V.
+          if (moreOuterLoop == 0 &&
+              gutils->rematerializableAllocations.count(next) &&
+              !gutils->rematerializableAllocations.count(V))
+            continue;
         }
         // If an allocation call, we cannot cache any "capturing" users
         if (isAllocationCall(V, TLI) || isa<AllocaInst>(V)) {

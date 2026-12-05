@@ -295,24 +295,18 @@ inline bool is_value_needed_in_reverse(
     }
 
     // Anything we may try to rematerialize requires its store operands for
-    // the reverse pass.
+    // the reverse pass, including the address a store writes to.
     if (!OneLevel) {
       bool isStored = false;
-      // The address a store writes to (e.g. an index into the allocation
-      // loaded from memory) is only needed when the store is replayed in the
-      // reverse pass, i.e. when the allocation is rematerialized there.
-      // Stores into a backwards-only shadow rebuild their address from the
-      // shadow (is_use_directly_needed_in_reverse).
-      bool isStoredAddress = false;
       if (auto SI = dyn_cast<StoreInst>(user)) {
-        isStored = inst == SI->getValueOperand();
-        isStoredAddress = inst == SI->getPointerOperand();
+        isStored =
+            inst == SI->getValueOperand() || inst == SI->getPointerOperand();
       } else if (auto MTI = dyn_cast<MemTransferInst>(user)) {
-        isStored = inst == MTI->getSource() || inst == MTI->getLength();
-        isStoredAddress = inst == MTI->getDest();
+        isStored = inst == MTI->getSource() || inst == MTI->getLength() ||
+                   inst == MTI->getDest();
       } else if (auto MS = dyn_cast<MemSetInst>(user)) {
-        isStored = inst == MS->getLength() || inst == MS->getValue();
-        isStoredAddress = inst == MS->getDest();
+        isStored = inst == MS->getLength() || inst == MS->getValue() ||
+                   inst == MS->getDest();
       } else if (auto CB = dyn_cast<CallBase>(user)) {
         auto name = getFuncNameFromCall(CB);
         if (isJuliaWriteBarrier(name)) {
@@ -322,21 +316,26 @@ inline bool is_value_needed_in_reverse(
             isStored |= inst == CB->getArgOperand(i);
         }
       }
-      if (isStored || isStoredAddress) {
+      if (isStored) {
         for (auto pair : gutils->rematerializableAllocations) {
           // If already decided to cache the whole allocation, ignore
           if (gutils->needsCacheWholeAllocation(pair.first)) {
             continue;
           }
 
-          // If caching the outer allocation and have already set that this is
-          // not needed return early. This is necessary to avoid unnecessarily
-          // deciding stored values are needed if we have already decided to
-          // cache the whole allocation.
-          auto found = seen.find(std::make_pair(pair.first, QueryType::Primal));
-          if (found != seen.end() && !found->second) {
-            continue;
-          }
+          // If the min cut already decided that this allocation is not needed
+          // in the reverse pass, its stores are not replayed. This must be
+          // read from the decision itself and not from `seen`: an allocation
+          // whose query is still in progress is also unneeded in `seen`, but
+          // only as the inductive assumption. Skipping the allocation then
+          // would record the address of a store into it (which is derived
+          // from the allocation, so reached from its users) as unneeded, and
+          // that answer would outlive the assumption once a load is found to
+          // need the allocation.
+          if (auto AI = dyn_cast<Instruction>(pair.first))
+            if (gutils->unnecessaryIntermediates.count(AI)) {
+              continue;
+            }
 
           // Directly consider all the load uses to avoid an illegal inductive
           // recurrence. Specifically if we're asking if the alloca is used,
@@ -344,19 +343,6 @@ inline bool is_value_needed_in_reverse(
           // directly say unused by induction instead of checking the final
           // loads.
           if (pair.second.stores.count(user)) {
-            bool allocNeeded =
-                gutils->allocationsToBeRematerialized.count(pair.first);
-            if (allocNeeded) {
-              if (EnzymePrintDiffUse)
-                llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                             << " in reverse from rematerialized alloc "
-                             << *pair.first << "\n";
-              return seen[idx] = true;
-            }
-            // The store is not replayed if the allocation is not
-            // rematerialized, so its address is not needed.
-            if (!isStored)
-              continue;
             for (LoadInst *L : pair.second.loads)
               if (is_value_needed_in_reverse<VT>(gutils, L, mode, seen,
                                                  oldUnreachable)) {

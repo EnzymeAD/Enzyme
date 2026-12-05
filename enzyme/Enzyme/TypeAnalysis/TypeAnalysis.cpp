@@ -1512,6 +1512,28 @@ void TypeAnalyzer::considerTBAA() {
         updateAnalysis(&I, TT, &I);
       }
 
+      // The frontend's type for the bytes a load or store accesses. Unlike the
+      // type of the memory behind the pointer's base, it does not depend on
+      // the accessed offset being within MaxTypeOffset.
+      if (isa<LoadInst>(I) || isa<StoreInst>(I)) {
+        if (auto MD = I.getMetadata("enzyme_truetype")) {
+          Value *Val = isa<LoadInst>(I) ? (Value *)&I : I.getOperand(0);
+          Value *Ptr = isa<LoadInst>(I) ? I.getOperand(0) : I.getOperand(1);
+          size_t Size = (DL.getTypeSizeInBits(Val->getType()) + 7) / 8;
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, Size, DL);
+          if (TT.isKnown()) {
+            // Only the accessed bytes of the memory are described: a type
+            // for "all offsets" of the value is one for those bytes alone.
+            TypeTree PT = TT;
+            if (TT[{-1}].isKnown())
+              PT = TT.ShiftIndices(DL, /*start*/ 0, Size, /*addOffset*/ 0);
+            PT |= TypeTree(BaseType::Pointer);
+            updateAnalysis(Ptr, PT.Only(-1, &I), &I);
+            updateAnalysis(Val, TT, &I);
+          }
+        }
+      }
+
       if (CallBase *call = dyn_cast<CallBase>(&I)) {
 #if LLVM_VERSION_MAJOR >= 14
         size_t num_args = call->arg_size();
@@ -2288,14 +2310,50 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
   }
 
+  // Select and integer arithmetic on integral values stay untyped (e.g.
+  // `select i1 %c, i64 1, i64 -1` merges Integer and Anything), yet such an
+  // index cannot hold the pointer of nullptr[pointer] or offset[pointer].
+  // Passes build GEPs like that without `inbounds`, e.g. the operands of a
+  // memcpy formed by LoopIdiomRecognize.
+  constexpr unsigned maxIndexDepth = 6;
+  std::function<bool(Value *, unsigned)> isIntegralByDefinition =
+      [&](Value *value, unsigned depth) -> bool {
+    if (!value->getType()->isIntegerTy())
+      return false;
+    if (isa<ConstantInt>(value))
+      return true;
+    auto valueType = getAnalysis(value).Inner0();
+    if (valueType == BaseType::Integer || valueType == BaseType::Anything)
+      return true;
+    if (valueType.isKnown() || depth == 0)
+      return false;
+    if (auto selectInst = dyn_cast<SelectInst>(value))
+      return isIntegralByDefinition(selectInst->getTrueValue(), depth - 1) &&
+             isIntegralByDefinition(selectInst->getFalseValue(), depth - 1);
+    if (isa<SExtInst>(value) || isa<ZExtInst>(value) || isa<TruncInst>(value))
+      return isIntegralByDefinition(cast<CastInst>(value)->getOperand(0),
+                                    depth - 1);
+    if (auto binop = dyn_cast<BinaryOperator>(value)) {
+      switch (binop->getOpcode()) {
+      case Instruction::Add:
+      case Instruction::Sub:
+      case Instruction::Mul:
+      case Instruction::Shl:
+        return isIntegralByDefinition(binop->getOperand(0), depth - 1) &&
+               isIntegralByDefinition(binop->getOperand(1), depth - 1);
+      default:
+        return false;
+      }
+    }
+    return false;
+  };
   // If one of these is known to be a pointer, propagate it if either in bounds
   // or all operands are integral/unknown
   auto canPropagatePointer = [&](GEPOperator &G) {
     if (G.isInBounds())
       return true;
     for (auto I = G.idx_begin(), E = G.idx_end(); I != E; I++) {
-      auto CT = getAnalysis(I->get()).Inner0();
-      if (CT != BaseType::Integer && CT != BaseType::Anything)
+      if (!isIntegralByDefinition(I->get(), maxIndexDepth))
         return false;
     }
     return true;
@@ -2769,8 +2827,17 @@ void TypeAnalyzer::visitZExtInst(ZExtInst &I) {
     }
     updateAnalysis(&I, Result, &I);
   }
-  if (direction & UP) {
-    updateAnalysis(I.getOperand(0), getAnalysis(&I), &I);
+  // The Anything of an extended i1 is a statement about the result alone, so
+  // it must not replace what is known of the operand (e.g. a compare).
+  if ((direction & UP) && !I.getOperand(0)->getType()->isIntOrIntVectorTy(1)) {
+    // The result is wider than the operand, and only its low bytes are the
+    // operand's.
+    auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
+    size_t inSize = (DL.getTypeSizeInBits(I.getOperand(0)->getType()) + 7) / 8;
+    updateAnalysis(
+        I.getOperand(0),
+        getAnalysis(&I).ShiftIndices(DL, /*off*/ 0, inSize, /*addOffset*/ 0),
+        &I);
   }
 }
 

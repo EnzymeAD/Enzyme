@@ -756,51 +756,47 @@ UpgradeAllocasToMallocs(Function *NewF, DerivativeMode mode,
     AI->setName("");
 
 #if LLVM_VERSION_MAJOR >= 22
+    // Enzyme reads llvm.enzyme.lifetime_start/end as (size, ptr), like the
+    // lifetime markers before LLVM 22. Since LLVM 22 the markers have no size:
+    // the alloca implies it.
+    ConstantInt *Size = nullptr;
     for (auto U : llvm::make_early_inc_range(AI->users())) {
-      if (auto II = dyn_cast<IntrinsicInst>(U)) {
-        if (II->getIntrinsicID() == Intrinsic::lifetime_start) {
-          if (!start_lifetime) {
-            start_lifetime = cast<Function>(
-                NewF->getParent()
-                    ->getOrInsertFunction(
-                        "llvm.enzyme.lifetime_start",
-                        FunctionType::get(Type::getVoidTy(NewF->getContext()),
-                                          {}, true))
-                    .getCallee());
-          }
-          IRBuilder<> B(II);
-          SmallVector<Value *, 2> args(II->arg_size());
-          for (unsigned i = 0; i < II->arg_size(); ++i) {
-            args[i] = II->getArgOperand(i);
-          }
-          auto newI = B.CreateCall(start_lifetime, args);
-          newI->takeName(II);
-          newI->setDebugLoc(II->getDebugLoc());
-          II->eraseFromParent();
-          continue;
-        }
-        if (II->getIntrinsicID() == Intrinsic::lifetime_end) {
-          if (!end_lifetime) {
-            end_lifetime = cast<Function>(
-                NewF->getParent()
-                    ->getOrInsertFunction(
-                        "llvm.enzyme.lifetime_end",
-                        FunctionType::get(Type::getVoidTy(NewF->getContext()),
-                                          {}, true))
-                    .getCallee());
-          }
-          IRBuilder<> B(II);
-          SmallVector<Value *, 2> args(II->arg_size());
-          for (unsigned i = 0; i < II->arg_size(); ++i) {
-            args[i] = II->getArgOperand(i);
-          }
-          auto newI = B.CreateCall(end_lifetime, args);
-          newI->takeName(II);
-          newI->setDebugLoc(II->getDebugLoc());
-          II->eraseFromParent();
-          continue;
-        }
+      auto II = dyn_cast<IntrinsicInst>(U);
+      if (!II || (II->getIntrinsicID() != Intrinsic::lifetime_start &&
+                  II->getIntrinsicID() != Intrinsic::lifetime_end))
+        continue;
+      bool IsStart = II->getIntrinsicID() == Intrinsic::lifetime_start;
+      Function *&Marker = IsStart ? start_lifetime : end_lifetime;
+      if (!Marker) {
+        Marker = cast<Function>(
+            NewF->getParent()
+                ->getOrInsertFunction(
+                    IsStart ? "llvm.enzyme.lifetime_start"
+                            : "llvm.enzyme.lifetime_end",
+                    FunctionType::get(Type::getVoidTy(NewF->getContext()), {},
+                                      true))
+                .getCallee());
       }
+      Value *SizeArg;
+      if (II->arg_size() == 2) {
+        SizeArg = II->getArgOperand(0);
+      } else {
+        if (!Size) {
+          int64_t Bytes = -1;
+          if (auto AllocSize = AI->getAllocationSize(NewF->getDataLayout()))
+            if (!AllocSize->isScalable())
+              Bytes = AllocSize->getFixedValue();
+          Size = ConstantInt::getSigned(Type::getInt64Ty(NewF->getContext()),
+                                        Bytes);
+        }
+        SizeArg = Size;
+      }
+      IRBuilder<> B(II);
+      auto newI = B.CreateCall(
+          Marker, {SizeArg, II->getArgOperand(II->arg_size() - 1)});
+      newI->takeName(II);
+      newI->setDebugLoc(II->getDebugLoc());
+      II->eraseFromParent();
     }
 #endif
 
@@ -1198,15 +1194,17 @@ void PreProcessCache::LowerAllocAddr(Function *NewF) {
     }
 
     for (auto CB : Todo) {
-      if (!isa<AllocaInst>(CB->getArgOperand(1))) {
+      // The pointer is the last argument of a (size, ptr) call.
+      Value *Ptr = CB->getArgOperand(CB->arg_size() - 1);
+      if (!isa<AllocaInst>(Ptr)) {
         CB->eraseFromParent();
         continue;
       }
       IRBuilder<> B(CB);
       if (CB->getCalledFunction() == start_lifetime) {
-        B.CreateLifetimeStart(cast<ConstantInt>(CB->getArgOperand(0)));
+        B.CreateLifetimeStart(Ptr);
       } else {
-        B.CreateLifetimeEnd(cast<ConstantInt>(CB->getArgOperand(0)));
+        B.CreateLifetimeEnd(Ptr);
       }
       CB->eraseFromParent();
     }
@@ -1228,6 +1226,7 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
   }
 
   SmallVector<CallInst *, 4> ToConvert;
+  SmallVector<CallInst *, 4> RustToConvert;
   std::map<CallInst *, Value *> reallocSizes;
   IntegerType *T = nullptr;
 
@@ -1240,6 +1239,9 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
             IRBuilder<> B(CI->getNextNode());
             T = cast<IntegerType>(CI->getArgOperand(1)->getType());
             reallocSizes[CI] = B.CreatePHI(T, 0);
+          } else if (isRustReallocationFunction(F->getName()) &&
+                     CI->arg_size() == 4) {
+            RustToConvert.push_back(CI);
           }
         }
       }
@@ -1323,6 +1325,53 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
   }
 
   for (auto CI : ToConvert) {
+    CI->eraseFromParent();
+  }
+
+  // __rust_realloc(ptr, old_size, align, new_size) is passed the size of the
+  // allocation it resizes, so it can be rewritten where it is called, without
+  // looking for the allocation or differentiating the allocator behind it:
+  //    void* next = __rust_alloc(new_size, align);
+  //    memcpy(next, ptr, min(old_size, new_size));
+  //    __rust_dealloc(ptr, old_size, align);
+  for (auto CI : RustToConvert) {
+    Module *M = NewF->getParent();
+    IRBuilder<> B(CI);
+
+    Value *p = CI->getArgOperand(0);
+    Value *old = CI->getArgOperand(1);
+    Value *align = CI->getArgOperand(2);
+    Value *req = CI->getArgOperand(3);
+
+    StringRef ReallocName = CI->getCalledFunction()->getName();
+    auto AllocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_alloc", *M),
+        FunctionType::get(CI->getType(), {req->getType(), align->getType()},
+                          /*isVarArg*/ false));
+    auto DeallocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_dealloc", *M),
+        FunctionType::get(Type::getVoidTy(M->getContext()),
+                          {p->getType(), old->getType(), align->getType()},
+                          /*isVarArg*/ false));
+
+    CallInst *next = B.CreateCall(AllocFunc, {req, align});
+    next->setCallingConv(CI->getCallingConv());
+    next->setDebugLoc(CI->getDebugLoc());
+
+    Value *copied = B.CreateSelect(B.CreateICmpULT(old, req), old, req);
+    Value *nargs[] = {next, p, copied, ConstantInt::getFalse(CI->getContext())};
+    Type *tys[] = {next->getType(), p->getType(), copied->getType()};
+    auto memcpyF = getIntrinsicDeclaration(M, Intrinsic::memcpy, tys);
+    auto mem = cast<CallInst>(B.CreateCall(memcpyF, nargs));
+    mem->setCallingConv(memcpyF->getCallingConv());
+    mem->setDebugLoc(CI->getDebugLoc());
+
+    CallInst *dealloc = B.CreateCall(DeallocFunc, {p, old, align});
+    dealloc->setCallingConv(CI->getCallingConv());
+    dealloc->setDebugLoc(CI->getDebugLoc());
+
+    next->takeName(CI);
+    CI->replaceAllUsesWith(next);
     CI->eraseFromParent();
   }
 
