@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
 #undef DEBUG_TYPE
@@ -3247,6 +3248,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false,
                                     /*PreserveCustomRuleLinkage*/ true,
                                     /*LTOPreLink*/ true));
+      // A ThinLTO backend only sees the functions imported into its module,
+      // and the importer follows calls, not the function an __enzyme_* call
+      // takes. Ask for those explicitly; the post-link pipeline then keeps
+      // the imported bodies around until Enzyme runs (see below).
+      if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
+        MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ false));
       return;
     }
 #endif
@@ -3296,13 +3303,15 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
 #if LLVM_VERSION_MAJOR >= 20
   // ThinLTO post-link pipelines do not invoke PipelineStart or
-  // FullLinkTimeOptimizationEarly callbacks, so register PreserveNVVM in
-  // PipelineEarlySimplification before IPSCCP/GlobalOpt/GlobalDCE can erase
-  // internalized Enzyme registration globals or inline target functions.
+  // FullLinkTimeOptimizationEarly callbacks. The import has to run after
+  // PreserveNVVM, which loadNVVM registered first on this extension point.
   PB.registerPipelineEarlySimplificationEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase Phase) {
-        if (Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
-          MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
+        if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
+          return;
+        // The optimization pipeline drops the bodies of the functions ThinLTO
+        // imported before the OptimizerEarly callback that differentiates.
+        MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ true));
       });
 #else
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
