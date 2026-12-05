@@ -93,7 +93,9 @@ config.substitutions += [
     ('%poseidon_package_dir', config.poseidon_build_root),
     ('%install_libdir', config.install_libdir),
     ('%enzyme_binary_dir', config.enzyme_obj_root),
-    # The profiler, for tests that link it themselves.
+    # The runtimes, for tests that link them themselves: the profiler, and the
+    # GEMM runtimes for tests that call an entry point instead of having the
+    # pass emit the call.
     ('%poseidon_profile_lib',
      os.path.join(poseidon_lib, 'libposeidon_profile.a')),
     ('%poseidon_profile_inc', os.path.join(poseidon_runtime, 'profile') +
@@ -106,6 +108,9 @@ config.substitutions += [
     ('%rocm_path', config.rocm_path),
     ('%poseidon_profile_cuda_lib',
      os.path.join(poseidon_lib, 'libposeidon_profile_cuda.a')),
+    ('%poseidon_gemm_cuda_lib',
+     os.path.join(poseidon_lib, 'libposeidon_gemm_cuda.a') + config.poseidon_rt_link),
+    ('%poseidon_gemm_hip_lib', os.path.join(poseidon_lib, 'libposeidon_gemm_hip.a')),
 ]
 
 # Up to LLVM 23 the code generator of a -ffp-contract=fast unit fuses
@@ -150,3 +155,6 @@ if config.poseidon_has_hip:
 if config.rocm_path and os.path.isdir(
         os.path.join(config.rocm_path, 'amdgcn', 'bitcode')):
     config.available_features.add('rocm')
+# The error-corrected GEMM runtime, which only a build with cuMpSGEMM has.
+if config.poseidon_has_tcec:
+    config.available_features.add('tcec-cumpsgemm')
