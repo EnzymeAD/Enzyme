@@ -1183,15 +1183,6 @@ const TypeTree &TypeAnalyzer::getAnalysis(Value *Val) {
   // return TypeTree();
 }
 
-void TypeAnalyzer::updateAnalysis(Value *Val, ConcreteType Data,
-                                  Value *Origin) {
-  updateAnalysis(Val, TypeTree(Data), Origin);
-}
-
-void TypeAnalyzer::updateAnalysis(Value *Val, BaseType Data, Value *Origin) {
-  updateAnalysis(Val, TypeTree(ConcreteType(Data)), Origin);
-}
-
 void TypeAnalyzer::addToWorkList(Value *Val) {
   // Only consider instructions/arguments
   if (!isa<Instruction>(Val) && !isa<Argument>(Val) &&
