@@ -176,6 +176,7 @@ static inline unsigned getGPUSharedAddrSpace(const llvm::Triple &TT) {
 
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 
+#include "CApi.h"
 #include "TypeAnalysis/ConcreteType.h"
 
 class TypeResults;
@@ -186,24 +187,6 @@ class SCEV;
 class SCEVAddRecExpr;
 } // namespace llvm
 
-enum class ErrorType {
-  NoDerivative = 0,
-  NoShadow = 1,
-  IllegalTypeAnalysis = 2,
-  NoType = 3,
-  IllegalFirstPointer = 4,
-  InternalError = 5,
-  TypeDepthExceeded = 6,
-  MixedActivityError = 7,
-  IllegalReplaceFicticiousPHIs = 8,
-  GetIndexError = 9,
-  NoTruncate = 10,
-  GCRewrite = 11,
-  NaNError = 12,
-  ShowInternalError = 12,
-  NoAccumulate = 13,
-};
-
 extern "C" {
 /// Print additional debug info relevant to performance
 extern llvm::cl::opt<bool> EnzymePrintPerf;
@@ -212,9 +195,6 @@ extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
-extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
-                                          const void *, LLVMValueRef,
-                                          LLVMBuilderRef);
 }
 
 /// Hand the builder @p B to a C API callback. LLVM 24 made LLVMBuilderRef a

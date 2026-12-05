@@ -24,6 +24,10 @@
 #ifndef ENZYME_CAPI_H
 #define ENZYME_CAPI_H
 
+#ifndef __cplusplus
+#error "CApi.h uses C++ types and must be compiled as C++"
+#endif
+
 #include "llvm-c/Core.h"
 #include "llvm-c/DataTypes.h"
 // #include "llvm-c/Initialization.h"
@@ -376,7 +380,28 @@ void EnzymeGradientUtilsAddToInvertedPointerDiffeTT(
     LLVMValueRef prediff, LLVMBuilderRef BuilderM, unsigned align,
     LLVMValueRef premask);
 
+enum class ErrorType {
+  NoDerivative = 0,
+  NoShadow = 1,
+  IllegalTypeAnalysis = 2,
+  NoType = 3,
+  IllegalFirstPointer = 4,
+  InternalError = 5,
+  TypeDepthExceeded = 6,
+  MixedActivityError = 7,
+  IllegalReplaceFicticiousPHIs = 8,
+  GetIndexError = 9,
+  NoTruncate = 10,
+  GCRewrite = 11,
+  NaNError = 12,
+  ShowInternalError = 12,
+  NoAccumulate = 13,
+};
+
 // Callbacks that frontends may set to customize code generation.
+typedef LLVMValueRef (*CustomErrorHandlerFn)(const char *, LLVMValueRef,
+                                             ErrorType, const void *,
+                                             LLVMValueRef, LLVMBuilderRef);
 typedef LLVMValueRef (*CustomAllocatorFn)(LLVMBuilderRef, LLVMTypeRef,
                                           LLVMValueRef /*Count*/,
                                           LLVMValueRef /*Align*/, uint8_t,
@@ -399,6 +424,7 @@ typedef void (*EnzymeShadowAllocRewriteFn)(LLVMValueRef, void *, LLVMValueRef,
                                            uint64_t, LLVMValueRef, uint8_t);
 typedef LLVMValueRef (*EnzymeFixupReturnFn)(LLVMBuilderRef, LLVMValueRef);
 
+extern CustomErrorHandlerFn CustomErrorHandler;
 extern CustomAllocatorFn CustomAllocator;
 extern CustomDeallocatorFn CustomDeallocator;
 extern CustomZeroFn CustomZero;
