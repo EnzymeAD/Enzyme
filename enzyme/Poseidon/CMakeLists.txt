@@ -4,8 +4,8 @@
 # Enzyme's LLVM plugin itself.
 #
 # This file declares what the build takes and builds the plugin;
-# runtime/CMakeLists.txt builds the libraries a compiled program links. Each
-# installs what it builds.
+# runtime/CMakeLists.txt builds the libraries a compiled program links and
+# tools/CMakeLists.txt the programs a user runs. Each installs what it builds.
 
 if(NOT ENZYME_ENABLE_PLUGINS)
   message(FATAL_ERROR "ENZYME_POSEIDON needs ENZYME_ENABLE_PLUGINS")
@@ -213,6 +213,11 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/bin)
 set(LLVM_LIBRARY_OUTPUT_INTDIR ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set(LLVM_RUNTIME_OUTPUT_INTDIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
 
+# The tools link LLVM and clang's driver library as LLVM's own tools do
+# (add_llvm_executable, clang_target_link_libraries): the shared libraries
+# where LLVM and clang were built to link them.
+include(${CLANG_CMAKE_DIR}/AddClang.cmake)
+
 # --- The plugin
 
 set(POSEIDON_SRC
@@ -333,3 +338,4 @@ install(
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 add_subdirectory(runtime)
+add_subdirectory(tools)
