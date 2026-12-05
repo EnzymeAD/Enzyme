@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThinLTOImport.h"
+#include "PreserveNVVM.h"
 #include "Utils.h"
 
 #if LLVM_VERSION_MAJOR >= 20
@@ -20,6 +21,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/MDBuilder.h"
@@ -33,9 +35,18 @@ using namespace llvm;
 static constexpr const char *AnchorName = "enzyme.thinlto.imports";
 static constexpr const char *LocalSuffix = ".enzyme.thinlto";
 
+// The registry of a module: a function whose calls carry the registrations of
+// symbols the module only declares. Each object file may define at most one,
+// under this name.
+static constexpr const char *RegistryName = "__enzyme_thinlto_registry";
+static constexpr const char *RegistryPrefix = "__enzyme_thinlto_";
+// Called with the initializer of the registration global named by the suffix.
+static constexpr const char *GlobalMarkerPrefix = "__enzyme_thinlto_global.";
+
 /// Whether \p F is one of the __enzyme_* markers that Enzyme lowers calls to.
 static bool isEnzymeMarker(const Function &F) {
-  return F.isDeclaration() && F.getName().contains("__enzyme_");
+  return F.isDeclaration() && F.getName().contains("__enzyme_") &&
+         !F.getName().starts_with(RegistryPrefix);
 }
 
 static bool isEnzymeCall(const CallBase &CB) {
@@ -78,16 +89,113 @@ static GlobalValue::GUID guidOf(const Function &F) {
 #endif
 }
 
+/// The function or global at the root of \p V, a registration's initializer.
+static GlobalValue *rootGlobal(Value *V) {
+  while (isa<ConstantExpr, ConstantAggregate>(V))
+    V = cast<Constant>(V)->getOperand(0);
+  return dyn_cast<GlobalValue>(V);
+}
+
+/// Whether \p Name is that of a registration global PreserveNVVM handles.
+static bool isRegistrationName(StringRef Name) {
+  // TODO: also pack the shadow table global of #3330.
+  static constexpr StringLiteral Kinds[] = {
+      "__enzyme_register_gradient",        "__enzyme_register_derivative",
+      "__enzyme_register_splitderivative", "__enzyme_inactivefn",
+      "__enzyme_inactivenoblockfn",        "__enzyme_nofree",
+      "__enzyme_no_escaping_allocation",   "__enzyme_function_like",
+      "__enzyme_allocation_like",          "__enzyme_sparse_accumulate",
+      "__enzyme_inactive_global"};
+  return llvm::any_of(Kinds, [&](StringRef K) { return Name.contains(K); });
+}
+
+/// Whether every use of \p GV is, through constants, in \p F.
+static bool onlyUsedIn(GlobalValue &GV, const Function &F) {
+  SmallVector<const User *, 8> Worklist(GV.users());
+  while (!Worklist.empty()) {
+    const User *U = Worklist.pop_back_val();
+    if (auto *I = dyn_cast<Instruction>(U)) {
+      if (I->getFunction() != &F)
+        return false;
+    } else if (isa<Constant>(U) && !isa<GlobalValue>(U)) {
+      Worklist.append(U->user_begin(), U->user_end());
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Moves the registrations of symbols \p M only declares, which PreserveNVVM
+/// leaves in place, into the registry of \p M, a function that the module
+/// importing the registry unpacks (see unpackRegistry). The thin link would
+/// otherwise drop a registration global that nothing references.
+static bool packRegistry(Module &M) {
+  if (M.getFunction(RegistryName))
+    return false;
+
+  SmallVector<GlobalVariable *, 4> Registrations;
+  for (GlobalVariable &GV : M.globals())
+    if (GV.hasInitializer() && isRegistrationName(GV.getName()))
+      if (GlobalValue *Target = rootGlobal(GV.getInitializer());
+          Target && Target->isDeclaration())
+        Registrations.push_back(&GV);
+  if (Registrations.empty())
+    return false;
+
+  LLVMContext &Ctx = M.getContext();
+  Type *VoidTy = Type::getVoidTy(Ctx);
+  auto *MarkerTy = FunctionType::get(VoidTy, /*isVarArg=*/true);
+  Function *Registry =
+      Function::Create(FunctionType::get(VoidTy, false),
+                       GlobalValue::ExternalLinkage, RegistryName, M);
+  IRBuilder<> B(BasicBlock::Create(Ctx, "", Registry));
+  for (GlobalVariable *GV : Registrations) {
+    B.CreateCall(M.getOrInsertFunction(
+                     (GlobalMarkerPrefix + GV->getName()).str(), MarkerTy),
+                 GV->getInitializer());
+    removeFromUsedLists(M, [&](Constant *C) { return C == GV; });
+    GV->replaceAllUsesWith(ConstantPointerNull::get(GV->getType()));
+    GV->eraseFromParent();
+  }
+  B.CreateRetVoid();
+  appendToUsed(M, {Registry});
+
+  // The alignment of a declaration is only an assumption about the definition,
+  // and the declaration this registry brings into another module would impose
+  // it there.
+  for (GlobalVariable &GV : M.globals())
+    if (GV.isDeclaration() && !GV.getName().starts_with(RegistryPrefix) &&
+        onlyUsedIn(GV, *Registry))
+      GV.setAlignment(MaybeAlign());
+  return true;
+}
+
 /// Requests the import of the functions to differentiate that \p M only
-/// declares. The importer follows the call edges of an imported function on
-/// its own, with a size threshold that decays per level.
+/// declares, and of the registry of another module. The importer follows the
+/// call edges of an imported function on its own, with a size threshold that
+/// decays per level.
 static bool requestImports(Module &M) {
+  // Normally packed already, unless the pipeline skipped that step.
+  bool Changed = packRegistry(M);
   DenseSet<GlobalValue::GUID> GUIDs;
   for (Function *F : functionsToDifferentiate(M))
     if (F->isDeclaration() && !F->isIntrinsic() && !isEnzymeMarker(*F))
       GUIDs.insert(guidOf(*F));
+  bool HasEnzymeCalls = llvm::any_of(M, [](Function &F) {
+    return isEnzymeMarker(F) && llvm::any_of(F.users(), [](User *U) {
+             auto *CB = dyn_cast<CallBase>(U);
+             return CB && isEnzymeCall(*CB);
+           });
+  });
+  if (HasEnzymeCalls && !M.getFunction(RegistryName))
+#if LLVM_VERSION_MAJOR >= 21
+    GUIDs.insert(GlobalValue::getGUIDAssumingExternalLinkage(RegistryName));
+#else
+    GUIDs.insert(GlobalValue::getGUID(RegistryName));
+#endif
   if (GUIDs.empty())
-    return false;
+    return Changed;
 
   LLVMContext &Ctx = M.getContext();
   Function *Anchor = M.getFunction(AnchorName);
@@ -135,8 +243,71 @@ static void makeLocal(Function &F) {
     Decl->eraseFromParent();
 }
 
+/// Undoes packRegistry for the registry of this module or the one imported
+/// into it: recreates the registration globals.
+static bool unpackRegistry(Module &M) {
+  Function *Registry = M.getFunction(RegistryName);
+  if (!Registry)
+    return false;
+  SmallVector<GlobalValue *, 4> Recreated;
+  for (Instruction &I : instructions(*Registry)) {
+    auto *CB = dyn_cast<CallBase>(&I);
+    Function *Marker = CB ? CB->getCalledFunction() : nullptr;
+    if (!Marker)
+      continue;
+    StringRef Name = Marker->getName();
+    if (Name.consume_front(GlobalMarkerPrefix)) {
+      // A module that kept the registration keeps its own copy.
+      if (M.getNamedValue(Name))
+        continue;
+      auto *Init = cast<Constant>(CB->getArgOperand(0));
+      Recreated.push_back(new GlobalVariable(
+          M, Init->getType(),
+          /*isConstant=*/false, GlobalValue::InternalLinkage, Init, Name));
+    }
+  }
+  removeFromUsedLists(M, [&](Constant *C) { return C == Registry; });
+  Registry->eraseFromParent();
+  SmallVector<GlobalValue *, 8> Unused;
+  for (GlobalValue &GV : M.global_values())
+    if (GV.getName().starts_with(RegistryPrefix) && GV.isDeclaration() &&
+        GV.use_empty())
+      Unused.push_back(&GV);
+  for (GlobalValue *GV : Unused)
+    GV->eraseFromParent();
+
+  if (Recreated.empty())
+    return true;
+  appendToUsed(M, Recreated);
+
+  // Once a registration is lowered onto an imported function, only metadata
+  // refers to the rules this module declares, which would let them be dropped
+  // before Enzyme runs.
+  SmallSetVector<GlobalValue *, 4> Declared;
+  for (GlobalValue *GV : Recreated) {
+    SmallVector<const Constant *, 8> Worklist = {
+        cast<GlobalVariable>(GV)->getInitializer()};
+    while (!Worklist.empty()) {
+      const Constant *C = Worklist.pop_back_val();
+      if (auto *F = dyn_cast<Function>(C)) {
+        if (F->isDeclaration())
+          Declared.insert(const_cast<Function *>(F));
+      } else if (!isa<GlobalValue>(C)) {
+        for (const Use &Op : C->operands())
+          Worklist.push_back(cast<Constant>(Op));
+      }
+    }
+  }
+  appendToCompilerUsed(M, Declared.getArrayRef());
+
+  // Lower the recreated registrations before the imported functions they name
+  // become internal copies below, so the copies are the ones that get them.
+  preserveNVVM(/*Begin=*/true, M);
+  return true;
+}
+
 static bool localizeImports(Module &M) {
-  bool Changed = false;
+  bool Changed = unpackRegistry(M);
   if (Function *Anchor = M.getFunction(AnchorName)) {
     removeFromUsedLists(M, [&](Constant *C) { return C == Anchor; });
     Anchor->eraseFromParent();
@@ -154,7 +325,18 @@ llvm::AnalysisKey EnzymeThinLTOImportPass::Key;
 
 PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
                                                ModuleAnalysisManager &) {
-  bool Changed = PostLink ? localizeImports(M) : requestImports(M);
+  bool Changed = false;
+  switch (S) {
+  case Step::PackRegistry:
+    Changed = packRegistry(M);
+    break;
+  case Step::RequestImports:
+    Changed = requestImports(M);
+    break;
+  case Step::LocalizeImports:
+    Changed = localizeImports(M);
+    break;
+  }
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
