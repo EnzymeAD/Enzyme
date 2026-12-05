@@ -10,6 +10,7 @@
 @__enzyme_register_gradient_g = global [3 x ptr] [ptr @g, ptr @aug_g, ptr @rev_g] ; REGISTRATION
 @__enzyme_inactivefn_h = global ptr @h ; REGISTRATION
 @__enzyme_nofree_h = global ptr @h ; REGISTRATION
+@__enzyme_no_escaping_allocation_h = global ptr @h ; REGISTRATION
 @__enzyme_inactive_global_arr = global ptr @arr ; REGISTRATION
 @__enzyme_register_gradient_local = global [3 x ptr] [ptr @local, ptr @aug_g, ptr @rev_g] ; REGISTRATION
 @llvm.used = appending global [5 x ptr] [ptr @__enzyme_register_gradient_g, ptr @__enzyme_inactivefn_h, ptr @__enzyme_nofree_h, ptr @__enzyme_inactive_global_arr, ptr @__enzyme_register_gradient_local], section "llvm.metadata" ; REGISTRATION
@@ -36,6 +37,7 @@ attributes #0 = { "enzyme_inactive" }
 ; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_register_gradient_g([3 x ptr] [ptr @g, ptr @aug_g, ptr @rev_g])
 ; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_inactivefn_h(ptr @h)
 ; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_nofree_h(ptr @h)
+; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_no_escaping_allocation_h(ptr @h)
 ; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_inactive_global_arr(ptr @arr)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

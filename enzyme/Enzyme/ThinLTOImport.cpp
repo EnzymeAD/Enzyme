@@ -105,6 +105,7 @@ static bool isRegistrationName(StringRef Name) {
                                             "__enzyme_inactivefn",
                                             "__enzyme_inactivenoblockfn",
                                             "__enzyme_nofree",
+                                            "__enzyme_no_escaping_allocation",
                                             "__enzyme_function_like",
                                             "__enzyme_allocation_like",
                                             "__enzyme_sparse_accumulate",
