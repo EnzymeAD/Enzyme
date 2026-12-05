@@ -1,5 +1,5 @@
-# The programs a user runs: the driver poseidon-clang and the condition-number
-# run poseidon-kappa.
+# The programs a user runs: the driver poseidon-clang, the condition-number
+# run poseidon-kappa and the explanation reader poseidon-explain.
 
 # --- poseidon-clang
 
@@ -56,7 +56,7 @@ install(
              poseidon-clang
              \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/poseidon-clang++\")")
 
-# --- poseidon-kappa
+# --- poseidon-kappa and poseidon-explain
 
 add_executable(poseidon-kappa kappa/poseidon-kappa.cpp)
 target_include_directories(
@@ -66,3 +66,4 @@ install(
   TARGETS poseidon-kappa
   EXPORT PoseidonTargets
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS explain/poseidon-explain DESTINATION ${CMAKE_INSTALL_BINDIR})
