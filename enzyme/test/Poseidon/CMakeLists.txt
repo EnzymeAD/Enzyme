@@ -167,6 +167,7 @@ set(POSEIDON_TEST_DEPS
     poseidon_profile
     poseidon_profile_shadows
     poseidon-clang
+    poseidon-calibrate
     poseidon-kappa
     poseidon-test-cost-models
     poseidon-test-programs
