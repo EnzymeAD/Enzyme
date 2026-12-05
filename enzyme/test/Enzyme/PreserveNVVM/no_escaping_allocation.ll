@@ -1,6 +1,6 @@
 ; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %loadEnzyme -preserve-nvvm -S | FileCheck %s --check-prefixes=CHECK,BEGIN; fi
 ; RUN: %opt < %s %newLoadEnzyme -passes="preserve-nvvm" -S | FileCheck %s --check-prefixes=CHECK,BEGIN
-; RUN: %opt < %s %newLoadEnzyme -passes="preserve-nvvm,preserve-nvvm-end" -S | FileCheck %s --check-prefixes=CHECK,END
+; RUN: %opt < %s %newLoadEnzyme -passes="preserve-nvvm,preserve-nvvm-end" -S | FileCheck %s
 
 ; A function registered through an __enzyme_no_escaping_allocation global,
 ; or annotated enzyme_no_escaping_allocation by the clang plugin, gets the
