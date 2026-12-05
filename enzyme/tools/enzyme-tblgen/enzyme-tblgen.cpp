@@ -1554,7 +1554,12 @@ void printDiffUse(
     StringMap<std::tuple<std::string, std::string, bool>> &varNameToCondition) {
   os << prefix << "  // Rule " << *tree << "\n";
 
-  VariableSetting nameToOrdinal = parseVariables(tree, intrinsic, origName);
+  // The LLVM diff-use queries name the matched instruction by pointer, while
+  // operand expressions are spelled on a reference.
+  std::string origRef = intrinsic == MLIRDerivatives
+                            ? origName.str()
+                            : ("(*" + origName + ")").str();
+  VariableSetting nameToOrdinal = parseVariables(tree, intrinsic, origRef);
 
   for (auto argOpEn : enumerate(*argOps)) {
     size_t argIdx = argOpEn.index();
