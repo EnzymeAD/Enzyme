@@ -4773,9 +4773,33 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
   if (key.mode == DerivativeMode::ReverseModeCombined) {
+    // Only the shared-memory shadows this derivative can reach are zeroed:
+    // each one it stores to counts towards its kernel's static shared memory.
+    SmallPtrSet<const Value *, 16> reachable;
+    bool indirectCall = false;
+    SmallVector<const Value *, 16> todo;
+    if (isGPUArch(TT))
+      todo.push_back(gutils->newFunc);
+    while (!todo.empty()) {
+      const Value *cur = todo.pop_back_val();
+      if (!reachable.insert(cur).second)
+        continue;
+      if (auto *F = dyn_cast<Function>(cur))
+        for (const Instruction &I : instructions(F))
+          todo.push_back(&I);
+      if (auto *CB = dyn_cast<CallBase>(cur))
+        indirectCall |= !CB->isInlineAsm() && !getFunctionFromCall(CB);
+      if (auto *U = dyn_cast<User>(cur))
+        for (const Value *op : U->operand_values())
+          todo.push_back(op);
+    }
     BasicBlock *sharedBlock = nullptr;
     for (auto &g : gutils->newFunc->getParent()->globals()) {
       if (hasMetadata(&g, "enzyme_internalshadowglobal")) {
+        if (isGPUArch(TT) &&
+            g.getType()->getAddressSpace() == SharedAddrSpace &&
+            !indirectCall && !reachable.count(&g))
+          continue;
         IRBuilder<> entryBuilder(gutils->inversionAllocs,
                                  gutils->inversionAllocs->begin());
 
