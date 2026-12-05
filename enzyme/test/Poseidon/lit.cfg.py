@@ -71,6 +71,8 @@ config.substitutions += [
     ('%poseidon_clang', os.path.join(poseidon_bin, 'poseidon-clang')),
     ('%poseidon_kappa', os.path.join(poseidon_bin, 'poseidon-kappa')),
     ('%python', python),
+    ('%poseidon_explain', python + ' ' + os.path.join(
+        config.poseidon_src_root, 'tools', 'explain', 'poseidon-explain')),
     # The programs and opt plugins built for the tests, and the made-up cost
     # models the tests price from.
     ('%poseidon_test_programs', config.poseidon_test_programs),
