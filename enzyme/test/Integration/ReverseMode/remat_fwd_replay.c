@@ -73,6 +73,36 @@ double flag[P * N];
 INLOOP(inloop_store, double mask[N], FILL_STORE, (void)0)
 INLOOP(inloop_memset, double mask[N], FILL_MEMSET, (void)0)
 
+// As above, except that no branch depends on `mask`: the replay instead caches
+// a value loaded from it, as the value of `flag` which the reverse pass uses.
+__attribute__((noinline)) static double inloop_value(const double *x) {
+  double J = 0;
+  for (int p = 0; p < P; p++) {
+    double mask[N];
+    FILL_STORE;
+    for (int d = 0; d < N; d++) {
+      int kc = idx[p * N + d];
+      double out = x[p * N + d];
+      flag[p * N + d] = mask[kc];
+      if (wet[p * N + d] > 0.75) {
+        out = x[p * N + d] * x[p * N + d];
+        flag[p * N + d] = 1;
+      } else if (wet[p * N + d] < 0.25) {
+        out = 3 * x[p * N + d];
+        flag[p * N + d] = 2;
+      }
+      J += flag[p * N + d] * out;
+    }
+  }
+  return J;
+}
+double cost_inloop_value(const double *x, int nsteps) {
+  double J = 0;
+  for (int step = 0; step < nsteps; step++)
+    J += inloop_value(x);
+  return J;
+}
+
 void init(double *x, double *dx) {
   for (int i = 0; i < P * N; i++) {
     x[i] = 0.5 + 0.1 * i;
@@ -88,6 +118,20 @@ void check(const double *x, const double *dx) {
       if (wet[p * N + idx[i]] > 0)
         expected = 2 * x[i];
       else if (wet[i] < 0.5)
+        expected = 2 * 3;
+      printf("dx[%d]=%f expected=%f\n", i, dx[i], STEPS * expected);
+      APPROX_EQ(dx[i], STEPS * expected, 1e-10);
+    }
+}
+
+void check_value(const double *x, const double *dx) {
+  for (int p = 0; p < P; p++)
+    for (int d = 0; d < N; d++) {
+      int i = p * N + d;
+      double expected = wet[p * N + idx[i]] > 0;
+      if (wet[i] > 0.75)
+        expected = 2 * x[i];
+      else if (wet[i] < 0.25)
         expected = 2 * 3;
       printf("dx[%d]=%f expected=%f\n", i, dx[i], STEPS * expected);
       APPROX_EQ(dx[i], STEPS * expected, 1e-10);
@@ -110,5 +154,12 @@ int main() {
   __enzyme_autodiff((void *)cost_inloop_memset, enzyme_dup, x, dx, enzyme_const,
                     STEPS);
   check(x, dx);
+
+  for (int i = 0; i < P * N; i++)
+    wet[i] = 0.5 * (i % 3);
+  init(x, dx);
+  __enzyme_autodiff((void *)cost_inloop_value, enzyme_dup, x, dx, enzyme_const,
+                    STEPS);
+  check_value(x, dx);
   return 0;
 }

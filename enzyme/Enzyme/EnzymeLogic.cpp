@@ -4750,8 +4750,10 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                              key.retType);
   }
 
-  if (key.mode == DerivativeMode::ReverseModeGradient)
+  if (key.mode == DerivativeMode::ReverseModeGradient) {
     restoreCache(gutils, mapping, guaranteedUnreachable);
+    gutils->eraseUnreadForwardReplayStores();
+  }
 
   gutils->eraseFictiousPHIs();
 

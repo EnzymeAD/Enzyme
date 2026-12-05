@@ -57,6 +57,7 @@
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
@@ -534,6 +535,23 @@ public:
       rematerializedPrimalOrShadowAllocations;
 
   void eraseFictiousPHIs();
+
+  /// The reverse function of split mode (ReverseModeGradient) begins by
+  /// replaying a skeleton of the forward pass, which fills any cache that the
+  /// reverse function makes for itself rather than reading from the tape (e.g.
+  /// which predecessor a block was entered from). An allocation rematerialized
+  /// in a loop is filled again each time the reverse pass enters that loop, so
+  /// the stores into it are only of use to the replay if the replay itself
+  /// reads the allocation. Whether it does is not known until the function has
+  /// been generated, so such stores are preserved, recorded here by (original)
+  /// allocation, and erased by eraseUnreadForwardReplayStores.
+  llvm::MapVector<llvm::Value *, llvm::SmallVector<llvm::Instruction *, 2>>
+      forwardReplayRematerializationStores;
+
+  /// Erase the stores recorded in forwardReplayRematerializationStores into
+  /// each allocation which nothing with an effect in the replay of the forward
+  /// pass depends upon.
+  void eraseUnreadForwardReplayStores();
 
   void forceActiveDetection();
 
