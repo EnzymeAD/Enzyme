@@ -11,12 +11,17 @@
 #include "PassInternal.h"
 
 #include "Core/Session.h"
+#include "Model/CostModel.h"
 #include "Profile/Instrument.h"
+#include "Profile/ProfileReader.h"
 #include "Sites/Annotations.h"
 #include "Sites/Canonicalize.h"
 #include "Sites/Markers.h"
 #include "Sites/Site.h"
 #include "Sites/SiteIdentity.h"
+#include "Solve/Explain.h"
+#include "Solve/Pins.h"
+#include "Solve/Solve.h"
 #include "Support/Diagnostics.h"
 #include "Support/Utils.h"
 #include "runtime/profile/ProfileFormat.h"
@@ -84,16 +89,211 @@ static void emitSiteCall(CallBase *CI, Function *F,
   calls.push_back(optCall);
 }
 
-/// A site that profile generation does not instrument, shared by both
-/// annotation forms: `CI` is the call the site's body is reached through (the
-/// marker call, or the wrapper kernel's call of its own outlined body), `F`
-/// the body and `primalArgs` the caller values its parameters take. The site
-/// calls its body as written.
+/// A profile-use compile pointed at a directory no profiling run wrote into
+/// would otherwise leave every site as written and succeed.
+static Error requireProfileDirectory(CallBase *CI, StringRef dir,
+                                     StringRef flag) {
+  const bool isDir = sys::fs::is_directory(dir);
+  std::error_code EC;
+  if (isDir)
+    for (sys::fs::directory_iterator it(dir, EC), end; !EC && it != end;
+         it.increment(EC))
+      if (sys::path::extension(it->path()) == kProfileFileSuffix)
+        return Error::success();
+  return userError(*CI,
+                   Twine("the profile directory ") + dir + " (" + flag + ") " +
+                       (isDir ? "holds no .fpprofile file" : "does not exist") +
+                       "; run the program built with "
+                       "-poseidon-profile-generate first, or pass the "
+                       "directory it wrote");
+}
+
+namespace {
+/// Why a site has no records to solve from, read from every directory that
+/// holds a profile of it.
+struct Unprofiled {
+  bool neverExecuted;
+  std::string path;
+};
+} // namespace
+
+static Expected<std::optional<Unprofiled>>
+unprofiledSite(Session &S, CallBase *CI, Function &clone) {
+  std::optional<Unprofiled> absent, neverExecuted;
+  auto read = [&](StringRef dir, StringRef flag) -> Error {
+    const std::string path = siteProfilePath(S, clone, dir);
+    if (!sys::fs::exists(path)) {
+      if (Error E = requireProfileDirectory(CI, dir, flag))
+        return E;
+      if (!absent)
+        absent = Unprofiled{false, path};
+      return Error::success();
+    }
+    ProfileMap records;
+    SiteProfileHeader header;
+    if (Error E = parseProfileFile(path, clone, records, header))
+      return E;
+    if (header.executed)
+      return Error::success();
+    if (Error E = requireCanonicalHash(header, canonicalFormHash(clone), clone))
+      return E;
+    if (!neverExecuted)
+      neverExecuted = Unprofiled{true, path};
+    return Error::success();
+  };
+  if (Error E = read(S.Opts.Profiling.ProfileUse, "-poseidon-profile-use"))
+    return std::move(E);
+  for (const std::string &dir : S.Opts.Profiling.OutputProfiles)
+    if (Error E = read(dir, "-poseidon-output-profiles"))
+      return std::move(E);
+  return absent ? absent : neverExecuted;
+}
+
+/// `tau` > 0 is the site's accuracy target, its own when `siteTarget`.
+static Error reportUnprofiled(Session &S, CallBase *CI, const Function &body,
+                              Function &clone, const Unprofiled &site,
+                              double tau, bool siteTarget) {
+  if (site.neverExecuted) {
+    const char *cause =
+        "the profiling run instrumented this site and never executed it";
+    if (S.Opts.Diagnostics.Print)
+      llvm::errs() << "[poseidon] " << body.getName() << ": " << cause << " ("
+                   << site.path << "); left unchanged\n";
+    explainUnprofiled(S, clone, tau, siteTarget, "never_executed", cause,
+                      site.path);
+    return Error::success();
+  }
+  const char *cause =
+      "the profiled program did not contain this site (it was annotated "
+      "after the profiling run, is in a translation unit the profiled "
+      "program did not link, or was renamed)";
+  // Strict mode leaves a site unchanged only for a cause that says the site
+  // did not run.
+  if (S.Opts.Model.StrictMode)
+    return userError(*CI, Twine("no profile of ") + body.getName() + " at " +
+                              site.path + ": " + cause +
+                              ", and -poseidon-strict-mode does not leave a "
+                              "site unchanged");
+  diagnose(*CI,
+           Twine("no profile at ") + site.path + ": " + cause +
+               "; leaving the site unchanged",
+           DS_Warning);
+  explainUnprofiled(S, clone, tau, siteTarget, "unprofiled", cause, site.path);
+  return Error::success();
+}
+
+/// Tells every technique that the host launches the solved site `body` through
+/// the kernel `CI` is in, with `primalArgs`.
+static void noteSiteLaunch(Session &S, CallBase *CI, const Function &body,
+                           ArrayRef<Value *> primalArgs) {
+  for (const Technique *T : techniques())
+    T->siteLaunched(S, body, *CI->getFunction(), primalArgs);
+}
+
+/// Profile use, shared by both annotation forms: `CI` is the call the site's
+/// body is reached through (the marker call, or the wrapper kernel's call of
+/// its own outlined body), `F` the body and `primalArgs` the caller values its
+/// parameters take.
 static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
                               SmallVectorImpl<Value *> &primalArgs, double tau,
                               SmallVectorImpl<CallBase *> &calls) {
-  if (!S.Opts.Profiling.usesProfile())
+  const Options &O = S.Opts;
+  const bool profileUse = O.Profiling.usesProfile();
+  if (!profileUse) {
     diagnose(*CI, kNoProfileAction, DS_Warning);
+  } else {
+    if (Error E = noteSiteForPins(S, *F))
+      return E;
+    auto key = std::make_pair((const Function *)F, tau);
+    auto prior = S.SolvedSites.find(key);
+    if (!O.Solver.SolveJointly && prior != S.SolvedSites.end())
+      if (auto *done = dyn_cast_or_null<Function>(prior->second)) {
+        if (done != F)
+          noteRewritten(S, *CI->getFunction());
+        noteSiteLaunch(S, CI, *done, primalArgs);
+        if (O.Diagnostics.Print)
+          llvm::errs() << "[poseidon] " << F->getName()
+                       << ": same body and target as an earlier site; reusing "
+                          "its solve ("
+                       << done->getName() << ")\n";
+        emitSiteCall(CI, done, primalArgs, calls);
+        return Error::success();
+      }
+
+    // A site the solve applies nothing to calls the original body: the
+    // canonical clone's lowering is not guaranteed bit-identical to it.
+    Function *sourceBody = F;
+    F = canonicalize(*F);
+    S.SiteClones.push_back(F);
+    setSlotMetadata(*F);
+    noteSiteClone(S.get<SiteRecords>(), F, sourceBody, primalArgs);
+    S.SiteCalls[F] = CI->getDebugLoc();
+
+    // Profile generation recorded nothing for a site without an operation to
+    // rewrite, so the absent profile says nothing about whether it ran.
+    const double target = tau > 0.0 ? tau : (double)O.Solver.Tau;
+    if (none_of(instructions(*F),
+                [](const Instruction &I) { return isOptimizable(I); })) {
+      diagnose(*CI,
+               Twine(sourceBody->getName()) +
+                   " holds no floating-point operation the pass rewrites; "
+                   "leaving the site unchanged",
+               DS_Warning);
+      explainLeftAlone(S, *F, target, tau > 0.0, "no_fp_operation",
+                       "the site holds no floating-point operation the pass "
+                       "rewrites");
+      markOutlineTransparent(sourceBody);
+      emitSiteCall(CI, sourceBody, primalArgs, calls);
+      return Error::success();
+    }
+
+    // A site with nothing to solve from still has to build and run, so it keeps
+    // the original body rather than failing the compile.
+    Expected<std::optional<Unprofiled>> site = unprofiledSite(S, CI, *F);
+    if (!site)
+      return site.takeError();
+    if (*site) {
+      if (Error E = reportUnprofiled(S, CI, *sourceBody, *F, **site, target,
+                                     tau > 0.0))
+        return E;
+      markOutlineTransparent(sourceBody);
+      emitSiteCall(CI, sourceBody, primalArgs, calls);
+      return Error::success();
+    }
+
+    if (O.Diagnostics.Print)
+      llvm::errs() << "[poseidon] Optimizing " << F->getName()
+                   << " with relative error tolerance: " << target << '\n';
+
+    if (O.Solver.SolveJointly) {
+      F->addFnAttr(kJointTau, exactDouble(tau));
+      // The joint solve materializes F later; the wrapper's arguments are
+      // recorded now, while primalArgs holds them.
+      noteSiteLaunch(S, CI, *F, primalArgs);
+    } else {
+      Expected<bool> optimized = optimizeSite(S, *F, tau);
+      if (!optimized)
+        return optimized.takeError();
+      if (*optimized)
+        noteRewritten(S, *CI->getFunction());
+
+      noteSiteLaunch(S, CI, *F, primalArgs);
+
+      // The canonical clone's lowering may differ from the original body's at
+      // ulp level, so a site with no rewrite calls the original body.
+      if (!*optimized) {
+        if (O.Diagnostics.Print)
+          llvm::errs() << "[poseidon] no rewrite applied for " << F->getName()
+                       << "; calling original body " << sourceBody->getName()
+                       << " (bit-transparent no-op)\n";
+        F = sourceBody;
+      }
+      S.SolvedSites[key] = F;
+    }
+  }
+
+  if (profileUse)
+    markOutlineTransparent(F);
   emitSiteCall(CI, F, primalArgs, calls);
   return Error::success();
 }
@@ -112,9 +312,10 @@ static Expected<bool> optimizeMarker(Session &S, CallInst *CI,
   return true;
 }
 
-/// A host site that profile generation does not instrument: every call of the
-/// body, the wrapper's and the ones the inliner placed in F's callers, is
-/// redirected to what the site calls.
+/// Profile use of a host site: the body is solved once, and every call of it,
+/// the wrapper's and the ones the inliner placed in F's callers, is redirected
+/// to what the solve chose; a caller redirected to a rewrite is a function the
+/// rewrite reached.
 static Expected<bool> optimizeHostBody(Session &S, const Site &site) {
   Function &B = *site.fn;
   releaseHostBody(B);
@@ -142,16 +343,139 @@ static Expected<bool> optimizeHostBody(Session &S, const Site &site) {
   return true;
 }
 
-/// The kernel sites that profile generation does not instrument: without a
-/// profile nothing can be applied, so the kernels are left exactly as written.
+/// What the profiled run spent inside this site: over the slots the profile
+/// records, the execution count times the CSV price of the operation the slot
+/// names. None when the profile-use directory holds no profile of the site; a
+/// site the run never reached costs nothing, and a profile recorded against
+/// another canonical form is an error at the site.
+static Expected<std::optional<double>> profiledSiteCost(Session &S,
+                                                        Function &body) {
+  SmallString<128> profilePath(S.Opts.Profiling.ProfileUse);
+  llvm::sys::path::append(profilePath,
+                          bodyProfileFile(S.get<SiteRecords>(), body));
+  if (!llvm::sys::fs::exists(profilePath.str()))
+    return std::nullopt;
+
+  ProfileMap profileMap;
+  SiteProfileHeader header;
+  if (Error E =
+          parseProfileFile(profilePath.str().str(), body, profileMap, header))
+    return std::move(E);
+  if (profileMap.empty())
+    return 0.0;
+
+  // The slots are numbered against the canonical form, so the prices have to be
+  // read off it too. The clone is erased before the site's own clone is made
+  // under the same name.
+  Function *clone = canonicalize(body);
+  setSlotMetadata(*clone);
+  Expected<double> cost = [&]() -> Expected<double> {
+    if (Error E =
+            requireCanonicalHash(header, canonicalFormHash(*clone), *clone))
+      return std::move(E);
+    if (Error E = requireCostModel(S, *clone))
+      return std::move(E);
+    return profiledCost(S.get<CostModelState>(), *clone, profileMap, slotOf);
+  }();
+  // An error names the clone, so the clone outlives it.
+  if (!cost)
+    return cost.takeError();
+  clone->eraseFromParent();
+  return *cost;
+}
+
+/// Profile use of the kernel sites: each kernel becomes a wrapper around its
+/// own body, and that body is solved and rewritten like a marked one.
 static Expected<bool> optimizeKernels(Session &Sess,
                                       ArrayRef<const Site *> kernels,
                                       SmallVectorImpl<CallBase *> &calls) {
+  const Options &O = Sess.Opts;
   if (kernels.empty())
     return false;
-  warnSitesWithoutProfile(Sess.Opts, Sess.get<SiteRecords>(),
-                          *kernels.front()->fn->getParent());
-  return false;
+
+  // Without a profile nothing can be applied, so the kernels are left exactly
+  // as written rather than outlined and never folded back.
+  if (!O.Profiling.usesProfile()) {
+    warnSitesWithoutProfile(Sess.Opts, Sess.get<SiteRecords>(),
+                            *kernels.front()->fn->getParent());
+    return false;
+  }
+
+  // Only a target the annotation carried is the site's own; the others are
+  // solved for -poseidon-tau.
+  auto optimize = [&](CallInst *call, Function *body, const Site &site) {
+    SmallVector<Value *, 8> primalArgs(call->args());
+    noteSiteTarget(O, *site.fn, site.target);
+    return optimizeSiteBody(Sess, call, body, primalArgs,
+                            site.target.value_or(0.0), calls);
+  };
+
+  // A site's share is only known once every regex-named site has been priced,
+  // so with the filter on they are all outlined and priced before any of them
+  // is optimized. A kernel without a profile has no share; the solve reports
+  // it as it reports every site without one.
+  const bool filter =
+      O.Profiling.MinCostShare > 0.0 &&
+      any_of(kernels, [](const Site *site) { return site->byRegex; });
+  struct Outlined {
+    const Site *site;
+    Function *body;
+    CallInst *call;
+    std::optional<double> cost;
+  };
+  SmallVector<Outlined, 4> outlined;
+  double regexTotal = 0.0;
+  bool changed = false;
+  for (const Site *site : kernels) {
+    Function *body = nullptr;
+    Expected<CallInst *> call =
+        outlineKernelBody(Sess.get<SiteRecords>(), *site->fn, body);
+    if (!call)
+      return call.takeError();
+    markOutlineTransparent(body);
+    if (!filter) {
+      if (Error E = optimize(*call, body, *site))
+        return std::move(E);
+      changed = true;
+      continue;
+    }
+    std::optional<double> cost;
+    if (site->byRegex) {
+      Expected<std::optional<double>> priced = profiledSiteCost(Sess, *body);
+      if (!priced)
+        return priced.takeError();
+      cost = *priced;
+      regexTotal += cost.value_or(0.0);
+    }
+    outlined.push_back({site, body, *call, cost});
+  }
+
+  for (Outlined &K : outlined) {
+    double share = regexTotal > 0.0 && K.cost ? *K.cost / regexTotal : 1.0;
+    if (K.cost && share < O.Profiling.MinCostShare) {
+      const std::string below =
+          formatv("{0}% of the profiled FP cost of the kernels "
+                  "-poseidon-kernels named, below -poseidon-min-cost-share={1}",
+                  format("%.4g", share * 100),
+                  format("%g", (double)O.Profiling.MinCostShare))
+              .str();
+      if (O.Diagnostics.Print)
+        llvm::errs() << "[poseidon] " << K.site->fn->getName() << " is "
+                     << below << "; left unoptimized\n";
+      explainLeftAlone(Sess, *K.body,
+                       K.site->target.value_or((double)O.Solver.Tau),
+                       K.site->target.has_value(), "below_cost_share",
+                       "the site is " + below,
+                       /*profile=*/"",
+                       /*body=*/true);
+      inlineKernelBody(K.call, K.body);
+      continue;
+    }
+    if (Error E = optimize(K.call, K.body, *K.site))
+      return std::move(E);
+    changed = true;
+  }
+  return changed;
 }
 
 Expected<bool> optimizeSites(Session &S, ArrayRef<Site> sites,
@@ -248,6 +572,8 @@ static void restoreHostWrapperDebugInfo(Module &M, bool profileGenerate) {
 }
 
 Error finalizeModule(Session &S, Module &M) {
+  if (Error E = checkPinnedSites(S, M))
+    return E;
   for (const Technique *T : techniques())
     T->report(S);
   // A site whose solve applied nothing calls the original body again, and an
