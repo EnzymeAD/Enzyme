@@ -3125,6 +3125,7 @@ AnalysisKey EnzymeNewPM::Key;
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 // #include "llvm/Transforms/IPO/MemProfContextDisambiguation.h"
+#include "llvm/CodeGen/UnreachableBlockElim.h"
 #include "llvm/Transforms/IPO/ArgumentPromotion.h"
 #include "llvm/Transforms/Scalar/ConstraintElimination.h"
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
@@ -3270,6 +3271,9 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     OptimizerPM.addPass(llvm::GVNPass());
     OptimizerPM.addPass(llvm::SROAPass());
 #endif
+    // Type analysis runs on the original functions, where a block unreachable
+    // from the entry may hold an instruction that uses itself.
+    OptimizerPM.addPass(UnreachableBlockElimPass());
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizerPM)));
     MPM.addPass(EnzymeNewPM(/*PostOpt=*/true));
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
