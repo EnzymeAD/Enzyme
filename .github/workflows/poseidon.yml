@@ -1,6 +1,9 @@
 # Builds Enzyme with the Poseidon plugin and runs check-poseidon, on a change to
-# the paths below, against the apt LLVM releases and against the LLVM commit
-# the MLIR workflow pins, which is ahead of the releases. No CUDA or
+# the paths below. Against the apt LLVM releases Poseidon is built as it is by
+# default, without Herbie. Against the LLVM commit the MLIR workflow pins,
+# which is ahead of the releases, it is built both ways: one more job builds
+# Herbie from source, which takes Racket, Rust and a few minutes, to check
+# that it builds and that the pass runs it and reads its output. No CUDA or
 # ROCm is installed, so the tests that need them are unsupported;
 # check-poseidon-integration launches CUDA kernels, which these runners
 # cannot. A merge group cannot be filtered by path, so there the first step
@@ -108,9 +111,16 @@ jobs:
   # file so that it is pinned in one place. This LLVM has the three targets the
   # tests compile for; its build is cached by commit and configuration.
   build-linux-llvm-main:
-    name: Poseidon CI LLVM main Release linux-x86-n4-32
+    name: Poseidon CI LLVM main Release linux-x86-n4-32${{ matrix.herbie == 'ON' && ' Herbie' || '' }}
     if: github.event_name != 'merge_group'
     runs-on: linux-x86-n4-32
+
+    strategy:
+      fail-fast: false
+      # One at a time, so that the second job finds the LLVM the first built.
+      max-parallel: 1
+      matrix:
+        herbie: ["OFF", "ON"]
 
     timeout-minutes: 300
 
@@ -178,6 +188,15 @@ jobs:
           cmake -S llvm -B build -GNinja -DCMAKE_BUILD_TYPE=Release ${LLVM_CMAKE_ARGS}
           ninja -C build
 
+    # Racket as Herbie's own CI pins it.
+    - name: Install Racket and Rust
+      if: matrix.herbie == 'ON'
+      run: |
+          wget -O /tmp/racket.sh https://download.racket-lang.org/installers/9.3/racket-9.3-x86_64-linux-cs.sh
+          sh /tmp/racket.sh --unix-style --dest /usr/local
+          wget -qO- https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+
     - name: Configure
       working-directory: ${{ env.BASE_DIR }}/Enzyme
       run: |
@@ -185,7 +204,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="${BASE_DIR}/llvm-project/build" \
             -DClang_DIR="${BASE_DIR}/llvm-project/build/lib/cmake/clang" \
-            -DENZYME_POSEIDON=ON
+            -DENZYME_POSEIDON=ON \
+            -DPOSEIDON_BUILD_HERBIE=${{ matrix.herbie }}
 
     - name: Build
       working-directory: ${{ env.BASE_DIR }}/Enzyme

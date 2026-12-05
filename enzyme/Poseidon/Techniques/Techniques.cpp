@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Core/Technique.h"
+#include "Techniques/Algebraic/Algebraic.h"
 #include "Techniques/Precision/Precision.h"
 
 using namespace llvm;
@@ -18,7 +19,8 @@ using namespace llvm;
 namespace poseidon {
 
 ArrayRef<const Technique *> techniques() {
-  static const Technique *const List[] = {&precisionTechnique()};
+  static const Technique *const List[] = {&algebraicTechnique(),
+                                          &precisionTechnique()};
   return List;
 }
 
