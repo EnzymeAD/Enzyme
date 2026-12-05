@@ -8,18 +8,19 @@
 ! IR: call {{.*}}<2 x double> @llvm.powi.v2f64.i32(<2 x double>
 
 program main
+  use, intrinsic :: iso_fortran_env, only: real64
   use enzyme, only: enzyme_const, enzyme_dup, enzyme_autodiff
   implicit none
   integer, parameter :: n = 1024
   integer :: i, k
-  real(8) :: x(n), dx(n), y(n), dy(n)
+  real(real64) :: x(n), dx(n), y(n), dy(n)
 
   k = 3
   do i = 1, n
-    x(i) = 1.0d0 + 1.0d-3 * i
+    x(i) = 1.0_real64 + 1.0e-3_real64 * i
   end do
-  dx(:) = 0.0d0
-  dy(:) = 1.0d0
+  dx(:) = 0.0_real64
+  dy(:) = 1.0_real64
   call enzyme_autodiff(powers, enzyme_const, n, enzyme_dup, x, dx, &
                        enzyme_dup, y, dy, enzyme_const, k)
   ! d/dx x**3 = 3 x**2
@@ -30,8 +31,8 @@ contains
 
   subroutine powers(n, x, y, k)
     integer, intent(in) :: n, k
-    real(8), intent(in) :: x(n)
-    real(8), intent(out) :: y(n)
+    real(real64), intent(in) :: x(n)
+    real(real64), intent(out) :: y(n)
     integer :: i
     do i = 1, n
       y(i) = x(i) ** k
