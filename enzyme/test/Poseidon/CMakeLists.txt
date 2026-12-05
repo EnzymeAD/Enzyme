@@ -118,8 +118,13 @@ configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py)
 
 set(POSEIDON_TEST_DEPS
-    Poseidon-${LLVM_VERSION_MAJOR} poseidon_profile poseidon_profile_shadows
-    poseidon-test-cost-models poseidon-test-programs
+    Poseidon-${LLVM_VERSION_MAJOR}
+    poseidon_profile
+    poseidon_profile_shadows
+    poseidon-clang
+    poseidon-kappa
+    poseidon-test-cost-models
+    poseidon-test-programs
     LLVMEnzyme-${LLVM_VERSION_MAJOR})
 if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
   list(APPEND POSEIDON_TEST_DEPS ClangEnzyme-${LLVM_VERSION_MAJOR})
