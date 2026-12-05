@@ -238,6 +238,8 @@ set(POSEIDON_SRC
     Pass/AsWritten.cpp
     Pass/Pipeline.cpp
     Model/Evaluators.cpp
+    Techniques/Precision/Expansion.cpp
+    Techniques/Precision/ExpansionModel.cpp
     Solve/Explain.cpp
     Pass/Flags.cpp
     Core/FPCore.cpp
@@ -249,12 +251,14 @@ set(POSEIDON_SRC
     Solve/Optimize.cpp
     Sites/Site.cpp
     Sites/SiteIdentity.cpp
+    Techniques/Precision/Precision.cpp
     Core/NumberFormat.cpp
     Profile/ProfileReader.cpp
     Model/Sampling.cpp
     Solve/SolveSites.cpp
     Solve/Pins.cpp
     Solve/Subgraphs.cpp
+    Techniques/Precision/Narrowing.cpp
     Core/Unit.cpp
     Model/SubgraphUnit.cpp
     Techniques/Techniques.cpp
@@ -338,6 +342,7 @@ target_include_directories(
 # estimates, and the decisions made from them, are the same on every host: a
 # compiler fuses a multiply and an add where the host's base instruction set
 # has a fused multiply-add (AArch64) and not where it has none (x86-64). The
+# accuracy model also emulates the emitted FP32 expansions bit for bit, and the
 # sampler reproduces the standard library's uniform reals bit for bit.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(
