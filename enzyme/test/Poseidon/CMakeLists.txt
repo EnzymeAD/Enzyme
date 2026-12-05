@@ -116,6 +116,9 @@ endfunction()
 poseidon_add_test_program(
   poseidon-test-round-to-prec Core/round_to_prec_apfloat.cpp
   ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
+poseidon_add_test_program(
+  poseidon-test-matmul-scheme Techniques/Matmul/scheme.cpp
+  ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
 poseidon_add_test_plugin(poseidon-test-expansion-match
                          Inputs/expansion_match/emit.cpp)
 poseidon_add_test_plugin(poseidon-test-model Inputs/model/plugin.cpp)
@@ -126,7 +129,8 @@ foreach(_plugin poseidon-test-expansion-match poseidon-test-model)
     SYSTEM
     PRIVATE ${POSEIDON_MPFR_INCLUDE_DIR} ${POSEIDON_GMP_INCLUDE_DIR})
 endforeach()
-set(POSEIDON_TEST_PROGRAMS poseidon-test-round-to-prec
+set(POSEIDON_TEST_PROGRAMS
+    poseidon-test-round-to-prec poseidon-test-matmul-scheme
     poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 

@@ -51,7 +51,8 @@ set(POSEIDON_ROCM_PATH ""
 set(POSEIDON_AMDGPU_ARCH gfx942
     CACHE STRING "AMD GPU processor of the HIP builds (--offload-arch)")
 # The error-corrected GEMM runtime (TCEC) is cuMpSGEMM's, built when
-# POSEIDON_CUMPSGEMM_ROOT names a built checkout of it.
+# POSEIDON_CUMPSGEMM_ROOT names a built checkout of it; without, the pass does
+# not offer that candidate.
 set(POSEIDON_CUMPSGEMM_ROOT ""
     CACHE PATH "Built cuMpSGEMM checkout of the TCEC runtime")
 
@@ -266,6 +267,8 @@ set(POSEIDON_SRC
     Support/Parallel.cpp
     Solve/DP.cpp
     Support/UniformReal.cpp
+    Techniques/Matmul/RealizeLibraryCall.cpp
+    Techniques/Matmul/RealizeInKernel.cpp
     Profile/Instrument.cpp
     Sites/LaunchManifest.cpp
     Solve/Optimize.cpp
@@ -284,7 +287,13 @@ set(POSEIDON_SRC
     Techniques/Techniques.cpp
     Core/FPNode.cpp
     Support/Utils.cpp
-    Support/Diagnostics.cpp)
+    Support/Diagnostics.cpp
+    Techniques/Matmul/Accuracy.cpp
+    Techniques/Matmul/Matmul.cpp
+    Techniques/Matmul/Simulation.cpp
+    Techniques/Matmul/Recognize.cpp
+    Techniques/Matmul/RecognizeRuntimeShape.cpp
+    Techniques/Matmul/RecognizeConstantShape.cpp)
 
 set(POSEIDON_PLUGIN_TARGET Poseidon-${LLVM_VERSION_MAJOR})
 add_llvm_library(
@@ -329,6 +338,11 @@ set_property(
   APPEND
   PROPERTY BUILD_RPATH ${ENZYME_BINARY_DIR}/Enzyme)
 add_dependencies(${POSEIDON_PLUGIN_TARGET} LLVMEnzyme-${LLVM_VERSION_MAJOR})
+if(POSEIDON_HAS_TCEC)
+  target_compile_definitions(
+    ${POSEIDON_PLUGIN_TARGET}
+    PRIVATE POSEIDON_TCEC_USE_CUMPSGEMM)
+endif()
 
 # What a cached result was computed by: Poseidon's sources. Hashed when they
 # change, not when the build is configured.
@@ -362,12 +376,17 @@ target_include_directories(
 # estimates, and the decisions made from them, are the same on every host: a
 # compiler fuses a multiply and an add where the host's base instruction set
 # has a fused multiply-add (AArch64) and not where it has none (x86-64). The
-# accuracy model also emulates the emitted FP32 expansions bit for bit, and the
-# sampler reproduces the standard library's uniform reals bit for bit.
+# accuracy model also emulates the emitted FP32 expansions and the GEMM
+# runtimes bit for bit, and the sampler reproduces the standard library's
+# uniform reals bit for bit.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(
     ${POSEIDON_PLUGIN_TARGET}
     PRIVATE -fno-fast-math -ffp-contract=off)
+  # The runtimes' directed roundings change the rounding mode.
+  set_source_files_properties(
+    Techniques/Matmul/Simulation.cpp
+    PROPERTIES COMPILE_OPTIONS "-frounding-math")
 endif()
 
 install(
