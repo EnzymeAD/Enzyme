@@ -2303,11 +2303,47 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   // or all operands are integral/unknown
   bool pointerPropagate = gep.isInBounds();
   if (!pointerPropagate) {
+    // Select and integer arithmetic on integral values stay untyped (e.g.
+    // `select i1 %c, i64 1, i64 -1` merges Integer and Anything), yet such an
+    // index cannot hold the pointer of nullptr[pointer] or offset[pointer].
+    // Passes build GEPs like that without `inbounds`, e.g. the operands of a
+    // memcpy formed by LoopIdiomRecognize.
+    constexpr unsigned maxIndexDepth = 6;
+    std::function<bool(Value *, unsigned)> isIntegralByDefinition =
+        [&](Value *value, unsigned depth) -> bool {
+      if (!value->getType()->isIntegerTy())
+        return false;
+      if (isa<ConstantInt>(value))
+        return true;
+      auto valueType = getAnalysis(value).Inner0();
+      if (valueType == BaseType::Integer || valueType == BaseType::Anything)
+        return true;
+      if (valueType.isKnown() || depth == 0)
+        return false;
+      if (auto selectInst = dyn_cast<SelectInst>(value))
+        return isIntegralByDefinition(selectInst->getTrueValue(), depth - 1) &&
+               isIntegralByDefinition(selectInst->getFalseValue(), depth - 1);
+      if (isa<SExtInst>(value) || isa<ZExtInst>(value) || isa<TruncInst>(value))
+        return isIntegralByDefinition(cast<CastInst>(value)->getOperand(0),
+                                      depth - 1);
+      if (auto binop = dyn_cast<BinaryOperator>(value)) {
+        switch (binop->getOpcode()) {
+        case Instruction::Add:
+        case Instruction::Sub:
+        case Instruction::Mul:
+        case Instruction::Shl:
+          return isIntegralByDefinition(binop->getOperand(0), depth - 1) &&
+                 isIntegralByDefinition(binop->getOperand(1), depth - 1);
+        default:
+          return false;
+        }
+      }
+      return false;
+    };
     bool allIntegral = true;
     for (auto I = gep.idx_begin(), E = gep.idx_end(); I != E; I++) {
       auto ind = I->get();
-      auto CT = getAnalysis(ind).Inner0();
-      if (CT != BaseType::Integer && CT != BaseType::Anything) {
+      if (!isIntegralByDefinition(ind, maxIndexDepth)) {
         allIntegral = false;
         break;
       }
