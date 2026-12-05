@@ -1,5 +1,8 @@
 # The programs a user runs: the driver poseidon-clang, the condition-number
-# run poseidon-kappa and the explanation reader poseidon-explain.
+# run poseidon-kappa, the explanation reader poseidon-explain, and the Herbie
+# the pass runs by default.
+
+include(Herbie)
 
 # --- poseidon-clang
 

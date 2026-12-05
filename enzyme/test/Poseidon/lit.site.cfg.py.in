@@ -19,6 +19,7 @@ config.poseidon_build_root = "@POSEIDON_BINARY_DIR@"
 config.poseidon_obj_root = "@CMAKE_CURRENT_BINARY_DIR@"
 config.poseidon_test_programs = "@POSEIDON_TEST_PROGRAM_DIR@"
 config.poseidon_cost_models = "@POSEIDON_TEST_COST_MODELS@"
+config.poseidon_herbie_binary = "@POSEIDON_HERBIE_BINARY_PATH@"
 
 config.cmake = "@CMAKE_COMMAND@"
 # The directory under an installation's prefix its libraries go to.

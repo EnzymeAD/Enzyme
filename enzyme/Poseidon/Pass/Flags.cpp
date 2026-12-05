@@ -9,6 +9,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
+#include "Techniques/Algebraic/HerbieRun.h"
 
 #include "poseidon/poseidon.h"
 
@@ -124,6 +125,14 @@ Options readOptions() {
         std::pair(&flags::ProfilingProfileUse, &O.Profiling.ProfileUse)})
     if (flag->getNumOccurrences() && dir->empty())
       *dir = kDefaultProfileDir.str();
+  // Rewriting runs Herbie: left to its default, it is off when no Herbie can
+  // run, except under -poseidon-strict-mode, where a missing Herbie stays an
+  // error.
+  if (!flags::CandidatesEnableAlgebraic.getNumOccurrences() &&
+      !O.Model.StrictMode && !sys::fs::exists(herbieProgram(O.Herbie))) {
+    O.Candidates.EnableAlgebraic = false;
+    O.Candidates.AlgebraicLacksHerbie = true;
+  }
   std::vector<unsigned> &terms = O.Herbie.NumTaylorTerms;
   llvm::sort(terms);
   terms.erase(llvm::unique(terms), terms.end());

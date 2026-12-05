@@ -73,6 +73,7 @@ config.substitutions += [
     ('%python', python),
     ('%poseidon_explain', python + ' ' + os.path.join(
         config.poseidon_src_root, 'tools', 'explain', 'poseidon-explain')),
+    ('%herbie_binary', config.poseidon_herbie_binary),
     # The programs and opt plugins built for the tests, and the made-up cost
     # models the tests price from.
     ('%poseidon_test_programs', config.poseidon_test_programs),
@@ -124,6 +125,9 @@ for arch in config.llvm_targets_to_build.split(';'):
     config.available_features.add(arch.lower() + '-registered-target')
 if os.path.isfile(config.enzyme_clang_plugin):
     config.available_features.add('enzyme')
+if os.path.isfile(config.poseidon_herbie_binary) and os.access(
+        config.poseidon_herbie_binary, os.X_OK):
+    config.available_features.add('herbie')
 # The CUDA and the HIP builds of the GPU runtimes: the runtime libraries, built
 # against the CUDA toolkit or the ROCm installation, and the device profiler the
 # plugin carries (profile generation for a GPU without one stops at its first

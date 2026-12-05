@@ -6,11 +6,13 @@ if(POSEIDON_HAS_CUDA AND POSEIDON_CUDA_ARCH)
 endif()
 message(STATUS "Poseidon: integration tests target ${POSEIDON_TEST_GPU_ARCH}")
 
-# The tests price from made-up cost models written into the build tree. No test
-# prices from a measurement.
+# The tests price from made-up cost models written into the build tree. A GPU
+# model a test runs Herbie under carries the Herbie platform generated from it,
+# as a calibrated model does. No test prices from a measurement.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(POSEIDON_TEST_COST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/cost_models)
 set(_generator ${CMAKE_CURRENT_SOURCE_DIR}/Inputs/make_cost_models.py)
+set(_platform ${POSEIDON_SOURCE_DIR}/tools/calibrate/herbie_platform.py)
 # The CPU a host compile names when it names none, as clang passes it to cc1:
 # the tests that compile for the host price from a model filed under it.
 execute_process(
@@ -51,16 +53,28 @@ foreach(
   sm_120_synthetic_stream_partial)
   list(APPEND _outputs ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
 endforeach()
+set(_platforms "")
 foreach(_model sm_120_synthetic sm_90_synthetic gpu_synthetic)
   set(_csv ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
-  list(APPEND _outputs ${_csv})
+  set(_rkt ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.herbie.rkt)
+  list(APPEND _outputs ${_csv} ${_rkt})
+  list(
+    APPEND
+    _platforms
+    COMMAND
+    ${Python3_EXECUTABLE}
+    ${_platform}
+    --csv
+    ${_csv}
+    --output
+    ${_rkt})
 endforeach()
 add_custom_command(
   OUTPUT ${_outputs}
   COMMAND
     ${Python3_EXECUTABLE} ${_generator} ${POSEIDON_TEST_COST_MODELS}
-    ${POSEIDON_TEST_GPU_ARCH} ${POSEIDON_TEST_HOST_CPU}
-  DEPENDS ${_generator}
+    ${POSEIDON_TEST_GPU_ARCH} ${POSEIDON_TEST_HOST_CPU} ${_platforms}
+  DEPENDS ${_generator} ${_platform}
   COMMENT "Writing the cost models of the Poseidon tests")
 add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
 
@@ -104,15 +118,16 @@ poseidon_add_test_program(
   ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
 poseidon_add_test_plugin(poseidon-test-expansion-match
                          Inputs/expansion_match/emit.cpp)
+poseidon_add_test_plugin(poseidon-test-model Inputs/model/plugin.cpp)
 # Their sources include Model/Evaluators.h, which includes mpfr.h.
-foreach(_plugin poseidon-test-expansion-match)
+foreach(_plugin poseidon-test-expansion-match poseidon-test-model)
   target_include_directories(
     ${_plugin}
     SYSTEM
     PRIVATE ${POSEIDON_MPFR_INCLUDE_DIR} ${POSEIDON_GMP_INCLUDE_DIR})
 endforeach()
 set(POSEIDON_TEST_PROGRAMS poseidon-test-round-to-prec
-    poseidon-test-expansion-match)
+    poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 
 # The Enzyme plugin comes in two builds: ClangEnzyme for -fpass-plugin and
@@ -150,6 +165,9 @@ if(TARGET poseidon_profile_cuda)
 endif()
 if(TARGET poseidon_profile_hip)
   list(APPEND POSEIDON_TEST_DEPS poseidon_profile_hip)
+endif()
+if(TARGET herbie)
+  list(APPEND POSEIDON_TEST_DEPS herbie)
 endif()
 
 # What the tests read besides the compiler, for a tool that runs part of the

@@ -32,6 +32,12 @@ set(POSEIDON_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include
 
 # --- Options
 
+# The Herbie the rewriting pass runs unless a compile names one: a prebuilt
+# executable, one built from source (cmake/Herbie.cmake), or none.
+set(POSEIDON_HERBIE_BINARY ""
+    CACHE FILEPATH "Prebuilt Herbie executable the pass runs by default")
+option(POSEIDON_BUILD_HERBIE
+       "Build Herbie from source, which takes Rust and Racket" OFF)
 # The CUDA runtimes are built when CMake finds a CUDA compiler
 # (POSEIDON_ENABLE_CUDA=Auto), or must be (On), or are not (Off), for
 # CMAKE_CUDA_ARCHITECTURES (default: the GPUs of this machine, else a fixed
@@ -242,7 +248,10 @@ set(POSEIDON_SRC
     Techniques/Precision/ExpansionModel.cpp
     Solve/Explain.cpp
     Pass/Flags.cpp
+    Techniques/Algebraic/Algebraic.cpp
     Core/FPCore.cpp
+    Techniques/Algebraic/HerbieAnswers.cpp
+    Techniques/Algebraic/HerbieRun.cpp
     Support/Parallel.cpp
     Solve/DP.cpp
     Support/UniformReal.cpp
@@ -360,3 +369,10 @@ install(
 
 add_subdirectory(runtime)
 add_subdirectory(tools)
+
+# The Herbie the pass runs by default (tools/CMakeLists.txt).
+set_source_files_properties(
+  Techniques/Algebraic/HerbieRun.cpp
+  PROPERTIES
+    COMPILE_DEFINITIONS
+    POSEIDON_HERBIE_DEFAULT_BINARY="${POSEIDON_HERBIE_BINARY_PATH}")
