@@ -64,11 +64,12 @@ add_custom_command(
   COMMENT "Writing the cost models of the Poseidon tests")
 add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
 
-# Programs tests run: drivers of pass sources. What they print is checked
-# against what clang computes from them by default, so assertions stay on in
-# every build type and floating-point contraction is clang's default with any
-# compiler. They are built for the tests only (poseidon-test-programs), not
-# with the compiler.
+# Programs tests run: drivers of pass sources, and opt plugins that call the
+# Poseidon plugin's functions, which they find in the opt process that loaded
+# both. What they print is checked against what clang computes from them by
+# default, so assertions stay on in every build type and floating-point
+# contraction is clang's default with any compiler. They are built for the
+# tests only (poseidon-test-programs), not with the compiler.
 set(POSEIDON_TEST_PROGRAM_OPTIONS -UNDEBUG)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   list(APPEND POSEIDON_TEST_PROGRAM_OPTIONS -ffp-contract=on)
@@ -93,10 +94,25 @@ function(poseidon_add_test_program name)
   poseidon_configure_test_program(${name})
 endfunction()
 
+function(poseidon_add_test_plugin name source)
+  add_llvm_library(${name} MODULE BUILDTREE_ONLY ${source} PLUGIN_TOOL opt)
+  poseidon_configure_test_program(${name})
+endfunction()
+
 poseidon_add_test_program(
   poseidon-test-round-to-prec Core/round_to_prec_apfloat.cpp
   ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
-set(POSEIDON_TEST_PROGRAMS poseidon-test-round-to-prec)
+poseidon_add_test_plugin(poseidon-test-expansion-match
+                         Inputs/expansion_match/emit.cpp)
+# Their sources include Model/Evaluators.h, which includes mpfr.h.
+foreach(_plugin poseidon-test-expansion-match)
+  target_include_directories(
+    ${_plugin}
+    SYSTEM
+    PRIVATE ${POSEIDON_MPFR_INCLUDE_DIR} ${POSEIDON_GMP_INCLUDE_DIR})
+endforeach()
+set(POSEIDON_TEST_PROGRAMS poseidon-test-round-to-prec
+    poseidon-test-expansion-match)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 
 # The Enzyme plugin comes in two builds: ClangEnzyme for -fpass-plugin and
