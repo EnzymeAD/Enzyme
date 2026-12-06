@@ -7,6 +7,8 @@
 // RUN: %if cuda-toolkit %{ sed -e 's/^MaxGridDims = 192 1 1$/MaxGridDims = 1536 1 1/' -e 's/^LaunchCount = 192$/LaunchCount = 1536/' %{prof} > %t/cols/%{kernel} %}
 // RUN: %if cuda-toolkit %{ cp %cost_models/cm_sm_120_synthetic_library.csv %t/cm.csv && echo 'library_ozaki_rect_rel,dgemm_m24n1536k192,0.05' >> %t/cm.csv %}
 // RUN: %if cuda-toolkit %{ %{compile} -mllvm -poseidon-profile-use=%t/cols -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/c -mllvm -poseidon-cost-model=%t/cm.csv 2>&1 | FileCheck --check-prefix=COLS --implicit-check-not='the native DGEMM runs at' %s %}
+// RUN: %if cuda-toolkit %{ cp %t/cm.csv %t/mk.csv && echo 'library_ozaki_rect_rel,dgemm_m24k192,0.25' >> %t/mk.csv && echo 'library_direct_rect_rel,f16_f32_m24k192,0.5' >> %t/mk.csv %}
+// RUN: %if cuda-toolkit %{ %{compile} -mllvm -poseidon-profile-use=%t/cols -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/cmk -mllvm -poseidon-cost-model=%t/mk.csv 2>&1 | FileCheck --check-prefix=MK --implicit-check-not='native-dgemm library call' %s %}
 // RUN: %if cuda-toolkit %{ sed "s/^CanonicalHash = .*/CanonicalHash = 35f30366bcfd6f97/" %{prof} > %t/guard/%{kernel} %}
 // RUN: %if cuda-toolkit %{ %{compile} -DGUARD -mllvm -poseidon-profile-use=%t/guard -mllvm -poseidon-cache=%t/cguard -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv 2>&1 | FileCheck --check-prefix=GUARD --implicit-check-not='wrote descriptor' --implicit-check-not='recognized GEMM' %s %}
 // RUN: %if cuda-toolkit %{ cp %{prof} %t/param/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EvsT_~2beb9b9ed00c38f0.fpprofile %}
@@ -107,10 +109,17 @@ void reduce(int np, int ldq, int ne, DT nd, double *Q, double *Gp, double *y,
 
 // COLS: [poseidon]   profile shape M=24 Ncols=1536 K=192 (per-CTA tile 24x1, launches=1 CTAs/launch=1536 MACs=7077888)
 // COLS: Poseidon: matrix product 0, 24x1x192: ozaki-ii library call at nm=8, 9, 10, 11, 12, 13, 14 is priced as the square product it embeds in (the square row times 512.00): this device's cost model carries no measured 'library_ozaki_rect_rel,nm<nm>_m24k192' row; poseidon-calibrate --gpu <id> --ozaki-rect 24x192 measures it{{$}}
+// COLS: Poseidon: matrix product 0, 24x1x192: direct library call as f16_f32, bf16_f32, tf32_f32 at 24x192 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m24k192' row; poseidon-calibrate --gpu <id> --ozaki-rect 24x192 measures it{{$}}
+// COLS: Poseidon: matrix product 0, 24x1x192: native-dgemm library call at 24x192 is priced from the square 'library_ozaki_rel,dgemm' row: this device's cost model carries no measured 'library_ozaki_rect_rel,dgemm_m24k192' row; poseidon-calibrate --gpu <id> --ozaki-rect 24x192 measures it{{$}}
 // COLS: [poseidon] matmul[0] pricing: baseline/MAC=5.146667e+02 executions=7077888
 // COLS: [poseidon]   #10 native-dgemm cublas f64/f64  compCost/MAC=2.573333e+02  rel=5.000000e-01  domainError=5.102214e-16
 // COLS: tau=1.000000e-12 {{.*}} rel=5.102214e-16{{$}}
 // COLS: Applying solution for matmul[0] -> native-dgemm cublas f64/f64 (#10)
+
+// MK: Poseidon: matrix product 0, 24x1x192: direct library call as bf16_f32, tf32_f32 at 24x192 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m24k192' row; poseidon-calibrate --gpu <id> --ozaki-rect 24x192 measures it{{$}}
+// MK: [poseidon] matmul[0] pricing: baseline/MAC=5.146667e+02 executions=7077888
+// MK: [poseidon]   #{{[0-9]+}} direct-dispatch cublas f16/f32  compCost/MAC=2.573333e+02  rel=5.000000e-01
+// MK: [poseidon]   #{{[0-9]+}} native-dgemm cublas f64/f64  compCost/MAC=1.286667e+02  rel=2.500000e-01
 
 // GUARD: [poseidon] [[BODY:preprocess__ZL10CuKernel2D[^ ]+_poseidon_body]]: reduction chain of 3 loop(s) is not a library-call runtime-shape product: the output store is gated by a condition that is not a bound of the product's indices
 
