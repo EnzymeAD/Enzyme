@@ -1414,6 +1414,17 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
             }
           }
         }
+
+        // A constant GEP of the GEP U may be analyzed relative to Val, of
+        // which it is not a user.
+        if (auto GU = dyn_cast<GEPOperator>(U)) {
+          for (User *U2 : GU->users()) {
+            auto G2 = dyn_cast<GEPOperator>(U2);
+            if (G2 && G2 != Origin && G2->getPointerOperand() == GU &&
+                G2->hasAllConstantIndices())
+              addToWorkList(G2);
+          }
+        }
       }
     }
 
@@ -2290,60 +2301,56 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
   }
 
-  // If one of these is known to be a pointer, propagate it if either in bounds
-  // or all operands are integral/unknown
-  bool pointerPropagate = gep.isInBounds();
-  if (!pointerPropagate) {
-    // Select and integer arithmetic on integral values stay untyped (e.g.
-    // `select i1 %c, i64 1, i64 -1` merges Integer and Anything), yet such an
-    // index cannot hold the pointer of nullptr[pointer] or offset[pointer].
-    // Passes build GEPs like that without `inbounds`, e.g. the operands of a
-    // memcpy formed by LoopIdiomRecognize.
-    constexpr unsigned maxIndexDepth = 6;
-    std::function<bool(Value *, unsigned)> isIntegralByDefinition =
-        [&](Value *value, unsigned depth) -> bool {
-      if (!value->getType()->isIntegerTy())
-        return false;
-      if (isa<ConstantInt>(value))
-        return true;
-      auto valueType = getAnalysis(value).Inner0();
-      if (valueType == BaseType::Integer || valueType == BaseType::Anything)
-        return true;
-      if (valueType.isKnown() || depth == 0)
-        return false;
-      if (auto selectInst = dyn_cast<SelectInst>(value))
-        return isIntegralByDefinition(selectInst->getTrueValue(), depth - 1) &&
-               isIntegralByDefinition(selectInst->getFalseValue(), depth - 1);
-      if (isa<SExtInst>(value) || isa<ZExtInst>(value) || isa<TruncInst>(value))
-        return isIntegralByDefinition(cast<CastInst>(value)->getOperand(0),
-                                      depth - 1);
-      if (auto binop = dyn_cast<BinaryOperator>(value)) {
-        switch (binop->getOpcode()) {
-        case Instruction::Add:
-        case Instruction::Sub:
-        case Instruction::Mul:
-        case Instruction::Shl:
-          return isIntegralByDefinition(binop->getOperand(0), depth - 1) &&
-                 isIntegralByDefinition(binop->getOperand(1), depth - 1);
-        default:
-          return false;
-        }
-      }
+  // Select and integer arithmetic on integral values stay untyped (e.g.
+  // `select i1 %c, i64 1, i64 -1` merges Integer and Anything), yet such an
+  // index cannot hold the pointer of nullptr[pointer] or offset[pointer].
+  // Passes build GEPs like that without `inbounds`, e.g. the operands of a
+  // memcpy formed by LoopIdiomRecognize.
+  constexpr unsigned maxIndexDepth = 6;
+  std::function<bool(Value *, unsigned)> isIntegralByDefinition =
+      [&](Value *value, unsigned depth) -> bool {
+    if (!value->getType()->isIntegerTy())
       return false;
-    };
-    bool allIntegral = true;
-    for (auto I = gep.idx_begin(), E = gep.idx_end(); I != E; I++) {
-      auto ind = I->get();
-      if (!isIntegralByDefinition(ind, maxIndexDepth)) {
-        allIntegral = false;
-        break;
+    if (isa<ConstantInt>(value))
+      return true;
+    auto valueType = getAnalysis(value).Inner0();
+    if (valueType == BaseType::Integer || valueType == BaseType::Anything)
+      return true;
+    if (valueType.isKnown() || depth == 0)
+      return false;
+    if (auto selectInst = dyn_cast<SelectInst>(value))
+      return isIntegralByDefinition(selectInst->getTrueValue(), depth - 1) &&
+             isIntegralByDefinition(selectInst->getFalseValue(), depth - 1);
+    if (isa<SExtInst>(value) || isa<ZExtInst>(value) || isa<TruncInst>(value))
+      return isIntegralByDefinition(cast<CastInst>(value)->getOperand(0),
+                                    depth - 1);
+    if (auto binop = dyn_cast<BinaryOperator>(value)) {
+      switch (binop->getOpcode()) {
+      case Instruction::Add:
+      case Instruction::Sub:
+      case Instruction::Mul:
+      case Instruction::Shl:
+        return isIntegralByDefinition(binop->getOperand(0), depth - 1) &&
+               isIntegralByDefinition(binop->getOperand(1), depth - 1);
+      default:
+        return false;
       }
     }
-    if (allIntegral)
-      pointerPropagate = true;
-  }
+    return false;
+  };
+  // If one of these is known to be a pointer, propagate it if either in bounds
+  // or all operands are integral/unknown
+  auto canPropagatePointer = [&](GEPOperator &G) {
+    if (G.isInBounds())
+      return true;
+    for (auto I = G.idx_begin(), E = G.idx_end(); I != E; I++) {
+      if (!isIntegralByDefinition(I->get(), maxIndexDepth))
+        return false;
+    }
+    return true;
+  };
 
-  if (!pointerPropagate)
+  if (!canPropagatePointer(gep))
     return;
 
   if (direction & DOWN) {
@@ -2376,11 +2383,6 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
 
   TypeTree gepData0;
   TypeTree pointerData0;
-  if (direction & UP)
-    gepData0 = getAnalysis(&gep).Data0();
-  if (direction & DOWN)
-    pointerData0 = pointerAnalysis.Data0();
-
   auto BitWidth = DL.getIndexSizeInBits(gep.getPointerAddressSpace());
 
   APInt constOffset(BitWidth, 0);
@@ -2395,11 +2397,33 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   (void)legalOffset;
   assert(legalOffset);
 
+  // A type tree has no negative offsets, so a GEP that only steps back by a
+  // constant, as for &a[i - 1] in
+  //   %hi = getelementptr [4 x i8], ptr %a, i64 %i
+  //   %e  = getelementptr i8, ptr %hi, i64 -4
+  // is related to the base of the GEP it steps back from.
+  Value *base = gep.getPointerOperand();
+  bool rebased = false;
+  if (VariableOffsets.empty() && constOffset.isNegative())
+    if (auto prev = dyn_cast<GEPOperator>(base))
+      if (prev->getNumIndices() != 0 &&
+          prev->getPointerAddressSpace() == gep.getPointerAddressSpace() &&
+          canPropagatePointer(*prev) &&
+          collectOffset(prev, DL, BitWidth, VariableOffsets, constOffset)) {
+        base = prev->getPointerOperand();
+        rebased = true;
+      }
+
+  if (direction & UP)
+    gepData0 = getAnalysis(&gep).Data0();
+  if (direction & DOWN)
+    pointerData0 = getAnalysis(base).Data0();
+
   SmallVector<std::set<int>, 4> idnext;
 
   SmallPtrSet<BasicBlock *, 1> previousLoopInductionHeaders;
   {
-    Value *ptr = gep.getPointerOperand();
+    Value *ptr = base;
     while (true) {
       if (auto gepop = dyn_cast<GEPOperator>(ptr)) {
         for (auto I = gepop->idx_begin(), E = gepop->idx_end(); I != E; I++) {
@@ -2452,7 +2476,8 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   Value *firstIdx = *gep.idx_begin();
   if (VariableOffsets.size() == 0) {
     bool firstIsZero = cast<ConstantInt>(firstIdx)->getLimitedValue() == 0;
-    offsets.emplace_back(firstIsZero, (int)constOffset.getLimitedValue());
+    if (constOffset.isSignedIntN(32))
+      offsets.emplace_back(firstIsZero, (int)constOffset.getSExtValue());
   } else {
     bool firstIsZero = false;
     if (auto CI = dyn_cast<ConstantInt>(firstIdx))
@@ -2464,26 +2489,31 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         if (varpair.first == firstIdx)
           firstIsZero = const_value == 0;
       }
-      offsets.emplace_back(firstIsZero, (int)nextOffset.getLimitedValue());
+      if (nextOffset.isSignedIntN(32))
+        offsets.emplace_back(firstIsZero, (int)nextOffset.getSExtValue());
     }
   }
 
   bool seenIdx = false;
 
   for (auto [firstIsZero, off] : offsets) {
-    // TODO also allow negative offsets
-    if (off < 0)
+    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
+    if (off == std::numeric_limits<int>::min())
       continue;
+    int baseStart = std::max(off, 0);
+    int gepStart = std::max(-off, 0);
 
     int maxSize = -1;
-    if (firstIsZero && gep.getNumIndices() > 1) {
+    if (firstIsZero && !rebased && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
+      if (off < 0)
+        maxSize = std::max(maxSize + off, 0);
     }
 
     if (direction & DOWN) {
-      auto shft =
-          pointerData0.ShiftIndices(DL, /*init offset*/ off,
-                                    /*max size*/ maxSize, /*newoffset*/ 0);
+      auto shft = pointerData0.ShiftIndices(DL, /*init offset*/ baseStart,
+                                            /*max size*/ maxSize,
+                                            /*newoffset*/ gepStart);
       if (seenIdx)
         downTree &= shft;
       else
@@ -2491,8 +2521,9 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (direction & UP) {
-      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                        /*new offset*/ off);
+      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ gepStart,
+                                        /*max size*/ -1,
+                                        /*new offset*/ baseStart);
       if (seenIdx)
         upTree |= shft;
       else
@@ -2503,7 +2534,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   if (direction & DOWN)
     updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
   if (direction & UP)
-    updateAnalysis(gep.getPointerOperand(), upTree.Only(-1, inst), &gep);
+    updateAnalysis(base, upTree.Only(-1, inst), &gep);
 }
 
 void TypeAnalyzer::visitPHINode(PHINode &phi) {
