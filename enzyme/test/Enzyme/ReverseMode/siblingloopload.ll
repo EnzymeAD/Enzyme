@@ -1,8 +1,27 @@
 ; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s; fi
 
 ; Two sibling loops load the same h[2*i]. Only the load in the first loop is
-; cached; the reverse of the second loop reuses that cache, and must index it
+; cached; the reverse of the second loop reuses that cache and must index it
 ; with the second loop's induction variable.
+
+; CHECK: define internal void @diffef(
+; CHECK:   [[CACHE:%.+]] = tail call {{.*}} ptr @malloc(i64 64), !enzyme_cache_alloc
+; CHECK-NOT: !enzyme_cache_alloc
+; CHECK: loop1:
+; CHECK:   [[I:%.+]] = phi i64
+; CHECK:   [[HV:%.+]] = load double, ptr
+; CHECK:   [[SLOT:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 [[I]]
+; CHECK:   store double [[HV]], ptr [[SLOT]]
+
+; CHECK: invertloop1:
+; CHECK:   [[IV1:%.+]] = phi i64 [ %{{.+}}, %incinvertloop1 ], [ 7, %invertloop2 ]
+; CHECK:   [[GEP1:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 [[IV1]]
+; CHECK-NEXT:   load double, ptr [[GEP1]]
+
+; CHECK: invertloop2:
+; CHECK:   [[IV2:%.+]] = phi i64 [ 7, %exit ], [ %{{.+}}, %incinvertloop2 ]
+; CHECK:   [[GEP2:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 [[IV2]]
+; CHECK-NEXT:   load double, ptr [[GEP2]]
 
 define void @f(ptr %h, ptr %u, ptr %out) {
 entry:
@@ -53,22 +72,3 @@ define void @grad(ptr %h, ptr %dh, ptr %u, ptr %du, ptr %out, ptr %dout) {
 }
 
 declare void @__enzyme_autodiff(...)
-
-; CHECK: define internal void @diffef(
-; CHECK:   %[[cache:.+]] = tail call {{.*}} ptr @malloc(i64 64), !enzyme_cache_alloc
-; CHECK-NOT: !enzyme_cache_alloc
-; CHECK: loop1:
-; CHECK:   %[[i:.+]] = phi i64
-; CHECK:   %hv = load double, ptr %hp
-; CHECK:   %[[slot:.+]] = getelementptr inbounds {{.*}}, ptr %[[cache]], i64 %[[i]]
-; CHECK:   store double %hv, ptr %[[slot]]
-
-; CHECK: invertloop1:
-; CHECK:   %[[iv1:.+]] = phi i64 [ %{{.+}}, %incinvertloop1 ], [ 7, %invertloop2 ]
-; CHECK:   %[[g1:.+]] = getelementptr inbounds {{.*}}, ptr %[[cache]], i64 %[[iv1]]
-; CHECK-NEXT:   %{{.+}} = load double, ptr %[[g1]]
-
-; CHECK: invertloop2:
-; CHECK:   %[[iv2:.+]] = phi i64 [ 7, %exit ], [ %{{.+}}, %incinvertloop2 ]
-; CHECK:   %[[g2:.+]] = getelementptr inbounds {{.*}}, ptr %[[cache]], i64 %[[iv2]]
-; CHECK-NEXT:   %{{.+}} = load double, ptr %[[g2]]
