@@ -1266,6 +1266,41 @@ bool preserveNVVM(bool Begin, Module &M,
         Implements[airname] = std::make_pair(mathname, llname);
       }
     }
+    // OpenCL (SPIR-V) built-ins. A front end declares them with the Itanium
+    // mangling of the OpenCL C signature: _Z<length><name>, then one type code
+    // per argument (f, d, or Dh for half), e.g. _Z4sqrtd and _Z3powff. There is
+    // no long double in OpenCL C. Like the AIR functions, the half built-ins
+    // share the mathname of the float ones.
+    // sinh and cosh are excluded for the reason the AIR ones are: see the
+    // dedicated CallPatterns in InstructionDerivatives.td. tgamma is excluded
+    // because its derivative calls digamma, which OpenCL C does not have.
+    auto addOpenCL = [&](StringRef nameRef, unsigned nargs) {
+      std::string name = nameRef.str();
+      std::string prefix = "_Z" + std::to_string(name.size()) + name;
+      std::string mathname = name + T;
+      auto mangled = [&](const char *code) {
+        std::string res = prefix;
+        for (unsigned i = 0; i < nargs; i++)
+          res += code;
+        return res;
+      };
+      Implements[mangled(T == "f" ? "f" : "d")] = std::make_pair(
+          mathname, "llvm." + name + "." + (T == "f" ? "f32" : "f64"));
+      if (T == "f")
+        Implements[mangled("Dh")] =
+            std::make_pair(mathname, "llvm." + name + ".f16");
+    };
+    for (StringRef name :
+         {"acos",  "acosh", "asin",  "asinh", "atan",  "atanh", "cbrt",
+          "ceil",  "cos",   "cospi", "erf",   "erfc",  "exp",   "exp2",
+          "exp10", "expm1", "fabs",  "floor", "log",   "log2",  "log10",
+          "log1p", "logb",  "rint",  "round", "rsqrt", "sin",   "sinpi",
+          "sqrt",  "tan",   "tanh",  "trunc"})
+      addOpenCL(name, 1);
+    for (StringRef name : {"atan2", "copysign", "fdim", "fmax", "fmin", "fmod",
+                           "hypot", "pow", "remainder"})
+      addOpenCL(name, 2);
+    addOpenCL("fma", 3);
   }
 #if ENZYME_ENABLE_NVVM_ATTRIBUTION
   for (auto &F : llvm::make_early_inc_range(M)) {
@@ -1283,10 +1318,11 @@ bool preserveNVVM(bool Begin, Module &M,
         // As a side effect, enforces arguments
         // cannot be erased.
         F.addFnAttr("implements", found->second.second);
-        // Half-precision AIR functions share mathname with f32 for enzyme_math
-        // dispatch; omit implements2 so ReplaceFunctionImplementation never
-        // replaces float libm calls with half-precision AIR functions.
-        if (!endsWith(F.getName(), ".f16"))
+        // Half-precision AIR and OpenCL functions share mathname with f32 for
+        // enzyme_math dispatch; omit implements2 so
+        // ReplaceFunctionImplementation never replaces float libm calls with
+        // half-precision functions.
+        if (!endsWith(F.getName(), ".f16") && !endsWith(F.getName(), "Dh"))
           F.addFnAttr("implements2", found->second.first);
         F.addFnAttr("enzyme_math", found->second.first);
         changed |= preserveLinkage(Begin, F);
