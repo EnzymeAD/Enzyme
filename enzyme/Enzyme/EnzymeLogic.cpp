@@ -982,6 +982,10 @@ void calculateUnusedValuesInFunction(
     return false;
   };
 
+  // Stores into rematerializable allocations which the forward replay of a
+  // split mode performs, as a load of the allocation is kept there.
+  SmallPtrSet<const Instruction *, 4> replayedStores;
+computeUnused:
   calculateUnusedValues(
       func, unnecessaryValues, unnecessaryInstructions, returnValue,
       [&](const Value *val) {
@@ -990,6 +994,8 @@ void calculateUnusedValuesInFunction(
         return ivn;
       },
       [&](const Instruction *inst) {
+        if (replayedStores.count(inst))
+          return UseReq::Need;
         if (auto II = dyn_cast<IntrinsicInst>(inst)) {
           if (II->getCalledFunction()->getName() ==
                   "llvm.enzyme.lifetime_start" ||
@@ -1255,6 +1261,30 @@ void calculateUnusedValuesInFunction(
         }
         return true;
       });
+
+  // The forward replay of a split mode drops the stores into a
+  // rematerializable allocation, which the reverse pass replays instead. A load
+  // of the allocation that the forward replay keeps, e.g. for a branch
+  // condition, would read memory never written in this function, so the stores
+  // are performed there as well.
+  if (mode == DerivativeMode::ReverseModeGradient ||
+      mode == DerivativeMode::ForwardModeSplit) {
+    bool addedStores = false;
+    for (const auto &pair : gutils->rematerializableAllocations) {
+      if (!gutils->allocationsToBeRematerialized.count(pair.first) ||
+          !pair.second.isLoadedForControlFlow(unnecessaryInstructions))
+        continue;
+      for (auto store : pair.second.stores)
+        if (unnecessaryInstructions.count(store) &&
+            replayedStores.insert(store).second)
+          addedStores = true;
+    }
+    if (addedStores) {
+      unnecessaryValues.clear();
+      unnecessaryInstructions.clear();
+      goto computeUnused;
+    }
+  }
   if (EnzymePrintUnnecessary) {
     llvm::errs() << " val use analysis of " << func.getName()
                  << ": mode=" << to_string(mode) << "\n";

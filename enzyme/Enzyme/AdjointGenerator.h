@@ -1325,6 +1325,12 @@ public:
             (!pair.second.LI || !pair.second.LI->contains(&SI))) {
           forceErase = false;
         }
+        // A load of the allocation that decides a branch of the forward
+        // replay reads this store.
+        if (gutils->allocationsToBeRematerialized.count(pair.first) &&
+            pair.second.stores.count(&SI) &&
+            pair.second.isLoadedForControlFlow(unnecessaryInstructions))
+          forceErase = false;
       }
     }
     if (forceErase)
@@ -3561,7 +3567,8 @@ public:
     if (Mode == DerivativeMode::ReverseModeGradient) {
       for (const auto &pair : gutils->rematerializableAllocations) {
         if (gutils->allocationsToBeRematerialized.count(pair.first) &&
-            pair.second.stores.count(&MS) && pair.second.LI) {
+            pair.second.stores.count(&MS) && pair.second.LI &&
+            !pair.second.isLoadedForControlFlow(unnecessaryInstructions)) {
           forceErase = true;
         }
       }
