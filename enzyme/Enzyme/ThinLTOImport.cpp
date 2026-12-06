@@ -57,8 +57,10 @@ static bool isEnzymeCall(const CallBase &CB) {
 /// The functions that the __enzyme_* calls of \p M take, whether to
 /// differentiate or as a function pointer argument, which needs a shadow, and
 /// the functions those call, through the bodies \p M has.
-static SmallSetVector<Function *, 8> functionsToDifferentiate(Module &M) {
+static SmallSetVector<Function *, 8>
+functionsToDifferentiate(Module &M, ArrayRef<Function *> Extra = {}) {
   SmallSetVector<Function *, 8> Fns;
+  Fns.insert_range(Extra);
   for (Function &Marker : M) {
     if (!isEnzymeMarker(Marker))
       continue;
@@ -94,6 +96,25 @@ static GlobalValue *rootGlobal(Value *V) {
   while (isa<ConstantExpr, ConstantAggregate>(V))
     V = cast<Constant>(V)->getOperand(0);
   return dyn_cast<GlobalValue>(V);
+}
+
+/// The functions that the registration initializer \p Init names: the
+/// function a rule is for and the rules.
+static SmallSetVector<Function *, 4> functionsIn(const Constant *Init) {
+  SmallSetVector<Function *, 4> Fns;
+  SmallVector<const Constant *, 8> Worklist = {Init};
+  while (!Worklist.empty()) {
+    const Constant *C = Worklist.pop_back_val();
+    if (auto *F = dyn_cast<Function>(C)) {
+      if (!F->isIntrinsic() && !isEnzymeMarker(*F))
+        Fns.insert(const_cast<Function *>(F));
+    } else if (!isa<GlobalValue>(C)) {
+      // In reverse, so that they come out in order.
+      for (const Use &Op : llvm::reverse(C->operands()))
+        Worklist.push_back(cast<Constant>(Op));
+    }
+  }
+  return Fns;
 }
 
 /// Whether \p Name is that of a registration global PreserveNVVM handles.
@@ -149,7 +170,24 @@ static bool packRegistry(Module &M) {
   Function *Registry =
       Function::Create(FunctionType::get(VoidTy, false),
                        GlobalValue::ExternalLinkage, RegistryName, M);
+  // Never runs. Its calls to the declared functions that the registrations
+  // name give the registry call edges to them, so a module that imports the
+  // registry also imports their bodies (and, through their calls, their
+  // callees). Enzyme needs the body of a rule to know what memory it writes.
+  Registry->addFnAttr(Attribute::NoInline);
+  Registry->addFnAttr(Attribute::OptimizeNone);
   IRBuilder<> B(BasicBlock::Create(Ctx, "", Registry));
+  SmallSetVector<Function *, 8> Named;
+  for (GlobalVariable *GV : Registrations)
+    Named.insert_range(functionsIn(GV->getInitializer()));
+  for (Function *F : Named) {
+    if (!F->isDeclaration())
+      continue;
+    SmallVector<Value *, 8> Args;
+    for (Type *T : F->getFunctionType()->params())
+      Args.push_back(Constant::getNullValue(T));
+    B.CreateCall(F, Args)->addFnAttr(Attribute::NoInline);
+  }
   for (GlobalVariable *GV : Registrations) {
     B.CreateCall(M.getOrInsertFunction(
                      (GlobalMarkerPrefix + GV->getName()).str(), MarkerTy),
@@ -245,6 +283,13 @@ static bool requestImports(Module &M) {
   for (Function *F : functionsToDifferentiate(M))
     if (F->isDeclaration() && !F->isIntrinsic() && !isEnzymeMarker(*F))
       GUIDs.insert(guidOf(*F));
+  // The rules this module registers (see packRegistry).
+  if (Function *Registry = M.getFunction(RegistryName))
+    for (Instruction &I : instructions(*Registry))
+      if (auto *CB = dyn_cast<CallBase>(&I))
+        if (Function *F = CB->getCalledFunction();
+            F && F->isDeclaration() && !F->getName().starts_with(RegistryPrefix))
+          GUIDs.insert(guidOf(*F));
   bool HasEnzymeCalls = llvm::any_of(M, [](Function &F) {
     return isEnzymeMarker(F) && llvm::any_of(F.users(), [](User *U) {
              auto *CB = dyn_cast<CallBase>(U);
@@ -308,7 +353,8 @@ static void makeLocal(Function &F) {
 
 /// Undoes packRegistry for the registry of this module or the one imported
 /// into it: recreates the registration globals.
-static bool unpackRegistry(Module &M) {
+static bool unpackRegistry(Module &M,
+                           SmallSetVector<Function *, 8> &ImportedRules) {
   Function *Registry = M.getFunction(RegistryName);
   if (!Registry)
     return false;
@@ -324,6 +370,9 @@ static bool unpackRegistry(Module &M) {
       if (M.getNamedValue(Name))
         continue;
       auto *Init = cast<Constant>(CB->getArgOperand(0));
+      for (Function *F : functionsIn(Init))
+        if (F->hasAvailableExternallyLinkage() && !F->isDeclaration())
+          ImportedRules.insert(F);
       Recreated.push_back(new GlobalVariable(
           M, Init->getType(),
           /*isConstant=*/false, GlobalValue::InternalLinkage, Init, Name));
@@ -371,13 +420,16 @@ static bool unpackRegistry(Module &M) {
 
 static bool localizeImports(Module &M) {
   bool Changed = restoreGlobalTypes(M);
-  Changed |= unpackRegistry(M);
+  SmallSetVector<Function *, 8> ImportedRules;
+  Changed |= unpackRegistry(M, ImportedRules);
   if (Function *Anchor = M.getFunction(AnchorName)) {
     removeFromUsedLists(M, [&](Constant *C) { return C == Anchor; });
     Anchor->eraseFromParent();
     Changed = true;
   }
-  for (Function *F : functionsToDifferentiate(M))
+  // The callees of the imported rules too, which Enzyme analyzes to know what
+  // a rule writes. (PreserveNVVM already keeps the rules themselves.)
+  for (Function *F : functionsToDifferentiate(M, ImportedRules.getArrayRef()))
     if (F->hasAvailableExternallyLinkage() && !F->isDeclaration()) {
       makeLocal(*F);
       Changed = true;
