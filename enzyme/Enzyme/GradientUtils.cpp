@@ -7554,16 +7554,13 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       //    "\n";
 
                       // The cache of li2 is indexed by the induction variable
-                      // of its own loop. For a sibling loop, that variable is
-                      // not the one being iterated here (e.g. it holds its
-                      // final value while the reverse or a rematerialization
-                      // of this loop runs), so read li2 at the iteration of
-                      // this loop instead.
+                      // of li2's loop. If that is a sibling of li's loop, read
+                      // li2 at the current iteration of li's loop.
                       if (l1.var != l2.var) {
-                        auto found = available.find(l1.var);
-                        if (found == available.end() || !found->second)
+                        Value *iteration = available.lookup(l1.var);
+                        if (!iteration)
                           continue;
-                        available[l2.var] = found->second;
+                        available[l2.var] = iteration;
                       }
                       inst = li2;
                       break;
