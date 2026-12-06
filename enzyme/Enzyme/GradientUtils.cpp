@@ -7141,17 +7141,19 @@ end:;
 /// Two add recurrences with the same start, step and trip count take the same
 /// sequence of values, so an access indexed by one can stand in for an access
 /// indexed by the other at the same iteration -- provided the iterations are
-/// matched up. That holds for the same loop or for loops that do not contain
-/// one another. It does not for nested loops: in the inner loop, the outer
+/// matched up. That holds for the same loop, and for sibling loops (same
+/// parent loop) once the caller looks the other access up at the iteration of
+/// its own loop. It does not for nested loops: in the inner loop, the outer
 /// recurrence stays fixed while the inner one moves (e.g. x[i] and x[j] in
-/// `for i, for j`).
+/// `for i, for j`). Nor does it for loops under different parents, whose
+/// outer induction variables cannot be matched up.
 static bool addRecsCorrespond(const SCEVAddRecExpr *ar1,
                               const SCEVAddRecExpr *ar2) {
   auto L1 = ar1->getLoop();
   auto L2 = ar2->getLoop();
   if (L1 == L2)
     return true;
-  return !L1->contains(L2) && !L2->contains(L1);
+  return L1->getParentLoop() == L2->getParentLoop();
 }
 
 Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
@@ -7551,6 +7553,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       //    << " step2: " << *ar2->getStepRecurrence(SE) <<
                       //    "\n";
 
+                      // The cache of li2 is indexed by the induction variable
+                      // of li2's loop. If that is a sibling of li's loop, read
+                      // li2 at the current iteration of li's loop.
+                      if (l1.var != l2.var) {
+                        Value *iteration = available.lookup(l1.var);
+                        if (!iteration)
+                          continue;
+                        available[l2.var] = iteration;
+                      }
                       inst = li2;
                       break;
                     }
