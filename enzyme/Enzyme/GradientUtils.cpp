@@ -7979,8 +7979,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       "enzyme", /*PreserveLCSSA = */ false);
 #endif
 
-                  OrigExp.setInsertPoint(
-                      isOriginal(l1.header)->getTerminator());
+                  // Expand at the memcpy, which is in the preheader: the
+                  // expander may reuse an existing value, which then has to
+                  // dominate the memcpy.
+                  OrigExp.setInsertPoint(origPH->getTerminator());
 
                   start0 = OrigExp.expandCodeFor(
                       ar1->getStart(), li->getPointerOperand()->getType());
