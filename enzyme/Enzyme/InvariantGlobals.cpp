@@ -1,0 +1,858 @@
+//===- InvariantGlobals.cpp - Globals no differentiated code writes -------===//
+//
+//                             Enzyme Project
+//
+// Part of the Enzyme Project, under the Apache License v2.0 with LLVM
+// Exceptions. See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The functions that may run while a derivative runs are those reachable
+// from the functions handed to __enzyme_* calls (and their custom
+// derivatives). For each of them this computes which arguments it may write
+// through (the memory reachable from the argument, any depth) and which
+// globals it writes directly; a global passed to a callee that writes that
+// argument is written too.
+//
+// A write through a pointer whose origin is not an argument, a global or a
+// local object (e.g. one made by inttoptr, or returned by a call) can only
+// reach a global whose address escaped: stored to memory that is not local,
+// returned, converted to an integer, or in the initializer of a global. Such
+// globals count as written. Code without a definition that may write
+// anything (an indirect call, an unknown external function) makes every
+// global count as written.
+//
+//===----------------------------------------------------------------------===//
+
+#include "InvariantGlobals.h"
+
+#include "llvm/ADT/SetVector.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/GlobalAlias.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Metadata.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/raw_ostream.h"
+#if LLVM_VERSION_MAJOR >= 16
+#include "llvm/TargetParser/Triple.h"
+#else
+#include "llvm/ADT/Triple.h"
+#endif
+
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace llvm;
+
+static cl::opt<bool>
+    EnzymeInvariantGlobalsAnalysis("enzyme-ad-invariant-globals", cl::init(true),
+                                   cl::Hidden,
+                                   cl::desc("Do not cache loads of globals "
+                                            "that no differentiated code "
+                                            "writes"));
+static cl::opt<bool> EnzymePrintInvariantGlobals(
+    "enzyme-print-ad-invariant-globals", cl::init(false), cl::Hidden,
+    cl::desc("Print the globals no differentiated code writes, or why "
+             "none are"));
+static cl::opt<bool> EnzymeAssumeDeclaredRules(
+    "enzyme-ad-invariant-assume-declared-rules", cl::init(false), cl::Hidden,
+    cl::desc("(Unsound, for measurement) assume a custom derivative without "
+             "a definition in this module writes only through its "
+             "arguments"));
+
+namespace {
+
+static bool startsWith(StringRef S, StringRef P) {
+#if LLVM_VERSION_MAJOR >= 18
+  return S.starts_with(P);
+#else
+  return S.startswith(P);
+#endif
+}
+
+static bool isAllocationName(StringRef N) {
+  return N == "malloc" || N == "calloc" || N == "realloc" ||
+         N == "aligned_alloc" || N == "posix_memalign" || N == "_Znwm" ||
+         N == "_Znam" || startsWith(N, "_FortranAAllocatableAllocate") ||
+         startsWith(N, "_FortranAPointerAllocate");
+}
+
+/// Memory a pointer may point into, through any number of dereferences:
+/// arguments, globals, or something else (Unknown). Local objects
+/// (allocas and fresh allocations) themselves are not recorded; the pointers
+/// stored into them are (see LocalContents).
+constexpr int64_t UnknownOffset = INT64_MIN;
+
+struct Roots {
+  SmallSet<unsigned, 2> Args;
+  // global -> the constant byte offset into it the pointer has, or
+  // UnknownOffset
+  std::map<const GlobalVariable *, int64_t> Globals;
+  bool Unknown = false;
+  void addGlobal(const GlobalVariable *G, int64_t Off) {
+    auto [it, inserted] = Globals.emplace(G, Off);
+    if (!inserted && it->second != Off)
+      it->second = UnknownOffset;
+  }
+  void merge(const Roots &R) {
+    for (auto i : R.Args)
+      Args.insert(i);
+    for (auto &[G, Off] : R.Globals)
+      addGlobal(G, Off);
+    Unknown |= R.Unknown;
+  }
+  void forgetOffsets() {
+    for (auto &[G, Off] : Globals)
+      Off = UnknownOffset;
+  }
+  size_t size() const { return Args.size() + Globals.size() + Unknown; }
+};
+
+/// Bytes of a global that are written: all of it, or byte ranges.
+struct WriteSet {
+  bool Whole = false;
+  std::vector<std::pair<int64_t, int64_t>> Ranges; // [begin, end)
+  bool add(int64_t Off, uint64_t Size) {
+    if (Whole)
+      return false;
+    if (Off == UnknownOffset || Size == 0) {
+      Whole = true;
+      return true;
+    }
+    for (auto &[B, E] : Ranges)
+      if (B <= Off && Off + (int64_t)Size <= E)
+        return false;
+    Ranges.push_back({Off, Off + (int64_t)Size});
+    return true;
+  }
+  bool overlaps(int64_t Off, uint64_t Size) const {
+    if (Whole)
+      return true;
+    for (auto &[B, E] : Ranges)
+      if (B < Off + (int64_t)Size && Off < E)
+        return true;
+    return false;
+  }
+  bool any() const { return Whole || !Ranges.empty(); }
+  void merge(const WriteSet &W) {
+    if (W.Whole)
+      Whole = true;
+    else
+      for (auto &[B, E] : W.Ranges)
+        add(B, E - B);
+  }
+};
+
+/// Whether the memory of G may hold pointers. A global's "enzyme_type" (e.g.
+/// a flang COMMON block's) describes its address: a Pointer whose contents
+/// hold no Pointer holds no pointers.
+static bool mayHoldPointers(const GlobalVariable *G) {
+  auto *MD = G->getMetadata("enzyme_type");
+  if (!MD)
+    return true;
+  const MDNode *Outer = nullptr;
+  SmallVector<const MDNode *, 4> todo = {MD};
+  while (!todo.empty()) {
+    auto *N = todo.pop_back_val();
+    for (auto &Op : N->operands()) {
+      if (auto *S = dyn_cast_or_null<MDString>(Op.get()))
+        if (S->getString() == "Pointer") {
+          if (Outer)
+            return true;
+          Outer = N;
+          todo.clear();
+          for (auto &Op2 : N->operands())
+            if (auto *Sub = dyn_cast_or_null<MDNode>(Op2.get()))
+              todo.push_back(Sub);
+          break;
+        }
+      if (!Outer)
+        if (auto *Sub = dyn_cast_or_null<MDNode>(Op.get()))
+          todo.push_back(Sub);
+    }
+  }
+  return !Outer;
+}
+
+struct CallEdge {
+  const Function *Callee;
+  unsigned ArgNo;
+  Roots R;
+  // The argument is a local object: R is what the pointers in it point to.
+  bool ViaLocal;
+};
+
+struct FunctionFacts {
+  // ArgWrite: memory reachable from the argument may be written.
+  // ArgEscape: the argument (a pointer into the caller's memory) is stored to
+  //   memory that is not local, or returned.
+  // ArgCopyEscape: the pointers the argument's memory holds are copied (e.g.
+  //   by memcpy) to memory that is not local.
+  std::vector<bool> ArgWrite, ArgEscape, ArgCopyEscape;
+  std::map<const GlobalVariable *, WriteSet> GlobalWrite;
+  std::vector<CallEdge> Edges;
+};
+
+class Analysis {
+public:
+  Analysis(const Module &M)
+      : M(M), TLII(Triple(M.getTargetTriple())), TLI(TLII) {
+    run();
+  }
+
+  bool invariant(const GlobalVariable *G) const {
+    if (GiveUp || Escaped.count(G))
+      return false;
+    auto found = Written.find(G);
+    return found == Written.end() || !found->second.any();
+  }
+  bool invariant(const GlobalVariable *G, int64_t Off, uint64_t Size) const {
+    if (GiveUp || Escaped.count(G))
+      return false;
+    auto found = Written.find(G);
+    return found == Written.end() || !found->second.overlaps(Off, Size);
+  }
+
+private:
+  const Module &M;
+  TargetLibraryInfoImpl TLII;
+  TargetLibraryInfo TLI;
+  bool GiveUp = false;
+  std::string GiveUpReason;
+  std::set<std::string> AllReasons;
+  std::map<const GlobalVariable *, WriteSet> Written;
+  std::set<const GlobalVariable *> Escaped;
+  std::map<const GlobalVariable *, std::string> EscapeWhy;
+  std::map<const GlobalVariable *, std::vector<std::string>> WriteWhy;
+  void noteWrite(const GlobalVariable *G, const Twine &Why) {
+    if (!EnzymePrintInvariantGlobals)
+      return;
+    auto &W = WriteWhy[G];
+    if (W.size() < 6)
+      W.push_back(Why.str().substr(0, 300));
+  }
+  const Instruction *CurI = nullptr;
+  void noteEscape(const GlobalVariable *G, const Twine &Why) {
+    if (EnzymePrintInvariantGlobals && !EscapeWhy.count(G))
+      EscapeWhy[G] = Why.str().substr(0, 400);
+  }
+  SetVector<const Function *> Reach;
+  SmallPtrSet<const Function *, 8> RuleImpls;
+  std::map<const Function *, FunctionFacts> Facts;
+
+  void giveUp(const Twine &Why) {
+    if (!GiveUp)
+      GiveUpReason = Why.str();
+    GiveUp = true;
+    if (EnzymePrintInvariantGlobals && AllReasons.size() < 200)
+      AllReasons.insert(Why.str().substr(0, 300));
+  }
+
+  static const Value *localBase(const Value *V) {
+    V = V->stripPointerCasts();
+    while (auto *GEP = dyn_cast<GEPOperator>(V))
+      V = GEP->getPointerOperand()->stripPointerCasts();
+    if (isa<AllocaInst>(V))
+      return V;
+    if (auto *CB = dyn_cast<CallBase>(V))
+      if (auto *F = CB->getCalledFunction())
+        if (isAllocationName(F->getName()))
+          return V;
+    return nullptr;
+  }
+
+  void addFunction(const Function *F) {
+    if (F && !F->isIntrinsic())
+      Reach.insert(F);
+  }
+
+  /// Functions handed to __enzyme_* calls, and for split modes (where the
+  /// caller runs code between the forward and the reverse pass) the
+  /// functions that make those calls and all their callers.
+  void collectRoots() {
+    SmallVector<const Function *, 4> SplitCallers;
+    for (auto &F : M) {
+      // also wrappers such as flang's f__enzyme_autodiff_
+      if (!F.getName().contains("__enzyme_"))
+        continue;
+      bool Split = F.getName().contains("augmentfwd") ||
+                   F.getName().contains("reverse") ||
+                   F.getName().contains("fwdsplit");
+      for (auto *U : F.users()) {
+        auto *CB = dyn_cast<CallBase>(U);
+        if (!CB) {
+          if (!isa<Constant>(U))
+            giveUp("__enzyme_ function used other than in a call");
+          continue;
+        }
+        for (auto &A : CB->args())
+          if (auto *Fn = dyn_cast<Function>(A->stripPointerCasts()))
+            addFunction(Fn);
+        if (Split)
+          SplitCallers.push_back(CB->getFunction());
+      }
+    }
+    SmallPtrSet<const Function *, 8> Seen;
+    while (!SplitCallers.empty()) {
+      auto *F = SplitCallers.pop_back_val();
+      if (!Seen.insert(F).second)
+        continue;
+      // Code outside this module may call it, and so run between the forward
+      // and the reverse pass (e.g. one function makes the forward pass and
+      // another the reverse) and write any global.
+      if (!F->hasLocalLinkage())
+        giveUp("caller of a split-mode derivative is visible outside the "
+               "module: " +
+               F->getName());
+      addFunction(F);
+      for (auto *U : F->users()) {
+        auto *CB = dyn_cast<CallBase>(U);
+        if (CB && CB->getCalledOperand() == F)
+          SplitCallers.push_back(CB->getFunction());
+        else if (!isa<Constant>(U) || !U->use_empty())
+          giveUp("caller of a split-mode derivative is address-taken: " +
+                 F->getName());
+      }
+    }
+  }
+
+  /// Globals whose address is in the initializer of a global.
+  void collectInitializerEscapes() {
+    for (auto &GV : M.globals()) {
+      // llvm.used and the like only keep their elements alive
+      if (!GV.hasInitializer() || startsWith(GV.getName(), "llvm."))
+        continue;
+      SmallVector<const Constant *, 8> todo = {GV.getInitializer()};
+      SmallPtrSet<const Constant *, 8> seen;
+      while (!todo.empty()) {
+        auto *C = todo.pop_back_val();
+        if (!seen.insert(C).second)
+          continue;
+        if (auto *G = dyn_cast<GlobalVariable>(C)) {
+          Escaped.insert(G);
+          noteEscape(G, "initializer of " + GV.getName());
+          continue;
+        }
+        if (auto *GA = dyn_cast<GlobalAlias>(C)) {
+          if (auto *G = dyn_cast<GlobalVariable>(GA->getAliaseeObject()))
+            Escaped.insert(G);
+          continue;
+        }
+        if (isa<GlobalValue>(C))
+          continue;
+        for (auto &Op : C->operands())
+          if (auto *OC = dyn_cast<Constant>(Op))
+            todo.push_back(OC);
+      }
+    }
+  }
+
+  // Per-function state.
+  std::map<const Value *, Roots> LocalContents;
+  std::map<const Value *, Roots> Memo;
+
+  Roots roots(const Value *V) {
+    auto found = Memo.find(V);
+    if (found != Memo.end())
+      return found->second;
+    Memo[V] = Roots(); // cycles (phis) contribute nothing new
+    Roots R;
+    V = V->stripPointerCasts();
+    if (auto *GA = dyn_cast<GlobalAlias>(V))
+      V = GA->getAliaseeObject();
+    if (auto *GEP = dyn_cast<GEPOperator>(V)) {
+      R = roots(GEP->getPointerOperand());
+      APInt C(M.getDataLayout().getIndexTypeSizeInBits(GEP->getType()), 0);
+      if (GEP->accumulateConstantOffset(M.getDataLayout(), C)) {
+        for (auto &[G, Off] : R.Globals)
+          if (Off != UnknownOffset)
+            Off += C.getSExtValue();
+      } else
+        R.forgetOffsets();
+    } else if (auto *A = dyn_cast<Argument>(V))
+      R.Args.insert(A->getArgNo());
+    else if (auto *G = dyn_cast<GlobalVariable>(V)) {
+      if (!G->isConstant())
+        R.addGlobal(G, 0);
+    } else if (localBase(V)) {
+      auto found = LocalContents.find(localBase(V));
+      if (found != LocalContents.end())
+        R = found->second;
+    } else if (isa<Function>(V) || isa<ConstantData>(V))
+      ;
+    else if (auto *L = dyn_cast<LoadInst>(V)) {
+      R = roots(L->getPointerOperand()); // dereferences collapsed
+      R.forgetOffsets();
+    } else if (auto *P = dyn_cast<PHINode>(V)) {
+      for (auto &In : P->incoming_values())
+        R.merge(roots(In));
+    } else if (auto *S = dyn_cast<SelectInst>(V)) {
+      R = roots(S->getTrueValue());
+      R.merge(roots(S->getFalseValue()));
+    } else if (isa<ExtractValueInst>(V) || isa<ExtractElementInst>(V) ||
+               isa<FreezeInst>(V)) {
+      R = roots(cast<User>(V)->getOperand(0));
+    } else if (isa<InsertValueInst>(V) || isa<InsertElementInst>(V) ||
+               isa<ShuffleVectorInst>(V)) {
+      R = roots(cast<User>(V)->getOperand(0));
+      R.merge(roots(cast<User>(V)->getOperand(1)));
+    } else if (auto *CB = dyn_cast<CallBase>(V)) {
+      // A defined callee that returns a pointer it was given lets that
+      // argument escape. A declaration (e.g. memcpy) may return a pointer
+      // into what it was given.
+      auto *Callee =
+          dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts());
+      if (!Callee || Callee->isDeclaration())
+        for (auto &A : CB->args())
+          if (A->getType()->isPointerTy())
+            R.merge(roots(A));
+      R.Unknown = true;
+    } else
+      R.Unknown = true;
+    Memo[V] = R;
+    return R;
+  }
+
+  /// Pointers stored or copied into a local object, and for calls that take
+  /// a local object, the other pointer arguments (which the callee may store
+  /// into it, e.g. _FortranAPointerAssociate on a local descriptor).
+  void computeLocalContents(const Function &F) {
+    bool Changed = true;
+    auto add = [&](const Value *Base, const Roots &R) {
+      auto &C = LocalContents[Base];
+      size_t Before = C.size();
+      C.merge(R);
+      if (C.size() != Before)
+        Changed = true;
+    };
+    while (Changed) {
+      Changed = false;
+      Memo.clear();
+      for (auto &I : instructions(F)) {
+        if (auto *S = dyn_cast<StoreInst>(&I)) {
+          if (!S->getValueOperand()->getType()->isPtrOrPtrVectorTy() &&
+              !S->getValueOperand()->getType()->isAggregateType())
+            continue;
+          if (auto *B = localBase(S->getPointerOperand()))
+            add(B, roots(S->getValueOperand()));
+        } else if (auto *MT = dyn_cast<MemTransferInst>(&I)) {
+          if (auto *B = localBase(MT->getDest())) {
+            // copying e.g. floating-point data of a global copies no pointers
+            Roots Src = roots(MT->getSource());
+            for (auto it = Src.Globals.begin(); it != Src.Globals.end();)
+              it = mayHoldPointers(it->first) ? std::next(it)
+                                              : Src.Globals.erase(it);
+            add(B, Src);
+          }
+        } else if (auto *CB = dyn_cast<CallBase>(&I)) {
+          // A defined callee that stores one argument into another lets the
+          // stored argument escape (see escape); only code without a
+          // definition is assumed to fill local objects it is given.
+          auto *Callee =
+              dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts());
+          if (isa<IntrinsicInst>(CB) || (Callee && !Callee->isDeclaration()))
+            continue;
+          Roots Others;
+          SmallVector<const Value *, 2> Locals;
+          for (auto &A : CB->args()) {
+            if (!A->getType()->isPointerTy())
+              continue;
+            if (auto *B = localBase(A))
+              Locals.push_back(B);
+            Others.merge(roots(A));
+          }
+          for (auto *B : Locals)
+            add(B, Others);
+        }
+      }
+    }
+    Memo.clear();
+  }
+
+  void write(FunctionFacts &FF, const Roots &R, uint64_t Size = 0) {
+    for (auto i : R.Args)
+      FF.ArgWrite[i] = true;
+    for (auto &[G, Off] : R.Globals)
+      if (FF.GlobalWrite[G].add(Off, Size) && CurI) {
+        std::string S;
+        raw_string_ostream OS(S);
+        OS << CurI->getFunction()->getName() << ": " << *CurI;
+        noteWrite(G, OS.str());
+      }
+    // Unknown: only escaped globals, which count as written anyway
+  }
+
+  /// The pointers R stand for are stored where other code may load them.
+  void escape(FunctionFacts &FF, const Roots &R) {
+    for (auto i : R.Args)
+      FF.ArgEscape[i] = true;
+    for (auto &[G, Off] : R.Globals) {
+      Escaped.insert(G);
+      if (CurI) {
+        std::string S;
+        raw_string_ostream OS(S);
+        OS << CurI->getFunction()->getName() << ": " << *CurI;
+        noteEscape(G, OS.str());
+      }
+    }
+  }
+
+  /// The pointers held in the memory at Ptr are copied where other code may
+  /// load them.
+  void copyEscape(FunctionFacts &FF, const Value *Ptr) {
+    if (localBase(Ptr)) {
+      escape(FF, roots(Ptr)); // the local's contents
+      return;
+    }
+    // A global holds only escaped pointers (any pointer stored to memory
+    // that is not local escapes); an argument's memory may hold pointers to
+    // the caller's locals.
+    for (auto i : roots(Ptr).Args)
+      FF.ArgCopyEscape[i] = true;
+  }
+
+  bool isKnownLibFunc(const Function &F) const {
+#if LLVM_VERSION_MAJOR >= 24
+    return (bool)TLI.getLibFunc(F);
+#else
+    LibFunc LF;
+    return TLI.getLibFunc(F, LF);
+#endif
+  }
+
+  /// A declaration that writes at most the memory its pointer arguments
+  /// reach (true), or may write anything (false).
+  bool writesOnlyThroughArgs(const Function &Callee) {
+    StringRef N = Callee.getName();
+    if (startsWith(N, "_Fortran") || startsWith(N, "MPI_") ||
+        startsWith(N, "mpi_") || N.contains("__enzyme_") ||
+        isAllocationName(N) || N == "free")
+      return true;
+    // C library functions (they keep no pointers to program globals)
+    if (isKnownLibFunc(Callee) || N == "gettimeofday" ||
+        N == "clock_gettime" || N == "getrusage")
+      return true;
+    if (RuleImpls.count(&Callee) && EnzymeAssumeDeclaredRules)
+      return true;
+    return Callee.onlyAccessesArgMemory() || Callee.onlyReadsMemory() ||
+           Callee.onlyAccessesInaccessibleMemOrArgMem();
+  }
+
+  /// Whether an integer made from a pointer may be turned back into one, or
+  /// leave the function (e.g. not when it is only compared, as in the
+  /// overlap checks of vectorized loops).
+  static bool intMayBecomePointer(const Instruction *P2I) {
+    SmallVector<const Value *, 8> todo = {P2I};
+    SmallPtrSet<const Value *, 8> seen;
+    while (!todo.empty()) {
+      auto *V = todo.pop_back_val();
+      if (!seen.insert(V).second)
+        continue;
+      for (auto *U : V->users()) {
+        if (isa<ICmpInst>(U))
+          continue;
+        if (isa<BinaryOperator>(U) || isa<CastInst>(U) || isa<PHINode>(U) ||
+            isa<SelectInst>(U) || isa<FreezeInst>(U)) {
+          if (isa<IntToPtrInst>(U))
+            return true;
+          todo.push_back(U);
+          continue;
+        }
+        if (auto *II = dyn_cast<IntrinsicInst>(U))
+          if (!II->mayWriteToMemory() && II->getType()->isIntOrIntVectorTy()) {
+            todo.push_back(U);
+            continue;
+          }
+        return true; // stored, passed, returned, ...
+      }
+    }
+    return false;
+  }
+
+  void visit(const Function &F, FunctionFacts &FF) {
+    LocalContents.clear();
+    Memo.clear();
+    computeLocalContents(F);
+    for (auto &I : instructions(F)) {
+      CurI = &I;
+      if (auto *S = dyn_cast<StoreInst>(&I)) {
+        if (!localBase(S->getPointerOperand())) {
+          write(FF, roots(S->getPointerOperand()),
+                M.getDataLayout().getTypeStoreSize(
+                    S->getValueOperand()->getType()).getFixedValue());
+          auto *VT = S->getValueOperand()->getType();
+          if (VT->isPtrOrPtrVectorTy() || VT->isAggregateType())
+            escape(FF, roots(S->getValueOperand()));
+        }
+        continue;
+      }
+      if (auto *MI = dyn_cast<MemIntrinsic>(&I)) {
+        if (!localBase(MI->getDest())) {
+          uint64_t Len = 0;
+          if (auto *CI = dyn_cast<ConstantInt>(MI->getLength()))
+            Len = CI->getZExtValue();
+          write(FF, roots(MI->getDest()), Len);
+          if (auto *MT = dyn_cast<MemTransferInst>(MI))
+            copyEscape(FF, MT->getSource());
+        }
+        continue;
+      }
+      if (isa<AtomicRMWInst>(&I) || isa<AtomicCmpXchgInst>(&I)) {
+        write(FF, roots(I.getOperand(0)));
+        continue;
+      }
+      if (auto *P2I = dyn_cast<PtrToIntInst>(&I)) {
+        if (intMayBecomePointer(P2I))
+          escape(FF, roots(P2I->getPointerOperand()));
+        continue;
+      }
+      if (auto *Ret = dyn_cast<ReturnInst>(&I)) {
+        if (auto *V = Ret->getReturnValue())
+          if (V->getType()->isPtrOrPtrVectorTy() ||
+              V->getType()->isAggregateType())
+            escape(FF, roots(V));
+        continue;
+      }
+      auto *CB = dyn_cast<CallBase>(&I);
+      if (!CB)
+        continue;
+      if (auto *II = dyn_cast<IntrinsicInst>(CB)) {
+        auto ID = II->getIntrinsicID();
+        if (!II->mayWriteToMemory() || isa<DbgInfoIntrinsic>(II) ||
+            II->isAssumeLikeIntrinsic() || II->isLifetimeStartOrEnd() ||
+            ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore)
+          continue;
+        for (unsigned k = 0, e = CB->arg_size(); k < e; ++k) {
+          auto *A = CB->getArgOperand(k);
+          if (A->getType()->isPointerTy() && !CB->onlyReadsMemory(k))
+            write(FF, roots(A));
+        }
+        continue;
+      }
+      if (CB->isInlineAsm()) {
+        if (CB->mayWriteToMemory())
+          giveUp("inline asm in " + F.getName());
+        continue;
+      }
+      auto *Callee =
+          dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts());
+      if (!Callee) {
+        giveUp("indirect call in " + F.getName());
+        continue;
+      }
+      // callbacks handed to a callee may run too
+      bool HasCallback = false;
+      for (auto &A : CB->args())
+        if (auto *Fn = dyn_cast<Function>(A->stripPointerCasts())) {
+          addFunction(Fn);
+          HasCallback = true;
+        }
+      StringRef N = Callee->getName();
+      if (!Callee->isDeclaration()) {
+        addFunction(Callee);
+        for (unsigned k = 0, e = CB->arg_size(); k < e; ++k) {
+          auto *A = CB->getArgOperand(k);
+          if (A->getType()->isPointerTy())
+            FF.Edges.push_back({Callee, k, roots(A), localBase(A) != nullptr});
+        }
+        continue;
+      }
+      if (N == "free" || N == "_FortranAAllocatableDeallocate" ||
+          isAllocationName(N))
+        continue;
+      if (HasCallback && !startsWith(N, "__kmpc_fork_call") &&
+          !N.contains("__enzyme_"))
+        giveUp("callback passed to " + N + " in " + F.getName());
+      if (!writesOnlyThroughArgs(*Callee)) {
+        giveUp("call to " + N);
+        continue;
+      }
+      if (Callee->onlyReadsMemory())
+        continue;
+      // flang runtime output reads its arguments
+      if (startsWith(N, "_FortranAio") && N.contains("Output"))
+        continue;
+      for (unsigned k = 0, e = CB->arg_size(); k < e; ++k) {
+        auto *A = CB->getArgOperand(k);
+        if (A->getType()->isPointerTy() && !CB->onlyReadsMemory(k))
+          write(FF, roots(A));
+      }
+    }
+  }
+
+  void run() {
+    collectRoots();
+    if (Reach.empty())
+      giveUp("no function handed to __enzyme_* found");
+    collectInitializerEscapes();
+    for (size_t i = 0; i < Reach.size(); ++i) {
+      const Function *F = Reach[i];
+      // custom derivatives registered for F run in its place
+      SmallVector<std::pair<unsigned, MDNode *>, 4> MDs;
+      F->getAllMetadata(MDs);
+      for (auto &[Kind, MD] : MDs)
+        for (auto &Op : MD->operands())
+          if (auto *VM = dyn_cast_or_null<ValueAsMetadata>(Op.get()))
+            if (auto *Fn = dyn_cast<Function>(
+                    VM->getValue()->stripPointerCasts())) {
+              RuleImpls.insert(Fn);
+              addFunction(Fn);
+            }
+      if (F->isDeclaration()) {
+        // e.g. a custom derivative defined in another module
+        if (!writesOnlyThroughArgs(*F))
+          giveUp("no definition of " + F->getName());
+        continue;
+      }
+      auto &FF = Facts[F];
+      FF.ArgWrite.assign(F->arg_size(), false);
+      FF.ArgEscape.assign(F->arg_size(), false);
+      FF.ArgCopyEscape.assign(F->arg_size(), false);
+      visit(*F, FF);
+    }
+    if (GiveUp && !EnzymePrintInvariantGlobals)
+      return;
+    // compose callee argument writes and escapes to a fixpoint
+    bool Changed = true;
+    auto set = [&](std::vector<bool> &V, unsigned i) {
+      if (i < V.size() && !V[i])
+        V[i] = Changed = true;
+    };
+    while (Changed) {
+      Changed = false;
+      for (auto &[F, FF] : Facts) {
+        for (auto &E : FF.Edges) {
+          // a callee without facts (no definition) was checked above to
+          // write only through its arguments; assume it does all three
+          bool W = true, X = true, C = true;
+          auto found = Facts.find(E.Callee);
+          if (found != Facts.end() &&
+              E.ArgNo < found->second.ArgWrite.size()) {
+            W = found->second.ArgWrite[E.ArgNo];
+            X = found->second.ArgEscape[E.ArgNo];
+            C = found->second.ArgCopyEscape[E.ArgNo];
+          }
+          if (W) {
+            for (auto i : E.R.Args)
+              set(FF.ArgWrite, i);
+            for (auto &[G, Off] : E.R.Globals)
+              if (FF.GlobalWrite[G].add(UnknownOffset, 0)) {
+                Changed = true;
+                noteWrite(G, "passed by " + F->getName() + " to " +
+                                 E.Callee->getName() + " arg " +
+                                 Twine(E.ArgNo) +
+                                 (E.ViaLocal ? " via local" : ""));
+              }
+          }
+          if (X || (C && E.ViaLocal)) {
+            for (auto i : E.R.Args)
+              set(FF.ArgEscape, i);
+            for (auto &[G, Off] : E.R.Globals)
+              if (Escaped.insert(G).second) {
+                Changed = true;
+                noteEscape(G, "passed by " + F->getName() + " to " +
+                                  E.Callee->getName() + " arg " +
+                                  Twine(E.ArgNo) + (X ? " (escape)" : " (copy)") +
+                                  (E.ViaLocal ? " via local" : ""));
+              }
+          }
+          if (C && !E.ViaLocal)
+            for (auto i : E.R.Args)
+              set(FF.ArgCopyEscape, i);
+        }
+      }
+    }
+    for (auto &[F, FF] : Facts)
+      for (auto &[G, W] : FF.GlobalWrite)
+        Written[G].merge(W);
+  }
+
+public:
+  void print(raw_ostream &OS) const {
+    OS << "AD-invariant globals of " << M.getModuleIdentifier() << " ("
+       << Reach.size() << " reachable functions):";
+    if (GiveUp)
+      OS << " none: " << GiveUpReason;
+    OS << "\n";
+    for (auto &R : AllReasons)
+      OS << "  reason: " << R << "\n";
+    for (auto &G : M.globals()) {
+      if (G.isConstant())
+        continue;
+      if (Escaped.count(&G)) {
+        OS << "  escaped " << G.getName();
+        auto found = EscapeWhy.find(&G);
+        if (found != EscapeWhy.end())
+          OS << " : " << found->second;
+        OS << "\n";
+      }
+      else if (Written.count(&G) && Written.at(&G).any()) {
+        auto &W = Written.at(&G);
+        OS << "  written " << G.getName();
+        if (W.Whole)
+          OS << " (all)";
+        else
+          for (auto &[B, E] : W.Ranges)
+            OS << " [" << B << "," << E << ")";
+        OS << "\n";
+        auto found = WriteWhy.find(&G);
+        if (found != WriteWhy.end())
+          for (auto &W : found->second)
+            OS << "    by " << W << "\n";
+      }
+      else
+        OS << "  invariant " << G.getName() << "\n";
+    }
+  }
+};
+
+static std::map<const Module *, std::unique_ptr<Analysis>> &cache() {
+  static std::map<const Module *, std::unique_ptr<Analysis>> C;
+  return C;
+}
+
+} // namespace
+
+bool isADInvariantGlobal(const GlobalVariable *G) {
+  if (!EnzymeInvariantGlobalsAnalysis)
+    return false;
+  if (G->isConstant())
+    return true;
+  const Module *M = G->getParent();
+  auto &C = cache();
+  auto found = C.find(M);
+  if (found == C.end()) {
+    found = C.emplace(M, std::make_unique<Analysis>(*M)).first;
+    if (EnzymePrintInvariantGlobals)
+      found->second->print(errs());
+  }
+  return found->second->invariant(G);
+}
+
+bool isADInvariantMemory(const GlobalVariable *G, int64_t Offset,
+                         uint64_t Size) {
+  if (!EnzymeInvariantGlobalsAnalysis)
+    return false;
+  if (G->isConstant())
+    return true;
+  if (!isADInvariantGlobal(G) && Size == 0)
+    return false;
+  return cache().find(G->getParent())->second->invariant(G, Offset, Size);
+}
+
+void clearADInvariantGlobals() { cache().clear(); }
