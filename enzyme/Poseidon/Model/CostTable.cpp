@@ -134,8 +134,8 @@ static bool isScalarTypeName(StringRef T) {
 // The row families whose value is a candidate's wall clock over the scalar FP64
 // loop's.
 static constexpr StringLiteral kRatioFamilies[] = {
-    "library_ozaki_rel", "library_ozaki_rect_rel", "library_tcec_rel",
-    "library_direct_rel", "inkernel_rel"};
+    "library_ozaki_rel",  "library_ozaki_rect_rel",  "library_tcec_rel",
+    "library_direct_rel", "library_direct_rect_rel", "inkernel_rel"};
 
 // The row families whose value is the smallest operand magnitude a product
 // class keeps on the device.
