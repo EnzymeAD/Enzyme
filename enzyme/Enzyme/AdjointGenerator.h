@@ -28,6 +28,7 @@
 #define ENZYME_ADJOINT_GENERATOR_H
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -4025,6 +4026,64 @@ public:
     }
   }
 
+  /// The number of bytes a type tree names by one offset: all of a float or
+  /// pointer, one byte of anything else.
+  static size_t bytesNamedBy(ConcreteType CT, const llvm::DataLayout &DL) {
+    if (llvm::Type *FT = CT.isFloat())
+      return (DL.getTypeSizeInBits(FT) + 7) / 8;
+    if (CT == BaseType::Pointer)
+      return DL.getPointerSize();
+    return 1;
+  }
+
+  /// The first run of bytes [begin, end) of a copy of `size` bytes typed by
+  /// `vd` that no type covers, that a typed byte follows, and that the
+  /// segments `toIterate` merge into a non-float segment, unless the run is
+  /// shorter than the element after it and so may be padding. A float there
+  /// would lose its derivative.
+  static std::optional<std::pair<size_t, size_t>> untypedDataInNonFloat(
+      const TypeTree &vd,
+      llvm::ArrayRef<std::tuple<llvm::Type *, size_t, size_t>> toIterate,
+      size_t size, const llvm::DataLayout &DL) {
+    // No element has a larger alignment, so no padding is longer.
+    constexpr size_t MaxAlignment = 16;
+    if (vd[{-1}].isKnown())
+      return std::nullopt;
+    llvm::BitVector covered(size);
+    for (size_t i = 0; i < size; ++i) {
+      ConcreteType CT = vd[{(int)i}];
+      if (CT.isKnown())
+        covered.set(i, std::min(size, i + bytesNamedBy(CT, DL)));
+    }
+    for (auto &&[floatTy, segStart, segSize] : toIterate) {
+      if (floatTy)
+        continue;
+      for (size_t i = segStart; i < segStart + segSize;) {
+        if (covered[i]) {
+          ++i;
+          continue;
+        }
+        size_t end = i;
+        while (end < size && !covered[end])
+          ++end;
+        if (end == size)
+          break;
+        // Padding is shorter than the alignment of the element after it, a
+        // float, a pointer or a run of integer bytes.
+        ConcreteType next = vd[{(int)end}];
+        size_t nextBytes = bytesNamedBy(next, DL);
+        if (nextBytes == 1)
+          while (nextBytes < MaxAlignment && end + nextBytes < size &&
+                 vd[{(int)(end + nextBytes)}] == next)
+            ++nextBytes;
+        if (end - i >= nextBytes)
+          return std::make_pair(i, end);
+        i = end;
+      }
+    }
+    return std::nullopt;
+  }
+
   void visitMemTransferInst(llvm::MemTransferInst &MTI) {
     using namespace llvm;
     Value *isVolatile = gutils->getNewFromOriginal(MTI.getOperand(3));
@@ -4266,6 +4325,15 @@ public:
             break;
           start = nextStart;
         }
+        if (errorIfNoType)
+          if (auto gap = untypedDataInNonFloat(vd, toIterate, size, DL)) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of copy " << MTI << ": bytes ["
+               << gap->first << ", " << gap->second
+               << ") are untyped, before typed bytes";
+            EmitNoTypeError(str, MTI, gutils, BuilderZ);
+          }
       }
     }
 
