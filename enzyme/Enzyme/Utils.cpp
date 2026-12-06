@@ -200,6 +200,26 @@ bool attributeKnownFunctions(llvm::Function &F) {
       }
   }
 
+  // The const descriptors of LLVM flang's assignment and SUM.
+  {
+    SmallVector<unsigned, 2> ReadOnlyArgs;
+    if (F.getName() == "_FortranAAssign" ||
+        F.getName() == "_FortranAAssignSimple")
+      ReadOnlyArgs = {1};
+    else if (F.getName() == "_FortranASumReal4" ||
+             F.getName() == "_FortranASumReal8") {
+      ReadOnlyArgs = {0, 4};
+      F.addFnAttr(Attribute::NoFree);
+      changed = true;
+    }
+    for (unsigned i : ReadOnlyArgs)
+      if (i < F.arg_size() && F.getArg(i)->getType()->isPointerTy()) {
+        changed = true;
+        addFunctionNoCapture(&F, i);
+        F.addParamAttr(i, Attribute::ReadOnly);
+      }
+  }
+
   if (F.getName() ==
       "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_createERmm") {
     changed = true;
