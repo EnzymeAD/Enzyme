@@ -1,0 +1,62 @@
+; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -passes="preserve-nvvm,enzyme,function(mem2reg,instsimplify,%simplifycfg)" -enzyme-preopt=false -S | FileCheck %s; fi
+
+; @scale is set up before the differentiated call and nothing reachable from
+; it writes @scale, so the reverse pass reloads it instead of caching it.
+; @counter is written by @tick, which runs after the load, so its load is
+; cached.
+
+@scale = global double 2.000000e+00
+@counter = global double 0.000000e+00
+
+define void @tick() {
+entry:
+  %c = load double, ptr @counter
+  %c1 = fadd double %c, 1.000000e+00
+  store double %c1, ptr @counter
+  ret void
+}
+
+define void @f(ptr %x, ptr %y, i64 %n) {
+entry:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]
+  %s = load double, ptr @scale
+  %c = load double, ptr @counter
+  %xp = getelementptr inbounds double, ptr %x, i64 %i
+  %xv = load double, ptr %xp
+  %m = fmul double %xv, %s
+  %m2 = fmul double %m, %c
+  call void @tick()
+  %yp = getelementptr inbounds double, ptr %y, i64 %i
+  store double %m2, ptr %yp
+  %i1 = add nuw nsw i64 %i, 1
+  %done = icmp eq i64 %i1, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  ret void
+}
+
+define void @setup() {
+entry:
+  store double 3.000000e+00, ptr @scale
+  ret void
+}
+
+define void @test(ptr %x, ptr %dx, ptr %y, ptr %dy, i64 %n) {
+entry:
+  call void @setup()
+  call void (...) @__enzyme_autodiff(ptr @f, metadata !"enzyme_dup", ptr %x, ptr %dx, metadata !"enzyme_dup", ptr %y, ptr %dy, i64 %n)
+  ret void
+}
+
+declare void @__enzyme_autodiff(...)
+
+; Only the value of @counter (and of %xv) is cached; @scale is reloaded.
+; CHECK: define internal void @diffef(
+; CHECK-COUNT-2: !enzyme_cache_alloc
+; CHECK-NOT: !enzyme_cache_alloc
+; CHECK: invertloop:
+; CHECK: %s_unwrap = load double, ptr @scale
