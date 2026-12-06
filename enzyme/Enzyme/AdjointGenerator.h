@@ -234,14 +234,6 @@ public:
         const_cast<llvm::Value *>(alloc));
     if (found == gutils->rematerializableAllocations.end())
       return false;
-    // TODO a stack allocation within a loop only exists in the rematerialized
-    // loop of the reverse pass. Preserving it in the replay requires the
-    // reverse pass to keep referring to the rematerialized allocation instead,
-    // and the replay to release the stack after each iteration.
-    if (isAllocatedInLoop(alloc) &&
-        (llvm::isa<llvm::AllocaInst>(alloc) ||
-         hasMetadata(llvm::cast<llvm::Instruction>(alloc), "enzyme_fromstack")))
-      return false;
     return forwardReplayReadsRematerialization(alloc, found->second);
   }
 
