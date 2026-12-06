@@ -10024,6 +10024,26 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     outer = getAncestor(outer, OrigLI->getLoopFor(S->getParent()));
   }
 
+  // A loop scoped allocation and its shadow are recreated in every iteration
+  // of the reverse loop, so neither can serve an access outside of that loop.
+  if (outer) {
+    Instruction *outside = nullptr;
+    for (auto LI : loads)
+      if (!outside && !outer->contains(LI))
+        outside = LI;
+    for (auto &LI : loadLikeCalls)
+      if (!outside && !outer->contains(LI.loadCall))
+        outside = LI.loadCall;
+    for (auto S : storingOps)
+      if (!outside && !outer->contains(S))
+        outside = S;
+    if (outside) {
+      EmitWarning("NotPromotable", *outside, " Could not promote allocation ",
+                  *V, " due to use ", *outside, " outside of its loop");
+      return;
+    }
+  }
+
   // May now read pointers for storing into other pointers. Therefore we
   // need to pre initialize the shadow.
   bool primalInitializationOfShadow = shadowPointerLoads.size() > 0;
