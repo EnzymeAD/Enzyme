@@ -1,6 +1,7 @@
-# The programs a user runs: the driver poseidon-clang, the condition-number
-# run poseidon-kappa, the explanation reader poseidon-explain, and the Herbie
-# the pass runs by default.
+# The programs a user runs: the driver poseidon-clang, the cost-model
+# calibrator poseidon-calibrate with the GPU programs it runs, the
+# condition-number run poseidon-kappa, the explanation reader poseidon-explain,
+# and the Herbie the pass runs by default.
 
 include(Herbie)
 
@@ -63,6 +64,114 @@ install(
   "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
              poseidon-clang
              \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/poseidon-clang++\")")
+
+# --- poseidon-calibrate
+
+# The GPU programs it runs, one per GPU runtime of the build: the operation
+# microbenchmark, the streamed-traffic microbenchmark, and the library
+# calibrator, which times the GEMM runtimes' entry points and so links them.
+set(_calibrate_gpu_tools)
+if(POSEIDON_HAS_CUDA)
+  add_executable(poseidon-calibrate-ops-cuda calibrate/ops_gpu.cu)
+  add_executable(poseidon-calibrate-stream-cuda calibrate/stream.cu)
+  add_executable(poseidon-calibrate-library-cuda calibrate/library.cu)
+  target_compile_definitions(
+    poseidon-calibrate-library-cuda
+    PRIVATE POSEIDON_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>)
+  target_include_directories(
+    poseidon-calibrate-ops-cuda
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
+  target_include_directories(
+    poseidon-calibrate-stream-cuda
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
+  target_include_directories(
+    poseidon-calibrate-library-cuda
+    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
+  target_link_libraries(
+    poseidon-calibrate-library-cuda
+    PRIVATE poseidon_gemm_cuda CUDA::cublas)
+  # Installed, it still finds cuMpSGEMM where it was built, as the programs
+  # poseidon-clang links do.
+  if(POSEIDON_HAS_TCEC)
+    set_target_properties(
+      poseidon-calibrate-library-cuda
+      PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
+  endif()
+  install(
+    TARGETS poseidon-calibrate-ops-cuda poseidon-calibrate-stream-cuda
+    poseidon-calibrate-library-cuda
+    EXPORT PoseidonTargets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  list(APPEND _calibrate_gpu_tools poseidon-clang poseidon-calibrate-ops-cuda
+       poseidon-calibrate-stream-cuda poseidon-calibrate-library-cuda)
+endif()
+# poseidon_add_hip_tool(<name> <source> [<library>...])
+# The program <name> compiled from <source> as HIP by the plugin's clang and
+# linked with the libraries. The HIP runtime's own dependencies (the HSA
+# runtime) resolve when a calibrator runs, so a host without the GPU stack
+# links them too.
+function(poseidon_add_hip_tool name src)
+  set(_exe ${POSEIDON_BINARY_DIR}/bin/${name})
+  set(_libs)
+  if(ARGN)
+    set(_libs -x none ${ARGN})
+  endif()
+  add_custom_command(
+    OUTPUT ${_exe}
+    COMMAND
+      ${POSEIDON_HIP_CXX}
+      -I${POSEIDON_SOURCE_DIR}
+      -I${POSEIDON_INCLUDE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/${src}
+      ${_libs}
+      -L${POSEIDON_ROCM_PATH}/lib
+      -lamdhip64
+      -Wl,-rpath,${POSEIDON_ROCM_PATH}/lib
+      -Wl,--allow-shlib-undefined
+      -o
+      ${_exe}
+    DEPENDS
+      ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${POSEIDON_RUNTIME_HEADERS}
+      ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/gpu_timing.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/operand_min.h ${ARGN}
+    VERBATIM)
+  add_custom_target(${name} ALL DEPENDS ${_exe})
+  install(PROGRAMS ${_exe} DESTINATION ${CMAKE_INSTALL_BINDIR})
+endfunction()
+if(POSEIDON_HAS_HIP)
+  poseidon_add_hip_tool(poseidon-calibrate-ops-hip calibrate/ops_gpu.cu)
+  poseidon_add_hip_tool(poseidon-calibrate-stream-hip calibrate/stream.cu)
+  poseidon_add_hip_tool(
+    poseidon-calibrate-library-hip calibrate/library.cu
+    $<TARGET_FILE:poseidon_gemm_hip> ${POSEIDON_ROCM_PATH}/lib/libhipblas.so)
+  add_dependencies(poseidon-calibrate-library-hip poseidon_gemm_hip)
+  list(APPEND _calibrate_gpu_tools poseidon-calibrate-ops-hip
+       poseidon-calibrate-stream-hip poseidon-calibrate-library-hip)
+endif()
+
+set(LLVM_LINK_COMPONENTS Support TargetParser)
+add_llvm_executable(poseidon-calibrate calibrate/poseidon-calibrate.cpp
+                    $<TARGET_OBJECTS:poseidon_costtable>)
+target_include_directories(poseidon-calibrate PRIVATE ${POSEIDON_SOURCE_DIR})
+target_compile_definitions(
+  poseidon-calibrate
+  PRIVATE
+    POSEIDON_CALIBRATE_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>
+    POSEIDON_CALIBRATE_HERBIE="${POSEIDON_HERBIE_BINARY_PATH}"
+    POSEIDON_CALIBRATE_PYTHON="${Python3_EXECUTABLE}"
+    POSEIDON_CALIBRATE_SRCDIR="${POSEIDON_SOURCE_DIR}")
+if(_calibrate_gpu_tools)
+  add_dependencies(poseidon-calibrate ${_calibrate_gpu_tools})
+endif()
+install(
+  TARGETS poseidon-calibrate
+  EXPORT PoseidonTargets
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# The sources poseidon-calibrate runs.
+install(
+  FILES calibrate/inkernel.cu calibrate/gpu_timing.h calibrate/operand_min.h
+  calibrate/ops_cpu.py calibrate/herbie_platform.py
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/poseidon/tools/calibrate)
 
 # --- poseidon-kappa and poseidon-explain
 

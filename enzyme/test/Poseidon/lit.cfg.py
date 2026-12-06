@@ -3,6 +3,7 @@
 import glob
 import os
 import platform
+import subprocess
 import sys
 
 import lit
@@ -69,6 +70,11 @@ config.substitutions += [
     # The tools.
     ('%poseidon_clangxx', os.path.join(poseidon_bin, 'poseidon-clang++')),
     ('%poseidon_clang', os.path.join(poseidon_bin, 'poseidon-clang')),
+    ('%poseidon_calibrate_library_cuda',
+     os.path.join(poseidon_bin, 'poseidon-calibrate-library-cuda')),
+    ('%poseidon_calibrate_library_hip',
+     os.path.join(poseidon_bin, 'poseidon-calibrate-library-hip')),
+    ('%poseidon_calibrate', os.path.join(poseidon_bin, 'poseidon-calibrate')),
     ('%poseidon_kappa', os.path.join(poseidon_bin, 'poseidon-kappa')),
     ('%python', python),
     ('%poseidon_explain', python + ' ' + os.path.join(
@@ -133,6 +139,11 @@ if os.path.isfile(config.enzyme_clang_plugin):
 if os.path.isfile(config.poseidon_herbie_binary) and os.access(
         config.poseidon_herbie_binary, os.X_OK):
     config.available_features.add('herbie')
+# poseidon-calibrate's CPU microbenchmark JIT-compiles with llvmlite.
+if subprocess.run([config.poseidon_calibrate_python, '-c',
+                   'import llvmlite.binding'],
+                  capture_output=True).returncode == 0:
+    config.available_features.add('cpu-calibration')
 # The CUDA and the HIP builds of the GPU runtimes: the runtime libraries, built
 # against the CUDA toolkit or the ROCm installation, and the device profiler the
 # plugin carries (profile generation for a GPU without one stops at its first

@@ -5,7 +5,8 @@
 #
 # This file declares what the build takes and builds the plugin;
 # runtime/CMakeLists.txt builds the libraries a compiled program links and
-# tools/CMakeLists.txt the programs a user runs. Each installs what it builds.
+# tools/CMakeLists.txt the programs a user runs. Each installs what it builds;
+# the CMake package of both trees is configured here.
 
 if(NOT ENZYME_ENABLE_PLUGINS)
   message(FATAL_ERROR "ENZYME_POSEIDON needs ENZYME_ENABLE_PLUGINS")
@@ -167,7 +168,8 @@ if(POSEIDON_CUMPSGEMM_ROOT AND NOT POSEIDON_HAS_CUDA)
   message(FATAL_ERROR "POSEIDON_CUMPSGEMM_ROOT needs the CUDA runtimes")
 endif()
 
-# Which GPU runtimes this build has, for the runtimes, the tools and the tests.
+# Which GPU runtimes this build has, for the runtimes, the tools, the package
+# and the tests.
 set(POSEIDON_HAS_HIP OFF)
 if(POSEIDON_ROCM_PATH)
   set(POSEIDON_HAS_HIP ON)
@@ -202,8 +204,8 @@ if(POSEIDON_HAS_HIP)
 endif()
 
 # The Enzyme plugin of this build, which differentiates the profiling probes,
-# for the driver and the tests: POSEIDON_ENZYME_PLUGIN is empty in a build
-# without it.
+# for the driver, the package and the tests: POSEIDON_ENZYME_PLUGIN is empty
+# in a build without it.
 set(POSEIDON_ENZYME_PLUGIN_NAME
     ClangEnzyme-${LLVM_VERSION_MAJOR}${CMAKE_SHARED_MODULE_SUFFIX})
 set(POSEIDON_ENZYME_PLUGIN_PATH
@@ -216,8 +218,8 @@ set(POSEIDON_ENZYME_PLUGIN "${_poseidon_enzyme_plugin}"
     CACHE INTERNAL "The Enzyme clang plugin of this build tree")
 # Every HIP device compile is an LTO pre-link compile, in which Enzyme leaves a
 # derivative request to the post-link run unless told otherwise, and the device
-# link loads no plugin. poseidon-clang gives it to the HIP compiles that load
-# Enzyme.
+# link loads no plugin. poseidon-clang, POSEIDON_ENZYME_OPTIONS and
+# Poseidon::EnzymeOptions give it to the HIP compiles that load Enzyme.
 set(POSEIDON_ENZYME_HIP_OPTION "-enzyme-lto-prelink=1")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -242,7 +244,6 @@ set(POSEIDON_SRC
     Support/CacheKey.cpp
     Sites/Canonicalize.cpp
     Model/CostModel.cpp
-    Model/CostTable.cpp
     Targets/MathLibrary.cpp
     Targets/Target.cpp
     Targets/NVPTX.cpp
@@ -295,10 +296,20 @@ set(POSEIDON_SRC
     Techniques/Matmul/RecognizeRuntimeShape.cpp
     Techniques/Matmul/RecognizeConstantShape.cpp)
 
+# The cost table, which the calibrator reads as the plugin does.
+add_library(poseidon_costtable OBJECT Model/CostTable.cpp)
+set_target_properties(
+  poseidon_costtable
+  PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(
+  poseidon_costtable
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 set(POSEIDON_PLUGIN_TARGET Poseidon-${LLVM_VERSION_MAJOR})
 add_llvm_library(
   ${POSEIDON_PLUGIN_TARGET}
   ${POSEIDON_SRC}
+  $<TARGET_OBJECTS:poseidon_costtable>
   MODULE
   PARTIAL_SOURCES_INTENDED
   PLUGIN_TOOL
@@ -406,3 +417,47 @@ set_source_files_properties(
   PROPERTIES
     COMPILE_DEFINITIONS
     POSEIDON_HERBIE_DEFAULT_BINARY="${POSEIDON_HERBIE_BINARY_PATH}")
+
+# --- The CMake package
+
+# find_package(Poseidon CONFIG) from this build tree (Poseidon_DIR is this
+# directory) and from an installation. The configuration lays out each tree's
+# files and the Enzyme plugin of the same build, and defines the per-action
+# interface targets (cmake/PoseidonConfig.cmake.in).
+set(POSEIDON_VERSION 0.1)
+set(POSEIDON_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/Poseidon)
+install(
+  EXPORT PoseidonTargets
+  NAMESPACE Poseidon::
+  DESTINATION ${POSEIDON_INSTALL_CMAKEDIR})
+export(
+  EXPORT PoseidonTargets
+  NAMESPACE Poseidon::
+  FILE ${CMAKE_CURRENT_BINARY_DIR}/PoseidonTargets.cmake)
+
+include(CMakePackageConfigHelpers)
+set(POSEIDON_CONFIG_INCLUDE_DIR ${POSEIDON_INCLUDE_DIR})
+set(POSEIDON_CONFIG_ENZYME_PLUGIN ${POSEIDON_ENZYME_PLUGIN_PATH})
+set(POSEIDON_CONFIG_FINDS_ROCM FALSE)
+configure_package_config_file(
+  cmake/PoseidonConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_CURRENT_BINARY_DIR}
+  INSTALL_PREFIX ${CMAKE_CURRENT_BINARY_DIR}
+  PATH_VARS POSEIDON_CONFIG_INCLUDE_DIR POSEIDON_CONFIG_ENZYME_PLUGIN)
+# Enzyme installs its plugins to lib/.
+set(POSEIDON_CONFIG_INCLUDE_DIR ${CMAKE_INSTALL_INCLUDEDIR})
+set(POSEIDON_CONFIG_ENZYME_PLUGIN lib/${POSEIDON_ENZYME_PLUGIN_NAME})
+set(POSEIDON_CONFIG_FINDS_ROCM TRUE)
+configure_package_config_file(
+  cmake/PoseidonConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PoseidonConfig.cmake
+  INSTALL_DESTINATION ${POSEIDON_INSTALL_CMAKEDIR}
+  PATH_VARS POSEIDON_CONFIG_INCLUDE_DIR POSEIDON_CONFIG_ENZYME_PLUGIN)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfigVersion.cmake
+  VERSION ${POSEIDON_VERSION}
+  COMPATIBILITY AnyNewerVersion)
+install(
+  FILES ${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PoseidonConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfigVersion.cmake
+  DESTINATION ${POSEIDON_INSTALL_CMAKEDIR})
