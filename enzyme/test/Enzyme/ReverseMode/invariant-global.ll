@@ -19,8 +19,12 @@ entry:
   store double %c1, ptr @counter
   %p = load ptr, ptr @pointer
   store double %c1, ptr %p
+  ; NetCDF writes only through its arguments.
+  %r = call i32 @nf_sync_(ptr @counter)
   ret void
 }
+
+declare i32 @nf_sync_(ptr)
 
 define void @f(ptr %x, ptr %y, i64 %n) {
 entry:

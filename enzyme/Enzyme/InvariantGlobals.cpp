@@ -697,6 +697,10 @@ private:
   /// reach (true), or may write anything (false).
   bool writesOnlyThroughArgs(const Function &Callee) {
     StringRef N = Callee.getName();
+    // NetCDF (C API nc_*, Fortran 77 API nf_*): it keeps its own state and
+    // writes program memory only through its arguments, during the call.
+    if (startsWith(N, "nc_") || startsWith(N, "nf_"))
+      return true;
     if (startsWith(N, "_Fortran") || startsWith(N, "MPI_") ||
         startsWith(N, "mpi_") || N.contains("__enzyme_") ||
         isAllocationFunction(N, TLI) || isDeallocationFunction(N, TLI))
