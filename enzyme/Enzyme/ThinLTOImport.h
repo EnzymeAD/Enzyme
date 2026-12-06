@@ -20,6 +20,14 @@
 // makes the imported functions internal, as available_externally bodies are
 // dropped before Enzyme runs.
 //
+// Linking a declaration against its definition keeps neither the metadata
+// PreserveNVVM lowered onto the declaration nor a registration global that
+// nothing references, so a custom rule or __enzyme_inactivefn in an object
+// file that only declares the function would be lost. Early in the pre-link,
+// such a module packs those registration globals into its registry, a function
+// that the modules with __enzyme_* calls import alongside the functions to
+// differentiate and unpack at post-link.
+//
 //===----------------------------------------------------------------------===//
 
 #ifndef ENZYME_THINLTO_IMPORT_H
@@ -32,17 +40,30 @@
 // Enzyme defers differentiation to the ThinLTO post-link from LLVM 20 on.
 #if LLVM_VERSION_MAJOR >= 20
 
-/// At ThinLTO pre-link, asks the thin link to import the functions that
-/// __enzyme_* calls differentiate. At ThinLTO post-link, keeps the bodies of
-/// the imported ones until Enzyme has run.
+/// At ThinLTO pre-link, packs the registry and asks the thin link to import
+/// the functions that __enzyme_* calls differentiate. At ThinLTO post-link,
+/// unpacks the registries and keeps the bodies of the imported functions until
+/// Enzyme has run.
 class EnzymeThinLTOImportPass final
     : public PassParent<EnzymeThinLTOImportPass> {
   friend PassParent<EnzymeThinLTOImportPass>;
-  bool PostLink;
+
+public:
+  enum class Step {
+    /// Early in the pre-link, before unused declarations are dropped.
+    PackRegistry,
+    /// At the end of the pre-link.
+    RequestImports,
+    /// Early in the post-link.
+    LocalizeImports,
+  };
+
+private:
+  Step S;
   static llvm::AnalysisKey Key;
 
 public:
-  explicit EnzymeThinLTOImportPass(bool PostLink) : PostLink(PostLink) {}
+  explicit EnzymeThinLTOImportPass(Step S) : S(S) {}
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &);
 };
 
