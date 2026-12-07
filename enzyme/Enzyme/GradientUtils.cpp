@@ -4838,24 +4838,6 @@ static bool hasZeroShadowInitializer(const Constant *C) {
   return false;
 }
 
-/// True if values of type \p T may hold pointers. Types other than integers,
-/// floating point and aggregates of them count as pointers.
-static bool typeHasPointer(Type *T) {
-  if (T->isPointerTy())
-    return true;
-  if (auto AT = dyn_cast<ArrayType>(T))
-    return typeHasPointer(AT->getElementType());
-  if (auto VT = dyn_cast<VectorType>(T))
-    return typeHasPointer(VT->getElementType());
-  if (auto ST = dyn_cast<StructType>(T)) {
-    for (auto E : ST->elements())
-      if (typeHasPointer(E))
-        return true;
-    return false;
-  }
-  return !T->isFloatingPointTy() && !T->isIntegerTy();
-}
-
 /// True if \p GV is a local global that was external before the ThinLTO
 /// thin link internalized it, e.g. because the summary found it write-only or
 /// read-only and gave each importing module its own copy. The `!guid` of such
@@ -4892,27 +4874,25 @@ static bool wasInternalizedByThinLTO(const GlobalVariable *GV) {
 /// Returns nullptr when such a shadow is not valid, and the caller then keeps
 /// the per-module shadow: globals local in the source, constant globals,
 /// thread-local or non-default address spaces, a shadow that is not all zero
-/// (pointers or integers in the initializer), and a declaration whose contents
-/// may hold pointers (by type or by type analysis \p TT).
+/// (pointers or integers in the initializer), and contents that type analysis
+/// \p TT finds to hold a pointer.
 static GlobalVariable *getOrCreateCommonGlobalShadow(GlobalVariable *GV,
-                                                     const TypeTree *TT) {
+                                                     const TypeTree &TT) {
   if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
       GV->hasSection())
     return nullptr;
   if (GV->hasLocalLinkage() && !wasInternalizedByThinLTO(GV))
     return nullptr;
   Type *T = GV->getValueType();
-  if (!T->isSized() || typeHasPointer(T))
+  if (!T->isSized())
     return nullptr;
   if (GV->hasInitializer()) {
     if (!hasZeroShadowInitializer(GV->getInitializer()))
       return nullptr;
   }
-  if (TT) {
-    for (auto &Entry : TT->getMapping())
-      if (Entry.second == BaseType::Pointer)
-        return nullptr;
-  }
+  for (auto &Entry : TT.getMapping())
+    if (Entry.second == BaseType::Pointer)
+      return nullptr;
   Module &M = *GV->getParent();
   const DataLayout &DL = M.getDataLayout();
   if (DL.getTypeAllocSize(T).isZero())
@@ -5043,16 +5023,6 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     int AddrSpace = cast<PointerType>(arg->getType())->getAddressSpace();
     if (isGPUArch(TT) && AddrSpace == SharedAddrSpace) {
       assert(0 && "shared memory not handled in meta global");
-    }
-
-    if (width == 1) {
-      if (auto shadow = getOrCreateCommonGlobalShadow(arg, nullptr)) {
-        arg->setMetadata("enzyme_shadow",
-                         MDTuple::get(shadow->getContext(),
-                                      {ConstantAsMetadata::get(shadow)}));
-        Logic.replaceLocalGlobalShadows(arg, {shadow});
-        return shadow;
-      }
     }
 
     // Create global variable locally if not externally visible
@@ -6275,7 +6245,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       if (getWidth() == 1) {
         auto TTG = TR.query(arg).Lookup(
             DL.getTypeAllocSize(arg->getValueType()).getFixedValue(), DL);
-        if (auto shadow = getOrCreateCommonGlobalShadow(arg, &TTG)) {
+        if (auto shadow = getOrCreateCommonGlobalShadow(arg, TTG)) {
           arg->setMetadata("enzyme_shadow",
                            MDTuple::get(shadow->getContext(),
                                         {ConstantAsMetadata::get(shadow)}));
