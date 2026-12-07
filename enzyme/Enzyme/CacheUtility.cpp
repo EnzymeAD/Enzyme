@@ -941,7 +941,7 @@ bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
     llvm::errs() << "L: " << *L << "\n";
   }
   assert(loopContexts[L].preheader && "loop must have preheader");
-  getExitBlocks(L, loopContexts[L].exitBlocks);
+  getExitBlocks(L, loopContexts[L].exitBlocks, SE.GuaranteedUnreachable);
 
   loopContexts[L].offset = nullptr;
   loopContexts[L].allocLimit = nullptr;
