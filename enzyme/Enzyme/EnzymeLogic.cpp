@@ -151,8 +151,12 @@ static bool
 writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
                                             TargetLibraryInfo &TLI) {
   Value *ptr = nullptr;
-  if (auto SI = dyn_cast<StoreInst>(I)) {
-    ptr = SI->getPointerOperand();
+  if (Value *MemPtr = getMemoryPointerOperand(I);
+      MemPtr &&
+      (isa<StoreInst, AtomicRMWInst, AtomicCmpXchgInst>(I) ||
+       (isa<IntrinsicInst>(I) &&
+        cast<IntrinsicInst>(I)->getIntrinsicID() == Intrinsic::masked_store))) {
+    ptr = MemPtr;
   } else if (auto II = dyn_cast<IntrinsicInst>(I)) {
     switch (II->getIntrinsicID()) {
     case Intrinsic::lifetime_start:
@@ -3058,6 +3062,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  PPC.CloneOrigin[NewF] = gutils->oldFunc;
 
   IRBuilder<> ib(getFirstNonPHI(&NewF->getEntryBlock()));
 
@@ -3337,6 +3342,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
 
   Function *tempFunc = gutils->newFunc;
   delete gutils;
+  PPC.CloneOrigin.erase(tempFunc);
   tempFunc->eraseFromParent();
 
   // Do not run post processing optimizations if the body of an openmp
@@ -7042,6 +7048,7 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  PPC.CloneOrigin[NewF] = F;
 
   NewF->setVisibility(llvm::GlobalValue::DefaultVisibility);
   NewF->setLinkage(llvm::GlobalValue::InternalLinkage);
