@@ -8001,25 +8001,14 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                   [this](Instruction *A, Instruction *B) {
                                     return OrigDT->dominates(A, B);
                                   });
+                bool needsPHI = false;
                 for (auto a : InsertedInstructions) {
+                  // If the expander inserted a phi, the start is only
+                  // available at the memcpy through a new induction variable
+                  // of a loop around it. Do without the memcpy then.
                   if (isa<PHINode>(a)) {
-                    std::string str;
-                    raw_string_ostream ss(str);
-                    ss << "oldFunc: " << *oldFunc << "\n";
-                    ss << "newFunc: " << *newFunc << "\n";
-                    ss << "li: " << *li << "\n";
-                    ss << "start0: " << *start0 << "\n";
-                    ss << "Inserted a phi node (" << *a
-                       << ") during unwrap of SCEV: " << *ar1->getStart()
-                       << "\n";
-                    if (CustomErrorHandler) {
-                      CustomErrorHandler(str.c_str(), wrap(li),
-                                         ErrorType::InternalError, nullptr,
-                                         nullptr, nullptr);
-                    } else {
-                      EmitFailure("InsertedPHISCEV", li->getDebugLoc(), li,
-                                  ss.str());
-                    }
+                    needsPHI = true;
+                    break;
                   }
                   auto uwV =
                       unwrapM(a, v, available, UnwrapMode::AttemptSingleUnwrap,
@@ -8043,19 +8032,25 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                     unwrappedLoads.erase(uw);
                 }
 
-                start =
-                    isa<Constant>(start0) ? start0 : (Value *)available[start0];
-                if (!start) {
+                if (!needsPHI)
+                  start = isa<Constant>(start0) ? start0
+                                                : (Value *)available[start0];
+                if (!start && !needsPHI) {
                   llvm::errs() << "old: " << *oldFunc << "\n";
                   llvm::errs() << "new: " << *newFunc << "\n";
                   llvm::errs() << "start0: " << *start0 << "\n";
                 }
-                assert(start);
+                assert((start || needsPHI) && "could not unwrap the start");
 
                 available.clear();
-                for (auto I : llvm::reverse(InsertedInstructions)) {
-                  assert(I->getNumUses() == 0);
+                // The phi of a new induction variable and its increment use
+                // one another.
+                for (auto I : InsertedInstructions) {
                   OrigSE->forgetValue(I);
+                  I->dropAllReferences();
+                }
+                for (auto I : InsertedInstructions) {
+                  assert(I->use_empty() && "expanded instruction is in use");
                   I->eraseFromParent();
                 }
 #endif
