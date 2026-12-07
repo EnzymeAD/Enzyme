@@ -10107,9 +10107,12 @@ static bool isFloatMemTransfer(TypeResults &TR, IntrinsicInst &MTI) {
                                     MTI.getArgOperand(1), Size);
   if (!VD.isKnownPastPointer())
     return false;
-  // The entry with the empty key describes the pointer, not the bytes.
+  // The entry with the empty key describes the pointer, not the bytes. The
+  // derivative only reads keys of one index; treat deeper keys as non-float.
   return llvm::all_of(VD.getMapping(), [](const auto &Pair) {
-    return Pair.first.empty() || Pair.second.isFloat();
+    if (Pair.first.empty())
+      return true;
+    return Pair.first.size() == 1 && Pair.second.isFloat();
   });
 }
 
