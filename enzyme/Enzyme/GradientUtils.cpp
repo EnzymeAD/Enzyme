@@ -4821,23 +4821,6 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
-/// True if Enzyme shadows a global with initializer \p C by an all-zero
-/// constant: floats are zeroed, while integers and pointers keep (or map to)
-/// nonzero values.
-static bool hasZeroShadowInitializer(const Constant *C) {
-  if (C->isNullValue() || isa<UndefValue>(C) || isa<ConstantFP>(C))
-    return true;
-  if (auto CD = dyn_cast<ConstantDataSequential>(C))
-    return CD->getElementType()->isFloatingPointTy();
-  if (isa<ConstantAggregate>(C)) {
-    for (auto &Op : C->operands())
-      if (!hasZeroShadowInitializer(cast<Constant>(Op)))
-        return false;
-    return true;
-  }
-  return false;
-}
-
 /// True if \p GV is a local global that was external before the ThinLTO
 /// thin link internalized it, e.g. because the summary found it write-only or
 /// read-only and gave each importing module its own copy. The `!guid` of such
@@ -4873,11 +4856,12 @@ static bool wasInternalizedByThinLTO(const GlobalVariable *GV) {
 ///
 /// Returns nullptr when such a shadow is not valid, and the caller then keeps
 /// the per-module shadow: globals local in the source, constant globals,
-/// thread-local or non-default address spaces, a shadow that is not all zero
-/// (pointers or integers in the initializer), and contents that type analysis
-/// \p TT finds to hold a pointer.
-static GlobalVariable *getOrCreateCommonGlobalShadow(GlobalVariable *GV,
-                                                     const TypeTree &TT) {
+/// thread-local or non-default address spaces, contents that type analysis
+/// \p TT finds to hold a pointer, and an initializer whose shadow, as computed
+/// by \p InvertInitializer, is not all zero.
+static GlobalVariable *getOrCreateCommonGlobalShadow(
+    GlobalVariable *GV, const TypeTree &TT,
+    function_ref<Value *(Constant *)> InvertInitializer) {
   if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
       GV->hasSection())
     return nullptr;
@@ -4886,13 +4870,15 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(GlobalVariable *GV,
   Type *T = GV->getValueType();
   if (!T->isSized())
     return nullptr;
-  if (GV->hasInitializer()) {
-    if (!hasZeroShadowInitializer(GV->getInitializer()))
-      return nullptr;
-  }
   for (auto &Entry : TT.getMapping())
     if (Entry.second == BaseType::Pointer)
       return nullptr;
+  if (GV->hasInitializer()) {
+    auto *ShadowInit =
+        dyn_cast<Constant>(InvertInitializer(GV->getInitializer()));
+    if (!ShadowInit || !ShadowInit->isNullValue())
+      return nullptr;
+  }
   Module &M = *GV->getParent();
   const DataLayout &DL = M.getDataLayout();
   if (DL.getTypeAllocSize(T).isZero())
@@ -6245,7 +6231,10 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       if (getWidth() == 1) {
         auto TTG = TR.query(arg).Lookup(
             DL.getTypeAllocSize(arg->getValueType()).getFixedValue(), DL);
-        if (auto shadow = getOrCreateCommonGlobalShadow(arg, TTG)) {
+        if (auto shadow =
+                getOrCreateCommonGlobalShadow(arg, TTG, [&](Constant *C) {
+                  return invertPointerM(C, BuilderM, TTG);
+                })) {
           arg->setMetadata("enzyme_shadow",
                            MDTuple::get(shadow->getContext(),
                                         {ConstantAsMetadata::get(shadow)}));
