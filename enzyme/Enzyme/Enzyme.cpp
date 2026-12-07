@@ -3665,6 +3665,11 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
               EnzymeThinLTOImportPass::Step::LocalizeImports));
           return true;
         }
+        if (Name == "enzyme-thinlto-unpack") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::UnpackRegistry));
+          return true;
+        }
 #endif
         if (Name == "print-type-analysis") {
           MPM.addPass(TypeAnalysisPrinterNewPM());
