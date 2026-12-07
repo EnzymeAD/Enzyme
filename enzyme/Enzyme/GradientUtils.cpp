@@ -7940,12 +7940,16 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               }
           }
 
+          // A cache hoisted by an earlier lookup is looked up below.
+          if (scopeMap.find(inst) != scopeMap.end())
+            goto noSpeedCache;
+
           auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
           // Store in memcpy opt
           Value *lim = nullptr;
           BasicBlock *ctx = nullptr;
           Value *start = nullptr;
-          Value *offset = nullptr;
+          Value *loopVar = nullptr;
           if (auto ar1 = dyn_cast<SCEVAddRecExpr>(scev1)) {
             if (auto step =
                     dyn_cast<SCEVConstant>(ar1->getStepRecurrence(*OrigSE))) {
@@ -7958,7 +7962,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (l1.dynamic)
                 goto noSpeedCache;
 
-              offset = available[l1.var];
+              loopVar = l1.var;
               ctx = l1.preheader;
 
               IRBuilder<> v(ctx->getTerminator());
@@ -8094,7 +8098,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
             }
           }
 
-          if (ctx && lim && start && offset) {
+          if (ctx && lim && start) {
             Value *firstLim = lim;
             Value *firstStart = start;
             while (Loop *L = LI.getLoopFor(ctx)) {
@@ -8138,10 +8142,6 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               ctx = nctx;
             }
             IRBuilder<> v(ctx->getTerminator());
-            bool isi1 = val->getType()->isIntegerTy() &&
-                        cast<IntegerType>(li->getType())->getBitWidth() == 1;
-
-            AllocaInst *cache = nullptr;
 
             LoopContext tmp;
             bool forceSingleIter = false;
@@ -8156,83 +8156,73 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
             LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, ctx,
                               forceSingleIter);
 
-            if (auto found = findInMap(scopeMap, (Value *)inst)) {
-              cache = found->first;
-            } else {
-              // if freeing reverseblocks must exist
-              assert(reverseBlocks.size());
-              cache = createCacheForScope(lctx, li->getType(), li->getName(),
-                                          /*shouldFree*/ true,
-                                          /*allocate*/ true, /*extraSize*/ lim);
-              assert(cache);
-              scopeMap.insert(
-                  std::make_pair(inst, std::make_pair(cache, lctx)));
+            // if freeing reverseblocks must exist
+            assert(reverseBlocks.size() &&
+                   "freeing the cache needs a reverse pass");
+            AllocaInst *cache = createCacheForScope(
+                lctx, li->getType(), li->getName(), /*shouldFree*/ true,
+                /*allocate*/ true, /*extraSize*/ lim);
+            assert(cache && "no cache was created");
+            scopeMap.insert(std::make_pair(inst, std::make_pair(cache, lctx)));
+            hoistedLoadCaches[cache] =
+                std::make_pair(WeakTrackingVH(lim), WeakTrackingVH(loopVar));
 
-              v.setFastMathFlags(getFast());
-              assert(isOriginalBlock(*v.GetInsertBlock()));
-              Value *outer =
-                  getCachePointer(li->getType(),
-                                  /*inForwardPass*/ true, v, lctx, cache,
-                                  /*storeinstorecache*/ true,
-                                  /*available*/ ValueToValueMapTy(),
-                                  /*extraSize*/ lim);
+            v.setFastMathFlags(getFast());
+            assert(isOriginalBlock(*v.GetInsertBlock()) &&
+                   "the cache is filled in the forward pass");
+            Value *outer =
+                getCachePointer(li->getType(),
+                                /*inForwardPass*/ true, v, lctx, cache,
+                                /*storeinstorecache*/ true,
+                                /*available*/ ValueToValueMapTy(),
+                                /*extraSize*/ lim);
 
-              auto dst_arg = v.CreateBitCast(
-                  outer,
-                  getInt8PtrTy(
-                      inst->getContext(),
-                      cast<PointerType>(outer->getType())->getAddressSpace()));
-              scopeInstructions[cache].push_back(cast<Instruction>(dst_arg));
-              auto src_arg = v.CreateBitCast(
-                  start,
-                  getInt8PtrTy(
-                      inst->getContext(),
-                      cast<PointerType>(start->getType())->getAddressSpace()));
-              auto len_arg =
-                  v.CreateMul(ConstantInt::get(lim->getType(), loadSize), lim,
-                              "", true, true);
-              if (Instruction *I = dyn_cast<Instruction>(len_arg))
-                scopeInstructions[cache].push_back(I);
-              auto volatile_arg = ConstantInt::getFalse(inst->getContext());
+            auto dst_arg = v.CreateBitCast(
+                outer,
+                getInt8PtrTy(
+                    inst->getContext(),
+                    cast<PointerType>(outer->getType())->getAddressSpace()));
+            scopeInstructions[cache].push_back(cast<Instruction>(dst_arg));
+            auto src_arg = v.CreateBitCast(
+                start,
+                getInt8PtrTy(
+                    inst->getContext(),
+                    cast<PointerType>(start->getType())->getAddressSpace()));
+            auto len_arg =
+                v.CreateMul(ConstantInt::get(lim->getType(), loadSize), lim, "",
+                            true, true);
+            if (Instruction *I = dyn_cast<Instruction>(len_arg))
+              scopeInstructions[cache].push_back(I);
+            auto volatile_arg = ConstantInt::getFalse(inst->getContext());
 
-              Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
+            Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
 
-              Type *tys[] = {dst_arg->getType(), src_arg->getType(),
-                             len_arg->getType()};
+            Type *tys[] = {dst_arg->getType(), src_arg->getType(),
+                           len_arg->getType()};
 
-              auto memcpyF = getIntrinsicDeclaration(newFunc->getParent(),
-                                                     Intrinsic::memcpy, tys);
-              auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
+            auto memcpyF = getIntrinsicDeclaration(newFunc->getParent(),
+                                                   Intrinsic::memcpy, tys);
+            auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
 
-              mem->addParamAttr(0, Attribute::NonNull);
-              mem->addParamAttr(1, Attribute::NonNull);
+            mem->addParamAttr(0, Attribute::NonNull);
+            mem->addParamAttr(1, Attribute::NonNull);
 
-              auto bsize =
-                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
-                      li->getType()) /
-                  8;
-              mem->addParamAttr(0,
-                                Attribute::getWithAlignment(
-                                    memcpyF->getContext(),
-                                    Align(getCacheAlignment((unsigned)bsize))));
+            auto bsize =
+                newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
+                    li->getType()) /
+                8;
+            mem->addParamAttr(0,
+                              Attribute::getWithAlignment(
+                                  memcpyF->getContext(),
+                                  Align(getCacheAlignment((unsigned)bsize))));
 
-              mem->addParamAttr(1, Attribute::getWithAlignment(
-                                       memcpyF->getContext(), li->getAlign()));
-              scopeInstructions[cache].push_back(mem);
-            }
-
-            assert(!isOriginalBlock(*BuilderM.GetInsertBlock()));
-            Value *result = lookupValueFromCache(
-                inst->getType(),
-                /*isForwardPass*/ false, BuilderM, lctx, cache, isi1, available,
-                /*extraSize*/ lim, offset);
-            assert(result->getType() == inst->getType());
-            lookup_cache[BuilderM.GetInsertBlock()][val] = result;
+            mem->addParamAttr(1, Attribute::getWithAlignment(
+                                     memcpyF->getContext(), li->getAlign()));
+            scopeInstructions[cache].push_back(mem);
 
             EmitWarning("Uncacheable", *inst, "Caching instruction ", *inst,
                         " legalRecompute: ", lrc, " shouldRecompute: ", src,
                         " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
-            return result;
           }
         }
     noSpeedCache:;
@@ -8290,9 +8280,22 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               cast<IntegerType>(inst->getType())->getBitWidth() == 1;
   assert(!isOriginalBlock(*BuilderM.GetInsertBlock()));
   auto found = findInMap(scopeMap, (Value *)inst);
-  Value *result =
-      lookupValueFromCache(inst->getType(), /*isForwardPass*/ false, BuilderM,
-                           found->second, found->first, isi1, available);
+  // The cache of a hoisted load is indexed by the induction variable of the
+  // loop its address is a recurrence of.
+  Value *extraSize = nullptr;
+  Value *extraOffset = nullptr;
+  auto hoisted = hoistedLoadCaches.find(found->first);
+  if (hoisted != hoistedLoadCaches.end()) {
+    extraSize = hoisted->second.first;
+    Value *loopVar = hoisted->second.second;
+    extraOffset = available.count(loopVar)
+                      ? (Value *)available[loopVar]
+                      : lookupM(loopVar, BuilderM, available,
+                                tryLegalRecomputeCheck, scope);
+  }
+  Value *result = lookupValueFromCache(inst->getType(), /*isForwardPass*/ false,
+                                       BuilderM, found->second, found->first,
+                                       isi1, available, extraSize, extraOffset);
   if (auto *resultInst = dyn_cast<Instruction>(result)) {
     auto *origInst = isOriginal(inst);
     if (!origInst)
