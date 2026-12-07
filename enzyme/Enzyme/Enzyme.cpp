@@ -3254,7 +3254,8 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       // takes. Ask for those explicitly; the post-link pipeline then keeps
       // the imported bodies around until Enzyme runs (see below).
       if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
-        MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ false));
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::RequestImports));
       return;
     }
 #endif
@@ -3310,12 +3311,21 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // FullLinkTimeOptimizationEarly callbacks. The import has to run after
   // PreserveNVVM, which loadNVVM registered first on this extension point.
   PB.registerPipelineEarlySimplificationEPCallback(
-      [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase Phase) {
+      [](ModulePassManager &MPM, OptimizationLevel Level,
+         ThinOrFullLTOPhase Phase) {
+        // Pack the registry before the simplification pipeline can fold or
+        // drop the registration globals PreserveNVVM left in place. An O0
+        // pre-link differentiates on its own (see loadPass).
+        if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink && EnzymeEnable &&
+            Level != OptimizationLevel::O0 && !EnzymeLTOPreLink)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
         if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
           return;
         // The optimization pipeline drops the bodies of the functions ThinLTO
         // imported before the OptimizerEarly callback that differentiates.
-        MPM.addPass(EnzymeThinLTOImportPass(/*PostLink*/ true));
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::LocalizeImports));
       });
 #else
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
@@ -3616,6 +3626,18 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
           MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
           return true;
         }
+#if LLVM_VERSION_MAJOR >= 20
+        if (Name == "enzyme-thinlto-pack") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
+          return true;
+        }
+        if (Name == "enzyme-thinlto-postlink") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::LocalizeImports));
+          return true;
+        }
+#endif
         if (Name == "print-type-analysis") {
           MPM.addPass(TypeAnalysisPrinterNewPM());
           return true;
