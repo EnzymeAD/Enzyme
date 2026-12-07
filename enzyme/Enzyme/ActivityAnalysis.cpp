@@ -1246,6 +1246,16 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
 
   std::unique_ptr<ActivityAnalyzer> UpHypothesis;
   if (directions & UP) {
+    // Evaluate internal/private global bases at full directions before
+    // creating the UP-only hypothesis, which cannot run usedJustInThisModule.
+    if (directions == 3) {
+      if (Value *MemPtr = getMemoryPointerOperand(I)) {
+        if (auto *GV = dyn_cast<GlobalVariable>(getBaseObject(MemPtr))) {
+          if (GV->hasInternalLinkage() || GV->hasPrivateLinkage())
+            isConstantValue(TR, GV);
+        }
+      }
+    }
     // If this instruction has no active operands, the instruction
     // is active.
     // TODO This isn't 100% accurate and will incorrectly mark a no-argument
@@ -1750,10 +1760,10 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
 
     auto TmpOrig = getBaseObject(Val);
 
-    if (auto LI = dyn_cast<LoadInst>(TmpOrig))
-      return isConstantValue(TR, LI->getPointerOperand());
-    if (isNVLoad(TmpOrig)) {
-      return isConstantValue(TR, cast<Instruction>(TmpOrig)->getOperand(0));
+    if (Value *MemPtr = getMemoryPointerOperand(TmpOrig)) {
+      if (isa<LoadInst>(TmpOrig) || isNVLoad(TmpOrig) ||
+          isa<AtomicRMWInst>(TmpOrig) || isa<AtomicCmpXchgInst>(TmpOrig))
+        return isConstantValue(TR, MemPtr);
     }
 
     if (TmpOrig == Val)
@@ -1797,6 +1807,17 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
         }
       }
 
+      // Evaluate internal/private global bases at full directions before
+      // creating the UP-only hypothesis, which cannot run usedJustInThisModule.
+      if (directions == 3) {
+        if (Value *MemPtr = getMemoryPointerOperand(TmpOrig)) {
+          if (auto *GV = dyn_cast<GlobalVariable>(getBaseObject(MemPtr))) {
+            if (GV->hasInternalLinkage() || GV->hasPrivateLinkage())
+              isConstantValue(TR, GV);
+          }
+        }
+      }
+
       UpHypothesis =
           std::unique_ptr<ActivityAnalyzer>(new ActivityAnalyzer(*this, UP));
       UpHypothesis->ConstantValues.insert(Val);
@@ -1825,69 +1846,11 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
             ReEvaluateValueIfInactiveValue[active].insert(TmpOrig);
           }
         }
-      } else if (auto LI = dyn_cast<LoadInst>(TmpOrig)) {
-
-        if (directions == UP) {
-          if (isConstantValue(TR, LI->getPointerOperand())) {
-            InsertConstantValue(TR, Val);
-            return true;
-          }
-        } else {
-          if (UpHypothesis->isConstantValue(TR, LI->getPointerOperand())) {
-            InsertConstantValue(TR, Val);
-            insertConstantsFrom(TR, *UpHypothesis);
-            return true;
-          }
-        }
-        if (EnzymeEnableRecursiveHypotheses) {
-          ReEvaluateValueIfInactiveValue[LI->getPointerOperand()].insert(Val);
-          if (TmpOrig != Val) {
-            ReEvaluateValueIfInactiveValue[LI->getPointerOperand()].insert(
-                TmpOrig);
-          }
-        }
-      } else if (isNVLoad(TmpOrig)) {
-        auto II = cast<IntrinsicInst>(TmpOrig);
-        if (directions == UP) {
-          if (isConstantValue(TR, II->getOperand(0))) {
-            InsertConstantValue(TR, Val);
-            return true;
-          }
-        } else {
-          if (UpHypothesis->isConstantValue(TR, II->getOperand(0))) {
-            InsertConstantValue(TR, Val);
-            insertConstantsFrom(TR, *UpHypothesis);
-            return true;
-          }
-        }
-        if (EnzymeEnableRecursiveHypotheses) {
-          ReEvaluateValueIfInactiveValue[II->getOperand(0)].insert(Val);
-          if (TmpOrig != Val) {
-            ReEvaluateValueIfInactiveValue[II->getOperand(0)].insert(TmpOrig);
-          }
-        }
-      } else if (auto RMW = dyn_cast<AtomicRMWInst>(TmpOrig)) {
-        if (directions == UP) {
-          if (isConstantValue(TR, RMW->getPointerOperand())) {
-            InsertConstantValue(TR, Val);
-            return true;
-          }
-        } else {
-          if (UpHypothesis->isConstantValue(TR, RMW->getPointerOperand())) {
-            InsertConstantValue(TR, Val);
-            insertConstantsFrom(TR, *UpHypothesis);
-            return true;
-          }
-        }
-        if (EnzymeEnableRecursiveHypotheses) {
-          ReEvaluateValueIfInactiveValue[RMW->getPointerOperand()].insert(Val);
-          if (TmpOrig != Val) {
-            ReEvaluateValueIfInactiveValue[RMW->getPointerOperand()].insert(
-                TmpOrig);
-          }
-        }
-      } else if (auto *CompareExchange = dyn_cast<AtomicCmpXchgInst>(TmpOrig)) {
-        Value *PointerOperand = CompareExchange->getPointerOperand();
+      } else if (Value *PointerOperand = getMemoryPointerOperand(TmpOrig);
+                 PointerOperand &&
+                 (isa<LoadInst>(TmpOrig) || isNVLoad(TmpOrig) ||
+                  isa<AtomicRMWInst>(TmpOrig) ||
+                  isa<AtomicCmpXchgInst>(TmpOrig))) {
         if (directions == UP) {
           if (isConstantValue(TR, PointerOperand)) {
             InsertConstantValue(TR, Val);
@@ -1902,8 +1865,9 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
         }
         if (EnzymeEnableRecursiveHypotheses) {
           ReEvaluateValueIfInactiveValue[PointerOperand].insert(Val);
-          if (TmpOrig != Val)
+          if (TmpOrig != Val) {
             ReEvaluateValueIfInactiveValue[PointerOperand].insert(TmpOrig);
+          }
         }
       } else if (auto op = dyn_cast<CallInst>(TmpOrig)) {
         if (isInactiveCall(*op) || op->hasFnAttr("enzyme_inactive_val") ||
@@ -2701,9 +2665,18 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
   // this value is inactive, we are inactive Since we won't look at uses to
   // prove, we can inductively assume this is inactive
   if (directions & UP) {
-    if (!UpHypothesis)
+    if (!UpHypothesis) {
+      if (directions == 3) {
+        if (Value *MemPtr = getMemoryPointerOperand(Val)) {
+          if (auto *GV = dyn_cast<GlobalVariable>(getBaseObject(MemPtr))) {
+            if (GV->hasInternalLinkage() || GV->hasPrivateLinkage())
+              isConstantValue(TR, GV);
+          }
+        }
+      }
       UpHypothesis =
           std::unique_ptr<ActivityAnalyzer>(new ActivityAnalyzer(*this, UP));
+    }
     if (directions == UP && !isa<PHINode>(Val)) {
       if (isInstructionInactiveFromOrigin(TR, Val, true)) {
         InsertConstantValue(TR, Val);
@@ -2812,8 +2785,7 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
   if (auto SI = dyn_cast<StoreInst>(inst)) {
     // if either src or dst is inactive, there cannot be a transfer of active
     // values and thus the store is inactive
-    if (isConstantValue(TR, SI->getValueOperand()) ||
-        isConstantValue(TR, SI->getPointerOperand())) {
+    if (isConstantValue(TR, SI->getValueOperand())) {
       if (EnzymePrintActivity)
         llvm::errs() << " constant instruction as store operand is inactive "
                      << *inst << "\n";
@@ -2821,23 +2793,26 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
     }
   }
 
-  if (auto *CompareExchange = dyn_cast<AtomicCmpXchgInst>(inst)) {
-    if (isConstantValue(TR, CompareExchange->getPointerOperand())) {
+  if (auto *II = dyn_cast<IntrinsicInst>(inst);
+      II && II->getIntrinsicID() == Intrinsic::masked_store) {
+    if (isConstantValue(TR, II->getOperand(0))) {
       if (EnzymePrintActivity)
-        llvm::errs() << " constant instruction as compare-and-exchange pointer "
-                        "operand is inactive "
-                     << *inst << '\n';
+        llvm::errs()
+            << " constant instruction as masked store operand is inactive "
+            << *inst << "\n";
       return true;
     }
   }
 
-  if (auto RMW = dyn_cast<AtomicRMWInst>(inst)) {
-    // if either src or dst is inactive, there cannot be a transfer of active
-    // values and thus the store is inactive
-    if (isConstantValue(TR, RMW->getPointerOperand())) {
+  if (Value *MemPtr = getMemoryPointerOperand(inst)) {
+    bool isMaskedLoad =
+        isa<IntrinsicInst>(inst) &&
+        cast<IntrinsicInst>(inst)->getIntrinsicID() == Intrinsic::masked_load;
+    if (!isMaskedLoad && !isa<LoadInst>(inst) && !isNVLoad(inst) &&
+        isConstantValue(TR, MemPtr)) {
       if (EnzymePrintActivity)
         llvm::errs()
-            << " constant instruction as rmw pointer operand is inactive "
+            << " constant instruction as memory pointer operand is inactive "
             << *inst << "\n";
       return true;
     }
@@ -3276,17 +3251,23 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                   << *val << " via " << *TmpOrig << "\n";
             continue;
           }
-          if (isa<AllocaInst>(TmpOrig) || isAllocationCall(TmpOrig, TLI)) {
-            done.insert(
-                std::make_tuple((User *)SI, SI->getPointerOperand(), UA));
+          if (isa<AllocaInst>(TmpOrig) || isAllocationCall(TmpOrig, TLI) ||
+              (SI->getParent()->getParent() == TR.getFunction() &&
+               isa<GlobalVariable>(TmpOrig) &&
+               (cast<GlobalVariable>(TmpOrig)->hasInternalLinkage() ||
+                cast<GlobalVariable>(TmpOrig)->hasPrivateLinkage()))) {
             // If we are capturing a variable v, we need to check any loads or
             // stores into that variable, even if we are checking only for
             // stores.
             auto UA2 = UA;
             if (UA == UseActivity::OnlyStores ||
                 UA == UseActivity::OnlyNonPointerStores ||
-                UA == UseActivity::AllStores)
+                UA == UseActivity::AllStores || isa<GlobalVariable>(TmpOrig))
               UA2 = UseActivity::None;
+            done.insert(
+                std::make_tuple((User *)SI, SI->getPointerOperand(), UA));
+            done.insert(
+                std::make_tuple((User *)SI, SI->getPointerOperand(), UA2));
             for (const auto a : TmpOrig->users()) {
               todo.push_back(std::make_tuple(a, TmpOrig, UA2));
             }
@@ -3659,6 +3640,64 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
           }
           for (auto u : call->users()) {
             todo.push_back(std::make_tuple(u, a, UseActivity::None));
+          }
+          continue;
+        }
+      }
+    }
+
+    if (auto *CX = dyn_cast<AtomicCmpXchgInst>(a)) {
+      if (notForAnalysis.count(CX->getParent()))
+        continue;
+      if (CX->getPointerOperand() != parent &&
+          CX->getNewValOperand() != parent) {
+        // The compare operand only selects the i1 success flag and does not
+        // propagate derivatives to memory or to the loaded old value.
+        continue;
+      }
+      if (CX->getPointerOperand() == parent &&
+          CX->getNewValOperand() != parent) {
+        if (UA == UseActivity::OnlyLoads) {
+          for (auto u : CX->users())
+            todo.push_back(std::make_tuple(u, (Value *)CX, UseActivity::None));
+          continue;
+        }
+        if (UA == UseActivity::OnlyStores) {
+          Value *NewVal = CX->getNewValOperand();
+          if (ConstantValues.count(NewVal) || isa<ConstantInt>(NewVal) ||
+              TR.query(NewVal)[{-1}].isIntegral())
+            continue;
+          ActiveVal = NewVal;
+        }
+      }
+      if (CX->getNewValOperand() == parent &&
+          CX->getPointerOperand() != parent) {
+        auto PtrBases = getBaseObjects(CX->getPointerOperand());
+        bool AllSafe = !PtrBases.empty();
+        SmallVector<Value *, 2> NewLocals;
+        for (auto v : PtrBases) {
+          if (AllocaSet.count(v) || (UA == PUA && v == val) ||
+              (PUA == UseActivity::OnlyLoads && v == val))
+            continue;
+          if (isa<AllocaInst>(v) || isAllocationCall(v, TLI) ||
+              (isa<GlobalVariable>(v) &&
+               (cast<GlobalVariable>(v)->hasInternalLinkage() ||
+                cast<GlobalVariable>(v)->hasPrivateLinkage()))) {
+            NewLocals.push_back(v);
+            continue;
+          }
+          AllSafe = false;
+          break;
+        }
+        if (AllSafe) {
+          auto UA2 = (UA == UseActivity::None || UA == UseActivity::OnlyLoads)
+                         ? UseActivity::OnlyLoads
+                         : UseActivity::None;
+          for (auto *v : NewLocals) {
+            for (const auto u : v->users())
+              todo.push_back(std::make_tuple(u, v, UA2));
+            if (UA2 == UseActivity::None)
+              AllocaSet.insert(v);
           }
           continue;
         }

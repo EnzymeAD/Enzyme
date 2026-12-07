@@ -2954,6 +2954,29 @@ llvm::CallInst *createIntrinsicCall(llvm::IRBuilderBase &B,
 
 bool isNVLoad(const llvm::Value *V);
 
+/// Return the memory pointer operand of a direct single-pointer memory
+/// instruction (load, store, NVVM ldu/ldg load, masked load/store, atomicrmw,
+/// or cmpxchg), or nullptr otherwise.
+inline llvm::Value *getMemoryPointerOperand(llvm::Value *V) {
+  if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(V))
+    return LI->getPointerOperand();
+  if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(V))
+    return SI->getPointerOperand();
+  if (isNVLoad(V))
+    return llvm::cast<llvm::Instruction>(V)->getOperand(0);
+  if (auto *RMW = llvm::dyn_cast<llvm::AtomicRMWInst>(V))
+    return RMW->getPointerOperand();
+  if (auto *CX = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(V))
+    return CX->getPointerOperand();
+  if (auto *II = llvm::dyn_cast<llvm::IntrinsicInst>(V)) {
+    if (II->getIntrinsicID() == llvm::Intrinsic::masked_load)
+      return II->getOperand(0);
+    if (II->getIntrinsicID() == llvm::Intrinsic::masked_store)
+      return II->getOperand(1);
+  }
+  return nullptr;
+}
+
 //! Check if value if b captured after definition before executing inst.
 //! If checkLoadCaptured != 0, also consider catpures of any loads of the value
 //! as a capture (for the number of loads set). With TLI, passing the value to
