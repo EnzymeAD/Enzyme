@@ -2,17 +2,17 @@
 ; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg)" -S | FileCheck %s --check-prefix=OUTER; fi
 
 ; Two sibling loops load the same h[2*i]. Only the load in the first loop is
-; cached; the reverse of the second loop reuses that cache and must index it
-; with the second loop's induction variable.
+; cached, by a strided copy ahead of that loop; the reverse of the second loop
+; reuses that cache and must index it with the second loop's induction variable.
 
 ; CHECK: define internal void @diffef(
 ; CHECK:   [[CACHE:%.+]] = tail call {{.*}} ptr @malloc(i64 64), !enzyme_cache_alloc
 ; CHECK-NOT: !enzyme_cache_alloc
-; CHECK: loop1:
 ; CHECK:   [[I:%.+]] = phi i64
 ; CHECK:   [[HV:%.+]] = load double, ptr
 ; CHECK:   [[SLOT:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 [[I]]
 ; CHECK:   store double [[HV]], ptr [[SLOT]]
+; CHECK: loop1:
 
 ; CHECK: invertloop1:
 ; CHECK:   [[IV1:%.+]] = phi i64 [ %{{.+}}, %incinvertloop1 ], [ 7, %invertloop2 ]
@@ -84,7 +84,8 @@ declare void @__enzyme_autodiff(...)
 ; OUTER-NOT: undef
 ; OUTER: [[IVB:%.+]] = phi i64 [ 7, %{{.+}} ], [ %{{.+}}, %incinvertloopB ]
 ; OUTER-NOT: undef
-; OUTER: [[GEPB:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 [[IVB]]
+; OUTER: [[BASEB:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHE]], i64 0
+; OUTER-NEXT: [[GEPB:%.+]] = getelementptr inbounds {{.*}}, ptr [[BASEB]], i64 [[IVB]]
 ; OUTER-NEXT: load double, ptr [[GEPB]]
 ; OUTER-NOT: undef
 ; OUTER: incinvertloopB:
