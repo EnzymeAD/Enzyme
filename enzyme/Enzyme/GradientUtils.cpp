@@ -665,6 +665,8 @@ Value *GradientUtils::getNewFromOriginal(const Value *originst) const {
     return const_cast<Value *>(originst);
   auto f = originalToNewFn.find(originst);
   if (f == originalToNewFn.end()) {
+    if (isa<GlobalValue>(originst))
+      return const_cast<Value *>(originst);
     errs() << *oldFunc << "\n";
     errs() << *newFunc << "\n";
     dumpMap(originalToNewFn, [&](const Value *const &v) -> bool {
