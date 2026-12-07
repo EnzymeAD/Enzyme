@@ -7,7 +7,7 @@
 ; element slices have Unknown or partially-float TypeTrees must fold to a
 ; Constant rather than emitting runtime alloca/load instructions.
 
-; CHECK: @tab_shadow = global [16 x i8] zeroinitializer
+; CHECK: @tab_shadow = common global [16 x i8] zeroinitializer
 @tab = global [16 x i8] c"UUUUUU\D5?\00\00\00\00\00\00\D0?", align 8
 
 ; Bytes 0..7 are accessed as double (0.5), bytes 8..11 as i32 (42), and bytes

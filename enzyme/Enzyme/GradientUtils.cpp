@@ -4821,28 +4821,6 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
-/// True if \p GV is a local global that was external before the ThinLTO
-/// thin link internalized it, e.g. because the summary found it write-only or
-/// read-only and gave each importing module its own copy. The `!guid` of such
-/// a global is still the GUID of its external name, while a global that was
-/// local in the source has a GUID that includes its file name.
-static bool wasInternalizedByThinLTO(const GlobalVariable *GV) {
-  // Set by the function importer on write-only and read-only variables.
-  for (Attribute A : GV->getAttributes())
-    if (A.isStringAttribute() && A.getKindAsString() == "thinlto-internalize")
-      return true;
-#if LLVM_VERSION_MAJOR >= 21
-  auto MD = dyn_cast_or_null<MDTuple>(GV->getMetadata("guid"));
-  if (!MD || MD->getNumOperands() != 1)
-    return false;
-  auto CI = mdconst::dyn_extract<ConstantInt>(MD->getOperand(0));
-  return CI && CI->getZExtValue() ==
-                   GlobalValue::getGUIDAssumingExternalLinkage(GV->getName());
-#else
-  return false;
-#endif
-}
-
 /// Create the shadow of a global \p GV visible to other object files as a
 /// zero-initialized common symbol named `<name>_shadow`. Every object file that
 /// differentiates through \p GV (or declares it) emits the same symbol and the
@@ -4851,11 +4829,8 @@ static bool wasInternalizedByThinLTO(const GlobalVariable *GV) {
 /// A program may also define `<name>_shadow` itself, e.g. to read or seed the
 /// derivative, and that strong definition wins over the common ones.
 ///
-/// A global that ThinLTO internalized (see wasInternalizedByThinLTO) still
-/// names one object of the program, so it gets the same common shadow.
-///
 /// Returns nullptr when such a shadow is not valid, and the caller then keeps
-/// the per-module shadow: globals local in the source, constant globals,
+/// the per-module shadow: local globals, constant globals,
 /// thread-local or non-default address spaces, contents that type analysis
 /// \p TT finds to hold a pointer, and an initializer whose shadow, as computed
 /// by \p InvertInitializer, is not all zero.
@@ -4865,7 +4840,7 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(
   if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
       GV->hasSection())
     return nullptr;
-  if (GV->hasLocalLinkage() && !wasInternalizedByThinLTO(GV))
+  if (GV->hasLocalLinkage())
     return nullptr;
   Type *T = GV->getValueType();
   if (!T->isSized())
