@@ -96,6 +96,25 @@ static inline void resetClonedGUID(llvm::Function *F) {
 #endif
 }
 
+/// Undo on a clone what PreserveNVVM's begin pass did to the function it was
+/// cloned from: restore its inlining attributes and drop the prev_* attributes,
+/// so that the end pass does not give the clone the original's linkage.
+static inline void dropPreservedLinkage(llvm::Function *F) {
+  if (!F->hasFnAttribute("prev_fixup"))
+    return;
+  F->removeFnAttr("prev_fixup");
+  if (F->hasFnAttribute("prev_always_inline")) {
+    F->addFnAttr(llvm::Attribute::AlwaysInline);
+    F->removeFnAttr("prev_always_inline");
+  }
+  if (F->hasFnAttribute("prev_no_inline"))
+    F->removeFnAttr("prev_no_inline");
+  else
+    F->removeFnAttr(llvm::Attribute::NoInline);
+  F->removeFnAttr("prev_linkage");
+  F->removeFnAttr("prev_compiler_used");
+}
+
 /// The condition of a branch isConditionalBranch says yes to.
 static inline llvm::Value *getBranchCondition(llvm::Value *V) {
 #if LLVM_VERSION_MAJOR >= 24
