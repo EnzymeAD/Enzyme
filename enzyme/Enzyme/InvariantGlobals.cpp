@@ -91,6 +91,8 @@ struct Roots {
   // UnknownOffset
   std::map<const GlobalVariable *, int64_t> Globals;
   bool Unknown = false;
+  // The pointer may be one stored in a local object.
+  bool FromLocal = false;
   void addGlobal(const GlobalVariable *G, int64_t Off) {
     auto [it, inserted] = Globals.emplace(G, Off);
     if (!inserted && it->second != Off)
@@ -102,6 +104,7 @@ struct Roots {
     for (auto &[G, Off] : R.Globals)
       addGlobal(G, Off);
     Unknown |= R.Unknown;
+    FromLocal |= R.FromLocal;
   }
   void forgetOffsets() {
     for (auto &[G, Off] : Globals)
@@ -458,6 +461,7 @@ private:
       auto found = LocalContents.find(localBase(V));
       if (found != LocalContents.end())
         R = found->second;
+      R.FromLocal = true;
     } else if (isa<Function>(V) || isa<ConstantData>(V))
       ;
     else if (auto *L = dyn_cast<LoadInst>(V)) {
@@ -517,11 +521,14 @@ private:
             add(B, roots(S->getValueOperand()));
         } else if (auto *MT = dyn_cast<MemTransferInst>(&I)) {
           if (auto *B = localBase(MT->getDest())) {
-            // copying e.g. floating-point data of a global copies no pointers
+            // A copy from a local object copies the pointers stored in it.
+            // Any other copy copies the pointers the source memory holds:
+            // none for e.g. the floating-point data of a global.
             Roots Src = roots(MT->getSource());
-            for (auto it = Src.Globals.begin(); it != Src.Globals.end();)
-              it = mayHoldPointers(it->first) ? std::next(it)
-                                              : Src.Globals.erase(it);
+            if (!Src.FromLocal)
+              for (auto it = Src.Globals.begin(); it != Src.Globals.end();)
+                it = mayHoldPointers(it->first) ? std::next(it)
+                                                : Src.Globals.erase(it);
             add(B, Src);
           }
         } else if (auto *CB = dyn_cast<CallBase>(&I)) {
