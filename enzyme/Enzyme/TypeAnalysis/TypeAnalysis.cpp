@@ -2965,6 +2965,23 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
     TypeTree any = getAnalysis(I.getTrueValue()).JustAnything();
     any &= getAnalysis(I.getFalseValue()).JustAnything();
     vd |= any;
+    if (I.getType()->isIntOrIntVectorTy()) {
+      auto getIntType = [&](Value *v) {
+        return I.getType()->isIntegerTy() ? getAnalysis(v).Inner0()
+                                          : getAnalysis(v)[{-1}];
+      };
+      auto cur = I.getType()->isIntegerTy() ? vd.Inner0() : vd[{-1}];
+      if (cur == BaseType::Unknown || cur == BaseType::Anything) {
+        auto t = getIntType(I.getTrueValue());
+        auto f = getIntType(I.getFalseValue());
+        if ((t == BaseType::Integer || t == BaseType::Anything) &&
+            (f == BaseType::Integer || f == BaseType::Anything)) {
+          if (mustRemainInteger(&I)) {
+            vd = TypeTree(BaseType::Integer).Only(-1, &I);
+          }
+        }
+      }
+    }
     updateAnalysis(&I, vd, &I);
   }
 }
