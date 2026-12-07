@@ -6968,6 +6968,15 @@ bool TypeAnalyzer::mustRemainInteger(Value *val, bool *returned) {
       }
       continue;
     }
+    if (auto SI = dyn_cast<SelectInst>(u)) {
+      if (SI->getTrueValue() != val && SI->getFalseValue() != val)
+        continue;
+      if (!mustRemainInteger(u, returned)) {
+        seen[val].first = false;
+        seen[val].second |= seen[u].second;
+      }
+      continue;
+    }
     if (auto gep = dyn_cast<GetElementPtrInst>(u)) {
       if (gep->isInBounds() && gep->getPointerOperand() != val) {
         continue;
