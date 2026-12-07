@@ -4821,6 +4821,25 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
+/// True if \p TT gives a type to every byte of an object of \p Size bytes.
+static bool allBytesKnown(const TypeTree &TT, size_t Size,
+                          const DataLayout &DL) {
+  if (TT[{-1}].isKnown())
+    return true;
+  for (size_t I = 0; I < Size;) {
+    ConcreteType CT = TT[{(int)I}];
+    if (!CT.isKnown())
+      return false;
+    if (CT == BaseType::Pointer)
+      I += DL.getPointerSize(0);
+    else if (Type *FT = CT.isFloat())
+      I += (DL.getTypeSizeInBits(FT) + 7) / 8;
+    else
+      ++I;
+  }
+  return true;
+}
+
 /// Create the shadow of a global \p GV visible to other object files as a
 /// zero-initialized common symbol named `<name>_shadow`. Every object file that
 /// differentiates through \p GV (or declares it) emits the same symbol and the
@@ -4830,10 +4849,10 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
 /// derivative, and that strong definition wins over the common ones.
 ///
 /// Returns nullptr when such a shadow is not valid, and the caller then keeps
-/// the per-module shadow: local globals, constant globals,
-/// thread-local or non-default address spaces, contents that type analysis
-/// \p TT finds to hold a pointer, and an initializer whose shadow, as computed
-/// by \p InvertInitializer, is not all zero.
+/// the per-module shadow: local globals, constant globals, thread-local or
+/// non-default address spaces, and a nonzero initializer that is not fully
+/// typed by \p TT or whose shadow, as computed by \p InvertInitializer, is not
+/// all zero.
 static GlobalVariable *getOrCreateCommonGlobalShadow(
     GlobalVariable *GV, const TypeTree &TT,
     function_ref<Value *(Constant *)> InvertInitializer) {
@@ -4845,17 +4864,16 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(
   Type *T = GV->getValueType();
   if (!T->isSized())
     return nullptr;
-  for (auto &Entry : TT.getMapping())
-    if (Entry.second == BaseType::Pointer)
+  Module &M = *GV->getParent();
+  const DataLayout &DL = M.getDataLayout();
+  if (GV->hasInitializer() && !GV->getInitializer()->isNullValue()) {
+    if (!allBytesKnown(TT, DL.getTypeAllocSize(T).getFixedValue(), DL))
       return nullptr;
-  if (GV->hasInitializer()) {
     auto *ShadowInit =
         dyn_cast<Constant>(InvertInitializer(GV->getInitializer()));
     if (!ShadowInit || !ShadowInit->isNullValue())
       return nullptr;
   }
-  Module &M = *GV->getParent();
-  const DataLayout &DL = M.getDataLayout();
   if (DL.getTypeAllocSize(T).isZero())
     return nullptr;
 

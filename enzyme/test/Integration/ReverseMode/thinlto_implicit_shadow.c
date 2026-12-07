@@ -27,9 +27,11 @@ double __enzyme_autodiff(void *, ...);
 // The noinline calls keep the shadow of state from being localized to an
 // alloca in the combined reverse pass. state is read as well as written: a
 // variable that is only written is internalized by the thin link, and its
-// stores are then inactive.
+// stores are then inactive. state is zero-initialized and main sets state[0],
+// since a nonzero initializer only gets the common shadow when type analysis
+// types all of its bytes.
 #if defined(LIB)
-double state[4] = {1.0, 1.0, 1.0, 1.0};
+double state[4];
 __attribute__((noinline)) void step_lib(double x) {
   state[1] = state[0] * x * x;
 }
@@ -51,6 +53,7 @@ __attribute__((noinline)) void step_main(double x) {
 }
 void run_main(double x) { step_main(x); }
 int main() {
+  state[0] = 1.0;
   state_shadow[1] = 3.0;
   printf("main %f\n", __enzyme_autodiff((void *)run_main, 1.0));
   state_shadow[1] = 5.0;
