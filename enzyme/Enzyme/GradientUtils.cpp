@@ -7138,20 +7138,24 @@ end:;
   report_fatal_error("cannot find deal with ptr that isnt arg");
 }
 
-/// Two add recurrences with the same start, step and trip count take the same
-/// sequence of values, so an access indexed by one can stand in for an access
-/// indexed by the other at the same iteration -- provided the iterations are
-/// matched up. That holds for the same loop or for loops that do not contain
-/// one another. It does not for nested loops: in the inner loop, the outer
-/// recurrence stays fixed while the inner one moves (e.g. x[i] and x[j] in
-/// `for i, for j`).
+/// Whether an access through ar2 can stand in for an access through ar1 at the
+/// same iteration, for add recurrences with the same start, step and trip
+/// count. This holds within one loop. For two different loops it needs:
+/// - neither loop to contain the other: in the inner loop the outer recurrence
+///   stays fixed while the inner one moves (x[i] and x[j] in `for i, for j`);
+/// - every loop around ar2's loop to contain ar1's loop, so that the outer
+///   iterations at which ar2 was evaluated are the current ones at ar1.
+/// Matching the iterations of the two loops themselves is up to the caller.
 static bool addRecsCorrespond(const SCEVAddRecExpr *ar1,
                               const SCEVAddRecExpr *ar2) {
-  auto L1 = ar1->getLoop();
-  auto L2 = ar2->getLoop();
+  const Loop *L1 = ar1->getLoop();
+  const Loop *L2 = ar2->getLoop();
   if (L1 == L2)
     return true;
-  return !L1->contains(L2) && !L2->contains(L1);
+  if (L1->contains(L2) || L2->contains(L1))
+    return false;
+  const Loop *Parent2 = L2->getParentLoop();
+  return !Parent2 || Parent2->contains(L1);
 }
 
 Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
