@@ -794,6 +794,8 @@ UpgradeAllocasToMallocs(Function *NewF, DerivativeMode mode,
       IRBuilder<> B(II);
       auto newI = B.CreateCall(
           Marker, {SizeArg, II->getArgOperand(II->arg_size() - 1)});
+      // Like the lifetime intrinsic it replaces, the marker does not capture.
+      addCallSiteNoCapture(newI, 1);
       newI->takeName(II);
       newI->setDebugLoc(II->getDebugLoc());
       II->eraseFromParent();
