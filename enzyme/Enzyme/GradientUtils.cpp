@@ -7555,6 +7555,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       //    << " step2: " << *ar2->getStepRecurrence(SE) <<
                       //    "\n";
 
+                      // The cache of li2 is indexed by the induction variable
+                      // of li2's loop. If li is in another loop, read li2 at
+                      // the current iteration of li's loop.
+                      if (l1.var != l2.var) {
+                        Value *iteration = available.lookup(l1.var);
+                        if (!iteration)
+                          continue;
+                        available[l2.var] = iteration;
+                      }
                       inst = li2;
                       break;
                     }
