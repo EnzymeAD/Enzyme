@@ -7952,9 +7952,12 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
 
               auto origPH = cast_or_null<BasicBlock>(isOriginal(ctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+
+              // The memcpy reads the memory of every iteration ahead of the
+              // loop, so the loop has to read it on every iteration as well.
+              if (!executesEveryIteration(origInst->getParent(), ar1->getLoop(),
+                                          *OrigDT, notForAnalysis))
                 goto noSpeedCache;
-              }
 
               lim = unwrapM(l1.trueLimit, v,
                             /*available*/ ValueToValueMapTy(),
@@ -8092,9 +8095,11 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               bool failed = false;
               auto origPH = cast_or_null<BasicBlock>(isOriginal(nctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+              // Likewise, to hoist the memcpy out of a loop further out.
+              if (!executesEveryIteration(origInst->getParent(),
+                                          OrigLI->getLoopFor(isOriginal(ctx)),
+                                          *OrigDT, notForAnalysis))
                 break;
-              }
               Instruction *origTerm = origPH->getTerminator();
               allInstructionsBetween(
                   *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
