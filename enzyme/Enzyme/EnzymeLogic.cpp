@@ -446,14 +446,9 @@ struct CacheAnalysis {
     if (auto GV = dyn_cast<GlobalVariable>(obj)) {
       if (isADInvariantGlobal(GV))
         return false;
-      auto &DL = oldFunc->getParent()->getDataLayout();
-      APInt Off(DL.getIndexTypeSizeInBits(li.getOperand(0)->getType()), 0);
-      if (li.getOperand(0)->stripAndAccumulateConstantOffsets(
-              DL, Off, /*AllowNonInbounds*/ true) == GV &&
-          isADInvariantMemory(
-              GV, Off.getSExtValue(),
-              DL.getTypeStoreSize(li.getType()).getFixedValue()))
-        return false;
+      if (auto Load = dyn_cast<LoadInst>(&li))
+        if (isADInvariantLoad(GV, *Load))
+          return false;
     }
 
     // Check if pointer operand is overwritten after this function returns.
