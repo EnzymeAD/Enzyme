@@ -7946,90 +7946,137 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               }
           }
 
-          // A cache hoisted by an earlier lookup is looked up below.
-          if (scopeMap.find(inst) != scopeMap.end())
-            goto noSpeedCache;
-
-          auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
-
-          // Whether no instruction that may execute between the end of BB and
-          // the load writes to the memory the load reads.
-          auto notWrittenSince = [&](BasicBlock *BB) {
-            bool written = false;
-            allInstructionsBetween(*OrigLI, BB->getTerminator(), origInst,
-                                   [&](Instruction *I) -> bool {
-                                     written = I->mayWriteToMemory() &&
-                                               writesToMemoryReadBy(
-                                                   &TR, *OrigAA, TLI,
-                                                   /*maybeReader*/ origInst,
-                                                   /*maybeWriter*/ I);
-                                     return /*earlyBreak*/ written;
-                                   });
-            return !written;
-          };
-
           // The value read by a load does not depend on the iteration of a
           // loop around it when neither its address nor the memory at that
           // address change in that loop, so its cache does not need a
-          // dimension for that loop: one value per execution of the preheader
-          // is enough.
-          for (Loop *L = OrigLI->getLoopFor(origInst->getParent());
-               L && OrigSE->isLoopInvariant(scev1, L) &&
-               notWrittenSince(L->getLoopPreheader());
-               L = L->getParentLoop())
-            loadScope = getNewFromOriginal(L->getLoopPreheader());
+          // dimension for that loop. When the address is an add recurrence of
+          // a loop, the value depends on that loop through its induction
+          // variable alone, which then indexes the cache, and it does not
+          // depend on the iteration of the loops further out for as long as
+          // the recurrence and the memory read stay the same in them. Walk out
+          // of the loops around the load to find the outermost one this holds
+          // up to, whose preheader the cache is hoisted to.
+          if (scopeMap.find(inst) == scopeMap.end()) {
+            BasicBlock *origBB = origInst->getParent();
+            auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
 
-          // If the loads of a loop read addresses a fixed stride apart, the
-          // cache can be filled by one copy ahead of the loop: a memcpy if
-          // they read consecutive memory, and a strided copy otherwise.
-          Value *lim = nullptr;
-          BasicBlock *ctx = nullptr;
-          Value *start = nullptr;
-          // The stride in bytes, unless the copy is a memcpy.
-          Value *stride = nullptr;
-          const SCEV *strideSCEV = nullptr;
-          Value *loopVar = nullptr;
-          if (auto ar1 = dyn_cast<SCEVAddRecExpr>(scev1)) {
-            if (ar1->isAffine()) {
-              strideSCEV = ar1->getStepRecurrence(*OrigSE);
+            // Whether no instruction that may execute between the end of BB
+            // and the load writes to the memory the load reads.
+            auto notWrittenSince = [&](BasicBlock *BB) {
+              bool written = false;
+              allInstructionsBetween(*OrigLI, BB->getTerminator(), origInst,
+                                     [&](Instruction *I) -> bool {
+                                       written = I->mayWriteToMemory() &&
+                                                 writesToMemoryReadBy(
+                                                     &TR, *OrigAA, TLI,
+                                                     /*maybeReader*/ origInst,
+                                                     /*maybeWriter*/ I);
+                                       return /*earlyBreak*/ written;
+                                     });
+              return !written;
+            };
+
+            // The recurrence of the address, and its loop in the new function.
+            const SCEVAddRecExpr *AR = nullptr;
+            LoopContext idx;
+            // The last value of the induction variable of that loop.
+            Value *lastIdx = nullptr;
+            // The preheader of the outermost loop the cache is hoisted out of.
+            BasicBlock *origCtx = nullptr;
+            // Whether the cache is hoisted out of a loop other than that of
+            // the recurrence, which it then has no dimension for.
+            bool dropsLoop = false;
+            // Whether the load executes on every iteration of the loop of the
+            // recurrence, and of the loops around it the cache is hoisted out
+            // of.
+            bool always = true;
+
+            for (Loop *L = OrigLI->getLoopFor(origBB); L;
+                 L = L->getParentLoop()) {
+              BasicBlock *origPH = L->getLoopPreheader();
+              assert(origPH && "loop without a preheader");
+              const SCEVAddRecExpr *nextAR = AR;
+              if (AR) {
+                bool invariant = true;
+                for (const SCEV *Op : AR->operands())
+                  invariant &= OrigSE->isLoopInvariant(Op, L);
+                if (!invariant)
+                  break;
+              } else if (!OrigSE->isLoopInvariant(scev1, L)) {
+                nextAR = dyn_cast<SCEVAddRecExpr>(scev1);
+                if (!nextAR || nextAR->getLoop() != L ||
+                    (li->getType()->isIntegerTy(1) && EfficientBoolCache))
+                  break;
+                if (!getContext(getNewFromOriginal(L->getHeader()), idx) ||
+                    idx.dynamic || idx.offset)
+                  break;
+              }
+              if (!notWrittenSince(origPH))
+                break;
+              Value *nextLastIdx = nullptr;
+              if (nextAR) {
+                IRBuilder<> B(getNewFromOriginal(origPH)->getTerminator());
+                nextLastIdx = unwrapM(idx.trueLimit, B,
+                                      /*available*/ ValueToValueMapTy(),
+                                      UnwrapMode::AttemptFullUnwrapWithLookup);
+                if (!nextLastIdx)
+                  break;
+                always &=
+                    executesEveryIteration(origBB, L, *OrigDT, notForAnalysis);
+              }
+              dropsLoop |= nextAR == AR;
+              AR = nextAR;
+              lastIdx = nextLastIdx;
+              origCtx = origPH;
+            }
+
+            // If all of the loads execute and their addresses are a fixed
+            // stride apart, the cache can be filled by one copy ahead of the
+            // loops: a memcpy if they read consecutive memory, and a strided
+            // copy otherwise.
+            bool tryCopy = AR && always && AR->isAffine();
+            // The stride in bytes, unless the copy is a memcpy.
+            const SCEV *strideSCEV = nullptr;
+            if (tryCopy) {
+              strideSCEV = AR->getStepRecurrence(*OrigSE);
               if (auto step = dyn_cast<SCEVConstant>(strideSCEV))
                 if (step->getAPInt() == loadSize)
                   strideSCEV = nullptr;
-              // A strided copy would not pack the bits of the cache.
-              if (strideSCEV && li->getType()->isIntegerTy(1) &&
-                  EfficientBoolCache)
-                goto noSpeedCache;
-
-              LoopContext l1;
-              getContext(getNewFromOriginal(ar1->getLoop()->getHeader()), l1);
-
-              if (l1.dynamic)
-                goto noSpeedCache;
-
-              loopVar = l1.var;
-              ctx = l1.preheader;
-
-              IRBuilder<> v(ctx->getTerminator());
-
-              auto origPH = cast_or_null<BasicBlock>(isOriginal(ctx));
-              assert(origPH);
-
-              // The memcpy reads the memory of every iteration ahead of the
-              // loop, so the loop has to read it on every iteration as well.
-              if (!executesEveryIteration(origInst->getParent(), ar1->getLoop(),
-                                          *OrigDT, notForAnalysis))
-                goto noSpeedCache;
-
-              lim = unwrapM(l1.trueLimit, v,
-                            /*available*/ ValueToValueMapTy(),
-                            UnwrapMode::AttemptFullUnwrapWithLookup);
-              if (!lim) {
-                goto noSpeedCache;
+              // The strided copy computes its offsets in the type of the
+              // number of iterations.
+              if (strideSCEV &&
+                  (!isa<IntegerType>(strideSCEV->getType()) ||
+                   strideSCEV->getType()->getIntegerBitWidth() >
+                       lastIdx->getType()->getIntegerBitWidth())) {
+                tryCopy = false;
+                strideSCEV = nullptr;
               }
-              lim = v.CreateAdd(lim, ConstantInt::get(lim->getType(), 1), "",
-                                true, true);
+            }
 
-              {
+            if (origCtx && !AR) {
+              loadScope = getNewFromOriginal(origCtx);
+            } else if (origCtx && (tryCopy || dropsLoop)) {
+              BasicBlock *ctx = getNewFromOriginal(origCtx);
+              IRBuilder<> v(ctx->getTerminator());
+              v.setFastMathFlags(getFast());
+
+              // The number of iterations of the loop of the recurrence, one
+              // more than the last value of its induction variable. That
+              // value is meaningless ahead of a loop which does not execute,
+              // and may then be negative: allocate nothing.
+              Value *lim =
+                  v.CreateAdd(lastIdx, ConstantInt::get(lastIdx->getType(), 1),
+                              "", /*NUW*/ always, /*NSW*/ always);
+              if (!always) {
+                auto zero = ConstantInt::get(lim->getType(), 0);
+                lim = v.CreateSelect(v.CreateICmpSLT(lim, zero), zero, lim);
+              }
+
+              // The address the copy starts from, and its stride in bytes
+              // unless it is a memcpy.
+              Value *start = nullptr;
+              Value *stride = nullptr;
+              if (tryCopy) {
 #if LLVM_VERSION_MAJOR >= 12
                 Value *start0;
                 Value *stride0 = nullptr;
@@ -8044,78 +8091,83 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       "enzyme", /*PreserveLCSSA = */ false);
 #endif
 
-                  // Expand at the memcpy, which is in the preheader: the
-                  // expander may reuse an existing value, which then has to
-                  // dominate the memcpy.
-                  OrigExp.setInsertPoint(origPH->getTerminator());
+                  // Expand at the copy: the expander may reuse an existing
+                  // value, which then has to dominate the copy.
+                  OrigExp.setInsertPoint(origCtx->getTerminator());
 
                   start0 = OrigExp.expandCodeFor(
-                      ar1->getStart(), li->getPointerOperand()->getType());
+                      AR->getStart(), li->getPointerOperand()->getType());
                   if (strideSCEV)
                     stride0 = OrigExp.expandCodeFor(strideSCEV);
                   InsertedInstructions = OrigExp.getAllInsertedInstructions();
                 }
 
-                ValueToValueMapTy available;
-                for (const auto &pair : originalToNewFn) {
-                  if (pair.first->getType() == pair.second->getType())
-                    available[pair.first] = pair.second;
-                }
-
-                // Sort so that later instructions do not dominate earlier
-                // instructions.
-                llvm::stable_sort(InsertedInstructions,
-                                  [this](Instruction *A, Instruction *B) {
-                                    return OrigDT->dominates(A, B);
-                                  });
+                // If the expander inserted a phi, the start or stride is only
+                // available at the copy through a new induction variable of a
+                // loop around it. Do without the copy then.
                 bool needsPHI = false;
                 for (auto a : InsertedInstructions) {
-                  // If the expander inserted a phi, the start is only
-                  // available at the memcpy through a new induction variable
-                  // of a loop around it. Do without the memcpy then.
                   if (isa<PHINode>(a)) {
                     needsPHI = true;
                     break;
                   }
-                  auto uwV =
-                      unwrapM(a, v, available, UnwrapMode::AttemptSingleUnwrap,
-                              /*scope*/ nullptr, /*cache*/ false);
-                  auto uw = dyn_cast<Instruction>(uwV);
-                  assert(uwV->getType() == a->getType());
-#ifndef NDEBUG
-                  if (uw) {
-                    for (size_t i = 0; i < uw->getNumOperands(); i++) {
-                      auto op = uw->getOperand(i);
-                      if (auto arg = dyn_cast<Argument>(op))
-                        assert(arg->getParent() == newFunc);
-                      else if (auto inst = dyn_cast<Instruction>(op))
-                        assert(inst->getParent()->getParent() == newFunc);
-                    }
-                    assert(uw->getParent()->getParent() == newFunc);
-                  }
-#endif
-                  available[a] = uwV;
-                  if (uw)
-                    unwrappedLoads.erase(uw);
                 }
 
                 if (!needsPHI) {
+                  ValueToValueMapTy available;
+                  for (const auto &pair : originalToNewFn) {
+                    if (pair.first->getType() == pair.second->getType())
+                      available[pair.first] = pair.second;
+                  }
+
+                  // Sort so that later instructions do not dominate earlier
+                  // instructions.
+                  llvm::stable_sort(InsertedInstructions,
+                                    [this](Instruction *A, Instruction *B) {
+                                      return OrigDT->dominates(A, B);
+                                    });
+                  for (auto a : InsertedInstructions) {
+                    auto uwV = unwrapM(a, v, available,
+                                       UnwrapMode::AttemptSingleUnwrap,
+                                       /*scope*/ nullptr, /*cache*/ false);
+                    auto uw = dyn_cast<Instruction>(uwV);
+                    assert(uwV->getType() == a->getType() &&
+                           "unwrapped value changed type");
+#ifndef NDEBUG
+                    if (uw) {
+                      for (size_t i = 0; i < uw->getNumOperands(); i++) {
+                        auto op = uw->getOperand(i);
+                        if (auto arg = dyn_cast<Argument>(op))
+                          assert(arg->getParent() == newFunc &&
+                                 "argument from wrong function");
+                        else if (auto inst = dyn_cast<Instruction>(op))
+                          assert(inst->getParent()->getParent() == newFunc &&
+                                 "operand from wrong function");
+                      }
+                      assert(uw->getParent()->getParent() == newFunc &&
+                             "unwrapped instruction in wrong function");
+                    }
+#endif
+                    available[a] = uwV;
+                    if (uw)
+                      unwrappedLoads.erase(uw);
+                  }
+
                   start = isa<Constant>(start0) ? start0
                                                 : (Value *)available[start0];
                   if (stride0)
                     stride = isa<Constant>(stride0)
                                  ? stride0
                                  : (Value *)available[stride0];
+                  if (!start) {
+                    llvm::errs() << "old: " << *oldFunc << '\n';
+                    llvm::errs() << "new: " << *newFunc << '\n';
+                    llvm::errs() << "start0: " << *start0 << '\n';
+                  }
+                  assert(start && "could not unwrap the start");
                   assert((!stride0 || stride) && "could not unwrap the stride");
                 }
-                if (!start && !needsPHI) {
-                  llvm::errs() << "old: " << *oldFunc << "\n";
-                  llvm::errs() << "new: " << *newFunc << "\n";
-                  llvm::errs() << "start0: " << *start0 << "\n";
-                }
-                assert((start || needsPHI) && "could not unwrap the start");
 
-                available.clear();
                 // The phi of a new induction variable and its increment use
                 // one another.
                 for (auto I : InsertedInstructions) {
@@ -8129,165 +8181,113 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
 #endif
               }
 
-              if (!start)
-                goto noSpeedCache;
+              if (start || dropsLoop) {
+                LoopContext tmp;
+                bool forceSingleIter = false;
+                if (!getContext(ctx, tmp)) {
+                  forceSingleIter = true;
+                } else if (auto limInst = dyn_cast<Instruction>(lim)) {
+                  if (limInst->getParent() == ctx ||
+                      !DT.dominates(limInst->getParent(), ctx)) {
+                    forceSingleIter = true;
+                  }
+                }
+                LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
+                                  ctx, forceSingleIter);
 
-              // The strided copy computes its offsets in the type of the
-              // number of iterations.
-              if (stride && stride->getType()->getIntegerBitWidth() >
-                                lim->getType()->getIntegerBitWidth())
-                goto noSpeedCache;
+                // if freeing reverseblocks must exist
+                assert(reverseBlocks.size() &&
+                       "freeing the cache needs a reverse pass");
+                AllocaInst *cache = createCacheForScope(
+                    lctx, li->getType(), li->getName(), /*shouldFree*/ true,
+                    /*allocate*/ true, /*extraSize*/ lim);
+                assert(cache && "no cache was created");
+                scopeMap.insert(
+                    std::make_pair(inst, std::make_pair(cache, lctx)));
+                hoistedLoadCaches[cache] = std::make_pair(
+                    WeakTrackingVH(lim), WeakTrackingVH(idx.var));
 
-              if (!notWrittenSince(origPH))
-                goto noSpeedCache;
-            }
-          }
-
-          if (ctx && lim && start) {
-            Value *firstLim = lim;
-            Value *firstStart = start;
-            Value *firstStride = stride;
-            while (Loop *L = LI.getLoopFor(ctx)) {
-              BasicBlock *nctx = L->getLoopPreheader();
-              assert(nctx);
-              auto origPH = cast_or_null<BasicBlock>(isOriginal(nctx));
-              assert(origPH);
-              // Likewise, to hoist the memcpy out of a loop further out.
-              if (!executesEveryIteration(origInst->getParent(),
-                                          OrigLI->getLoopFor(isOriginal(ctx)),
-                                          *OrigDT, notForAnalysis))
-                break;
-              if (!notWrittenSince(origPH))
-                break;
-              if (strideSCEV &&
-                  !OrigSE->isLoopInvariant(strideSCEV,
-                                           OrigLI->getLoopFor(isOriginal(ctx))))
-                break;
-              IRBuilder<> nv(nctx->getTerminator());
-              Value *nlim = unwrapM(firstLim, nv,
-                                    /*available*/ ValueToValueMapTy(),
-                                    UnwrapMode::AttemptFullUnwrapWithLookup);
-              if (!nlim)
-                break;
-              Value *nstart = unwrapM(firstStart, nv,
+                assert(isOriginalBlock(*v.GetInsertBlock()) &&
+                       "the cache is filled in the forward pass");
+                if (!start) {
+                  // Store each value as it is read.
+                  storeInstructionInCache(
+                      lctx, inst, cache,
+                      inst->getMetadata(LLVMContext::MD_tbaa),
+                      /*extraSize*/ lim, /*extraOffset*/ idx.var);
+                } else {
+                  Value *outer =
+                      getCachePointer(li->getType(),
+                                      /*inForwardPass*/ true, v, lctx, cache,
+                                      /*storeinstorecache*/ true,
                                       /*available*/ ValueToValueMapTy(),
-                                      UnwrapMode::AttemptFullUnwrapWithLookup);
-              if (!nstart)
-                break;
-              Value *nstride = nullptr;
-              if (firstStride) {
-                nstride = unwrapM(firstStride, nv,
-                                  /*available*/ ValueToValueMapTy(),
-                                  UnwrapMode::AttemptFullUnwrapWithLookup);
-                if (!nstride)
-                  break;
+                                      /*extraSize*/ lim);
+                  auto bsize = newFunc->getParent()
+                                   ->getDataLayout()
+                                   .getTypeAllocSizeInBits(li->getType()) /
+                               8;
+                  if (stride) {
+                    auto IT = cast<IntegerType>(lim->getType());
+                    auto copy = getOrInsertMemcpyByteStrided(
+                        *newFunc->getParent(), li->getType(),
+                        cast<PointerType>(outer->getType()),
+                        cast<PointerType>(start->getType()), IT,
+                        getCacheAlignment((unsigned)bsize),
+                        li->getAlign().value());
+                    Value *stride_arg = v.CreateSExt(stride, IT);
+                    if (auto I = dyn_cast<Instruction>(stride_arg))
+                      if (I != stride)
+                        scopeInstructions[cache].push_back(I);
+                    Value *nargs[] = {outer, start, lim, stride_arg};
+                    scopeInstructions[cache].push_back(
+                        v.CreateCall(copy, nargs));
+                  } else {
+                    auto dst_arg = v.CreateBitCast(
+                        outer, getInt8PtrTy(inst->getContext(),
+                                            cast<PointerType>(outer->getType())
+                                                ->getAddressSpace()));
+                    scopeInstructions[cache].push_back(
+                        cast<Instruction>(dst_arg));
+                    auto src_arg = v.CreateBitCast(
+                        start, getInt8PtrTy(inst->getContext(),
+                                            cast<PointerType>(start->getType())
+                                                ->getAddressSpace()));
+                    auto len_arg =
+                        v.CreateMul(ConstantInt::get(lim->getType(), loadSize),
+                                    lim, "", true, true);
+                    if (Instruction *I = dyn_cast<Instruction>(len_arg))
+                      scopeInstructions[cache].push_back(I);
+                    auto volatile_arg =
+                        ConstantInt::getFalse(inst->getContext());
+
+                    Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
+
+                    Type *tys[] = {dst_arg->getType(), src_arg->getType(),
+                                   len_arg->getType()};
+
+                    auto memcpyF = getIntrinsicDeclaration(
+                        newFunc->getParent(), Intrinsic::memcpy, tys);
+                    auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
+
+                    mem->addParamAttr(0, Attribute::NonNull);
+                    mem->addParamAttr(1, Attribute::NonNull);
+                    mem->addParamAttr(
+                        0, Attribute::getWithAlignment(
+                               memcpyF->getContext(),
+                               Align(getCacheAlignment((unsigned)bsize))));
+                    mem->addParamAttr(
+                        1, Attribute::getWithAlignment(memcpyF->getContext(),
+                                                       li->getAlign()));
+                    scopeInstructions[cache].push_back(mem);
+                  }
+                }
+
+                EmitWarning(
+                    "Uncacheable", *inst, "Caching instruction ", *inst,
+                    " legalRecompute: ", lrc, " shouldRecompute: ", src,
+                    " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
               }
-              lim = nlim;
-              start = nstart;
-              stride = nstride;
-              ctx = nctx;
             }
-            IRBuilder<> v(ctx->getTerminator());
-
-            LoopContext tmp;
-            bool forceSingleIter = false;
-            if (!getContext(ctx, tmp)) {
-              forceSingleIter = true;
-            } else if (auto inst = dyn_cast<Instruction>(lim)) {
-              if (inst->getParent() == ctx ||
-                  !DT.dominates(inst->getParent(), ctx)) {
-                forceSingleIter = true;
-              }
-            }
-            LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, ctx,
-                              forceSingleIter);
-
-            // if freeing reverseblocks must exist
-            assert(reverseBlocks.size() &&
-                   "freeing the cache needs a reverse pass");
-            AllocaInst *cache = createCacheForScope(
-                lctx, li->getType(), li->getName(), /*shouldFree*/ true,
-                /*allocate*/ true, /*extraSize*/ lim);
-            assert(cache && "no cache was created");
-            scopeMap.insert(std::make_pair(inst, std::make_pair(cache, lctx)));
-            hoistedLoadCaches[cache] =
-                std::make_pair(WeakTrackingVH(lim), WeakTrackingVH(loopVar));
-
-            v.setFastMathFlags(getFast());
-            assert(isOriginalBlock(*v.GetInsertBlock()) &&
-                   "the cache is filled in the forward pass");
-            Value *outer =
-                getCachePointer(li->getType(),
-                                /*inForwardPass*/ true, v, lctx, cache,
-                                /*storeinstorecache*/ true,
-                                /*available*/ ValueToValueMapTy(),
-                                /*extraSize*/ lim);
-
-            if (stride) {
-              auto IT = cast<IntegerType>(lim->getType());
-              auto bsize =
-                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
-                      li->getType()) /
-                  8;
-              auto copy = getOrInsertMemcpyByteStrided(
-                  *newFunc->getParent(), li->getType(),
-                  cast<PointerType>(outer->getType()),
-                  cast<PointerType>(start->getType()), IT,
-                  getCacheAlignment((unsigned)bsize), li->getAlign().value());
-              Value *stride_arg = v.CreateSExt(stride, IT);
-              if (auto I = dyn_cast<Instruction>(stride_arg))
-                if (I != stride)
-                  scopeInstructions[cache].push_back(I);
-              Value *nargs[] = {outer, start, lim, stride_arg};
-              scopeInstructions[cache].push_back(v.CreateCall(copy, nargs));
-            } else {
-              auto dst_arg = v.CreateBitCast(
-                  outer,
-                  getInt8PtrTy(
-                      inst->getContext(),
-                      cast<PointerType>(outer->getType())->getAddressSpace()));
-              scopeInstructions[cache].push_back(cast<Instruction>(dst_arg));
-              auto src_arg = v.CreateBitCast(
-                  start,
-                  getInt8PtrTy(
-                      inst->getContext(),
-                      cast<PointerType>(start->getType())->getAddressSpace()));
-              auto len_arg =
-                  v.CreateMul(ConstantInt::get(lim->getType(), loadSize), lim,
-                              "", true, true);
-              if (Instruction *I = dyn_cast<Instruction>(len_arg))
-                scopeInstructions[cache].push_back(I);
-              auto volatile_arg = ConstantInt::getFalse(inst->getContext());
-
-              Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
-
-              Type *tys[] = {dst_arg->getType(), src_arg->getType(),
-                             len_arg->getType()};
-
-              auto memcpyF = getIntrinsicDeclaration(newFunc->getParent(),
-                                                     Intrinsic::memcpy, tys);
-              auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
-
-              mem->addParamAttr(0, Attribute::NonNull);
-              mem->addParamAttr(1, Attribute::NonNull);
-
-              auto bsize =
-                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
-                      li->getType()) /
-                  8;
-              mem->addParamAttr(0,
-                                Attribute::getWithAlignment(
-                                    memcpyF->getContext(),
-                                    Align(getCacheAlignment((unsigned)bsize))));
-
-              mem->addParamAttr(1, Attribute::getWithAlignment(
-                                       memcpyF->getContext(), li->getAlign()));
-              scopeInstructions[cache].push_back(mem);
-            }
-
-            EmitWarning("Uncacheable", *inst, "Caching instruction ", *inst,
-                        " legalRecompute: ", lrc, " shouldRecompute: ", src,
-                        " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
           }
         }
     noSpeedCache:;

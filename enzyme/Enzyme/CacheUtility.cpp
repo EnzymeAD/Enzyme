@@ -1748,7 +1748,9 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
 /// in the cache at the location defined in the given builder
 void CacheUtility::storeInstructionInCache(LimitContext ctx,
                                            IRBuilder<> &BuilderM, Value *val,
-                                           AllocaInst *cache, MDNode *TBAA) {
+                                           AllocaInst *cache, MDNode *TBAA,
+                                           Value *extraSize,
+                                           Value *extraOffset) {
   assert(BuilderM.GetInsertBlock()->getParent() == newFunc);
 #ifndef NDEBUG
   if (auto inst = dyn_cast<Instruction>(val))
@@ -1786,11 +1788,15 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
 
   bool isi1 = val->getType()->isIntegerTy() &&
               cast<IntegerType>(val->getType())->getBitWidth() == 1;
-  Value *loc = getCachePointer(val->getType(),
-                               /*inForwardPass*/ true, v, ctx, cache,
-                               /*storeInInstructionsMap*/ true,
-                               /*available*/ llvm::ValueToValueMapTy(),
-                               /*extraSize*/ nullptr);
+  Value *loc =
+      getCachePointer(val->getType(),
+                      /*inForwardPass*/ true, v, ctx, cache,
+                      /*storeInInstructionsMap*/ true,
+                      /*available*/ llvm::ValueToValueMapTy(), extraSize);
+  if (extraOffset) {
+    loc = v.CreateInBoundsGEP(val->getType(), loc, extraOffset);
+    scopeInstructions[cache].push_back(cast<Instruction>(loc));
+  }
 
   Value *tostore = val;
 
@@ -1861,10 +1867,9 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
 
 /// Given an allocation defined at a particular ctx, store the instruction
 /// in the cache right after the instruction is executed
-void CacheUtility::storeInstructionInCache(LimitContext ctx,
-                                           llvm::Instruction *inst,
-                                           llvm::AllocaInst *cache,
-                                           llvm::MDNode *TBAA) {
+void CacheUtility::storeInstructionInCache(
+    LimitContext ctx, llvm::Instruction *inst, llvm::AllocaInst *cache,
+    llvm::MDNode *TBAA, llvm::Value *extraSize, llvm::Value *extraOffset) {
   assert(ctx.Block);
   assert(inst);
   assert(cache);
@@ -1880,7 +1885,7 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
     v.SetInsertPoint(putafter);
   }
   v.setFastMathFlags(getFast());
-  storeInstructionInCache(ctx, v, inst, cache, TBAA);
+  storeInstructionInCache(ctx, v, inst, cache, TBAA, extraSize, extraOffset);
 }
 
 /// Given an allocation specified by the LimitContext ctx and cache, compute a
