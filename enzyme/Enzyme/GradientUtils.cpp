@@ -3886,7 +3886,7 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
       }
 
       llvm::SmallPtrSet<llvm::BasicBlock *, 8> origExitBlocks;
-      getExitBlocks(origLI, origExitBlocks);
+      getExitBlocks(origLI, origExitBlocks, notForAnalysis);
       // Remap a branch to the header to enter the incremented
       // reverse of that block.
       auto remap = [&](BasicBlock *rB) {
