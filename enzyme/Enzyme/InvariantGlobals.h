@@ -20,10 +20,9 @@
 #ifndef ENZYME_INVARIANT_GLOBALS_H
 #define ENZYME_INVARIANT_GLOBALS_H
 
-#include <cstdint>
-
 namespace llvm {
 class GlobalVariable;
+class LoadInst;
 class Module;
 } // namespace llvm
 
@@ -33,9 +32,10 @@ class Module;
 /// indirect call.
 bool isADInvariantGlobal(const llvm::GlobalVariable *G);
 
-/// Whether no such function writes the Size bytes at Offset into G.
-bool isADInvariantMemory(const llvm::GlobalVariable *G, int64_t Offset,
-                         uint64_t Size);
+/// Whether no such function writes the bytes of G that Load, a load through
+/// a pointer into G, may read.
+bool isADInvariantLoad(const llvm::GlobalVariable *G,
+                       const llvm::LoadInst &Load);
 
 /// Forget what was computed (the modules are about to change).
 void clearADInvariantGlobals();

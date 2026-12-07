@@ -29,11 +29,11 @@
 #include "LibraryFuncs.h"
 
 #include "llvm/ADT/SetVector.h"
-#include "llvm/Config/llvm-config.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -54,6 +54,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -61,8 +62,8 @@
 using namespace llvm;
 
 static cl::opt<bool>
-    EnzymeInvariantGlobalsAnalysis("enzyme-ad-invariant-globals", cl::init(true),
-                                   cl::Hidden,
+    EnzymeInvariantGlobalsAnalysis("enzyme-ad-invariant-globals",
+                                   cl::init(true), cl::Hidden,
                                    cl::desc("Do not cache loads of globals "
                                             "that no differentiated code "
                                             "writes"));
@@ -113,18 +114,18 @@ struct Roots {
 struct WriteSet {
   bool Whole = false;
   std::vector<std::pair<int64_t, int64_t>> Ranges; // [begin, end)
+  // Ranges are kept once Whole is set, for the printout.
   bool add(int64_t Off, uint64_t Size) {
-    if (Whole)
-      return false;
     if (Off == UnknownOffset || Size == 0) {
+      bool Changed = !Whole;
       Whole = true;
-      return true;
+      return Changed;
     }
     for (auto &[B, E] : Ranges)
       if (B <= Off && Off + (int64_t)Size <= E)
         return false;
     Ranges.push_back({Off, Off + (int64_t)Size});
-    return true;
+    return !Whole;
   }
   bool overlaps(int64_t Off, uint64_t Size) const {
     if (Whole)
@@ -136,11 +137,9 @@ struct WriteSet {
   }
   bool any() const { return Whole || !Ranges.empty(); }
   void merge(const WriteSet &W) {
-    if (W.Whole)
-      Whole = true;
-    else
-      for (auto &[B, E] : W.Ranges)
-        add(B, E - B);
+    Whole |= W.Whole;
+    for (auto &[B, E] : W.Ranges)
+      add(B, E - B);
   }
 };
 
@@ -173,6 +172,50 @@ static bool mayHoldPointers(const GlobalVariable *G) {
     }
   }
   return !Outer;
+}
+
+/// The bytes [first, second) of G that the access I stays within according to
+/// its TBAA tag, if flang made the tag. Flang gives the accesses to a
+/// variable in a COMMON block or an EQUIVALENCE set the scalar type
+/// "global data/<symbol>/bytes_<first>_to_<last>", naming the bytes of the
+/// symbol that the variable (with the variables overlapping it) occupies.
+static std::optional<std::pair<int64_t, int64_t>>
+flangStorageRange(const Instruction &I, const GlobalVariable *G) {
+  auto *Tag = I.getMetadata(LLVMContext::MD_tbaa);
+  if (!Tag || Tag->getNumOperands() < 3 ||
+      Tag->getOperand(0) != Tag->getOperand(1))
+    return std::nullopt;
+  auto *Type = dyn_cast_or_null<MDNode>(Tag->getOperand(1));
+  if (!Type || Type->getNumOperands() < 2)
+    return std::nullopt;
+  auto *TypeName = dyn_cast_or_null<MDString>(Type->getOperand(0));
+  if (!TypeName)
+    return std::nullopt;
+
+  const MDNode *Root = Type;
+  for (unsigned Depth = 0; Root->getNumOperands() >= 2; ++Depth) {
+    Root = dyn_cast_or_null<MDNode>(Root->getOperand(1));
+    if (!Root || Depth > 16)
+      return std::nullopt;
+  }
+  auto *RootName = Root->getNumOperands() == 1
+                       ? dyn_cast_or_null<MDString>(Root->getOperand(0))
+                       : nullptr;
+  if (!RootName || !startsWith(RootName->getString(), "Flang function root"))
+    return std::nullopt;
+
+  StringRef Name = TypeName->getString();
+  if (!Name.consume_front("global data/"))
+    return std::nullopt;
+  auto [Symbol, Bytes] = Name.rsplit('/');
+  if (Symbol != G->getName() || !Bytes.consume_front("bytes_"))
+    return std::nullopt;
+  auto [First, Last] = Bytes.split("_to_");
+  int64_t Begin, End;
+  if (First.getAsInteger(10, Begin) || Last.getAsInteger(10, End) ||
+      Begin < 0 || End < Begin)
+    return std::nullopt;
+  return std::make_pair(Begin, End + 1);
 }
 
 struct CallEdge {
@@ -213,6 +256,17 @@ public:
     auto found = Written.find(G);
     return found == Written.end() || !found->second.overlaps(Off, Size);
   }
+  bool invariant(const GlobalVariable *G, const LoadInst &Load) const {
+    auto &DL = M.getDataLayout();
+    APInt Offset(DL.getIndexTypeSizeInBits(Load.getPointerOperandType()), 0);
+    if (Load.getPointerOperand()->stripAndAccumulateConstantOffsets(
+            DL, Offset, /*AllowNonInbounds*/ true) == G)
+      return invariant(G, Offset.getSExtValue(),
+                       DL.getTypeStoreSize(Load.getType()).getFixedValue());
+    if (auto Range = flangStorageRange(Load, G))
+      return invariant(G, Range->first, Range->second - Range->first);
+    return invariant(G);
+  }
 
 private:
   const Module &M;
@@ -225,9 +279,18 @@ private:
   std::set<const GlobalVariable *> Escaped;
   std::map<const GlobalVariable *, std::string> EscapeWhy;
   std::map<const GlobalVariable *, std::vector<std::string>> WriteWhy;
-  void noteWrite(const GlobalVariable *G, const Twine &Why) {
+  // What makes all of a global count as written (not only byte ranges).
+  std::map<const GlobalVariable *, std::set<std::string>> WholeWhy;
+  void noteWrite(const GlobalVariable *G, const Twine &Why,
+                 bool Whole = false) {
     if (!EnzymePrintInvariantGlobals)
       return;
+    if (Whole) {
+      auto &W = WholeWhy[G];
+      if (W.size() < 200)
+        W.insert(Why.str().substr(0, 300));
+      return;
+    }
     auto &W = WriteWhy[G];
     if (W.size() < 6)
       W.push_back(Why.str().substr(0, 300));
@@ -486,16 +549,26 @@ private:
     Memo.clear();
   }
 
-  void write(FunctionFacts &FF, const Roots &R, uint64_t Size = 0) {
+  /// Record that Size bytes (0 if not known) at the pointers R stand for may
+  /// be written, by Access if the write is a store or a memory intrinsic.
+  void write(FunctionFacts &FF, const Roots &R, uint64_t Size = 0,
+             const Instruction *Access = nullptr) {
     for (auto i : R.Args)
       FF.ArgWrite[i] = true;
-    for (auto &[G, Off] : R.Globals)
-      if (FF.GlobalWrite[G].add(Off, Size) && CurI && !Outside) {
+    for (auto [G, Off] : R.Globals) {
+      if (Access && (Off == UnknownOffset || Size == 0))
+        if (auto Range = flangStorageRange(*Access, G)) {
+          Off = Range->first;
+          Size = Range->second - Range->first;
+        }
+      bool Whole = Off == UnknownOffset || Size == 0;
+      if ((FF.GlobalWrite[G].add(Off, Size) || Whole) && CurI && !Outside) {
         std::string S;
         raw_string_ostream OS(S);
         OS << CurI->getFunction()->getName() << ": " << *CurI;
-        noteWrite(G, OS.str());
+        noteWrite(G, OS.str(), Whole);
       }
+    }
     // Unknown: only escaped globals, which count as written anyway
   }
 
@@ -546,8 +619,8 @@ private:
         isAllocationFunction(N, TLI) || isDeallocationFunction(N, TLI))
       return true;
     // C library functions (they keep no pointers to program globals)
-    if (isKnownLibFunc(Callee) || N == "gettimeofday" ||
-        N == "clock_gettime" || N == "getrusage")
+    if (isKnownLibFunc(Callee) || N == "gettimeofday" || N == "clock_gettime" ||
+        N == "getrusage")
       return true;
     if (RuleImpls.count(&Callee) && EnzymeAssumeDeclaredRules)
       return true;
@@ -595,8 +668,10 @@ private:
       if (auto *S = dyn_cast<StoreInst>(&I)) {
         if (!localBase(S->getPointerOperand())) {
           write(FF, roots(S->getPointerOperand()),
-                M.getDataLayout().getTypeStoreSize(
-                    S->getValueOperand()->getType()).getFixedValue());
+                M.getDataLayout()
+                    .getTypeStoreSize(S->getValueOperand()->getType())
+                    .getFixedValue(),
+                S);
           auto *VT = S->getValueOperand()->getType();
           if (VT->isPtrOrPtrVectorTy() || VT->isAggregateType())
             escape(FF, roots(S->getValueOperand()));
@@ -608,7 +683,7 @@ private:
           uint64_t Len = 0;
           if (auto *CI = dyn_cast<ConstantInt>(MI->getLength()))
             Len = CI->getZExtValue();
-          write(FF, roots(MI->getDest()), Len);
+          write(FF, roots(MI->getDest()), Len, MI);
           if (auto *MT = dyn_cast<MemTransferInst>(MI))
             copyEscape(FF, MT->getSource());
         }
@@ -711,8 +786,8 @@ private:
       for (auto &[Kind, MD] : MDs)
         for (auto &Op : MD->operands())
           if (auto *VM = dyn_cast_or_null<ValueAsMetadata>(Op.get()))
-            if (auto *Fn = dyn_cast<Function>(
-                    VM->getValue()->stripPointerCasts())) {
+            if (auto *Fn =
+                    dyn_cast<Function>(VM->getValue()->stripPointerCasts())) {
               RuleImpls.insert(Fn);
               addFunction(Fn);
             }
@@ -755,8 +830,7 @@ private:
           // write only through its arguments; assume it does all three
           bool W = true, X = true, C = true;
           auto found = Facts.find(E.Callee);
-          if (found != Facts.end() &&
-              E.ArgNo < found->second.ArgWrite.size()) {
+          if (found != Facts.end() && E.ArgNo < found->second.ArgWrite.size()) {
             W = found->second.ArgWrite[E.ArgNo];
             X = found->second.ArgEscape[E.ArgNo];
             C = found->second.ArgCopyEscape[E.ArgNo];
@@ -764,14 +838,19 @@ private:
           if (W) {
             for (auto i : E.R.Args)
               set(FF.ArgWrite, i);
-            for (auto &[G, Off] : E.R.Globals)
-              if (FF.GlobalWrite[G].add(UnknownOffset, 0) && Reach.count(F)) {
+            for (auto &[G, Off] : E.R.Globals) {
+              if (Reach.count(F))
+                noteWrite(G,
+                          "passed by " + F->getName() + " to " +
+                              E.Callee->getName() + " arg " + Twine(E.ArgNo) +
+                              (E.ViaLocal ? " via local" : "") +
+                              (Off == UnknownOffset
+                                   ? Twine(" at an unknown offset")
+                                   : " at offset " + Twine(Off)),
+                          /*Whole*/ true);
+              if (FF.GlobalWrite[G].add(UnknownOffset, 0) && Reach.count(F))
                 Changed = true;
-                noteWrite(G, "passed by " + F->getName() + " to " +
-                                 E.Callee->getName() + " arg " +
-                                 Twine(E.ArgNo) +
-                                 (E.ViaLocal ? " via local" : ""));
-              }
+            }
           }
           if (X || (C && E.ViaLocal)) {
             for (auto i : E.R.Args)
@@ -781,7 +860,8 @@ private:
                 Changed = true;
                 noteEscape(G, "passed by " + F->getName() + " to " +
                                   E.Callee->getName() + " arg " +
-                                  Twine(E.ArgNo) + (X ? " (escape)" : " (copy)") +
+                                  Twine(E.ArgNo) +
+                                  (X ? " (escape)" : " (copy)") +
                                   (E.ViaLocal ? " via local" : ""));
               }
           }
@@ -815,22 +895,23 @@ public:
         if (found != EscapeWhy.end())
           OS << " : " << found->second;
         OS << "\n";
-      }
-      else if (Written.count(&G) && Written.at(&G).any()) {
+      } else if (Written.count(&G) && Written.at(&G).any()) {
         auto &W = Written.at(&G);
         OS << "  written " << G.getName();
         if (W.Whole)
           OS << " (all)";
-        else
-          for (auto &[B, E] : W.Ranges)
-            OS << " [" << B << "," << E << ")";
+        for (auto &[B, E] : W.Ranges)
+          OS << " [" << B << "," << E << ")";
         OS << "\n";
+        auto whole = WholeWhy.find(&G);
+        if (whole != WholeWhy.end())
+          for (auto &Why : whole->second)
+            OS << "    all by " << Why << "\n";
         auto found = WriteWhy.find(&G);
         if (found != WriteWhy.end())
           for (auto &W : found->second)
             OS << "    by " << W << "\n";
-      }
-      else
+      } else
         OS << "  invariant " << G.getName() << "\n";
     }
   }
@@ -859,15 +940,12 @@ bool isADInvariantGlobal(const GlobalVariable *G) {
   return found->second->invariant(G);
 }
 
-bool isADInvariantMemory(const GlobalVariable *G, int64_t Offset,
-                         uint64_t Size) {
+bool isADInvariantLoad(const GlobalVariable *G, const LoadInst &Load) {
+  if (isADInvariantGlobal(G))
+    return true;
   if (!EnzymeInvariantGlobalsAnalysis)
     return false;
-  if (G->isConstant())
-    return true;
-  if (!isADInvariantGlobal(G) && Size == 0)
-    return false;
-  return cache().find(G->getParent())->second->invariant(G, Offset, Size);
+  return cache().find(G->getParent())->second->invariant(G, Load);
 }
 
 void clearADInvariantGlobals() { cache().clear(); }
