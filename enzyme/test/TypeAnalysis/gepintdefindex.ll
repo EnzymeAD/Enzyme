@@ -13,8 +13,10 @@ entry:
   ret void
 }
 
-; COPY: %sel = select i1 %c, i64 1, i64 -1: {}
-; COPY: %g = getelementptr nuw i8, ptr %a, i64 %off: {[-1]:Pointer, [-1,-1]:Float@double}
+; COPY: %sel = select i1 %c, i64 1, i64 -1: {[-1]:Integer}
+; COPY-NEXT: %shl = shl nsw i64 %sel, 3: {[-1]:Integer}
+; COPY-NEXT: %off = add nsw i64 %shl, 48: {[-1]:Integer}
+; COPY-NEXT: %g = getelementptr nuw i8, ptr %a, i64 %off: {[-1]:Pointer, [-1,-1]:Float@double}
 
 ; An index which may be a pointer does not.
 define double @ptridx(ptr %q, i1 %c) {

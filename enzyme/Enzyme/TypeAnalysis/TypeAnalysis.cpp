@@ -2202,6 +2202,33 @@ std::set<SmallVector<T, 4>> getSet(ArrayRef<std::set<T>> todo, size_t idx) {
   return out;
 }
 
+/// Return true when Ptr is guaranteed to point to a non-null allocated object
+/// (so it cannot be null or an integer offset cast via inttoptr).
+static bool isProvablyNonNullObject(const Value *Ptr, const Function *F) {
+  if (!Ptr->getType()->isPointerTy())
+    return false;
+  if (NullPointerIsDefined(F, Ptr->getType()->getPointerAddressSpace()))
+    return false;
+  const Value *Base = Ptr->stripInBoundsOffsets();
+  if (!Base->getType()->isPointerTy() ||
+      NullPointerIsDefined(F, Base->getType()->getPointerAddressSpace()))
+    return false;
+  if (isa<AllocaInst>(Base))
+    return true;
+  if (auto *GO = dyn_cast<GlobalObject>(Base))
+    return !GO->isAbsoluteSymbolRef() && !GO->hasExternalWeakLinkage();
+  if (auto *A = dyn_cast<Argument>(Base))
+    return A->getDereferenceableBytes() > 0 ||
+           A->getPointeeInMemoryValueType() != nullptr;
+  if (auto *CB = dyn_cast<CallBase>(Base))
+    return CB->getRetDereferenceableBytes() > 0;
+  if (auto *LI = dyn_cast<LoadInst>(Base))
+    if (MDNode *MD = LI->getMetadata(LLVMContext::MD_dereferenceable))
+      return mdconst::extract<ConstantInt>(MD->getOperand(0))
+                 ->getLimitedValue() > 0;
+  return false;
+}
+
 void TypeAnalyzer::visitGetElementPtrInst(GetElementPtrInst &gep) {
   visitGEPOperator(*cast<GEPOperator>(&gep));
 }
@@ -2257,6 +2284,8 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
 
   auto pointerAnalysis = getAnalysis(gep.getPointerOperand());
+  bool isNonNullObjectPtr =
+      isProvablyNonNullObject(gep.getPointerOperand(), fntypeinfo.Function);
 
   // If we know that the pointer operand is indeed a pointer, then the indicies
   // must be integers Note that we can't do this if we don't know the pointer
@@ -2279,7 +2308,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (has_non_const_idx &&
-        (gep.isInBounds() ||
+        (gep.isInBounds() || isNonNullObjectPtr ||
          (!EnzymeStrictAliasing &&
           pointerAnalysis.Inner0() == BaseType::Pointer &&
           getAnalysis(&gep).Inner0() == BaseType::Pointer))) {
@@ -2290,9 +2319,10 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
   }
 
-  // If one of these is known to be a pointer, propagate it if either in bounds
-  // or all operands are integral/unknown
-  bool pointerPropagate = gep.isInBounds();
+  // If one of these is known to be a pointer, propagate it if either in bounds,
+  // the pointer is a provably non-null allocated object, or all operands are
+  // integral/unknown
+  bool pointerPropagate = gep.isInBounds() || isNonNullObjectPtr;
   if (!pointerPropagate) {
     // Select and integer arithmetic on integral values stay untyped (e.g.
     // `select i1 %c, i64 1, i64 -1` merges Integer and Anything), yet such an
@@ -6994,7 +7024,10 @@ bool TypeAnalyzer::mustRemainInteger(Value *val, bool *returned) {
       continue;
     }
     if (auto gep = dyn_cast<GetElementPtrInst>(u)) {
-      if (gep->isInBounds() && gep->getPointerOperand() != val) {
+      if (gep->getPointerOperand() != val &&
+          (gep->isInBounds() ||
+           isProvablyNonNullObject(gep->getPointerOperand(),
+                                   gep->getFunction()))) {
         continue;
       }
     }
