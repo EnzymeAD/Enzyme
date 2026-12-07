@@ -750,6 +750,12 @@ public:
                                   int idx);
 };
 
+/// The types of the Size bytes that the memory transfer MTI copies from
+/// OrigSrc to OrigDst, keyed by byte offset.
+TypeTree memTransferTypeTree(TypeResults &TR, llvm::CallInst &MTI,
+                             llvm::Value *OrigDst, llvm::Value *OrigSrc,
+                             size_t Size);
+
 void SubTransferHelper(GradientUtils *gutils, DerivativeMode Mode,
                        llvm::Type *secretty, llvm::Intrinsic::ID intrinsic,
                        unsigned dstalign, unsigned srcalign, unsigned offset,
