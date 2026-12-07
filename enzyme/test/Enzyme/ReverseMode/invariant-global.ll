@@ -3,16 +3,22 @@
 ; @scale is set up before the differentiated call and nothing reachable from
 ; it writes @scale, so the reverse pass reloads it instead of caching it.
 ; @counter is written by @tick, which runs after the load, so its load is
-; cached.
+; cached. @setup, which runs before, stores the address of @target in
+; @pointer, and @tick writes @target through that pointer, so the load of
+; @target is cached too.
 
 @scale = global double 2.000000e+00
 @counter = global double 0.000000e+00
+@target = global double 1.000000e+00
+@pointer = global ptr null
 
 define void @tick() {
 entry:
   %c = load double, ptr @counter
   %c1 = fadd double %c, 1.000000e+00
   store double %c1, ptr @counter
+  %p = load ptr, ptr @pointer
+  store double %c1, ptr %p
   ret void
 }
 
@@ -27,7 +33,9 @@ loop:
   %xp = getelementptr inbounds double, ptr %x, i64 %i
   %xv = load double, ptr %xp
   %m = fmul double %xv, %s
-  %m2 = fmul double %m, %c
+  %t = load double, ptr @target
+  %m1 = fmul double %m, %c
+  %m2 = fmul double %m1, %t
   call void @tick()
   %yp = getelementptr inbounds double, ptr %y, i64 %i
   store double %m2, ptr %yp
@@ -42,6 +50,7 @@ exit:
 define void @setup() {
 entry:
   store double 3.000000e+00, ptr @scale
+  store ptr @target, ptr @pointer
   ret void
 }
 
@@ -54,9 +63,10 @@ entry:
 
 declare void @__enzyme_autodiff(...)
 
-; Only the value of @counter (and of %xv) is cached; @scale is reloaded.
+; Only the values of @counter and @target (and of %xv) are cached; @scale is
+; reloaded.
 ; CHECK: define internal void @diffef(
-; CHECK-COUNT-2: !enzyme_cache_alloc
+; CHECK-COUNT-3: !enzyme_cache_alloc
 ; CHECK-NOT: !enzyme_cache_alloc
 ; CHECK: invertloop:
 ; CHECK: %s_unwrap = load double, ptr @scale

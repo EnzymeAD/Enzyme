@@ -263,8 +263,25 @@ private:
   }
 
   void addFunction(const Function *F) {
-    if (F && !F->isIntrinsic())
+    if (F && !F->isIntrinsic() && !Outside)
       Reach.insert(F);
+  }
+
+  /// The function being visited cannot run while a derivative runs. It may
+  /// still have run before and stored the address of a global where the
+  /// functions that do run load it from, so only what it lets escape counts.
+  bool Outside = false;
+
+  /// CB may do anything with the pointers it is given.
+  void unknownCall(FunctionFacts &FF, const CallBase &CB, const Twine &Why) {
+    if (!Outside) {
+      giveUp(Why);
+      return;
+    }
+    for (auto &A : CB.args())
+      if (A->getType()->isPtrOrPtrVectorTy() ||
+          A->getType()->isAggregateType())
+        escape(FF, roots(A));
   }
 
   /// Functions handed to __enzyme_* calls, and for split modes (where the
@@ -474,7 +491,7 @@ private:
     for (auto i : R.Args)
       FF.ArgWrite[i] = true;
     for (auto &[G, Off] : R.Globals)
-      if (FF.GlobalWrite[G].add(Off, Size) && CurI) {
+      if (FF.GlobalWrite[G].add(Off, Size) && CurI && !Outside) {
         std::string S;
         raw_string_ostream OS(S);
         OS << CurI->getFunction()->getName() << ": " << *CurI;
@@ -632,13 +649,13 @@ private:
       }
       if (CB->isInlineAsm()) {
         if (CB->mayWriteToMemory())
-          giveUp("inline asm in " + F.getName());
+          unknownCall(FF, *CB, "inline asm in " + F.getName());
         continue;
       }
       auto *Callee =
           dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts());
       if (!Callee) {
-        giveUp("indirect call in " + F.getName());
+        unknownCall(FF, *CB, "indirect call in " + F.getName());
         continue;
       }
       // callbacks handed to a callee may run too
@@ -664,9 +681,10 @@ private:
         continue;
       if (HasCallback && !startsWith(N, "__kmpc_fork_call") &&
           !N.contains("__enzyme_"))
-        giveUp("callback passed to " + N + " in " + F.getName());
+        unknownCall(FF, *CB,
+                    "callback passed to " + N + " in " + F.getName());
       if (!writesOnlyThroughArgs(*Callee)) {
-        giveUp("call to " + N);
+        unknownCall(FF, *CB, "call to " + N);
         continue;
       }
       if (Callee->onlyReadsMemory())
@@ -714,6 +732,17 @@ private:
     }
     if (GiveUp && !EnzymePrintInvariantGlobals)
       return;
+    Outside = true;
+    for (auto &F : M) {
+      if (F.isDeclaration() || Reach.count(&F))
+        continue;
+      auto &FF = Facts[&F];
+      FF.ArgWrite.assign(F.arg_size(), false);
+      FF.ArgEscape.assign(F.arg_size(), false);
+      FF.ArgCopyEscape.assign(F.arg_size(), false);
+      visit(F, FF);
+    }
+    Outside = false;
     // compose callee argument writes and escapes to a fixpoint
     bool Changed = true;
     auto set = [&](std::vector<bool> &V, unsigned i) {
@@ -738,7 +767,7 @@ private:
             for (auto i : E.R.Args)
               set(FF.ArgWrite, i);
             for (auto &[G, Off] : E.R.Globals)
-              if (FF.GlobalWrite[G].add(UnknownOffset, 0)) {
+              if (FF.GlobalWrite[G].add(UnknownOffset, 0) && Reach.count(F)) {
                 Changed = true;
                 noteWrite(G, "passed by " + F->getName() + " to " +
                                  E.Callee->getName() + " arg " +
@@ -765,8 +794,9 @@ private:
       }
     }
     for (auto &[F, FF] : Facts)
-      for (auto &[G, W] : FF.GlobalWrite)
-        Written[G].merge(W);
+      if (Reach.count(F))
+        for (auto &[G, W] : FF.GlobalWrite)
+          Written[G].merge(W);
   }
 
 public:
