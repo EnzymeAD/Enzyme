@@ -87,12 +87,15 @@ constexpr int64_t UnknownOffset = INT64_MIN;
 
 struct Roots {
   SmallSet<unsigned, 2> Args;
+  // Arguments whose memory holds the pointer (at any depth), as opposed to
+  // the pointer pointing into the argument's memory.
+  SmallSet<unsigned, 2> HeldByArgs;
+  // The pointer may be one stored in a local object.
+  bool FromLocal = false;
   // global -> the constant byte offset into it the pointer has, or
   // UnknownOffset
   std::map<const GlobalVariable *, int64_t> Globals;
   bool Unknown = false;
-  // The pointer may be one stored in a local object.
-  bool FromLocal = false;
   void addGlobal(const GlobalVariable *G, int64_t Off) {
     auto [it, inserted] = Globals.emplace(G, Off);
     if (!inserted && it->second != Off)
@@ -101,16 +104,34 @@ struct Roots {
   void merge(const Roots &R) {
     for (auto i : R.Args)
       Args.insert(i);
+    for (auto i : R.HeldByArgs)
+      HeldByArgs.insert(i);
     for (auto &[G, Off] : R.Globals)
       addGlobal(G, Off);
     Unknown |= R.Unknown;
     FromLocal |= R.FromLocal;
   }
+  /// The pointers held in the memory these pointers point to, when none of
+  /// them comes from a local object (whose pointers these already are).
+  Roots contents() const {
+    assert(!FromLocal);
+    Roots R;
+    for (auto i : Args)
+      R.HeldByArgs.insert(i);
+    for (auto i : HeldByArgs)
+      R.HeldByArgs.insert(i);
+    R.Globals = Globals;
+    R.forgetOffsets();
+    R.Unknown = Unknown;
+    return R;
+  }
   void forgetOffsets() {
     for (auto &[G, Off] : Globals)
       Off = UnknownOffset;
   }
-  size_t size() const { return Args.size() + Globals.size() + Unknown; }
+  size_t size() const {
+    return Args.size() + HeldByArgs.size() + Globals.size() + Unknown;
+  }
 };
 
 /// Bytes of a global that are written: all of it, or byte ranges.
@@ -211,7 +232,10 @@ flangStorageRange(const Instruction &I, const GlobalVariable *G) {
   if (!Name.consume_front("global data/"))
     return std::nullopt;
   auto [Symbol, Bytes] = Name.rsplit('/');
-  if (Symbol != G->getName() || !Bytes.consume_front("bytes_"))
+  // ThinLTO renames a promoted local symbol to <name>.llvm.<hash>.
+  if (Symbol != G->getName() && Symbol != G->getName().split(".llvm.").first)
+    return std::nullopt;
+  if (!Bytes.consume_front("bytes_"))
     return std::nullopt;
   auto [First, Last] = Bytes.split("_to_");
   int64_t Begin, End;
@@ -231,11 +255,13 @@ struct CallEdge {
 
 struct FunctionFacts {
   // ArgWrite: memory reachable from the argument may be written.
+  // ArgWriteHeld: only memory that the pointers held in the argument's
+  //   memory point to may be written (not the argument's memory itself).
   // ArgEscape: the argument (a pointer into the caller's memory) is stored to
   //   memory that is not local, or returned.
   // ArgCopyEscape: the pointers the argument's memory holds are copied (e.g.
   //   by memcpy) to memory that is not local.
-  std::vector<bool> ArgWrite, ArgEscape, ArgCopyEscape;
+  std::vector<bool> ArgWrite, ArgWriteHeld, ArgEscape, ArgCopyEscape;
   std::map<const GlobalVariable *, WriteSet> GlobalWrite;
   std::vector<CallEdge> Edges;
 };
@@ -545,10 +571,12 @@ private:
             // Any other copy copies the pointers the source memory holds:
             // none for e.g. the floating-point data of a global.
             Roots Src = roots(MT->getSource());
-            if (!Src.FromLocal)
+            if (!Src.FromLocal) {
+              Src = Src.contents();
               for (auto it = Src.Globals.begin(); it != Src.Globals.end();)
                 it = mayHoldPointers(it->first) ? std::next(it)
                                                 : Src.Globals.erase(it);
+            }
             add(B, Src);
           }
         } else if (auto *CB = dyn_cast<CallBase>(&I)) {
@@ -589,6 +617,16 @@ private:
       }
       FF.ArgWrite[i] = true;
     }
+    for (auto i : R.HeldByArgs) {
+      if (EnzymePrintInvariantGlobals && !FF.ArgWrite[i] &&
+          !FF.ArgWriteHeld[i] && CurI) {
+        std::string S;
+        raw_string_ostream OS(S);
+        OS << *CurI;
+        ArgWriteWhy[{CurI->getFunction(), i}] = OS.str().substr(0, 300);
+      }
+      FF.ArgWriteHeld[i] = true;
+    }
     for (auto [G, Off] : R.Globals) {
       if (Access && (Off == UnknownOffset || Size == 0))
         if (auto Range = flangStorageRange(*Access, G)) {
@@ -610,6 +648,8 @@ private:
   void escape(FunctionFacts &FF, const Roots &R) {
     for (auto i : R.Args)
       FF.ArgEscape[i] = true;
+    for (auto i : R.HeldByArgs)
+      FF.ArgCopyEscape[i] = true;
     for (auto &[G, Off] : R.Globals) {
       Escaped.insert(G);
       if (CurI) {
@@ -631,7 +671,10 @@ private:
     // A global holds only escaped pointers (any pointer stored to memory
     // that is not local escapes); an argument's memory may hold pointers to
     // the caller's locals.
-    for (auto i : roots(Ptr).Args)
+    Roots R = roots(Ptr);
+    for (auto i : R.Args)
+      FF.ArgCopyEscape[i] = true;
+    for (auto i : R.HeldByArgs)
       FF.ArgCopyEscape[i] = true;
   }
 
@@ -835,6 +878,7 @@ private:
       FF.ArgWrite.assign(F->arg_size(), false);
       FF.ArgEscape.assign(F->arg_size(), false);
       FF.ArgCopyEscape.assign(F->arg_size(), false);
+      FF.ArgWriteHeld.assign(F->arg_size(), false);
       visit(*F, FF);
     }
     if (GiveUp && !EnzymePrintInvariantGlobals)
@@ -847,6 +891,7 @@ private:
       FF.ArgWrite.assign(F.arg_size(), false);
       FF.ArgEscape.assign(F.arg_size(), false);
       FF.ArgCopyEscape.assign(F.arg_size(), false);
+      FF.ArgWriteHeld.assign(F.arg_size(), false);
       visit(F, FF);
     }
     Outside = false;
@@ -862,21 +907,42 @@ private:
         for (auto &E : FF.Edges) {
           // a callee without facts (no definition) was checked above to
           // write only through its arguments; assume it does all three
-          bool W = true, X = true, C = true;
+          bool W = true, Held = false, X = true, C = true;
           auto found = Facts.find(E.Callee);
           if (found != Facts.end() && E.ArgNo < found->second.ArgWrite.size()) {
             W = found->second.ArgWrite[E.ArgNo];
+            Held = !W && found->second.ArgWriteHeld[E.ArgNo];
             X = found->second.ArgEscape[E.ArgNo];
             C = found->second.ArgCopyEscape[E.ArgNo];
           }
-          if (W) {
+          // The callee writes only what the pointers held in the argument's
+          // memory point to. If the argument is a local object, those are
+          // the pointers E.R stands for. Otherwise it is memory one level
+          // further, of which a global without pointers has none.
+          if (Held && E.ViaLocal)
+            W = true;
+          if (Held && !E.ViaLocal) {
             for (auto i : E.R.Args) {
               if (EnzymePrintInvariantGlobals && i < FF.ArgWrite.size() &&
-                  !FF.ArgWrite[i])
+                  !FF.ArgWrite[i] && !FF.ArgWriteHeld[i])
                 ArgWriteVia[{F, i}] = {E.Callee, E.ArgNo};
-              set(FF.ArgWrite, i);
+              set(FF.ArgWriteHeld, i);
             }
+          }
+          if (W || Held)
+            for (auto i : E.R.HeldByArgs)
+              set(FF.ArgWriteHeld, i);
+          if (W || Held) {
+            if (W)
+              for (auto i : E.R.Args) {
+                if (EnzymePrintInvariantGlobals && i < FF.ArgWrite.size() &&
+                    !FF.ArgWrite[i])
+                  ArgWriteVia[{F, i}] = {E.Callee, E.ArgNo};
+                set(FF.ArgWrite, i);
+              }
             for (auto &[G, Off] : E.R.Globals) {
+              if (!W && !mayHoldPointers(G))
+                continue;
               if (!Reach.count(F))
                 break;
               noteWrite(G,
@@ -895,6 +961,8 @@ private:
           if (X || (C && E.ViaLocal)) {
             for (auto i : E.R.Args)
               set(FF.ArgEscape, i);
+            for (auto i : E.R.HeldByArgs)
+              set(FF.ArgCopyEscape, i);
             for (auto &[G, Off] : E.R.Globals)
               if (Escaped.insert(G).second) {
                 Changed = true;
@@ -905,9 +973,12 @@ private:
                                   (E.ViaLocal ? " via local" : ""));
               }
           }
-          if (C && !E.ViaLocal)
+          if (C && !E.ViaLocal) {
             for (auto i : E.R.Args)
               set(FF.ArgCopyEscape, i);
+            for (auto i : E.R.HeldByArgs)
+              set(FF.ArgCopyEscape, i);
+          }
         }
       }
     }
