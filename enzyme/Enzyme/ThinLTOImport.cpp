@@ -358,14 +358,22 @@ static bool unpackRegistry(Module &M,
   return true;
 }
 
-static bool localizeImports(Module &M) {
-  SmallSetVector<Function *, 8> ImportedRules;
+/// Unpacks the registries and drops the anchor requestImports added. Adds the
+/// custom rules an imported registry names to \p ImportedRules.
+static bool unpackImports(Module &M,
+                          SmallSetVector<Function *, 8> &ImportedRules) {
   bool Changed = unpackRegistry(M, ImportedRules);
   if (Function *Anchor = M.getFunction(AnchorName)) {
     removeFromUsedLists(M, [&](Constant *C) { return C == Anchor; });
     Anchor->eraseFromParent();
     Changed = true;
   }
+  return Changed;
+}
+
+static bool localizeImports(Module &M) {
+  SmallSetVector<Function *, 8> ImportedRules;
+  bool Changed = unpackImports(M, ImportedRules);
   // The callees of the imported rules too, which Enzyme analyzes to know what
   // a rule writes. (PreserveNVVM already keeps the rules themselves.)
   for (Function *F : functionsToDifferentiate(M, ImportedRules.getArrayRef()))
@@ -391,6 +399,12 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   case Step::LocalizeImports:
     Changed = localizeImports(M);
     break;
+  case Step::UnpackRegistry: {
+    // Imported bodies are still available here, so nothing needs localizing.
+    SmallSetVector<Function *, 8> ImportedRules;
+    Changed = unpackImports(M, ImportedRules);
+    break;
+  }
   }
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

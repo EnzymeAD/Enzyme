@@ -3220,6 +3220,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   auto loadPass = [prePass](ModulePassManager &MPM, OptimizationLevel Level)
 #endif
   {
+#if LLVM_VERSION_MAJOR >= 24
+    // The ThinLTO post-link run differentiates at ThinLinkTimeOptimizationEarly
+    // instead.
+    if (!EnzymeLTOPreLink && Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
+      return;
+#endif
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
 
     if (!EnzymeEnable)
@@ -3235,17 +3241,20 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // linkage PreserveNVVM changed so the bitcode exports nothing new, while
     // still keeping the relevant functions alive until then.
     //
-    // A ThinLTO post-link pipeline at O0 invokes no callbacks at all, so that
-    // run would never come. The pre-link run cannot know the post-link level,
-    // but the driver passes the compile -O level on to the linker, so an O0
-    // ThinLTO compile still differentiates here.
+    // Before LLVM 24, a ThinLTO post-link pipeline at O0 invokes no callbacks
+    // at all, so that run would never come. The pre-link run cannot know the
+    // post-link level, but the driver passes the compile -O level on to the
+    // linker, so an O0 ThinLTO compile still differentiates here. From LLVM 24
+    // on, the post-link run happens at ThinLinkTimeOptimizationEarly, which
+    // every level invokes.
     //
     // This requires the plugin to be loaded by the linker as well, e.g.
     // -Wl,--load-pass-plugin=LLDEnzyme-<N>.so. Pass -enzyme-lto-prelink=1 to
     // restore the old behaviour when that is not possible.
-    if (!EnzymeLTOPreLink && (Phase == ThinOrFullLTOPhase::FullLTOPreLink ||
-                              (Phase == ThinOrFullLTOPhase::ThinLTOPreLink &&
-                               Level != OptimizationLevel::O0))) {
+    if (!EnzymeLTOPreLink &&
+        (Phase == ThinOrFullLTOPhase::FullLTOPreLink ||
+         (Phase == ThinOrFullLTOPhase::ThinLTOPreLink &&
+          (LLVM_VERSION_MAJOR >= 24 || Level != OptimizationLevel::O0)))) {
       MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false,
                                     /*PreserveCustomRuleLinkage*/ true,
                                     /*LTOPreLink*/ true));
@@ -3314,19 +3323,38 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       [](ModulePassManager &MPM, OptimizationLevel Level,
          ThinOrFullLTOPhase Phase) {
         // Pack the registry before the simplification pipeline can fold or
-        // drop the registration globals PreserveNVVM left in place. An O0
-        // pre-link differentiates on its own (see loadPass).
+        // drop the registration globals PreserveNVVM left in place. Before
+        // LLVM 24, an O0 pre-link differentiates on its own (see loadPass).
         if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink && EnzymeEnable &&
-            Level != OptimizationLevel::O0 && !EnzymeLTOPreLink)
+            (LLVM_VERSION_MAJOR >= 24 || Level != OptimizationLevel::O0) &&
+            !EnzymeLTOPreLink)
           MPM.addPass(EnzymeThinLTOImportPass(
               EnzymeThinLTOImportPass::Step::PackRegistry));
+#if LLVM_VERSION_MAJOR < 24
         if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
           return;
         // The optimization pipeline drops the bodies of the functions ThinLTO
         // imported before the OptimizerEarly callback that differentiates.
         MPM.addPass(EnzymeThinLTOImportPass(
             EnzymeThinLTOImportPass::Step::LocalizeImports));
+#endif
       });
+#if LLVM_VERSION_MAJOR >= 24
+  // The ThinLTO post-link run. ThinLinkTimeOptimizationEarly starts the
+  // post-link pipeline at every level, O0 included, and comes before
+  // EliminateAvailableExternally, so the bodies ThinLTO imported for the
+  // __enzyme_* calls are still there to differentiate.
+  PB.registerThinLinkTimeOptimizationEarlyEPCallback(
+      [loadPass](ModulePassManager &MPM, OptimizationLevel Level) {
+        if (EnzymeLTOPreLink)
+          return;
+        MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
+        if (EnzymeEnable)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::UnpackRegistry));
+        loadPass(MPM, Level, ThinOrFullLTOPhase::None);
+      });
+#endif
 #else
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
 #endif

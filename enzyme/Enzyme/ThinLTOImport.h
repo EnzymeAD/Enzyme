@@ -56,6 +56,10 @@ public:
     RequestImports,
     /// Early in the post-link.
     LocalizeImports,
+    /// Early in a post-link that differentiates while the imported bodies are
+    /// still available_externally: unpacks the registries and drops the
+    /// anchor, without internal copies.
+    UnpackRegistry,
   };
 
 private:
