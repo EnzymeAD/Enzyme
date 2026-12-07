@@ -9858,6 +9858,26 @@ void InvertedPointerVH::deleted() {
   assert(0 && "erasing something in invertedPointers map");
 }
 
+TypeTree memTransferTypeTree(TypeResults &TR, CallInst &MTI, Value *OrigDst,
+                             Value *OrigSrc, size_t Size) {
+  auto &DL = MTI.getModule()->getDataLayout();
+  if (auto MD = hasMetadata(&MTI, "enzyme_truetype"))
+    return TypeTree::fromTrueTypeMD(MD, Size, DL);
+
+  TypeTree VD = TR.query(OrigDst).Data0().ShiftIndices(DL, 0, Size, 0);
+  VD |= TR.query(OrigSrc).Data0().PurgeAnything().ShiftIndices(DL, 0, Size, 0);
+  for (size_t I = 0; I < MTI.getNumOperands(); I++) {
+    if (MTI.getOperand(I) != OrigDst ||
+        !MTI.getAttributes().hasParamAttr(I, "enzyme_type"))
+      continue;
+    auto Attr = MTI.getAttributes().getParamAttr(I, "enzyme_type");
+    auto TT = TypeTree::parse(Attr.getValueAsString(), MTI.getContext());
+    VD |= TT.Data0().ShiftIndices(DL, 0, Size, 0);
+    break;
+  }
+  return VD;
+}
+
 void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
                        Type *secretty, Intrinsic::ID intrinsic,
                        unsigned dstalign, unsigned srcalign, unsigned offset,
@@ -10075,6 +10095,24 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+/// Whether the derivative of the memory transfer MTI treats every byte it
+/// copies as floating point data.
+static bool isFloatMemTransfer(TypeResults &TR, IntrinsicInst &MTI) {
+  // The derivative gives a transfer of unknown length the type of its first
+  // byte.
+  size_t Size = 1;
+  if (auto *CI = dyn_cast<ConstantInt>(MTI.getArgOperand(2)))
+    Size = CI->getLimitedValue();
+  TypeTree VD = memTransferTypeTree(TR, MTI, MTI.getArgOperand(0),
+                                    MTI.getArgOperand(1), Size);
+  if (!VD.isKnownPastPointer())
+    return false;
+  // The entry with the empty key describes the pointer, not the bytes.
+  return llvm::all_of(VD.getMapping(), [](const auto &Pair) {
+    return Pair.first.empty() || Pair.second.isFloat();
+  });
+}
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10103,6 +10141,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   SetVector<Instruction *> storingOps;
   SmallPtrSet<Instruction *, 1> frees;
   SmallPtrSet<IntrinsicInst *, 1> LifetimeStarts;
+  SmallPtrSet<Instruction *, 1> floatTransfersInto;
   bool promotable = true;
   bool shadowpromotable = true;
 
@@ -10182,9 +10221,28 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
           storingOps.insert(II);
           break;
         }
-        // TODO memtransfer(cpy/move)
         case Intrinsic::memcpy:
-        case Intrinsic::memmove:
+        case Intrinsic::memmove: {
+          // TODO rematerialize the primal across a memtransfer.
+          promotable = false;
+          EmitWarning("NotPromotable", *cur, " Could not promote allocation ",
+                      *V, " due to memory transfer ", *cur);
+          // The derivative of a transfer of floating point data only touches
+          // the shadows in the reverse pass. Any other data has its shadow
+          // copied in the forward pass, which needs the shadow of V there.
+          if (!isFloatMemTransfer(TR, *II)) {
+            shadowpromotable = false;
+            EmitWarning("NotPromotable", *cur,
+                        " Could not promote shadow allocation ", *V,
+                        " due to transfer of non-floating-point data ", *cur);
+            break;
+          }
+          if (II->getArgOperand(0) == prev) {
+            storingOps.insert(II);
+            floatTransfersInto.insert(II);
+          }
+          break;
+        }
         default:
           promotable = false;
           shadowpromotable = false;
@@ -10372,6 +10430,8 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       }
     }
   }
+  for (auto T : floatTransfersInto)
+    outer = getAncestor(outer, OrigLI->getLoopFor(T->getParent()));
 
   // May now read pointers for storing into other pointers. Therefore we
   // need to pre initialize the shadow.
