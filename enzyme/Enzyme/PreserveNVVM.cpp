@@ -1290,9 +1290,9 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
     // per argument (f, d, or Dh for half), e.g. _Z4sqrtd and _Z3powff. There is
     // no long double in OpenCL C. Like the AIR functions, the half built-ins
     // share the mathname of the float ones.
-    // sinh and cosh are excluded for the reason the AIR ones are: see the
-    // dedicated CallPatterns in InstructionDerivatives.td. tgamma is excluded
-    // because its derivative calls digamma, which OpenCL C does not have.
+    // sinh and cosh are left out: under their libm names, the derivative would
+    // call the libm cosh or sinh, which a device does not have. tgamma is left
+    // out because its derivative calls digamma, which OpenCL C does not have.
     auto addOpenCL = [&](StringRef nameRef, unsigned nargs) {
       std::string name = nameRef.str();
       std::string prefix = "_Z" + std::to_string(name.size()) + name;

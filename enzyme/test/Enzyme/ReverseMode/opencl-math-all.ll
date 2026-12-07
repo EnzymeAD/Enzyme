@@ -12,7 +12,6 @@ declare double @_Z5atanhd(double)
 declare double @_Z4cbrtd(double)
 declare double @_Z4ceild(double)
 declare double @_Z3cosd(double)
-declare double @_Z4coshd(double)
 declare double @_Z5cospid(double)
 declare double @_Z3erfd(double)
 declare double @_Z4erfcd(double)
@@ -31,7 +30,6 @@ declare double @_Z4rintd(double)
 declare double @_Z5roundd(double)
 declare double @_Z5rsqrtd(double)
 declare double @_Z3sind(double)
-declare double @_Z4sinhd(double)
 declare double @_Z5sinpid(double)
 declare double @_Z4sqrtd(double)
 declare double @_Z3tand(double)
@@ -156,18 +154,6 @@ entry:
 define double @df_cos_d(double %x0) {
 entry:
   %r = call double (...) @__enzyme_autodiff.d(ptr @f_cos_d, double %x0)
-  ret double %r
-}
-
-define double @f_cosh_d(double %x0) {
-entry:
-  %r = call double @_Z4coshd(double %x0)
-  ret double %r
-}
-
-define double @df_cosh_d(double %x0) {
-entry:
-  %r = call double (...) @__enzyme_autodiff.d(ptr @f_cosh_d, double %x0)
   ret double %r
 }
 
@@ -387,18 +373,6 @@ entry:
   ret double %r
 }
 
-define double @f_sinh_d(double %x0) {
-entry:
-  %r = call double @_Z4sinhd(double %x0)
-  ret double %r
-}
-
-define double @df_sinh_d(double %x0) {
-entry:
-  %r = call double (...) @__enzyme_autodiff.d(ptr @f_sinh_d, double %x0)
-  ret double %r
-}
-
 define double @f_sinpi_d(double %x0) {
 entry:
   %r = call double @_Z5sinpid(double %x0)
@@ -588,7 +562,6 @@ entry:
 ; CHECK-DAG: define internal {{.*}} @diffef_cbrt_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_ceil_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_cos_d(
-; CHECK-DAG: define internal {{.*}} @diffef_cosh_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_cospi_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_erf_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_erfc_d(
@@ -607,7 +580,6 @@ entry:
 ; CHECK-DAG: define internal {{.*}} @diffef_round_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_rsqrt_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_sin_d(
-; CHECK-DAG: define internal {{.*}} @diffef_sinh_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_sinpi_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_sqrt_d(
 ; CHECK-DAG: define internal {{.*}} @diffef_tan_d(

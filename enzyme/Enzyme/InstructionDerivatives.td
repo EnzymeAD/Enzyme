@@ -38,6 +38,9 @@ class CallPattern<dag patternToMatch, list<string> funcNames, list<dag> resultOp
   list<dag> ArgDerivatives = resultOps;
   dag ArgDuals = forwardOps;
   list<Attribute> FnAttrs = attrs;
+  // The LLVM major versions the pattern applies to; 0 leaves the bound open.
+  int minVer = 0;
+  int maxVer = 0;
 }
 
 class IntrPattern<dag patternToMatch, list<list<string>> funcNames, list<dag> resultOps, dag forwardOps> {
@@ -499,8 +502,10 @@ def : CallPattern<(Op $x),
                   >;
 
 // OpenCL (SPIR-V) hyperbolic built-ins, by their Itanium-mangled names
-// (f = float, d = double, Dh = half). As for AIR above, the companion has to
-// be the device function, not the libm one.
+// (f = float, d = double, Dh = half). The companion has to be the device
+// function, not the libm one. From LLVM 19 these differentiate through the
+// llvm.sinh and llvm.cosh intrinsics instead.
+let maxVer = 18 in {
 def : CallPattern<(Op $x),
                   ["_Z4coshf"],
                   [(FMul (DiffeRet), (Call<(SameTypesFunc<"_Z4sinhf">), [ReadNone,NoUnwind]> $x))],
@@ -537,6 +542,7 @@ def : CallPattern<(Op $x),
                   (ForwardFromSummedReverse),
                   [ReadNone, NoUnwind]
                   >;
+}
 
 def : CallPattern<(Op $x),
                   ["asinh", "asinhf", "asinhl", "__nv_asinh", "__nv_asinhf"],
