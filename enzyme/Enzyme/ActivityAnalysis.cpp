@@ -1345,6 +1345,11 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
   if (Val->getType()->isTokenTy())
     return true;
 
+  // Empty values (e.g., {} or [0 x T]) carry no data and are definitionally
+  // inactive
+  if (Val->getType()->isEmptyTy())
+    return true;
+
   // All function pointers are considered active in case an augmented primal
   // or reverse is needed
   if (isa<Function>(Val) || isa<InlineAsm>(Val)) {
