@@ -7485,6 +7485,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
     }
   }
 
+  // The block a cached load has one value for each execution of, if that is
+  // not the block of the load itself.
+  BasicBlock *loadScope = nullptr;
+
   if (auto li = dyn_cast<LoadInst>(inst))
     if (auto origInst = dyn_cast_or_null<LoadInst>(isOriginal(inst))) {
       auto liobj = getBaseObject(li->getPointerOperand());
@@ -7945,6 +7949,34 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
             goto noSpeedCache;
 
           auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
+
+          // Whether no instruction that may execute between the end of BB and
+          // the load writes to the memory the load reads.
+          auto notWrittenSince = [&](BasicBlock *BB) {
+            bool written = false;
+            allInstructionsBetween(*OrigLI, BB->getTerminator(), origInst,
+                                   [&](Instruction *I) -> bool {
+                                     written = I->mayWriteToMemory() &&
+                                               writesToMemoryReadBy(
+                                                   &TR, *OrigAA, TLI,
+                                                   /*maybeReader*/ origInst,
+                                                   /*maybeWriter*/ I);
+                                     return /*earlyBreak*/ written;
+                                   });
+            return !written;
+          };
+
+          // The value read by a load does not depend on the iteration of a
+          // loop around it when neither its address nor the memory at that
+          // address change in that loop, so its cache does not need a
+          // dimension for that loop: one value per execution of the preheader
+          // is enough.
+          for (Loop *L = OrigLI->getLoopFor(origInst->getParent());
+               L && OrigSE->isLoopInvariant(scev1, L) &&
+               notWrittenSince(L->getLoopPreheader());
+               L = L->getParentLoop())
+            loadScope = getNewFromOriginal(L->getLoopPreheader());
+
           // Store in memcpy opt
           Value *lim = nullptr;
           BasicBlock *ctx = nullptr;
@@ -8079,21 +8111,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (!start)
                 goto noSpeedCache;
 
-              Instruction *origTerm = origPH->getTerminator();
-
-              bool failed = false;
-              allInstructionsBetween(
-                  *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
-                    if (I->mayWriteToMemory() &&
-                        writesToMemoryReadBy(&TR, *OrigAA, TLI,
-                                             /*maybeReader*/ origInst,
-                                             /*maybeWriter*/ I)) {
-                      failed = true;
-                      return /*earlyBreak*/ true;
-                    }
-                    return /*earlyBreak*/ false;
-                  });
-              if (failed)
+              if (!notWrittenSince(origPH))
                 goto noSpeedCache;
             }
           }
@@ -8104,7 +8122,6 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
             while (Loop *L = LI.getLoopFor(ctx)) {
               BasicBlock *nctx = L->getLoopPreheader();
               assert(nctx);
-              bool failed = false;
               auto origPH = cast_or_null<BasicBlock>(isOriginal(nctx));
               assert(origPH);
               // Likewise, to hoist the memcpy out of a loop further out.
@@ -8112,19 +8129,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                           OrigLI->getLoopFor(isOriginal(ctx)),
                                           *OrigDT, notForAnalysis))
                 break;
-              Instruction *origTerm = origPH->getTerminator();
-              allInstructionsBetween(
-                  *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
-                    if (I->mayWriteToMemory() &&
-                        writesToMemoryReadBy(&TR, *OrigAA, TLI,
-                                             /*maybeReader*/ origInst,
-                                             /*maybeWriter*/ I)) {
-                      failed = true;
-                      return /*earlyBreak*/ true;
-                    }
-                    return /*earlyBreak*/ false;
-                  });
-              if (failed)
+              if (!notWrittenSince(origPH))
                 break;
               IRBuilder<> nv(nctx->getTerminator());
               Value *nlim = unwrapM(firstLim, nv,
@@ -8234,7 +8239,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                 " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
   }
 
-  BasicBlock *scopeI = inst->getParent();
+  BasicBlock *scopeI = loadScope ? loadScope : inst->getParent();
   if (auto origInst = isOriginal(inst)) {
     auto found = rematerializableAllocations.find(origInst);
     if (found != rematerializableAllocations.end())
