@@ -282,6 +282,26 @@ private:
   std::set<const GlobalVariable *> Escaped;
   std::map<const GlobalVariable *, std::string> EscapeWhy;
   std::map<const GlobalVariable *, std::vector<std::string>> WriteWhy;
+  // The first thing found to write through an argument of a function: an
+  // instruction, or the callee and argument it is passed on to.
+  std::map<std::pair<const Function *, unsigned>, std::string> ArgWriteWhy;
+  std::map<std::pair<const Function *, unsigned>,
+           std::pair<const Function *, unsigned>>
+      ArgWriteVia;
+  std::string argWriteChain(const Function *F, unsigned ArgNo) const {
+    std::string Chain;
+    for (unsigned Depth = 0; Depth < 12; ++Depth) {
+      auto via = ArgWriteVia.find({F, ArgNo});
+      if (via == ArgWriteVia.end())
+        break;
+      std::tie(F, ArgNo) = via->second;
+      Chain += " -> " + F->getName().str() + " arg " + std::to_string(ArgNo);
+    }
+    auto why = ArgWriteWhy.find({F, ArgNo});
+    if (why != ArgWriteWhy.end())
+      Chain += " -> " + why->second;
+    return Chain;
+  }
   // What makes all of a global count as written (not only byte ranges).
   std::map<const GlobalVariable *, std::set<std::string>> WholeWhy;
   void noteWrite(const GlobalVariable *G, const Twine &Why,
@@ -560,8 +580,15 @@ private:
   /// be written, by Access if the write is a store or a memory intrinsic.
   void write(FunctionFacts &FF, const Roots &R, uint64_t Size = 0,
              const Instruction *Access = nullptr) {
-    for (auto i : R.Args)
+    for (auto i : R.Args) {
+      if (EnzymePrintInvariantGlobals && !FF.ArgWrite[i] && CurI) {
+        std::string S;
+        raw_string_ostream OS(S);
+        OS << *CurI;
+        ArgWriteWhy[{CurI->getFunction(), i}] = OS.str().substr(0, 300);
+      }
       FF.ArgWrite[i] = true;
+    }
     for (auto [G, Off] : R.Globals) {
       if (Access && (Off == UnknownOffset || Size == 0))
         if (auto Range = flangStorageRange(*Access, G)) {
@@ -843,19 +870,25 @@ private:
             C = found->second.ArgCopyEscape[E.ArgNo];
           }
           if (W) {
-            for (auto i : E.R.Args)
+            for (auto i : E.R.Args) {
+              if (EnzymePrintInvariantGlobals && i < FF.ArgWrite.size() &&
+                  !FF.ArgWrite[i])
+                ArgWriteVia[{F, i}] = {E.Callee, E.ArgNo};
               set(FF.ArgWrite, i);
+            }
             for (auto &[G, Off] : E.R.Globals) {
-              if (Reach.count(F))
-                noteWrite(G,
-                          "passed by " + F->getName() + " to " +
-                              E.Callee->getName() + " arg " + Twine(E.ArgNo) +
-                              (E.ViaLocal ? " via local" : "") +
-                              (Off == UnknownOffset
-                                   ? Twine(" at an unknown offset")
-                                   : " at offset " + Twine(Off)),
-                          /*Whole*/ true);
-              if (FF.GlobalWrite[G].add(UnknownOffset, 0) && Reach.count(F))
+              if (!Reach.count(F))
+                break;
+              noteWrite(G,
+                        "passed by " + F->getName() + " to " +
+                            E.Callee->getName() + " arg " + Twine(E.ArgNo) +
+                            (E.ViaLocal ? " via local" : "") +
+                            (Off == UnknownOffset
+                                 ? Twine(" at an unknown offset")
+                                 : " at offset " + Twine(Off)) +
+                            argWriteChain(E.Callee, E.ArgNo),
+                        /*Whole*/ true);
+              if (FF.GlobalWrite[G].add(UnknownOffset, 0))
                 Changed = true;
             }
           }
