@@ -1251,6 +1251,22 @@ static inline llvm::Loop *getAncestor(llvm::Loop *R1, llvm::Loop *R2) {
   return nullptr;
 }
 
+/// Whether BB executes on every iteration of L: it dominates every latch of L
+/// and every block that L exits into, other than those in Unreachable (the
+/// blocks which only lead to unreachable).
+static inline bool executesEveryIteration(
+    const llvm::BasicBlock *BB, const llvm::Loop *L,
+    const llvm::DominatorTree &DT,
+    const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &Unreachable) {
+  llvm::SmallVector<llvm::BasicBlock *, 4> Blocks;
+  L->getLoopLatches(Blocks);
+  L->getExitBlocks(Blocks);
+  for (llvm::BasicBlock *Block : Blocks)
+    if (!Unreachable.count(Block) && !DT.dominates(BB, Block))
+      return false;
+  return true;
+}
+
 // Add all of the stores which may execute after the instruction `inst`
 // into the resutls vector.
 void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
