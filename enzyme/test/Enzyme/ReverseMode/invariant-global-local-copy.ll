@@ -54,4 +54,4 @@ declare void @__enzyme_autodiff(...)
 !2 = !{!"Float@double"}
 
 ; CHECK: define internal void @diffef(
-; CHECK: %s_malloccache = {{.*}} !enzyme_cache_alloc
+; CHECK: store double %s, ptr {{.*}}!invariant.group

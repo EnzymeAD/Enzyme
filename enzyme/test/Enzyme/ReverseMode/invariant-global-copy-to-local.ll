@@ -65,8 +65,8 @@ declare void @__enzyme_autodiff(...)
 !2 = !{!"Integer"}
 
 ; CHECK: define internal void @diffef(
-; CHECK-NOT: %count_malloccache
-; CHECK: %factor_malloccache = {{.*}} !enzyme_cache_alloc
-; CHECK-NOT: %count_malloccache
+; CHECK-COUNT-1: !enzyme_cache_alloc
+; CHECK-NOT: !enzyme_cache_alloc
+; CHECK: store double %factor, ptr {{.*}}!invariant.group
 ; CHECK: invertloop:
 ; CHECK: %count_unwrap = load i64, ptr @names_
