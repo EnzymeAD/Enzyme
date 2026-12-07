@@ -216,7 +216,8 @@ constexpr unsigned kNumGemmDims = 6;
 
 /// The most launch values one dimension of a descriptor multiplies.
 constexpr unsigned kMaxDimFactors = 8;
-/// The most pairs of assumed-equal launch values a descriptor holds.
+/// The most pairs of assumed-equal launch values a descriptor holds, and the
+/// most launch values it assumes equal to a constant.
 constexpr unsigned kMaxAssumedEqual = 16;
 /// The largest magnitude of a dimension's constants and of its value, the int a
 /// library-call entry takes.
@@ -258,6 +259,9 @@ struct GemmBodyNote {
   /// Launch values the runtime-shape recognition assumed equal; the stub
   /// dispatches only when every pair agrees and launches the kernel otherwise.
   llvm::SmallVector<std::pair<LaunchRef, LaunchRef>, 2> assumedEqual;
+  /// Launch values the recognition assumed equal to a constant, checked as
+  /// assumedEqual is.
+  llvm::SmallVector<std::pair<LaunchRef, int64_t>, 1> assumedConstant;
 };
 
 /// A dense GEMM recognized from a thread-parallel reduction nest, whose extents

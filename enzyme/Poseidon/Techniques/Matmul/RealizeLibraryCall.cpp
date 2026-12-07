@@ -183,6 +183,8 @@ libraryCallNote(const Session &S, const RecognizedMatmul &m) {
       params.push_back(f.param);
   for (const auto &[x, y] : note.assumedEqual)
     params.append({x.param, y.param});
+  for (const auto &[x, c] : note.assumedConstant)
+    params.push_back(x.param);
   if (!llvm::all_of(params, mapped))
     return refuse("an operand or dimension of the product is not an argument "
                   "of the kernel " +
@@ -230,6 +232,8 @@ static void emitDescriptor(Session &S, StringRef wrapperName, int cArg,
   for (const auto &[x, y] : n.assumedEqual)
     msg << ", if " << launchRefString(x, "arg")
         << " == " << launchRefString(y, "arg");
+  for (const auto &[x, c] : n.assumedConstant)
+    msg << ", if " << launchRefString(x, "arg") << " == " << c;
   msg << '\n';
   recordDescriptor(
       S.get<LaunchManifest>(), LaunchKind::LibraryCall, wrapperName,
@@ -259,6 +263,11 @@ static void emitDescriptor(Session &S, StringRef wrapperName, int cArg,
           for (const auto &[x, y] : n.assumedEqual)
             os << ' ' << x.param << ' ' << x.offset << ' ' << y.param << ' '
                << y.offset;
+        }
+        if (!n.assumedConstant.empty()) {
+          os << " ec " << n.assumedConstant.size();
+          for (const auto &[x, c] : n.assumedConstant)
+            os << ' ' << x.param << ' ' << x.offset << ' ' << c;
         }
       },
       std::move(message));
@@ -291,6 +300,8 @@ static void emitMappedDescriptor(Session &S, Function &wrapper,
     x.param = mapParam(x.param);
     y.param = mapParam(y.param);
   }
+  for (auto &[x, c] : mapped.assumedConstant)
+    x.param = mapParam(x.param);
   assert(onlyCallsItsSite(wrapper) &&
          "a library call is proposed only for a kernel that does nothing else");
   emitDescriptor(S, wrapper.getName(), cArg, aArg, bArg, mapped, call.variant);
@@ -463,6 +474,21 @@ readLibraryCallDescriptors(const Options &O, Module &M,
               y.offset = Cursor.integer<int64_t>("equality offset");
               d.assumedEqual.push_back({x, y});
             }
+          } else if (Cursor.consume("ec")) {
+            unsigned ne = Cursor.integer<unsigned>("constant equality count");
+            if (ne > kMaxAssumedEqual)
+              Cursor.fail("its constant equality count " + Twine(ne) +
+                          " is above " + Twine(kMaxAssumedEqual));
+            for (unsigned e = 0; e < ne && Cursor.ok(); ++e) {
+              LaunchRef x;
+              x.param = Cursor.integer<int>("equality argument");
+              x.offset = Cursor.integer<int64_t>("equality offset");
+              int64_t c = Cursor.integer<int64_t>("equality constant");
+              if (c < -kMaxDimConstant || c > kMaxDimConstant)
+                Cursor.fail("its equality constant " + Twine(c) +
+                            " is out of the int range");
+              d.assumedConstant.push_back({x, c});
+            }
           } else if (Cursor.consume("lc")) {
             d.cropMAxis = Cursor.integer<int>("M axis");
             d.cropNAxis = Cursor.integer<int>("column axis");
@@ -511,8 +537,8 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
                                   const LaunchDesc &d) {
   CallInst *launch = findLaunchCall(F);
   CallInst *pop = findPopConfig(F);
-  if (!d.standalone &&
-      (!launch || (d.launchCrop && !pop) || !d.assumedEqual.empty()))
+  if (!d.standalone && (!launch || (d.launchCrop && !pop) ||
+                        !d.assumedEqual.empty() || !d.assumedConstant.empty()))
     return userError(F, Twine("the stub ") + F.getName() +
                             " of a fused library-call GEMM has no launch to "
                             "read the operands from, or a condition to check "
@@ -606,6 +632,10 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
     Value *eq = B.CreateICmpEQ(lhs, rhs);
     holds = holds ? B.CreateAnd(holds, eq) : eq;
   }
+  for (const auto &[x, c] : d.assumedConstant) {
+    Value *eq = B.CreateICmpEQ(value(x, i32), I32(c));
+    holds = holds ? B.CreateAnd(holds, eq) : eq;
+  }
   assert((d.standalone || !inRange) &&
          "the reader admits no runtime dimension in a fused descriptor");
   if (inRange)
@@ -643,6 +673,8 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
   for (const auto &[x, y] : d.assumedEqual)
     errs() << ", if " << launchRefString(x, "arg")
            << " == " << launchRefString(y, "arg");
+  for (const auto &[x, c] : d.assumedConstant)
+    errs() << ", if " << launchRefString(x, "arg") << " == " << c;
   errs() << '\n';
   return true;
 }

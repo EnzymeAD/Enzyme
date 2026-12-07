@@ -816,37 +816,62 @@ static Expected<Polynomial> reductionLength(ChainAnalysis &C) {
   return trip;
 }
 
-/// Whether `a` and `b` are equal, or two launch values the dense reading
-/// needs equal and nothing here can prove so (e.g. a captured tensor's extent
-/// and the loop bound next to it), which joins `assumed` for the dispatch to
-/// check at the launch. An error when the host cannot read one of them.
-static Expected<bool>
-sameOrAssumed(const Polynomial &a, const Polynomial &b, const AtomTable &A,
-              SmallVectorImpl<std::pair<LaunchRef, LaunchRef>> &assumed) {
+/// Whether `a` and `b` are equal, or a launch value and another launch value,
+/// or with `withConstant` a constant, that the dense reading needs equal and
+/// nothing here can prove so (e.g. a captured tensor's extent and the loop
+/// bound next to it), which joins the assumed equalities of `note` for the
+/// dispatch to check at the launch. An error when the host cannot read a launch
+/// value.
+static Expected<bool> sameOrAssumed(const Polynomial &a, const Polynomial &b,
+                                    const AtomTable &A, GemmBodyNote &note,
+                                    bool withConstant) {
   if (a == b)
     return true;
-  Expected<std::optional<LaunchRef>> x = singleLaunchValue(a, A);
+  const Polynomial *value = &a, *other = &b;
+  if (withConstant && a.isConstant())
+    std::swap(value, other);
+  Expected<std::optional<LaunchRef>> x = singleLaunchValue(*value, A);
   if (!x)
     return x.takeError();
   if (!*x)
     return false;
-  Expected<std::optional<LaunchRef>> y = singleLaunchValue(b, A);
+  int64_t c = 0;
+  if (withConstant && other->isConstant(&c)) {
+    if (c <= 0 || c > kMaxDimConstant)
+      return false;
+    std::pair<LaunchRef, int64_t> eq{**x, c};
+    if (!llvm::is_contained(note.assumedConstant, eq))
+      note.assumedConstant.push_back(eq);
+    return true;
+  }
+  Expected<std::optional<LaunchRef>> y = singleLaunchValue(*other, A);
   if (!y)
     return y.takeError();
   if (!*y)
     return false;
   std::pair<LaunchRef, LaunchRef> eq = std::minmax(**x, **y);
-  if (!llvm::is_contained(assumed, eq))
-    assumed.push_back(eq);
+  if (!llvm::is_contained(note.assumedEqual, eq))
+    note.assumedEqual.push_back(eq);
   return true;
+}
+
+/// Whether the dense reading takes more assumed equalities than a descriptor
+/// holds.
+static Error checkAssumedCount(const GemmBodyNote &note) {
+  const size_t n =
+      std::max(note.assumedEqual.size(), note.assumedConstant.size());
+  if (n <= kMaxAssumedEqual)
+    return Error::success();
+  return refuse("the dense reading assumes " + std::to_string(n) +
+                " launch values equal to others or to constants, more than "
+                "the " +
+                std::to_string(kMaxAssumedEqual) + " a descriptor holds");
 }
 
 /// Checks that the members flatten into one reduction index: member r starts
 /// exactly r * trip elements after member 0 in both operands.
-static Error
-flattenMembers(const ChainAnalysis &C, const OperandAddresses &ops,
-               const Polynomial &trip,
-               SmallVectorImpl<std::pair<LaunchRef, LaunchRef>> &assumed) {
+static Error flattenMembers(const ChainAnalysis &C, const OperandAddresses &ops,
+                            const Polynomial &trip, GemmBodyNote &note) {
   for (unsigned r = 1; r < C.chain.size(); ++r) {
     auto notContiguous = [&] {
       return refuse("chain member " + std::to_string(r) +
@@ -860,7 +885,8 @@ flattenMembers(const ChainAnalysis &C, const OperandAddresses &ops,
                                      (int64_t)r * ops.step[o])))
         return notContiguous();
     for (unsigned o = 0; o < 2; ++o) {
-      Expected<bool> same = sameOrAssumed(*along[o], trip, C.atoms, assumed);
+      Expected<bool> same =
+          sameOrAssumed(*along[o], trip, C.atoms, note, /*withConstant=*/false);
       if (!same)
         return refuse("chain member " + std::to_string(r) +
                       " is contiguous with member 0 only under an equality "
@@ -870,11 +896,7 @@ flattenMembers(const ChainAnalysis &C, const OperandAddresses &ops,
         return notContiguous();
     }
   }
-  if (assumed.size() > kMaxAssumedEqual)
-    return refuse("the dense reading takes " + std::to_string(assumed.size()) +
-                  " pairs of launch values to be equal, more than the " +
-                  std::to_string(kMaxAssumedEqual) + " a descriptor holds");
-  return Error::success();
+  return checkAssumedCount(note);
 }
 
 /// `p` split over every index source in turn; none when one does not split.
@@ -1007,20 +1029,55 @@ static Expected<AddressSplit> outputAddress(ChainAnalysis &C,
   return std::move(*split);
 }
 
+/// `p` divided by `d`, a single term; none when `d` is not one term or does not
+/// divide every term of `p`.
+static std::optional<Polynomial> divideByTerm(const Polynomial &p,
+                                              const Polynomial &d) {
+  if (d.t.size() != 1)
+    return std::nullopt;
+  Polynomial q = p;
+  for (unsigned atom : d.t.begin()->first) {
+    std::optional<AtomSplit> s = divideByAtom(q, atom);
+    if (!s || !s->rest.isZero())
+      return std::nullopt;
+    q = std::move(s->quotient);
+  }
+  return divideExactly(q, d.t.begin()->second);
+}
+
 /// Fuses a side's (one or two) index sources into one matrix index: the slow
-/// index's stride must be exactly the fast one's times the fast extent, which
-/// is what makes the pair a dense numbering of one matrix dimension.
-static std::optional<FusedIndex> fuseIndices(ArrayRef<unsigned> ids,
-                                             ArrayRef<Polynomial> coef,
-                                             ArrayRef<IndexSource> indices) {
+/// index's stride must be the fast one's times the fast extent, which is what
+/// makes the pair a dense numbering of one matrix dimension. Failing an exact
+/// match, the ratio of the strides may be assumed equal to the fast extent, as
+/// sameOrAssumed assumes, recorded in `note`.
+static Expected<std::optional<FusedIndex>>
+fuseIndices(ArrayRef<unsigned> ids, ArrayRef<Polynomial> coef,
+            ArrayRef<IndexSource> indices, const AtomTable &A,
+            GemmBodyNote &note, bool fuseAssumed) {
   if (ids.size() == 1)
     return FusedIndex{coef[ids[0]], indices[ids[0]].extent, {ids[0]}};
+  auto fused = [&](unsigned fast, unsigned slow) {
+    return FusedIndex{
+        coef[fast], indices[fast].extent * indices[slow].extent, {fast, slow}};
+  };
   for (unsigned f = 0; f < 2; ++f) {
     unsigned fast = ids[f], slow = ids[1 - f];
     if (coef[fast] * indices[fast].extent == coef[slow])
-      return FusedIndex{coef[fast],
-                        indices[fast].extent * indices[slow].extent,
-                        {fast, slow}};
+      return fused(fast, slow);
+  }
+  if (!fuseAssumed)
+    return std::nullopt;
+  for (unsigned f = 0; f < 2; ++f) {
+    unsigned fast = ids[f], slow = ids[1 - f];
+    std::optional<Polynomial> ratio = divideByTerm(coef[slow], coef[fast]);
+    if (!ratio)
+      continue;
+    Expected<bool> same = sameOrAssumed(*ratio, indices[fast].extent, A, note,
+                                        /*withConstant=*/true);
+    if (!same)
+      return same.takeError();
+    if (*same)
+      return fused(fast, slow);
   }
   return std::nullopt;
 }
@@ -1031,7 +1088,8 @@ static std::optional<FusedIndex> fuseIndices(ArrayRef<unsigned> ids,
 static Expected<Orientation>
 orient(ArrayRef<IndexSource> indices, const AddressSplit &op0,
        const AddressSplit &op1, const AddressSplit &out,
-       const OperandAddresses &ops, int64_t elemSize) {
+       const OperandAddresses &ops, int64_t elemSize, const AtomTable &A,
+       GemmBodyNote &note, bool fuseAssumed) {
   // Which group is "M" is not decided here: both assignments describe the
   // same product (one is the transpose of the other).
   SmallVector<unsigned, 2> g0, g1;
@@ -1054,34 +1112,48 @@ orient(ArrayRef<IndexSource> indices, const AddressSplit &op0,
     return refuse("more than two fused indices on one side (unsupported; "
                   "refusing to guess the fusion order)");
 
-  std::optional<FusedIndex> f0 = fuseIndices(g0, op0.coef, indices);
-  std::optional<FusedIndex> f1 =
-      f0 ? fuseIndices(g1, op1.coef, indices) : std::nullopt;
-  if (!f0 || !f1)
+  auto fuse = [&](ArrayRef<unsigned> ids, ArrayRef<Polynomial> coef) {
+    return fuseIndices(ids, coef, indices, A, note, fuseAssumed);
+  };
+  Expected<std::optional<FusedIndex>> f0 = fuse(g0, op0.coef);
+  if (!f0)
+    return f0.takeError();
+  Expected<std::optional<FusedIndex>> f1 =
+      *f0 ? fuse(g1, op1.coef) : std::optional<FusedIndex>();
+  if (!f1)
+    return f1.takeError();
+  if (!*f0 || !*f1)
     return refuse("an operand's two free indices are not a dense fused "
                   "numbering (stride/extent mismatch)");
-  std::optional<FusedIndex> c0 = fuseIndices(f0->order, out.coef, indices);
-  std::optional<FusedIndex> c1;
-  if (c0 && c0->order == f0->order)
-    c1 = fuseIndices(f1->order, out.coef, indices);
-  if (!c1 || c1->order != f1->order)
+  Expected<std::optional<FusedIndex>> c0 = fuse((*f0)->order, out.coef);
+  if (!c0)
+    return c0.takeError();
+  Expected<std::optional<FusedIndex>> c1 = std::optional<FusedIndex>();
+  if (*c0 && (*c0)->order == (*f0)->order)
+    c1 = fuse((*f1)->order, out.coef);
+  if (!c1)
+    return c1.takeError();
+  if (!*c1 || (*c1)->order != (*f1)->order)
     return refuse("the output does not use the same fused numbering as the "
                   "operands");
+  if (Error E = checkAssumedCount(note))
+    return std::move(E);
 
   // Canonical orientation: the index group that is contiguous in the output is
   // M, which makes the output column-major with ldc = M, the form every host
   // GEMM entry point takes, and makes the choice independent of source order.
   int64_t k0 = 0, k1 = 0;
-  bool op0IsRow = c0->unitStride.isConstant(&k0) && k0 == elemSize;
-  bool op1IsRow = c1->unitStride.isConstant(&k1) && k1 == elemSize;
+  bool op0IsRow = (*c0)->unitStride.isConstant(&k0) && k0 == elemSize;
+  bool op1IsRow = (*c1)->unitStride.isConstant(&k1) && k1 == elemSize;
   if (op0IsRow == op1IsRow)
     return refuse("no operand's free index is contiguous in the output (or "
                   "both are), so the output is not a dense M x Ncols matrix");
   const bool aIsOp0 = op0IsRow;
-  const FusedIndex &row = aIsOp0 ? *f0 : *f1, &col = aIsOp0 ? *f1 : *f0;
-  Orientation O{aIsOp0,         row.unitStride, row.extent,
-                col.unitStride, col.extent,     (aIsOp0 ? c1 : c0)->unitStride,
-                row.order,      col.order,      false};
+  const FusedIndex &row = aIsOp0 ? **f0 : **f1, &col = aIsOp0 ? **f1 : **f0;
+  Orientation O{
+      aIsOp0,         row.unitStride, row.extent,
+      col.unitStride, col.extent,     (aIsOp0 ? *c1 : *c0)->unitStride,
+      row.order,      col.order,      false};
   const int64_t aStep = ops.step[aIsOp0 ? 0 : 1];
   const int64_t bStep = ops.step[aIsOp0 ? 1 : 0];
 
@@ -1272,11 +1344,10 @@ profileShape(const ChainAnalysis &C, const SiteProfileHeader &hdr,
 /// Reconstructs one contraction chain into a library-call handle and its
 /// profile-scale shape. Nothing is defaulted: every field is either derived or
 /// the chain is refused, with the reason as the error.
-static Expected<RecognizedChain> analyzeChain(Function &F, ScalarEvolution &SE,
-                                              DominatorTree &DT,
-                                              const SiteProfileHeader &hdr,
-                                              const ProfileMap &prof,
-                                              ArrayRef<ChainMember> chain) {
+static Expected<RecognizedChain>
+analyzeChain(Function &F, ScalarEvolution &SE, DominatorTree &DT,
+             const SiteProfileHeader &hdr, const ProfileMap &prof,
+             ArrayRef<ChainMember> chain, bool fuseAssumed) {
   const DataLayout &DL = F.getParent()->getDataLayout();
   Type *eltTy = chain[0].aLoad->getType();
   const int64_t elemSize = (int64_t)DL.getTypeAllocSize(eltTy).getFixedValue();
@@ -1302,7 +1373,7 @@ static Expected<RecognizedChain> analyzeChain(Function &F, ScalarEvolution &SE,
   Expected<Polynomial> trip = reductionLength(C);
   if (!trip)
     return trip.takeError();
-  if (Error E = flattenMembers(C, *ops, *trip, note.assumedEqual))
+  if (Error E = flattenMembers(C, *ops, *trip, note))
     return std::move(E);
   std::optional<AddressSplit> op0 = splitAll(ops->at[0][0], C.indices);
   std::optional<AddressSplit> op1 =
@@ -1324,8 +1395,8 @@ static Expected<RecognizedChain> analyzeChain(Function &F, ScalarEvolution &SE,
   if (!cSplit)
     return cSplit.takeError();
 
-  Expected<Orientation> O =
-      orient(C.indices, *op0, *op1, *cSplit, *ops, elemSize);
+  Expected<Orientation> O = orient(C.indices, *op0, *op1, *cSplit, *ops,
+                                   elemSize, C.atoms, note, fuseAssumed);
   if (!O)
     return O.takeError();
   note.aColMajor = false;
@@ -1499,6 +1570,10 @@ static RecognizedMatmul recognizedFromChain(const Options &O, const Function &F,
                    << launchRefString(x, "param")
                    << " == " << launchRefString(y, "param")
                    << " (checked at the launch)\n";
+    for (const auto &[x, c] : g.assumedConstant)
+      llvm::errs() << "[poseidon]   dense only if "
+                   << launchRefString(x, "param") << " == " << c
+                   << " (checked at the launch)\n";
     llvm::errs() << "[poseidon]   profile shape M=" << P.M << " Ncols=" << P.N
                  << " K=" << P.K << " (per-CTA tile " << P.tileM << 'x'
                  << P.tileN << ", launches=" << P.launches
@@ -1594,8 +1669,8 @@ void findRuntimeShapeMatmuls(const Options &O, Function &F, ScalarEvolution &SE,
         }))
       continue;
 
-    Expected<RecognizedChain> R =
-        analyzeChain(F, SE, DT, profileHeader, prof, chain);
+    Expected<RecognizedChain> R = analyzeChain(F, SE, DT, profileHeader, prof,
+                                               chain, O.Matmul.FuseAssumed);
     // A library call replaces the whole launch.
     if (R && llvm::any_of(instructions(F), [&](const Instruction &I) {
           return &I != R->H.cStore && hasEffect(I);

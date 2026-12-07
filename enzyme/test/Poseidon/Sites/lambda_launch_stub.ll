@@ -9,6 +9,8 @@
 ; RUN: %{clang} %t/hip.ll -mllvm -poseidon-profile-generate -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=GEN %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' %s
 ; RUN: %{clang} %t/hip.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_hip -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=USE %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' --implicit-check-not='call void @__poseidon_ozakiii_dgemm' %s
 ; RUN: %{clang} %t/spt.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_hip 2>&1 | FileCheck --check-prefix=SPT %s
+; RUN: mkdir %t/const && cp %S/Inputs/lambda_stub_constant/launches_*.json %t/const/
+; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %loadClangPoseidon -mllvm -poseidon-cache=%t/const -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o - %t/cuda.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_constant -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=CONST %{cuda} %s
 ; RUN: not %{clang} %t/refused.ll -mllvm -poseidon-profile-generate 2>&1 | FileCheck --check-prefix=REFUSED %s
 
 ; The CUDA and the HIP launch stub of a kernel that takes a lambda by value:
@@ -17,7 +19,8 @@
 ; launches through the kernel's handle. The descriptors name the lambda's
 ; fields, which only the launch's argument array holds; the dispatch runs only
 ; when the extents it assumed equal are equal and every extent fits an int,
-; else it launches the kernel as written.
+; else it launches the kernel as written; with Inputs/lambda_stub_constant the
+; descriptor also assumes an extent equal to a constant.
 
 ; GEN: [poseidon] launch of [[KERNEL]] now allocates and seeds 3 shadow buffer(s)
 ; GEN: @poseidon.ptr.[[KERNEL]] = private unnamed_addr constant [3 x i32] [i32 1, i32 1, i32 1]
@@ -128,6 +131,26 @@
 ; USE-NEXT: br label %[[JOIN]]
 ; USE: [[JOIN]]:
 ; USE: ret void
+
+; A launch value assumed equal to a constant is checked with the others.
+; CONST: [poseidon] replaced the launch in stub [[HANDLE]] with __poseidon_ozakiii_dgemm (C=arg1[+64] A=arg1[+40] B=arg1[+16]), if arg1[+4] == arg1[+24], if arg1[+4] == arg1[+48], if arg1[+32] == 3
+; CONST: define void @[[HANDLE]](
+; CONST: %[[ARGS:[0-9]+]] = alloca ptr, i64 2
+; CONST: %[[EQ0:[0-9]+]] = icmp eq i32 %{{[0-9]+}}, %{{[0-9]+}}
+; CONST: %[[EQ1:[0-9]+]] = icmp eq i32 %{{[0-9]+}}, %{{[0-9]+}}
+; CONST-NEXT: %[[EQ:[0-9]+]] = and i1 %[[EQ0]], %[[EQ1]]
+; CONST-NEXT: %[[ZS:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
+; CONST-NEXT: %[[ZL:[0-9]+]] = load ptr, ptr %[[ZS]], align 8
+; CONST-NEXT: %[[ZF:[0-9]+]] = getelementptr inbounds i8, ptr %[[ZL]], i64 32{{$}}
+; CONST-NEXT: %[[Z:[0-9]+]] = load i32, ptr %[[ZF]], align 4
+; CONST-NEXT: %[[ZEQ:[0-9]+]] = icmp eq i32 %[[Z]], 3
+; CONST-NEXT: %[[ALL:[0-9]+]] = and i1 %[[EQ]], %[[ZEQ]]
+; CONST-NEXT: %[[OK:[0-9]+]] = and i1 %[[ALL]], %{{[0-9]+}}
+; CONST-NEXT: br i1 %[[OK]], label %[[LIBCALL:[0-9]+]], label %[[LAUNCH:[0-9]+]]
+; CONST: [[LIBCALL]]:
+; CONST-NEXT: call void @__poseidon_ozakiii_dgemm(
+; CONST: [[LAUNCH]]:
+; CONST-NEXT: %{{[0-9]+}} = call noundef i32 @[[LAUNCHFN]](ptr noundef @[[HANDLE]],
 
 ; A per-thread-stream launch's null stream is its thread's default stream,
 ; (hipStream_t)2 to a library compiled without per-thread streams.

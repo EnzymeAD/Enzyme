@@ -394,6 +394,12 @@ POSEIDON_MATMUL_OPTION(LibraryCalls, Bool, true,
                        "poseidon-matmul-library-calls", Hidden, SolveInput, "",
                        "Propose a matrix product as a library-call GEMM "
                        "(native, Ozaki-II, direct, TCEC)")
+POSEIDON_MATMUL_OPTION(FuseAssumed, Bool, false, "poseidon-matmul-fuse-assumed",
+                       Hidden, SolveInput, "",
+                       "Read two indices of a library-call product's operand "
+                       "as one matrix index when their strides agree only if "
+                       "a launch value equals another or a constant, which "
+                       "the launch then checks")
 // An uncalibrated class is proposed at a placeholder price so
 // poseidon-calibrate can materialize and time it; it requires
 // -poseidon-pin so that no DP solve ever consumes the placeholder.
