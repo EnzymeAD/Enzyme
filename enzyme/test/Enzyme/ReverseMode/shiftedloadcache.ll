@@ -67,20 +67,20 @@ entry:
 }
 
 ; CHECK: define internal { ptr, ptr } @augmented_inplace(
-; CHECK: %a_malloccache = tail call noalias nonnull ptr @malloc(
-; CHECK: %b_malloccache = tail call noalias nonnull ptr @malloc(
+; CHECK: = tail call noalias nonnull ptr @malloc(
+; CHECK: = tail call noalias nonnull ptr @malloc(
 
 ; CHECK: define internal { ptr, ptr } @augmented_stencil(
 ; CHECK:   %mallocsize = mul nuw nsw i64 %n, 8
-; CHECK-NEXT:   %a_malloccache = tail call noalias nonnull ptr @malloc(i64 %mallocsize)
+; CHECK-NEXT:   [[CACHE:%.+]] = tail call noalias nonnull ptr @malloc(i64 %mallocsize)
 ; CHECK-NOT: @malloc
 ; CHECK: loop:
 ; CHECK:   %a = load double, ptr %p
 ; CHECK:   %b = load double, ptr %pm
-; CHECK:   [[BSLOT:%.+]] = getelementptr inbounds double, ptr %a_malloccache, i64 %iv
+; CHECK:   [[BSLOT:%.+]] = getelementptr inbounds double, ptr [[CACHE]], i64 %iv
 ; CHECK-NEXT:   store double %b, ptr [[BSLOT]]
 ; CHECK-NEXT:   [[AIDX:%.+]] = add nuw nsw i64 %iv, 1
-; CHECK-NEXT:   [[ASLOT:%.+]] = getelementptr inbounds double, ptr %a_malloccache, i64 [[AIDX]]
+; CHECK-NEXT:   [[ASLOT:%.+]] = getelementptr inbounds double, ptr [[CACHE]], i64 [[AIDX]]
 ; CHECK-NEXT:   store double %a, ptr [[ASLOT]]
 
 ; CHECK: define internal void @diffestencil(
