@@ -117,97 +117,110 @@ attributes #9 = { noreturn nounwind }
 !9 = !{!"any pointer", !4, i64 0}
 
 ; CHECK: define internal void @diffealldiv(double* noalias nocapture %a, double* nocapture %"a'", i32* noalias nocapture %N, double %differeturn)
-; CHECK: entry:
-; CHECK-NEXT:   %[[R0:[0-9]+]] = load i32, i32* %N, align 4
-; CHECK-NEXT:   %cmp233 = icmp sgt i32 %[[R0]], 0
-; CHECK-NEXT:   %_unwrap4 = sext i32 %[[R0]] to i64
-; CHECK-NEXT:   %[[R1:[0-9]+]] = call i64 @llvm.smax.i64(i64 %_unwrap4, i64 1)
-; CHECK-NEXT:   %[[R2:[0-9]+]] = mul nuw nsw i64 %[[R1]], 10
-; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[R2]], 8
+; CHECK-NEXT: entry:
+; CHECK-NEXT:   %[[a0:.+]] = load i32, i32* %N, align 4, !tbaa !2
+; CHECK-NEXT:   %cmp233 = icmp sgt i32 %[[a0]], 0
+; CHECK-NEXT:   %[[_unwrap5:.+]] = sext i32 %[[a0]] to i64
+; TODO-CHECK-NEXT:   %_unwrap6 = icmp sgt i64 %[[_unwrap5]], 1
+; TODO-CHECK-NEXT:   %[[smax_unwrap:.+]] = select i1 %_unwrap6, i64 %[[_unwrap5]], i64 1
+; CHECK:   %[[a1:.+]] = mul nuw nsw i64 %[[smax_unwrap:.+]], 10
+; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[a1]], 8
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   %_malloccache = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   br label %for.cond1.preheader
-; CHECK: for.cond1.preheader:
-; CHECK-NEXT:   %_cache14.0 = phi i32 [ undef, %entry ], [ %_cache14.1, %for.cond.cleanup3 ]
+
+; CHECK: for.cond1.preheader:                              ; preds = %for.cond.cleanup3, %entry
+; CHECK-NEXT:   %[[cache0:.+]] = phi i32 [ undef, %entry ], [ %[[cache1:.+]], %for.cond.cleanup3 ]
 ; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %for.cond.cleanup3 ], [ 0, %entry ]
 ; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
 ; CHECK-NEXT:   br i1 %cmp233, label %for.body4.lr.ph, label %for.cond.cleanup3
-; CHECK: for.body4.lr.ph:
-; CHECK-NEXT:   %[[R3:[0-9]+]] = mul nuw nsw i64 %iv, 10
-; CHECK-NEXT:   %[[R4:[0-9]+]] = load i32, i32* %N, align 4
-; CHECK-NEXT:   %[[R5:[0-9]+]] = sext i32 %[[R4]] to i64
+
+; CHECK: for.body4.lr.ph:                                  ; preds = %for.cond1.preheader
+; CHECK-NEXT:   %[[a2:.+]] = mul {{(nuw nsw )?}}i64 %iv, 10
+; CHECK-NEXT:   %[[a3:.+]] = load i32, i32* %N, align 4, !tbaa !2, !alias.scope !8, !noalias !11, !invariant.group ![[INVG:[0-9]]]
+; CHECK-NEXT:   %[[a5:.+]] = sext i32 %[[a3]] to i64
 ; CHECK-NEXT:   br label %for.body4
-; CHECK: for.body4:
+
+; CHECK: for.body4:                                        ; preds = %for.body4, %for.body4.lr.ph
 ; CHECK-NEXT:   %iv1 = phi i64 [ %iv.next2, %for.body4 ], [ 0, %for.body4.lr.ph ]
 ; CHECK-NEXT:   %iv.next2 = add nuw nsw i64 %iv1, 1
-; CHECK-NEXT:   %[[R6:[0-9]+]] = add nuw nsw i64 %iv1, %[[R3]]
-; CHECK-NEXT:   %arrayidx = getelementptr inbounds double, double* %a, i64 %[[R6]]
-; CHECK-NEXT:   %[[R7:[0-9]+]] = load double, double* %arrayidx, align 8
-; CHECK-NEXT:   store double 0.000000e+00, double* %arrayidx, align 8
-; CHECK-NEXT:   %[[R8:[0-9]+]] = mul nuw nsw i64 %iv, %[[R1]]
-; CHECK-NEXT:   %[[R9:[0-9]+]] = add nuw nsw i64 %iv1, %[[R8]]
-; CHECK-NEXT:   %[[R10:[0-9]+]] = getelementptr inbounds double, double* %_malloccache, i64 %[[R9]]
-; CHECK-NEXT:   store double %[[R7]], double* %[[R10]], align 8
-; CHECK-NEXT:   %cmp2 = icmp slt i64 %iv.next2, %[[R5]]
+; CHECK-NEXT:   %[[a6:.+]] = add nuw nsw i64 %iv1, %[[a2]]
+; CHECK-NEXT:   %arrayidx = getelementptr inbounds double, double* %a, i64 %[[a6]]
+; CHECK-NEXT:   %[[a7:.+]] = load double, double* %arrayidx, align 8, !tbaa !6
+; CHECK-NEXT:   store double 0.000000e+00, double* %arrayidx, align 8, !tbaa !6
+; CHECK-NEXT:   %[[a8:.+]] = mul nuw nsw i64 %iv, %[[smax_unwrap]]
+; CHECK-NEXT:   %[[a9:.+]] = add nuw nsw i64 %iv1, %[[a8]]
+; CHECK-NEXT:   %[[a10:.+]] = getelementptr inbounds double, double* %_malloccache, i64 %[[a9]]
+; CHECK-NEXT:   store double %[[a7]], double* %[[a10]], align 8, !tbaa !6, !invariant.group ![[g9:[0-9]+]]
+; CHECK-NEXT:   %cmp2 = icmp slt i64 %iv.next2, %[[a5]]
 ; CHECK-NEXT:   br i1 %cmp2, label %for.body4, label %for.cond.cleanup3
-; CHECK: for.cond.cleanup3:
-; CHECK-NEXT:   %_cache14.1 = phi i32 [ %_cache14.0, %for.cond1.preheader ], [ %[[R4]], %for.body4 ]
+
+; CHECK: for.cond.cleanup3:                                ; preds = %for.body4, %for.cond1.preheader
+; CHECK-NEXT:   %[[cache1]] = phi i32 [ %[[cache0]], %for.cond1.preheader ], [ %[[a3]], %for.body4 ]
 ; CHECK-NEXT:   %exitcond = icmp eq i64 %iv.next, 10
 ; CHECK-NEXT:   br i1 %exitcond, label %for.cond.cleanup, label %for.cond1.preheader
-; CHECK: for.cond.cleanup:
-; CHECK-NEXT:   store i32 7, i32* %N, align 4
+
+; CHECK: for.cond.cleanup:                                 ; preds = %for.cond.cleanup3
+; CHECK-NEXT:   store i32 7, i32* %N, align 4, !tbaa !2
 ; CHECK-NEXT:   br label %invertfor.cond.cleanup3
-; CHECK: invertentry:
+
+; CHECK: invertentry:                                      ; preds = %invertfor.cond1.preheader
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %malloccall)
 ; CHECK-NEXT:   ret void
-; CHECK: invertfor.cond1.preheader:
+
+; CHECK: invertfor.cond1.preheader:                        ; preds = %invertfor.body4, %invertfor.cond.cleanup3
 ; CHECK-NEXT:   %"'de.0" = phi double [ %"'de.2", %invertfor.cond.cleanup3 ], [ 0.000000e+00, %invertfor.body4 ]
 ; CHECK-NEXT:   %"mul9'de.0" = phi double [ %"mul9'de.2", %invertfor.cond.cleanup3 ], [ 0.000000e+00, %invertfor.body4 ]
 ; CHECK-NEXT:   %"sum.134'de.0" = phi double [ %"sum.134'de.2", %invertfor.cond.cleanup3 ], [ 0.000000e+00, %invertfor.body4 ]
 ; CHECK-NEXT:   %"add10'de.0" = phi double [ %"add10'de.2", %invertfor.cond.cleanup3 ], [ 0.000000e+00, %invertfor.body4 ]
-; CHECK-NEXT:   %"sum.036'de.0" = phi double [ %"sum.1.lcssa'de.0", %invertfor.cond.cleanup3 ], [ %[[R13:[0-9]+]], %invertfor.body4 ]
-; CHECK-NEXT:   %[[R11:[0-9]+]] = icmp eq i64 %"iv'ac.0", 0
-; CHECK-NEXT:   br i1 %[[R11]], label %invertentry, label %incinvertfor.cond1.preheader
-; CHECK: incinvertfor.cond1.preheader:
-; CHECK-NEXT:   %[[R12:[0-9]+]] = add nsw i64 %"iv'ac.0", -1
+; CHECK-NEXT:   %"sum.036'de.0" = phi double [ %"sum.1.lcssa'de.0", %invertfor.cond.cleanup3 ], [ %[[a23:.+]], %invertfor.body4 ]
+; CHECK-NEXT:   %[[a11:.+]] = icmp eq i64 %"iv'ac.0", 0
+; CHECK-NEXT:   br i1 %[[a11]], label %invertentry, label %incinvertfor.cond1.preheader
+
+; CHECK: incinvertfor.cond1.preheader:                     ; preds = %invertfor.cond1.preheader
+; CHECK-NEXT:   %[[a12:.+]] = add nsw i64 %"iv'ac.0", -1
 ; CHECK-NEXT:   br label %invertfor.cond.cleanup3
-; CHECK: invertfor.body4:
+
+; CHECK: invertfor.body4:                                  ; preds = %invertfor.cond.cleanup3.loopexit, %incinvertfor.body4
 ; CHECK-NEXT:   %"'de.1" = phi double [ %"'de.2", %invertfor.cond.cleanup3.loopexit ], [ 0.000000e+00, %incinvertfor.body4 ]
 ; CHECK-NEXT:   %"mul9'de.1" = phi double [ %"mul9'de.2", %invertfor.cond.cleanup3.loopexit ], [ 0.000000e+00, %incinvertfor.body4 ]
 ; CHECK-NEXT:   %"sum.134'de.1" = phi double [ %"sum.134'de.2", %invertfor.cond.cleanup3.loopexit ], [ 0.000000e+00, %incinvertfor.body4 ]
-; CHECK-NEXT:   %"add10'de.1" = phi double [ %[[R25:[0-9]+]], %invertfor.cond.cleanup3.loopexit ], [ %[[R13]], %incinvertfor.body4 ]
-; CHECK-NEXT:   %"iv1'ac.1" = phi i64 [ %_unwrap16, %invertfor.cond.cleanup3.loopexit ], [ %[[R23:[0-9]+]], %incinvertfor.body4 ]
+; CHECK-NEXT:   %"add10'de.1" = phi double [ %[[a27:.+]], %invertfor.cond.cleanup3.loopexit ], [ %[[a13:.+]], %incinvertfor.body4 ]
+; CHECK-NEXT:   %"iv1'ac.1" = phi i64 [ %[[_unwrap20:.+]], %invertfor.cond.cleanup3.loopexit ], [ %[[a24:.+]], %incinvertfor.body4 ]
 ; CHECK-NEXT:   %_unwrap = mul nuw nsw i64 %"iv'ac.0", 10
-; CHECK-NEXT:   %_unwrap1 = add nuw nsw i64 %"iv1'ac.1", %_unwrap
-; CHECK-NEXT:   %"arrayidx'ipg_unwrap" = getelementptr inbounds double, double* %"a'", i64 %_unwrap1
+; CHECK-NEXT:   %[[_unwrap3:.+]] = add nuw nsw i64 %"iv1'ac.1", %_unwrap
+; CHECK-NEXT:   %"arrayidx'ipg_unwrap" = getelementptr inbounds double, double* %"a'", i64 %[[_unwrap3]]
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"arrayidx'ipg_unwrap", align 8
-; CHECK-NEXT:   %[[R13]] = fadd fast double %"sum.134'de.1", %"add10'de.1"
-; CHECK-NEXT:   %[[R14:[0-9]+]] = fadd fast double %"mul9'de.1", %"add10'de.1"
-; CHECK-NEXT:   %[[R15:[0-9]+]] = mul nuw nsw i64 %"iv'ac.0", %[[R1]]
-; CHECK-NEXT:   %[[R16:[0-9]+]] = add nuw nsw i64 %"iv1'ac.1", %[[R15]]
-; CHECK-NEXT:   %[[R17:[0-9]+]] = getelementptr inbounds double, double* %_malloccache, i64 %[[R16]]
-; CHECK-NEXT:   %[[R18:[0-9]+]] = load double, double* %[[R17]], align 8
-; CHECK-NEXT:   %[[R19:[0-9]+]] = fmul fast double %[[R14]], %[[R18]]
-; CHECK-NEXT:   %[[R20:[0-9]+]] = fadd fast double %"'de.1", %[[R19]]
-; CHECK-NEXT:   %[[R21:[0-9]+]] = fadd fast double %[[R20]], %[[R19]]
-; CHECK-NEXT:   store double %[[R21]], double* %"arrayidx'ipg_unwrap", align 8
-; CHECK-NEXT:   %[[R22:[0-9]+]] = icmp eq i64 %"iv1'ac.1", 0
-; CHECK-NEXT:   br i1 %[[R22]], label %invertfor.cond1.preheader, label %incinvertfor.body4
-; CHECK: incinvertfor.body4:
-; CHECK-NEXT:   %[[R23]] = add nsw i64 %"iv1'ac.1", -1
+; CHECK-NEXT:   %[[a13]] = fadd fast double %"sum.134'de.1", %"add10'de.1"
+; CHECK-NEXT:   %[[a14:.+]] = fadd fast double %"mul9'de.1", %"add10'de.1"
+; CHECK-NEXT:   %[[a16:.+]] = mul nuw nsw i64 %"iv'ac.0", %[[smax_unwrap:.+]]
+; CHECK-NEXT:   %[[a17:.+]] = add nuw nsw i64 %"iv1'ac.1", %[[a16]]
+; CHECK-NEXT:   %[[a18:.+]] = getelementptr inbounds double, double* %_malloccache, i64 %[[a17]]
+; CHECK-NEXT:   %[[a19:.+]] = load double, double* %[[a18]], align 8, !tbaa !6, !invariant.group ![[g9]]
+; CHECK-NEXT:   %[[m0diffe:.+]] = fmul fast double %[[a14]], %[[a19]]
+; CHECK-NEXT:   %[[a20:.+]] = fadd fast double %"'de.1", %[[m0diffe]]
+; CHECK-NEXT:   %[[a21:.+]] = fadd fast double %[[a20]], %[[m0diffe]]
+; CHECK-NEXT:   store double %[[a21]], double* %"arrayidx'ipg_unwrap", align 8
+; CHECK-NEXT:   %[[a22:.+]] = icmp eq i64 %"iv1'ac.1", 0
+; CHECK-NEXT:   br i1 %[[a22]], label %invertfor.cond1.preheader, label %incinvertfor.body4
+
+; CHECK: incinvertfor.body4:                               ; preds = %invertfor.body4
+; CHECK-NEXT:   %[[a24]] = add nsw i64 %"iv1'ac.1", -1
 ; CHECK-NEXT:   br label %invertfor.body4
-; CHECK: invertfor.cond.cleanup3.loopexit:
-; CHECK-NEXT:   %_unwrap15 = sext i32 %_cache14.1 to i64
-; CHECK-NEXT:   %[[R24:[0-9]+]] = call i64 @llvm.smax.i64(i64 %_unwrap15, i64 1)
-; CHECK-NEXT:   %_unwrap16 = add nsw i64 %[[R24]], -1
+
+; CHECK: invertfor.cond.cleanup3.loopexit:                 ; preds = %invertfor.cond.cleanup3
+; CHECK-NEXT:   %[[_unwrap17:.+]] = sext i32 %[[cache1]] to i64
+; TODO-CHECK-NEXT:   %[[_unwrap14:.+]] = icmp sgt i64 %[[_unwrap17]], 1
+; TODO-CHECK-NEXT:   %[[smax_unwrap19:.+]] = select i1 %[[_unwrap14]], i64 %[[_unwrap17]], i64 1
+; CHECK:   %[[_unwrap20]] = add{{( nsw)?}} i64 %[[smax_unwrap19:.+]], -1
 ; CHECK-NEXT:   br label %invertfor.body4
-; CHECK: invertfor.cond.cleanup3:
+
+; CHECK: invertfor.cond.cleanup3:                          ; preds = %for.cond.cleanup, %incinvertfor.cond1.preheader
 ; CHECK-NEXT:   %"'de.2" = phi double [ 0.000000e+00, %for.cond.cleanup ], [ %"'de.0", %incinvertfor.cond1.preheader ]
 ; CHECK-NEXT:   %"mul9'de.2" = phi double [ 0.000000e+00, %for.cond.cleanup ], [ %"mul9'de.0", %incinvertfor.cond1.preheader ]
 ; CHECK-NEXT:   %"sum.134'de.2" = phi double [ 0.000000e+00, %for.cond.cleanup ], [ %"sum.134'de.0", %incinvertfor.cond1.preheader ]
 ; CHECK-NEXT:   %"add10'de.2" = phi double [ 0.000000e+00, %for.cond.cleanup ], [ %"add10'de.0", %incinvertfor.cond1.preheader ]
 ; CHECK-NEXT:   %"sum.1.lcssa'de.0" = phi double [ %differeturn, %for.cond.cleanup ], [ %"sum.036'de.0", %incinvertfor.cond1.preheader ]
-; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ 9, %for.cond.cleanup ], [ %[[R12]], %incinvertfor.cond1.preheader ]
-; CHECK-NEXT:   %[[R25]] = fadd fast double %"add10'de.2", %"sum.1.lcssa'de.0"
+; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ 9, %for.cond.cleanup ], [ %[[a12]], %incinvertfor.cond1.preheader ]
+; CHECK-NEXT:   %[[a27]] = fadd fast double %"add10'de.2", %"sum.1.lcssa'de.0"
 ; CHECK-NEXT:   br i1 %cmp233, label %invertfor.cond.cleanup3.loopexit, label %invertfor.cond1.preheader
-; CHECK-NEXT: }

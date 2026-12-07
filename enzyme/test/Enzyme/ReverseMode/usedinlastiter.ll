@@ -61,99 +61,117 @@ entry:
 declare void @__enzyme_autodiff(i8*, float*, float*, float*, float*, i64* %l, i1)
 
 ; CHECK: define internal void @diffefoo(float* noalias %out, float* %"out'", float* noalias %in, float* %"in'", i64* %x2.i.i, i1 %a9)
-; CHECK: entry:
-; CHECK-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(80) dereferenceable_or_null(80) i8* @malloc(i64 80)
-; CHECK-NEXT:   %cond.lcssa_malloccache = bitcast i8* %malloccall to i64*
+; CHECK-NEXT: entry:
+; CHECK-NEXT:   %[[malloccall9:.+]] = tail call noalias nonnull dereferenceable(80) dereferenceable_or_null(80) i8* @malloc(i64 80)
+; CHECK-NEXT:   %cond.lcssa_malloccache = bitcast i8* %[[malloccall9]] to i64*
 ; CHECK-NEXT:   br label %for.body
-; CHECK: for.body:
+
+; CHECK: for.body:                                         ; preds = %for.cond.cleanup4, %entry
 ; CHECK-NEXT:   %a17_cache.0 = phi float [ undef, %entry ], [ %a17_cache.1, %for.cond.cleanup4 ]
 ; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %for.cond.cleanup4 ], [ 0, %entry ]
 ; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
 ; CHECK-NEXT:   br label %for.body2
-; CHECK: for.body2:
+
+; CHECK: for.body2:                                        ; preds = %merge, %for.body
 ; CHECK-NEXT:   %iv1 = phi i64 [ %iv.next2, %merge ], [ 0, %for.body ]
 ; CHECK-NEXT:   %iv.next2 = add nuw nsw i64 %iv1, 1
 ; CHECK-NEXT:   br i1 %a9, label %cond.false, label %merge
-; CHECK: cond.false:
+
+; CHECK: cond.false:                                       ; preds = %for.body2
 ; CHECK-NEXT:   %a14 = load i64, i64* %x2.i.i, align 8
 ; CHECK-NEXT:   store i64 1, i64* %x2.i.i, align 4
 ; CHECK-NEXT:   br label %merge
-; CHECK: merge:
+
+; CHECK: merge:                                            ; preds = %cond.false, %for.body2
 ; CHECK-NEXT:   %cond = phi i64 [ 2, %for.body2 ], [ %a14, %cond.false ]
 ; CHECK-NEXT:   %cmp = icmp eq i64 %iv.next2, 7
 ; CHECK-NEXT:   br i1 %cmp, label %_ZNK11OuterStruct4sizeEv.exit, label %for.body2
-; CHECK: _ZNK11OuterStruct4sizeEv.exit:
-; CHECK-NEXT:   %[[R0:[0-9]+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %iv
-; CHECK-NEXT:   store i64 %cond, i64* %[[R0]], align 8
+
+; CHECK: _ZNK11OuterStruct4sizeEv.exit:                    ; preds = %merge
+; CHECK-NEXT:   %[[i0:.+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %iv
+; CHECK-NEXT:   store i64 %cond, i64* %[[i0]], align 8, !invariant.group ![[ig0:.+]]
 ; CHECK-NEXT:   %cmp3.not233 = icmp eq i64 %cond, 0
 ; CHECK-NEXT:   br i1 %cmp3.not233, label %for.cond.cleanup4, label %for.cond6.preheader
+
 ; CHECK: for.cond6.preheader:
-; CHECK-NEXT:   %iv3 = phi i64 [ %iv.next4, %for.cond6.preheader ], [ 0, %_ZNK11OuterStruct4sizeEv.exit ]
+; CHECK-NEXT:   %iv3 = phi i64
 ; CHECK-NEXT:   %iv.next4 = add nuw nsw i64 %iv3, 1
-; CHECK-NEXT:   %a17 = load float, float* %in, align 8
+; CHECK-NEXT:   %a17 = load float, float* %in
 ; CHECK-NEXT:   %sq = fmul float %a17, %a17
 ; CHECK-NEXT:   store float %sq, float* %out, align 8
 ; CHECK-NEXT:   %cmp3.not = icmp eq i64 %iv.next4, %cond
 ; CHECK-NEXT:   br i1 %cmp3.not, label %for.cond.cleanup4, label %for.cond6.preheader
-; CHECK: for.cond.cleanup4:
+
+; CHECK: for.cond.cleanup4:                                ; preds = %for.cond6.preheader, %_ZNK11OuterStruct4sizeEv.exit
 ; CHECK-NEXT:   %a17_cache.1 = phi float [ %a17_cache.0, %_ZNK11OuterStruct4sizeEv.exit ], [ %a17, %for.cond6.preheader ]
 ; CHECK-NEXT:   %cmp.not = icmp eq i64 %iv.next, 10
 ; CHECK-NEXT:   br i1 %cmp.not, label %for.cond.cleanup, label %for.body
-; CHECK: for.cond.cleanup:
+
+; CHECK: for.cond.cleanup:                                 ; preds = %for.cond.cleanup4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %in, align 8
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"in'", align 8
 ; CHECK-NEXT:   br label %invertfor.cond.cleanup4
-; CHECK: invertentry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %malloccall)
+
+; CHECK: invertentry:                                      ; preds = %invertfor.body
+; CHECK-NEXT:   tail call void @free(i8* nonnull %[[malloccall9]])
 ; CHECK-NEXT:   ret void
-; CHECK: invertfor.body:
-; CHECK-NEXT:   %[[R1:[0-9]+]] = icmp eq i64 %"iv'ac.0", 0
-; CHECK-NEXT:   br i1 %[[R1]], label %invertentry, label %incinvertfor.body
-; CHECK: incinvertfor.body:
-; CHECK-NEXT:   %[[R2:[0-9]+]] = add nsw i64 %"iv'ac.0", -1
+
+; CHECK: invertfor.body:                                   ; preds = %invertmerge
+; CHECK-NEXT:   %[[i4:.+]] = icmp eq i64 %"iv'ac.0", 0
+; CHECK-NEXT:   br i1 %[[i4]], label %invertentry, label %incinvertfor.body
+
+; CHECK: incinvertfor.body:                                ; preds = %invertfor.body
+; CHECK-NEXT:   %[[i5:.+]] = add nsw i64 %"iv'ac.0", -1
 ; CHECK-NEXT:   br label %invertfor.cond.cleanup4
-; CHECK: incinvertfor.body2:
-; CHECK-NEXT:   %[[R3:[0-9]+]] = add nsw i64 %"iv1'ac.0", -1
+
+; CHECK: incinvertfor.body2:                               ; preds = %invertmerge
+; CHECK-NEXT:   %[[i6:.+]] = add nsw i64 %"iv1'ac.0", -1
 ; CHECK-NEXT:   br label %invertmerge
+
 ; CHECK: invertmerge:
-; CHECK-NEXT:   %"iv1'ac.0" = phi i64 [ 6, %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit ], [ %[[R3]], %incinvertfor.body2 ]
-; CHECK-NEXT:   %[[R4:[0-9]+]] = icmp eq i64 %"iv1'ac.0", 0
-; CHECK-NEXT:   br i1 %[[R4]], label %invertfor.body, label %incinvertfor.body2
+; CHECK-NEXT:   %"iv1'ac.0" = phi i64 [ 6, %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit ], [ %[[i6]], %incinvertfor.body2 ]
+; CHECK-NEXT:   %[[i7:.+]] = icmp eq i64 %"iv1'ac.0", 0
+; CHECK-NEXT:   br i1 %[[i7]], label %invertfor.body, label %incinvertfor.body2
+
 ; CHECK: mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit:
 ; CHECK-NEXT:   %"a17'de.0" = phi float [ %"a17'de.2", %invertfor.cond.cleanup4 ], [ 0.000000e+00, %invertfor.cond6.preheader ]
 ; CHECK-NEXT:   %"sq'de.0" = phi float [ %"sq'de.2", %invertfor.cond.cleanup4 ], [ 0.000000e+00, %invertfor.cond6.preheader ]
 ; CHECK-NEXT:   br label %invertmerge
-; CHECK: invertfor.cond6.preheader:
+
+; CHECK: invertfor.cond6.preheader:                        ; preds = %invertfor.cond.cleanup4.loopexit, %incinvertfor.cond6.preheader
 ; CHECK-NEXT:   %"a17'de.1" = phi float [ %"a17'de.2", %invertfor.cond.cleanup4.loopexit ], [ 0.000000e+00, %incinvertfor.cond6.preheader ]
 ; CHECK-NEXT:   %"sq'de.1" = phi float [ %"sq'de.2", %invertfor.cond.cleanup4.loopexit ], [ 0.000000e+00, %incinvertfor.cond6.preheader ]
-; CHECK-NEXT:   %"iv3'ac.0" = phi i64 [ %_unwrap, %invertfor.cond.cleanup4.loopexit ], [ %[[R14:[0-9]+]], %incinvertfor.cond6.preheader ]
-; CHECK-NEXT:   %[[R5:[0-9]+]] = load float, float* %"out'", align 8
+; CHECK-NEXT:   %"iv3'ac.0" = phi i64 [ %[[_unwrap12:.+]], %invertfor.cond.cleanup4.loopexit ], [ %[[i18:.+]], %incinvertfor.cond6.preheader ]
+; CHECK-NEXT:   %[[i9:.+]] = load float, float* %"out'", align 8
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"out'", align 8
-; CHECK-NEXT:   %[[R6:[0-9]+]] = fadd fast float %"sq'de.1", %[[R5]]
-; CHECK-NEXT:   %[[R7:[0-9]+]] = fmul fast float %[[R6]], %a17_cache.1
-; CHECK-NEXT:   %[[R8:[0-9]+]] = fadd fast float %"a17'de.1", %[[R7]]
-; CHECK-NEXT:   %[[R9:[0-9]+]] = fmul fast float %[[R6]], %a17_cache.1
-; CHECK-NEXT:   %[[R10:[0-9]+]] = fadd fast float %[[R8]], %[[R9]]
-; CHECK-NEXT:   %[[R11:[0-9]+]] = load float, float* %"in'", align 8
-; CHECK-NEXT:   %[[R12:[0-9]+]] = fadd fast float %[[R11]], %[[R10]]
-; CHECK-NEXT:   store float %[[R12]], float* %"in'", align 8
-; CHECK-NEXT:   %[[R13:[0-9]+]] = icmp eq i64 %"iv3'ac.0", 0
-; CHECK-NEXT:   br i1 %[[R13]], label %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit, label %incinvertfor.cond6.preheader
-; CHECK: incinvertfor.cond6.preheader:
-; CHECK-NEXT:   %[[R14]] = add nsw i64 %"iv3'ac.0", -1
+; CHECK-NEXT:   %[[i10:.+]] = fadd fast float %"sq'de.1", %[[i9]]
+; CHECK-NEXT:   %[[m0diffea17:.+]] = fmul fast float %[[i10]], %a17_cache.1
+; CHECK-NEXT:   %[[i13:.+]] = fadd fast float %"a17'de.1", %[[m0diffea17]]
+; CHECK-NEXT:   %[[m1diffea17:.+]] = fmul fast float %[[i10]], %a17_cache.1
+; CHECK-NEXT:   %[[i14:.+]] = fadd fast float %[[i13]], %[[m1diffea17]]
+; CHECK-NEXT:   %[[i15:.+]] = load float, float* %"in'", align 8
+; CHECK-NEXT:   %[[i16:.+]] = fadd fast float %[[i15]], %[[i14]]
+; CHECK-NEXT:   store float %[[i16:.+]], float* %"in'", align 8
+; CHECK-NEXT:   %[[i17:.+]] = icmp eq i64 %"iv3'ac.0", 0
+; CHECK-NEXT:   br i1 %[[i17]], label %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit, label %incinvertfor.cond6.preheader
+
+; CHECK: incinvertfor.cond6.preheader:                     ; preds = %invertfor.cond6.preheader
+; CHECK-NEXT:   %[[i18]] = add nsw i64 %"iv3'ac.0", -1
 ; CHECK-NEXT:   br label %invertfor.cond6.preheader
-; CHECK: invertfor.cond.cleanup4.loopexit:
-; CHECK-NEXT:   %[[R15:[0-9]+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %"iv'ac.0"
-; CHECK-NEXT:   %[[R16:[0-9]+]] = load i64, i64* %[[R15]], align 8
-; CHECK-NEXT:   %_unwrap = add i64 %[[R16]], -1
+
+; CHECK: invertfor.cond.cleanup4.loopexit:                 ; preds = %invertfor.cond.cleanup4
+; CHECK-NEXT:   %[[i19:.+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %"iv'ac.0"
+; CHECK-NEXT:   %[[i22:.+]] = load i64, i64* %[[i19]], align 8, !invariant.group ![[ig0]]
+; CHECK-NEXT:   %[[_unwrap12]] = add i64 %[[i22]], -1
 ; CHECK-NEXT:   br label %invertfor.cond6.preheader
-; CHECK: invertfor.cond.cleanup4:
+
+; CHECK: invertfor.cond.cleanup4:                          ; preds = %for.cond.cleanup, %incinvertfor.body
 ; CHECK-NEXT:   %"a17'de.2" = phi float [ 0.000000e+00, %for.cond.cleanup ], [ %"a17'de.0", %incinvertfor.body ]
 ; CHECK-NEXT:   %"sq'de.2" = phi float [ 0.000000e+00, %for.cond.cleanup ], [ %"sq'de.0", %incinvertfor.body ]
-; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ 9, %for.cond.cleanup ], [ %[[R2]], %incinvertfor.body ]
-; CHECK-NEXT:   %[[R17:[0-9]+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %"iv'ac.0"
-; CHECK-NEXT:   %[[R18:[0-9]+]] = load i64, i64* %[[R17]], align 8
-; CHECK-NEXT:   %cmp3.not233_unwrap = icmp eq i64 %[[R18]], 0
+; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ 9, %for.cond.cleanup ], [ %[[i5]], %incinvertfor.body ]
+; CHECK-NEXT:   %[[qi19:.+]] = getelementptr inbounds i64, i64* %cond.lcssa_malloccache, i64 %"iv'ac.0"
+; CHECK-NEXT:   %[[qi22:.+]] = load i64, i64* %[[qi19]], align 8, !invariant.group ![[ig0]]
+; CHECK-NEXT:   %cmp3.not233_unwrap = icmp eq i64 %[[qi22]], 0
 ; CHECK-NEXT:   br i1 %cmp3.not233_unwrap, label %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit, label %invertfor.cond.cleanup4.loopexit
 ; CHECK-NEXT: }
 

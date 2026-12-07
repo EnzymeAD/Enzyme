@@ -384,6 +384,13 @@ public:
   llvm::ValueMap<const llvm::Instruction *, AssertingReplacingVH>
       unwrappedLoads;
 
+  /// Caches of loads that were hoisted out of the loop their address is a
+  /// recurrence of, and are indexed by its induction variable. Maps the cache
+  /// to the number of iterations of that loop and that induction variable.
+  llvm::ValueMap<llvm::AllocaInst *,
+                 std::pair<llvm::WeakTrackingVH, llvm::WeakTrackingVH>>
+      hoistedLoadCaches;
+
   void replaceAWithB(llvm::Value *A, llvm::Value *B,
                      bool storeInCache = false) override;
 
@@ -561,14 +568,24 @@ public:
                           llvm::BasicBlock *scope = nullptr,
                           llvm::MDNode *TBAA = nullptr);
 
+  /// Return the block of newFunc whose loop nest gives the cache of \p inst
+  /// its dimensions. This is the block of \p inst, unless the value of
+  /// \p inst is the same in every iteration of its innermost loops, in which
+  /// case it is the preheader of the outermost such loop.
   llvm::BasicBlock *getCacheScope(llvm::Instruction *inst);
+
+  /// Whether \p V, a value of oldFunc, evaluates to the same value every time
+  /// it is computed during one execution of the loop \p L of oldFunc.
   bool isInvariantInOrigLoop(llvm::Value *V, llvm::Loop *L);
 
 private:
+  /// Memoized answers of isInvariantInOrigLoop.
   llvm::DenseMap<std::pair<llvm::Instruction *, llvm::Loop *>, bool>
       OrigLoopInvariance;
+  /// The instructions of a loop of oldFunc that may write to memory.
   llvm::DenseMap<llvm::Loop *, llvm::SmallVector<llvm::Instruction *, 0>>
       OrigLoopWriters;
+
   bool computeInvariantInOrigLoop(llvm::Instruction *I, llvm::Loop *L);
   bool isReadInvariantInOrigLoop(llvm::Instruction *Reader, llvm::Loop *L);
 
