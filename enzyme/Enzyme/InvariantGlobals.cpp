@@ -279,8 +279,7 @@ private:
       return;
     }
     for (auto &A : CB.args())
-      if (A->getType()->isPtrOrPtrVectorTy() ||
-          A->getType()->isAggregateType())
+      if (A->getType()->isPtrOrPtrVectorTy() || A->getType()->isAggregateType())
         escape(FF, roots(A));
   }
 
@@ -681,8 +680,7 @@ private:
         continue;
       if (HasCallback && !startsWith(N, "__kmpc_fork_call") &&
           !N.contains("__enzyme_"))
-        unknownCall(FF, *CB,
-                    "callback passed to " + N + " in " + F.getName());
+        unknownCall(FF, *CB, "callback passed to " + N + " in " + F.getName());
       if (!writesOnlyThroughArgs(*Callee)) {
         unknownCall(FF, *CB, "call to " + N);
         continue;
