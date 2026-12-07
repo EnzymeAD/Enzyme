@@ -27,6 +27,10 @@ enum ActionType {
   GenHeaderVariables,
 };
 
+/// Return whether the LLVM major version this is built against lies within
+/// the minVer and maxVer fields of Pattern, where 0 leaves a bound open.
+bool isInLLVMVersionRange(const llvm::Record *Pattern);
+
 void emitDiffUse(const llvm::RecordKeeper &recordKeeper, llvm::raw_ostream &os,
                  ActionType intrinsic);
 
