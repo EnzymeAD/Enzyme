@@ -2503,6 +2503,89 @@ Function *getOrInsertMemcpyStrided(Module &M, Type *elementType, PointerType *T,
   return F;
 }
 
+Function *getOrInsertMemcpyByteStrided(Module &M, Type *elementType,
+                                       PointerType *DstT, PointerType *SrcT,
+                                       IntegerType *IT, unsigned dstalign,
+                                       unsigned srcalign) {
+  std::string name = "__enzyme_memcpy_";
+  {
+    raw_string_ostream ss(name);
+    ss << *elementType;
+  }
+  name += "_" + std::to_string(IT->getBitWidth()) + "_da" +
+          std::to_string(dstalign) + "sa" + std::to_string(srcalign);
+  if (DstT->getAddressSpace())
+    name += "dadd" + std::to_string(DstT->getAddressSpace());
+  if (SrcT->getAddressSpace())
+    name += "sadd" + std::to_string(SrcT->getAddressSpace());
+  name += "bytestride";
+  FunctionType *FT = FunctionType::get(Type::getVoidTy(M.getContext()),
+                                       {DstT, SrcT, IT, IT}, false);
+
+  Function *F = cast<Function>(M.getOrInsertFunction(name, FT).getCallee());
+
+  if (!F->empty())
+    return F;
+
+  F->setLinkage(Function::LinkageTypes::InternalLinkage);
+#if LLVM_VERSION_MAJOR >= 16
+  F->setOnlyAccessesArgMemory();
+#else
+  F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+  F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::AlwaysInline);
+  addFunctionNoCapture(F, 0);
+  F->addParamAttr(0, Attribute::NoAlias);
+  addFunctionNoCapture(F, 1);
+  F->addParamAttr(1, Attribute::NoAlias);
+  F->addParamAttr(0, Attribute::WriteOnly);
+  F->addParamAttr(1, Attribute::ReadOnly);
+
+  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
+  BasicBlock *body = BasicBlock::Create(M.getContext(), "for.body", F);
+  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
+
+  auto dst = F->arg_begin();
+  dst->setName("dst");
+  auto src = dst + 1;
+  src->setName("src");
+  auto num = src + 1;
+  num->setName("num");
+  auto stride = num + 1;
+  stride->setName("stride");
+
+  IRBuilder<> B(entry);
+  Value *srcb = B.CreatePointerCast(
+      src, getInt8PtrTy(M.getContext(), SrcT->getAddressSpace()));
+  B.CreateCondBr(B.CreateICmpEQ(num, ConstantInt::get(IT, 0)), end, body);
+
+  B.SetInsertPoint(body);
+  PHINode *idx = B.CreatePHI(IT, 2, "idx");
+  idx->addIncoming(ConstantInt::get(IT, 0), entry);
+
+  Value *off = B.CreateNSWMul(idx, stride, "off");
+  Value *srci = B.CreatePointerCast(
+      B.CreateGEP(Type::getInt8Ty(M.getContext()), srcb, off), SrcT, "src.i");
+  LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
+  Value *dsti = B.CreateInBoundsGEP(elementType, dst, idx, "dst.i");
+  StoreInst *dsts = B.CreateStore(srcl, dsti);
+
+  if (dstalign)
+    dsts->setAlignment(Align(dstalign));
+  if (srcalign)
+    srcl->setAlignment(Align(srcalign));
+
+  Value *next = B.CreateNUWAdd(idx, ConstantInt::get(IT, 1), "idx.next");
+  idx->addIncoming(next, body);
+  B.CreateCondBr(B.CreateICmpEQ(num, next), end, body);
+
+  B.SetInsertPoint(end);
+  B.CreateRetVoid();
+
+  return F;
+}
+
 Function *getOrInsertMemcpyMat(Module &Mod, Type *elementType, PointerType *PT,
                                IntegerType *IT, unsigned dstalign,
                                unsigned srcalign) {

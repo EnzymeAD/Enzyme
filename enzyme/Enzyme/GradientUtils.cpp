@@ -7979,15 +7979,25 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                L = L->getParentLoop())
             loadScope = getNewFromOriginal(L->getLoopPreheader());
 
-          // Store in memcpy opt
+          // If the loads of a loop read addresses a fixed stride apart, the
+          // cache can be filled by one copy ahead of the loop: a memcpy if
+          // they read consecutive memory, and a strided copy otherwise.
           Value *lim = nullptr;
           BasicBlock *ctx = nullptr;
           Value *start = nullptr;
+          // The stride in bytes, unless the copy is a memcpy.
+          Value *stride = nullptr;
+          const SCEV *strideSCEV = nullptr;
           Value *loopVar = nullptr;
           if (auto ar1 = dyn_cast<SCEVAddRecExpr>(scev1)) {
-            if (auto step =
-                    dyn_cast<SCEVConstant>(ar1->getStepRecurrence(*OrigSE))) {
-              if (step->getAPInt() != loadSize)
+            if (ar1->isAffine()) {
+              strideSCEV = ar1->getStepRecurrence(*OrigSE);
+              if (auto step = dyn_cast<SCEVConstant>(strideSCEV))
+                if (step->getAPInt() == loadSize)
+                  strideSCEV = nullptr;
+              // A strided copy would not pack the bits of the cache.
+              if (strideSCEV && li->getType()->isIntegerTy(1) &&
+                  EfficientBoolCache)
                 goto noSpeedCache;
 
               LoopContext l1;
@@ -8022,6 +8032,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               {
 #if LLVM_VERSION_MAJOR >= 12
                 Value *start0;
+                Value *stride0 = nullptr;
                 SmallVector<Instruction *, 32> InsertedInstructions;
                 {
 #if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
@@ -8040,6 +8051,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
 
                   start0 = OrigExp.expandCodeFor(
                       ar1->getStart(), li->getPointerOperand()->getType());
+                  if (strideSCEV)
+                    stride0 = OrigExp.expandCodeFor(strideSCEV);
                   InsertedInstructions = OrigExp.getAllInsertedInstructions();
                 }
 
@@ -8086,9 +8099,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                     unwrappedLoads.erase(uw);
                 }
 
-                if (!needsPHI)
+                if (!needsPHI) {
                   start = isa<Constant>(start0) ? start0
                                                 : (Value *)available[start0];
+                  if (stride0)
+                    stride = isa<Constant>(stride0)
+                                 ? stride0
+                                 : (Value *)available[stride0];
+                  assert((!stride0 || stride) && "could not unwrap the stride");
+                }
                 if (!start && !needsPHI) {
                   llvm::errs() << "old: " << *oldFunc << "\n";
                   llvm::errs() << "new: " << *newFunc << "\n";
@@ -8113,6 +8132,12 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (!start)
                 goto noSpeedCache;
 
+              // The strided copy computes its offsets in the type of the
+              // number of iterations.
+              if (stride && stride->getType()->getIntegerBitWidth() >
+                                lim->getType()->getIntegerBitWidth())
+                goto noSpeedCache;
+
               if (!notWrittenSince(origPH))
                 goto noSpeedCache;
             }
@@ -8121,6 +8146,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
           if (ctx && lim && start) {
             Value *firstLim = lim;
             Value *firstStart = start;
+            Value *firstStride = stride;
             while (Loop *L = LI.getLoopFor(ctx)) {
               BasicBlock *nctx = L->getLoopPreheader();
               assert(nctx);
@@ -8133,6 +8159,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                 break;
               if (!notWrittenSince(origPH))
                 break;
+              if (strideSCEV &&
+                  !OrigSE->isLoopInvariant(strideSCEV,
+                                           OrigLI->getLoopFor(isOriginal(ctx))))
+                break;
               IRBuilder<> nv(nctx->getTerminator());
               Value *nlim = unwrapM(firstLim, nv,
                                     /*available*/ ValueToValueMapTy(),
@@ -8144,8 +8174,17 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                       UnwrapMode::AttemptFullUnwrapWithLookup);
               if (!nstart)
                 break;
+              Value *nstride = nullptr;
+              if (firstStride) {
+                nstride = unwrapM(firstStride, nv,
+                                  /*available*/ ValueToValueMapTy(),
+                                  UnwrapMode::AttemptFullUnwrapWithLookup);
+                if (!nstride)
+                  break;
+              }
               lim = nlim;
               start = nstart;
+              stride = nstride;
               ctx = nctx;
             }
             IRBuilder<> v(ctx->getTerminator());
@@ -8184,48 +8223,67 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                 /*available*/ ValueToValueMapTy(),
                                 /*extraSize*/ lim);
 
-            auto dst_arg = v.CreateBitCast(
-                outer,
-                getInt8PtrTy(
-                    inst->getContext(),
-                    cast<PointerType>(outer->getType())->getAddressSpace()));
-            scopeInstructions[cache].push_back(cast<Instruction>(dst_arg));
-            auto src_arg = v.CreateBitCast(
-                start,
-                getInt8PtrTy(
-                    inst->getContext(),
-                    cast<PointerType>(start->getType())->getAddressSpace()));
-            auto len_arg =
-                v.CreateMul(ConstantInt::get(lim->getType(), loadSize), lim, "",
-                            true, true);
-            if (Instruction *I = dyn_cast<Instruction>(len_arg))
-              scopeInstructions[cache].push_back(I);
-            auto volatile_arg = ConstantInt::getFalse(inst->getContext());
+            if (stride) {
+              auto IT = cast<IntegerType>(lim->getType());
+              auto bsize =
+                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
+                      li->getType()) /
+                  8;
+              auto copy = getOrInsertMemcpyByteStrided(
+                  *newFunc->getParent(), li->getType(),
+                  cast<PointerType>(outer->getType()),
+                  cast<PointerType>(start->getType()), IT,
+                  getCacheAlignment((unsigned)bsize), li->getAlign().value());
+              Value *stride_arg = v.CreateSExt(stride, IT);
+              if (auto I = dyn_cast<Instruction>(stride_arg))
+                if (I != stride)
+                  scopeInstructions[cache].push_back(I);
+              Value *nargs[] = {outer, start, lim, stride_arg};
+              scopeInstructions[cache].push_back(v.CreateCall(copy, nargs));
+            } else {
+              auto dst_arg = v.CreateBitCast(
+                  outer,
+                  getInt8PtrTy(
+                      inst->getContext(),
+                      cast<PointerType>(outer->getType())->getAddressSpace()));
+              scopeInstructions[cache].push_back(cast<Instruction>(dst_arg));
+              auto src_arg = v.CreateBitCast(
+                  start,
+                  getInt8PtrTy(
+                      inst->getContext(),
+                      cast<PointerType>(start->getType())->getAddressSpace()));
+              auto len_arg =
+                  v.CreateMul(ConstantInt::get(lim->getType(), loadSize), lim,
+                              "", true, true);
+              if (Instruction *I = dyn_cast<Instruction>(len_arg))
+                scopeInstructions[cache].push_back(I);
+              auto volatile_arg = ConstantInt::getFalse(inst->getContext());
 
-            Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
+              Value *nargs[] = {dst_arg, src_arg, len_arg, volatile_arg};
 
-            Type *tys[] = {dst_arg->getType(), src_arg->getType(),
-                           len_arg->getType()};
+              Type *tys[] = {dst_arg->getType(), src_arg->getType(),
+                             len_arg->getType()};
 
-            auto memcpyF = getIntrinsicDeclaration(newFunc->getParent(),
-                                                   Intrinsic::memcpy, tys);
-            auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
+              auto memcpyF = getIntrinsicDeclaration(newFunc->getParent(),
+                                                     Intrinsic::memcpy, tys);
+              auto mem = cast<CallInst>(v.CreateCall(memcpyF, nargs));
 
-            mem->addParamAttr(0, Attribute::NonNull);
-            mem->addParamAttr(1, Attribute::NonNull);
+              mem->addParamAttr(0, Attribute::NonNull);
+              mem->addParamAttr(1, Attribute::NonNull);
 
-            auto bsize =
-                newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
-                    li->getType()) /
-                8;
-            mem->addParamAttr(0,
-                              Attribute::getWithAlignment(
-                                  memcpyF->getContext(),
-                                  Align(getCacheAlignment((unsigned)bsize))));
+              auto bsize =
+                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
+                      li->getType()) /
+                  8;
+              mem->addParamAttr(0,
+                                Attribute::getWithAlignment(
+                                    memcpyF->getContext(),
+                                    Align(getCacheAlignment((unsigned)bsize))));
 
-            mem->addParamAttr(1, Attribute::getWithAlignment(
-                                     memcpyF->getContext(), li->getAlign()));
-            scopeInstructions[cache].push_back(mem);
+              mem->addParamAttr(1, Attribute::getWithAlignment(
+                                       memcpyF->getContext(), li->getAlign()));
+              scopeInstructions[cache].push_back(mem);
+            }
 
             EmitWarning("Uncacheable", *inst, "Caching instruction ", *inst,
                         " legalRecompute: ", lrc, " shouldRecompute: ", src,

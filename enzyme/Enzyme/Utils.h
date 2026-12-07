@@ -988,6 +988,16 @@ llvm::Function *getOrInsertMemcpyStrided(llvm::Module &M,
                                          llvm::PointerType *T, llvm::Type *IT,
                                          unsigned dstalign, unsigned srcalign);
 
+/// Create function that copies `num` values of type `elementType`, which
+/// are `stride` bytes apart starting at `src`, to the consecutive elements
+/// of `dst`. The stride may be negative, and need not be a multiple of the
+/// size of the type.
+llvm::Function *
+getOrInsertMemcpyByteStrided(llvm::Module &M, llvm::Type *elementType,
+                             llvm::PointerType *DstT, llvm::PointerType *SrcT,
+                             llvm::IntegerType *IT, unsigned dstalign,
+                             unsigned srcalign);
+
 /// Turned out to be a faster alternatives to lapacks lacpy function
 llvm::Function *getOrInsertMemcpyMat(llvm::Module &M, llvm::Type *elementType,
                                      llvm::PointerType *PT,

@@ -116,10 +116,12 @@ entry:
 
 ; CHECK-LABEL: define internal void @differow(
 ; CHECK: %[[cache:.+]] = tail call {{.*}}@malloc(i64 32)
+; CHECK: for.body.i:
+; CHECK: %src.i.l.i = load double, ptr
+; CHECK-NEXT: %dst.i.i = getelementptr inbounds double, ptr %[[cache]], i64 %idx.i
+; CHECK-NEXT: store double %src.i.l.i, ptr %dst.i.i, align 8
 ; CHECK: loop2:
-; CHECK: %xk = load double, ptr %xk_gep
-; CHECK: %[[slot:.+]] = getelementptr inbounds double, ptr %[[cache]], i64 %iv{{$}}
-; CHECK-NEXT: store double %xk, ptr %[[slot]], align 8
+; CHECK-NOT: store double %xk,
 ; CHECK: invertloop2:
 ; CHECK: getelementptr inbounds double, ptr %[[cache]], i64 %"iv'ac.0"
 
