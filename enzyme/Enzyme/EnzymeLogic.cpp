@@ -6962,7 +6962,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   // They are not marked nofree, since the I/O runtime frees its own I/O
   // statement state.
   if (isFlangRuntimeNoFree(F->getName()) ||
-      isRustInactiveRuntimeFunction(F->getName()))
+      isRustInactiveRuntimeFunction(F->getName()) ||
+      isRustPrintFunction(F->getName()))
     return F;
 
   switch (F->getIntrinsicID()) {

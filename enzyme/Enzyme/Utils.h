@@ -892,21 +892,6 @@ static inline bool endsWith(llvm::StringRef string, llvm::StringRef suffix) {
 #endif // LLVM_VERSION_MAJOR
 }
 
-static inline bool isCertainPrint(const llvm::StringRef name) {
-  if (name == "printf" || name == "puts" || name == "fprintf" ||
-      name == "putchar" || name == "fputc" ||
-      startsWith(name,
-                 "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_") ||
-      startsWith(name, "_ZNSolsE") || startsWith(name, "_ZNSo9_M_insert") ||
-      startsWith(name, "_ZSt16__ostream_insert") ||
-      startsWith(name, "_ZNSo3put") || startsWith(name, "_ZSt4endl") ||
-      startsWith(name, "_ZN3std2io5stdio6_print") ||
-      startsWith(name, "_ZNSo5flushEv") || startsWith(name, "_ZN4core3fmt") ||
-      name == "vprintf")
-    return true;
-  return false;
-}
-
 struct BlasInfo {
   std::string floatType;
   std::string prefix;
@@ -2364,116 +2349,7 @@ static inline bool isNoAlias(const llvm::Value *val) {
 /// inquiries and comparison, and MOD/MODULO.
 bool isFlangRuntimeNoFree(llvm::StringRef name);
 
-static inline bool isNoEscapingAllocation(const llvm::Function *F) {
-  if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
-    return true;
-  if (F->getName() == "llvm.enzyme.lifetime_start" ||
-      F->getName() == "llvm.enzyme.lifetime_end") {
-    return true;
-  }
-  using namespace llvm;
-  switch (F->getIntrinsicID()) {
-  case Intrinsic::memset:
-  case Intrinsic::memcpy:
-  case Intrinsic::memmove:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::experimental_noalias_scope_decl:
-#endif
-  case Intrinsic::objectsize:
-  case Intrinsic::floor:
-  case Intrinsic::ceil:
-  case Intrinsic::trunc:
-  case Intrinsic::rint:
-  case Intrinsic::lrint:
-  case Intrinsic::llrint:
-  case Intrinsic::nearbyint:
-  case Intrinsic::round:
-  case Intrinsic::roundeven:
-  case Intrinsic::lround:
-  case Intrinsic::llround:
-#if LLVM_VERSION_MAJOR <= 20
-  case Intrinsic::nvvm_barrier0:
-#else
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
-#endif
-#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
-  case Intrinsic::nvvm_barrier0_popc:
-  case Intrinsic::nvvm_barrier0_and:
-  case Intrinsic::nvvm_barrier0_or:
-#else
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
-#endif
-  case Intrinsic::nvvm_membar_cta:
-  case Intrinsic::nvvm_membar_gl:
-  case Intrinsic::nvvm_membar_sys:
-  case Intrinsic::amdgcn_s_barrier:
-  case Intrinsic::assume:
-  case Intrinsic::lifetime_start:
-  case Intrinsic::lifetime_end:
-#if LLVM_VERSION_MAJOR <= 16
-  case Intrinsic::dbg_addr:
-#endif
-
-  case Intrinsic::dbg_declare:
-  case Intrinsic::dbg_value:
-  case Intrinsic::dbg_label:
-#if LLVM_VERSION_MAJOR >= 20
-  case Intrinsic::fake_use:
-#endif
-  case Intrinsic::invariant_start:
-  case Intrinsic::invariant_end:
-  case Intrinsic::var_annotation:
-  case Intrinsic::ptr_annotation:
-  case Intrinsic::annotation:
-  case Intrinsic::codeview_annotation:
-  case Intrinsic::expect:
-  case Intrinsic::type_test:
-  case Intrinsic::donothing:
-  case Intrinsic::prefetch:
-  case Intrinsic::trap:
-  case Intrinsic::is_constant:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::smax:
-  case Intrinsic::smin:
-  case Intrinsic::umax:
-  case Intrinsic::umin:
-#endif
-  case Intrinsic::ctlz:
-  case Intrinsic::cttz:
-  case Intrinsic::sadd_with_overflow:
-  case Intrinsic::uadd_with_overflow:
-  case Intrinsic::ssub_with_overflow:
-  case Intrinsic::usub_with_overflow:
-  case Intrinsic::smul_with_overflow:
-  case Intrinsic::umul_with_overflow:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::abs:
-#endif
-  case Intrinsic::sqrt:
-  case Intrinsic::exp:
-  case Intrinsic::cos:
-  case Intrinsic::sin:
-#if LLVM_VERSION_MAJOR >= 19
-  case Intrinsic::tanh:
-  case Intrinsic::cosh:
-  case Intrinsic::sinh:
-#endif
-  case Intrinsic::copysign:
-  case Intrinsic::fabs:
-    return true;
-  default:
-    break;
-  }
-  // if (F->empty())
-  //  llvm::errs() << "  may escape:" << F->getName() << "\n";
-  return false;
-}
+bool isNoEscapingAllocation(const llvm::Function *F);
 static inline bool isNoEscapingAllocation(const llvm::CallBase *call) {
   auto AttrList =
       call->getAttributes().getAttributes(llvm::AttributeList::FunctionIndex);

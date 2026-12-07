@@ -90,6 +90,52 @@ static inline bool isRustInactiveRuntimeFunction(llvm::StringRef Name) {
          isRustRuntimeFunction(Name, "__rust_abort");
 }
 
+/// Return whether Name refers to Rust's `std::io::stdio::_print` or
+/// `std::io::stdio::_eprint` under legacy or Rust v0 symbol mangling.
+static inline bool isRustPrintFunction(llvm::StringRef Name) {
+  if (startsWith(Name, "_ZN3std2io5stdio6_print") ||
+      startsWith(Name, "_ZN3std2io5stdio7_eprint"))
+    return true;
+  if (!Name.contains("_print") && !Name.contains("_eprint"))
+    return false;
+  std::string Demangled = llvm::demangle(Name.str());
+  llvm::StringRef DemangledRef(Demangled);
+  for (llvm::StringRef Target :
+       {"std::io::stdio::_print", "std::io::stdio::_eprint"}) {
+    llvm::StringRef Rest = DemangledRef;
+    if (Rest.consume_front(Target) &&
+        (Rest.empty() || startsWith(Rest, "::h") || startsWith(Rest, " (")))
+      return true;
+  }
+  return false;
+}
+
+/// Return whether Name refers to a Rust `core::fmt` helper under legacy or
+/// Rust v0 symbol mangling.
+static inline bool isRustFmtFunction(llvm::StringRef Name) {
+  if (startsWith(Name, "_ZN4core3fmt"))
+    return true;
+  if (!Name.contains("core") || !Name.contains("fmt"))
+    return false;
+  std::string Demangled = llvm::demangle(Name.str());
+  return startsWith(Demangled, "core::fmt::") ||
+         startsWith(Demangled, "<core::fmt::");
+}
+
+static inline bool isCertainPrint(const llvm::StringRef name) {
+  if (name == "printf" || name == "puts" || name == "fprintf" ||
+      name == "putchar" || name == "fputc" ||
+      startsWith(name,
+                 "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_") ||
+      startsWith(name, "_ZNSolsE") || startsWith(name, "_ZNSo9_M_insert") ||
+      startsWith(name, "_ZSt16__ostream_insert") ||
+      startsWith(name, "_ZNSo3put") || startsWith(name, "_ZSt4endl") ||
+      startsWith(name, "_ZNSo5flushEv") || isRustPrintFunction(name) ||
+      isRustFmtFunction(name) || name == "vprintf")
+    return true;
+  return false;
+}
+
 /// Return the Rust deallocation symbol corresponding to AllocationName in
 /// ModuleRef.
 static inline std::string
