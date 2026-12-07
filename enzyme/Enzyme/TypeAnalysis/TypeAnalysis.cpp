@@ -7001,8 +7001,15 @@ bool TypeAnalyzer::mustRemainInteger(Value *val, bool *returned) {
         }
       }
     }
-    if (isa<CmpInst>(u))
+    if (auto CI = dyn_cast<CmpInst>(u)) {
+      Value *other =
+          CI->getOperand(0) == val ? CI->getOperand(1) : CI->getOperand(0);
+      if (!getBaseObject(other)->getType()->isIntOrIntVectorTy()) {
+        seen[val].first = false;
+        seen[val].second = true;
+      }
       continue;
+    }
     seen[val].first = false;
     seen[val].second = true;
   }
