@@ -371,6 +371,23 @@ static bool unpackImports(Module &M,
   return Changed;
 }
 
+/// Drops the bodies of the imported functions that call __enzyme_*. The module
+/// that defines such a function lowers those calls itself, and this module need
+/// not have imported the functions they differentiate.
+static bool dropImportedCallers(Module &M) {
+  SmallVector<Function *, 4> Callers;
+  for (Function &F : M)
+    if (F.hasAvailableExternallyLinkage() && !F.isDeclaration() &&
+        llvm::any_of(instructions(F), [](Instruction &I) {
+          auto *CB = dyn_cast<CallBase>(&I);
+          return CB && isEnzymeCall(*CB);
+        }))
+      Callers.push_back(&F);
+  for (Function *F : Callers)
+    F->deleteBody();
+  return !Callers.empty();
+}
+
 static bool localizeImports(Module &M) {
   SmallSetVector<Function *, 8> ImportedRules;
   bool Changed = unpackImports(M, ImportedRules);
@@ -403,6 +420,7 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
     // Imported bodies are still available here, so nothing needs localizing.
     SmallSetVector<Function *, 8> ImportedRules;
     Changed = unpackImports(M, ImportedRules);
+    Changed |= dropImportedCallers(M);
     break;
   }
   }

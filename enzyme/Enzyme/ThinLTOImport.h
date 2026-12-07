@@ -57,8 +57,8 @@ public:
     /// Early in the post-link.
     LocalizeImports,
     /// Early in a post-link that differentiates while the imported bodies are
-    /// still available_externally: unpacks the registries and drops the
-    /// anchor, without internal copies.
+    /// still available_externally: unpacks the registries, drops the anchor
+    /// and the imported bodies that call __enzyme_*, without internal copies.
     UnpackRegistry,
   };
 
