@@ -2680,9 +2680,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
   }
 
   if (funcName == "printf" || funcName == "puts" ||
-      startsWith(funcName, "_ZN3std2io5stdio6_print") ||
-      startsWith(funcName, "_ZN4core3fmt")) {
-    if (Mode == DerivativeMode::ReverseModeGradient) {
+      isRustPrintFunction(funcName) || isRustFmtFunction(funcName)) {
+    if (Mode == DerivativeMode::ReverseModeGradient ||
+        Mode == DerivativeMode::ForwardModeSplit) {
       eraseIfUnused(call, /*erase*/ true, /*check*/ false);
     }
     return true;

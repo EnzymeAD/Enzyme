@@ -5317,8 +5317,7 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
     // All these are always valid => no direction check
     // CONSIDER(malloc)
     // TODO consider handling other allocation functions integer inputs
-    if (startsWith(funcName, "_ZN3std2io5stdio6_print") ||
-        startsWith(funcName, "_ZN4core3fmt")) {
+    if (isRustPrintFunction(funcName) || isRustFmtFunction(funcName)) {
       return;
     }
     /// GEMM
