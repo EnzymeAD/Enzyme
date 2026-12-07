@@ -561,6 +561,18 @@ public:
                           llvm::BasicBlock *scope = nullptr,
                           llvm::MDNode *TBAA = nullptr);
 
+  llvm::BasicBlock *getCacheScope(llvm::Instruction *inst);
+  bool isInvariantInOrigLoop(llvm::Value *V, llvm::Loop *L);
+
+private:
+  llvm::DenseMap<std::pair<llvm::Instruction *, llvm::Loop *>, bool>
+      OrigLoopInvariance;
+  llvm::DenseMap<llvm::Loop *, llvm::SmallVector<llvm::Instruction *, 0>>
+      OrigLoopWriters;
+  bool computeInvariantInOrigLoop(llvm::Instruction *I, llvm::Loop *L);
+  bool isReadInvariantInOrigLoop(llvm::Instruction *Reader, llvm::Loop *L);
+
+public:
   std::map<llvm::Instruction *,
            llvm::ValueMap<llvm::BasicBlock *, llvm::WeakTrackingVH>>
       lcssaFixes;
