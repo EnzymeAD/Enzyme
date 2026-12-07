@@ -384,6 +384,13 @@ public:
   llvm::ValueMap<const llvm::Instruction *, AssertingReplacingVH>
       unwrappedLoads;
 
+  /// Caches of loads that were hoisted out of the loop their address is a
+  /// recurrence of, and are indexed by its induction variable. Maps the cache
+  /// to the number of iterations of that loop and that induction variable.
+  llvm::ValueMap<llvm::AllocaInst *,
+                 std::pair<llvm::WeakTrackingVH, llvm::WeakTrackingVH>>
+      hoistedLoadCaches;
+
   void replaceAWithB(llvm::Value *A, llvm::Value *B,
                      bool storeInCache = false) override;
 
