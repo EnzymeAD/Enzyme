@@ -26,6 +26,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "InvariantGlobals.h"
+#include "LibraryFuncs.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Config/llvm-config.h"
@@ -76,21 +77,6 @@ static cl::opt<bool> EnzymeAssumeDeclaredRules(
              "arguments"));
 
 namespace {
-
-static bool startsWith(StringRef S, StringRef P) {
-#if LLVM_VERSION_MAJOR >= 18
-  return S.starts_with(P);
-#else
-  return S.startswith(P);
-#endif
-}
-
-static bool isAllocationName(StringRef N) {
-  return N == "malloc" || N == "calloc" || N == "realloc" ||
-         N == "aligned_alloc" || N == "posix_memalign" || N == "_Znwm" ||
-         N == "_Znam" || startsWith(N, "_FortranAAllocatableAllocate") ||
-         startsWith(N, "_FortranAPointerAllocate");
-}
 
 /// Memory a pointer may point into, through any number of dereferences:
 /// arguments, globals, or something else (Unknown). Local objects
@@ -263,7 +249,7 @@ private:
       AllReasons.insert(Why.str().substr(0, 300));
   }
 
-  static const Value *localBase(const Value *V) {
+  const Value *localBase(const Value *V) const {
     V = V->stripPointerCasts();
     while (auto *GEP = dyn_cast<GEPOperator>(V))
       V = GEP->getPointerOperand()->stripPointerCasts();
@@ -271,7 +257,7 @@ private:
       return V;
     if (auto *CB = dyn_cast<CallBase>(V))
       if (auto *F = CB->getCalledFunction())
-        if (isAllocationName(F->getName()))
+        if (isAllocationFunction(F->getName(), TLI))
           return V;
     return nullptr;
   }
@@ -541,7 +527,7 @@ private:
     StringRef N = Callee.getName();
     if (startsWith(N, "_Fortran") || startsWith(N, "MPI_") ||
         startsWith(N, "mpi_") || N.contains("__enzyme_") ||
-        isAllocationName(N) || N == "free")
+        isAllocationFunction(N, TLI) || isDeallocationFunction(N, TLI))
       return true;
     // C library functions (they keep no pointers to program globals)
     if (isKnownLibFunc(Callee) || N == "gettimeofday" ||
@@ -672,8 +658,9 @@ private:
         }
         continue;
       }
-      if (N == "free" || N == "_FortranAAllocatableDeallocate" ||
-          isAllocationName(N))
+      // Fortran ALLOCATE and DEALLOCATE are not skipped: they write the
+      // descriptor they are passed.
+      if (isAllocationFunction(N, TLI) || isDeallocationFunction(N, TLI))
         continue;
       if (HasCallback && !startsWith(N, "__kmpc_fork_call") &&
           !N.contains("__enzyme_"))
