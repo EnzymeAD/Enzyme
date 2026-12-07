@@ -3153,7 +3153,8 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
       shiftedGroup = shifted->first;
     }
     if (auto found = findInMap(scopeMap, malloc)) {
-      assert(!ctx.Shift || found->second.Shift == ctx.Shift);
+      assert((!ctx.Shift || found->second.Shift == ctx.Shift) &&
+             "cache was created with a different shift");
       ctx = found->second;
     }
     assert(isOriginalBlock(*ctx.Block));
@@ -9476,7 +9477,8 @@ void GradientUtils::computeMinCache() {
     // the load it shares a cache with.
     for (auto &[A, B] : SharedCache)
       if (NeedGraph.count(B) && !MinReq.count(B)) {
-        assert(MinReq.count(A));
+        assert(MinReq.count(A) &&
+               "the load standing for a group must be in the cut");
         MinReq.insert(B);
       }
 

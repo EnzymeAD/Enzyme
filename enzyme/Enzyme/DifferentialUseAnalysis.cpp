@@ -884,8 +884,10 @@ void DifferentialUseAnalysis::minCut(
     ArrayRef<std::pair<Value *, Value *>> SharedCache) {
   Graph G;
   for (auto &[A, B] : SharedCache) {
-    assert(Intermediates.count(A) && Intermediates.count(B));
-    assert(!Recomputes.count(B));
+    assert(Intermediates.count(A) && Intermediates.count(B) &&
+           "values sharing a cache must be intermediates");
+    assert(!Recomputes.count(B) &&
+           "a value cached through another must not be a source");
     G[Node(A, true)].insert(Node(B, false));
   }
   for (auto V : Intermediates) {
