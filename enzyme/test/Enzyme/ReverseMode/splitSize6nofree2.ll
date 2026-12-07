@@ -48,12 +48,12 @@ declare void @__enzyme_reverse(void (double*, double*)*, ...)
 ; CHECK: define void @test_derivative(double* %x, double* %dx, double* %y, double* %dy)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %cache = alloca i8, i64 8, align 1
-; CHECK-NEXT:   %0 = call double* @augmented_tester(double* %x, double* %dx, double* %y, double* %dy)
-; CHECK-NEXT:   %1 = bitcast i8* %cache to double**
-; CHECK-NEXT:   store double* %0, double** %1
-; CHECK-NEXT:   %2 = bitcast i8* %cache to double**
-; CHECK-NEXT:   %3 = load double*, double** %2
-; CHECK-NEXT:   call void @diffetester(double* %x, double* %dx, double* %y, double* %dy, double* %3)
+; CHECK-NEXT:   %[[TAPE:.+]] = call double* @augmented_tester(double* %x, double* %dx, double* %y, double* %dy)
+; CHECK-NEXT:   %[[SLOT:.+]] = bitcast i8* %cache to double**
+; CHECK-NEXT:   store double* %[[TAPE]], double** %[[SLOT]]
+; CHECK-NEXT:   %[[SLOT2:.+]] = bitcast i8* %cache to double**
+; CHECK-NEXT:   %[[RELOAD:.+]] = load double*, double** %[[SLOT2]]
+; CHECK-NEXT:   call void @diffetester(double* %x, double* %dx, double* %y, double* %dy, double* %[[RELOAD]])
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
