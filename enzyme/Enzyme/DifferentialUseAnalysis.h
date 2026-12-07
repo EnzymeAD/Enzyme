@@ -540,12 +540,16 @@ void bfs(const std::map<Node, std::set<Node>> &G,
 // -1 if prev is better, or unknown
 int cmpLoopNest(llvm::Loop *prev, llvm::Loop *next);
 
-void minCut(const llvm::DataLayout &DL, llvm::LoopInfo &OrigLI,
-            const llvm::SetVector<llvm::Value *> &Recomputes,
-            const llvm::SetVector<llvm::Value *> &Intermediates,
-            llvm::SetVector<llvm::Value *> &Required,
-            llvm::SetVector<llvm::Value *> &MinReq, const GradientUtils *gutils,
-            llvm::TargetLibraryInfo &TLI);
+/// SharedCache lists pairs of values {A, B} where caching A lets B be cached
+/// in the same memory. B must not be in Recomputes.
+void minCut(
+    const llvm::DataLayout &DL, llvm::LoopInfo &OrigLI,
+    const llvm::SetVector<llvm::Value *> &Recomputes,
+    const llvm::SetVector<llvm::Value *> &Intermediates,
+    llvm::SetVector<llvm::Value *> &Required,
+    llvm::SetVector<llvm::Value *> &MinReq, const GradientUtils *gutils,
+    llvm::TargetLibraryInfo &TLI,
+    llvm::ArrayRef<std::pair<llvm::Value *, llvm::Value *>> SharedCache = {});
 
 __attribute__((always_inline)) static inline void
 forEachDirectInsertUser(llvm::function_ref<void(llvm::Instruction *)> f,
