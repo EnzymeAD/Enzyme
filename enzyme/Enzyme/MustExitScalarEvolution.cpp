@@ -550,7 +550,8 @@ namespace {
 
 struct ExtendOpTraitsBase {
 #if LLVM_VERSION_MAJOR >= 24
-  typedef SCEVUse (ScalarEvolution::*GetExtendExprTy)(SCEVUse, Type*, unsigned);
+  typedef SCEVUse (ScalarEvolution::*GetExtendExprTy)(SCEVUse, Type *,
+                                                      unsigned);
 #else
   typedef const SCEV *(ScalarEvolution::*GetExtendExprTy)(const SCEV *, Type *,
                                                           unsigned);
