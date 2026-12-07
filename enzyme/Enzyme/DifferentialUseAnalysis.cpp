@@ -1175,6 +1175,17 @@ bool DifferentialUseAnalysis::callShouldNotUseDerivative(
   bool useConstantFallback =
       gutils->isConstantInstruction(&call) &&
       (gutils->isConstantValue(&call) || !shadowReturnUsed);
+
+  // The user asserts that this call does not affect the derivative, which
+  // also leaves the lifetime of any memory it allocates to the primal.
+  if (useConstantFallback) {
+    if (call.hasFnAttr("enzyme_inactive"))
+      return true;
+    if (auto F = getFunctionFromCall(&call))
+      if (F->hasFnAttribute("enzyme_inactive"))
+        return true;
+  }
+
   if (useConstantFallback && gutils->mode != DerivativeMode::ForwardMode &&
       gutils->mode != DerivativeMode::ForwardModeError) {
 
