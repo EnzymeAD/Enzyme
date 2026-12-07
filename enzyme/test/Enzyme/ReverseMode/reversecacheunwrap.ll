@@ -36,7 +36,7 @@ entry:
 ; Function Attrs: nounwind
 declare void @__enzyme_autodiff(...) local_unnamed_addr #2
 
-define internal void @mat_mult(i64* noalias readonly %ncols12, double* noalias %tmp10) {
+define internal void @mat_mult(i64* noalias %ncols12, double* noalias %tmp10) {
 entry:
   br label %for.cond8.preheader
 
@@ -86,7 +86,7 @@ attributes #4 = { "enzyme_inactive" }
 !10 = !{!11, !11, i64 0}
 !11 = !{!"double", !4, i64 0}
 
-; SHARED: define internal void @diffemat_mult(i64* noalias readonly %ncols12, double* noalias %tmp10, double* %"tmp10'", { i64*, double** } %tapeArg)
+; SHARED: define internal void @diffemat_mult(i64* noalias %ncols12, double* noalias %tmp10, double* %"tmp10'", { i64*, double** } %tapeArg)
 ; SHARED-NEXT: entry:
 ; SHARED-DAG:   %[[i0:.+]] = extractvalue { i64*, double** } %tapeArg, 0
 ; SHARED-DAG:   %[[i1:.+]] = extractvalue { i64*, double** } %tapeArg, 1

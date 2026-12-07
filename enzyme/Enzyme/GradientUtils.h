@@ -561,6 +561,28 @@ public:
                           llvm::BasicBlock *scope = nullptr,
                           llvm::MDNode *TBAA = nullptr);
 
+  /// Return the block of newFunc whose loop nest gives the cache of \p inst
+  /// its dimensions. This is the block of \p inst, unless the value of
+  /// \p inst is the same in every iteration of its innermost loops, in which
+  /// case it is the preheader of the outermost such loop.
+  llvm::BasicBlock *getCacheScope(llvm::Instruction *inst);
+
+  /// Whether \p V, a value of oldFunc, evaluates to the same value every time
+  /// it is computed during one execution of the loop \p L of oldFunc.
+  bool isInvariantInOrigLoop(llvm::Value *V, llvm::Loop *L);
+
+private:
+  /// Memoized answers of isInvariantInOrigLoop.
+  llvm::DenseMap<std::pair<llvm::Instruction *, llvm::Loop *>, bool>
+      OrigLoopInvariance;
+  /// The instructions of a loop of oldFunc that may write to memory.
+  llvm::DenseMap<llvm::Loop *, llvm::SmallVector<llvm::Instruction *, 0>>
+      OrigLoopWriters;
+
+  bool computeInvariantInOrigLoop(llvm::Instruction *I, llvm::Loop *L);
+  bool isReadInvariantInOrigLoop(llvm::Instruction *Reader, llvm::Loop *L);
+
+public:
   std::map<llvm::Instruction *,
            llvm::ValueMap<llvm::BasicBlock *, llvm::WeakTrackingVH>>
       lcssaFixes;

@@ -4,7 +4,7 @@
 ; RUN: if [ %llvmver -ge 12 ]; then %opt < %s %newLoadEnzyme -enzyme-preopt=false -enzyme-detect-readthrow=0 -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg,adce)" -S | FileCheck %s; fi
 ; RUN: if [ %llvmver -lt 12 ]; then %opt < %s %newLoadEnzyme -enzyme-preopt=false -enzyme-detect-readthrow=0 -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg,adce)" -S | FileCheck %s --check-prefix=BEFORE; fi
 
-define void @foo(float* noalias %out, float* noalias %in, i64* %x2.i.i, i1 %a9) {
+define void @foo(float* %out, float* %in, i64* %x2.i.i, i1 %a9) {
 entry:
   br label %for.body
 
@@ -60,7 +60,7 @@ entry:
 
 declare void @__enzyme_autodiff(i8*, float*, float*, float*, float*, i64* %l, i1)
 
-; CHECK: define internal void @diffefoo(float* noalias %out, float* %"out'", float* noalias %in, float* %"in'", i64* %x2.i.i, i1 %a9)
+; CHECK: define internal void @diffefoo(float* %out, float* %"out'", float* %in, float* %"in'", i64* %x2.i.i, i1 %a9)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(80) dereferenceable_or_null(80) i8* @malloc(i64 80)
 ; CHECK-NEXT:   %a17_malloccache = bitcast i8* %malloccall to float**
@@ -199,7 +199,7 @@ declare void @__enzyme_autodiff(i8*, float*, float*, float*, float*, i64* %l, i1
 ; CHECK-NEXT:   br i1 %cmp3.not233_unwrap, label %mergeinvertfor.body2__ZNK11OuterStruct4sizeEv.exit, label %invertfor.cond.cleanup4.loopexit
 ; CHECK-NEXT: }
 
-; BEFORE: define internal void @diffefoo(float* noalias %out, float* %"out'", float* noalias %in, float* %"in'", i64* %x2.i.i, i1 %a9)
+; BEFORE: define internal void @diffefoo(float* %out, float* %"out'", float* %in, float* %"in'", i64* %x2.i.i, i1 %a9)
 ; BEFORE-NEXT: entry:
 ; BEFORE-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(80) dereferenceable_or_null(80) i8* @malloc(i64 80)
 ; BEFORE-NEXT:   %a17_malloccache = bitcast i8* %malloccall to float**

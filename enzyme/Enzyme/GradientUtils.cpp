@@ -2566,7 +2566,7 @@ void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
     assert(reverseBlocks.size());
 
   if (scope == nullptr)
-    scope = inst->getParent();
+    scope = getCacheScope(inst);
 
   LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
 
@@ -2578,6 +2578,124 @@ void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
       scopeMap, Val,
       std::pair<AssertingVH<AllocaInst>, LimitContext>(cache, lctx));
   storeInstructionInCache(lctx, inst, cache, TBAA);
+}
+
+bool GradientUtils::isReadInvariantInOrigLoop(Instruction *Reader, Loop *L) {
+  auto Inserted = OrigLoopWriters.try_emplace(L);
+  auto &Writers = Inserted.first->second;
+  if (Inserted.second)
+    for (BasicBlock *BB : L->blocks())
+      for (Instruction &I : *BB)
+        if (I.mayWriteToMemory())
+          Writers.push_back(&I);
+  auto *ReaderCall = dyn_cast<CallBase>(Reader);
+  for (Instruction *W : Writers) {
+    if (writesToMemoryReadBy(&TR, *OrigAA, TLI, Reader, W))
+      return false;
+    // writesToMemoryReadBy lets a call write memory that only other calls can
+    // access, which a reading call may observe.
+    if (ReaderCall && isa<CallBase>(W) &&
+        isModSet(OrigAA->getModRefInfo(W, ReaderCall)))
+      return false;
+  }
+  return true;
+}
+
+bool GradientUtils::computeInvariantInOrigLoop(Instruction *I, Loop *L) {
+  if (auto *PN = dyn_cast<PHINode>(I)) {
+    BasicBlock *BB = PN->getParent();
+    if (OrigLI->isLoopHeader(BB))
+      return false;
+    for (Value *V : PN->incoming_values())
+      if (!isInvariantInOrigLoop(V, L))
+        return false;
+    // The incoming edge taken is decided by the branches between the
+    // immediate dominator and the phi, so their conditions have to be
+    // invariant as well.
+    auto *Node = OrigDT->getNode(BB);
+    if (!Node || !Node->getIDom())
+      return false;
+    BasicBlock *IDom = Node->getIDom()->getBlock();
+    if (!L->contains(IDom))
+      return false;
+    SmallPtrSet<BasicBlock *, 8> Seen;
+    SmallVector<BasicBlock *, 8> Todo(pred_begin(BB), pred_end(BB));
+    while (!Todo.empty()) {
+      BasicBlock *Cur = Todo.pop_back_val();
+      if (!Seen.insert(Cur).second)
+        continue;
+      Instruction *Term = Cur->getTerminator();
+      if (Term->getNumSuccessors() > 1) {
+        Value *Cond = nullptr;
+        if (isConditionalBranch(Term))
+          Cond = getBranchCondition(Term);
+        else if (auto *SI = dyn_cast<SwitchInst>(Term))
+          Cond = SI->getCondition();
+        if (!Cond || !isInvariantInOrigLoop(Cond, L))
+          return false;
+      }
+      if (Cur != IDom)
+        Todo.append(pred_begin(Cur), pred_end(Cur));
+    }
+    return true;
+  }
+
+  if (auto *Load = dyn_cast<LoadInst>(I))
+    return Load->isSimple() &&
+           isInvariantInOrigLoop(Load->getPointerOperand(), L) &&
+           isReadInvariantInOrigLoop(Load, L);
+
+  if (auto *CI = dyn_cast<CallInst>(I)) {
+    if (!isReadOnly(CI) || isAllocationCall(CI, TLI))
+      return false;
+    for (Value *Op : CI->operands())
+      if (!isInvariantInOrigLoop(Op, L))
+        return false;
+    return isReadNone(CI) || isReadInvariantInOrigLoop(CI, L);
+  }
+
+  // A freeze of undef or poison may give a different value each time.
+  if (isa<FreezeInst>(I) || isa<AllocaInst>(I) || isa<CallBase>(I) ||
+      I->isTerminator() || I->mayReadOrWriteMemory())
+    return false;
+
+  for (Value *Op : I->operands())
+    if (!isInvariantInOrigLoop(Op, L))
+      return false;
+  return true;
+}
+
+bool GradientUtils::isInvariantInOrigLoop(Value *V, Loop *L) {
+  auto *I = dyn_cast<Instruction>(V);
+  if (!I || !L->contains(I))
+    return true;
+  // A value that is still being answered depends on itself around a cycle.
+  auto Inserted = OrigLoopInvariance.try_emplace({I, L}, false);
+  if (!Inserted.second)
+    return Inserted.first->second;
+  bool Result = computeInvariantInOrigLoop(I, L);
+  OrigLoopInvariance[{I, L}] = Result;
+  return Result;
+}
+
+BasicBlock *GradientUtils::getCacheScope(Instruction *inst) {
+  BasicBlock *scope = inst->getParent();
+  Instruction *orig = isOriginal(inst);
+  if (!orig)
+    return scope;
+  Loop *OL = OrigLI->getLoopFor(orig->getParent());
+  if (!OL || LI.getLoopFor(scope) !=
+                 LI.getLoopFor(getNewFromOriginal(OL->getHeader())))
+    return scope;
+  for (; OL; OL = OL->getParentLoop()) {
+    if (!isInvariantInOrigLoop(orig, OL))
+      break;
+    Loop *NL = LI.getLoopFor(getNewFromOriginal(OL->getHeader()));
+    if (!NL || !NL->getLoopPreheader())
+      break;
+    scope = NL->getLoopPreheader();
+  }
+  return scope;
 }
 
 Value *GradientUtils::fixLCSSA(Instruction *inst, BasicBlock *forwardBlock,
@@ -2933,9 +3051,14 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
 
     LimitContext ctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
                      BuilderQ.GetInsertBlock());
-    if (auto inst = dyn_cast<Instruction>(malloc))
-      ctx = LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0,
-                         inst->getParent());
+    // The block whose loop nest the augmented forward pass gave the cache.
+    BasicBlock *cacheBlock = BuilderQ.GetInsertBlock();
+    if (auto inst = dyn_cast<Instruction>(malloc)) {
+      BasicBlock *scope = getCacheScope(inst);
+      if (scope != inst->getParent())
+        cacheBlock = scope;
+      ctx = LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
+    }
     if (auto found = findInMap(scopeMap, malloc)) {
       ctx = found->second;
     }
@@ -2980,7 +3103,7 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
                                 /*inForwardPass*/ true, nullptr,
                                 LimitContext(
                                     /*ReverseLimit*/ reverseBlocks.size() > 0,
-                                    BuilderQ.GetInsertBlock()))
+                                    cacheBlock))
                                 .size();
              i < limit; ++i) {
           if (!isa<PointerType>(innerType)) {
@@ -3048,8 +3171,7 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
         }
       }
 
-      LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
-                        BuilderQ.GetInsertBlock());
+      LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, cacheBlock);
       AllocaInst *cache =
           createCacheForScope(lctx, innerType, "mdyncache_fromtape",
                               ((DiffeGradientUtils *)this)->FreeMemory, false);
@@ -3278,9 +3400,14 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
 
     LimitContext ctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
                      BuilderQ.GetInsertBlock());
-    if (auto inst = dyn_cast<Instruction>(malloc))
-      ctx = LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0,
-                         inst->getParent());
+    // The block whose loop nest gives the cache its dimensions.
+    [[maybe_unused]] BasicBlock *cacheBlock = BuilderQ.GetInsertBlock();
+    if (auto inst = dyn_cast<Instruction>(malloc)) {
+      BasicBlock *scope = getCacheScope(inst);
+      if (scope != inst->getParent())
+        cacheBlock = scope;
+      ctx = LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
+    }
     if (auto found = findInMap(scopeMap, malloc)) {
       ctx = found->second;
     }
@@ -3349,7 +3476,7 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
                               /*inForwardPass*/ true, nullptr,
                               LimitContext(
                                   /*ReverseLimit*/ reverseBlocks.size() > 0,
-                                  BuilderQ.GetInsertBlock()))
+                                  cacheBlock))
                               .size();
            i < limit; ++i) {
         innerType = innerType->getPointerElementType();
@@ -8231,7 +8358,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                 " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
   }
 
-  BasicBlock *scopeI = inst->getParent();
+  BasicBlock *scopeI = getCacheScope(inst);
   if (auto origInst = isOriginal(inst)) {
     auto found = rematerializableAllocations.find(origInst);
     if (found != rematerializableAllocations.end())
