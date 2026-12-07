@@ -7364,20 +7364,24 @@ end:;
   report_fatal_error("cannot find deal with ptr that isnt arg");
 }
 
-/// Two add recurrences with the same start, step and trip count take the same
-/// sequence of values, so an access indexed by one can stand in for an access
-/// indexed by the other at the same iteration -- provided the iterations are
-/// matched up. That holds for the same loop or for loops that do not contain
-/// one another. It does not for nested loops: in the inner loop, the outer
-/// recurrence stays fixed while the inner one moves (e.g. x[i] and x[j] in
-/// `for i, for j`).
+/// Whether an access through ar2 can stand in for an access through ar1 at the
+/// same iteration, for add recurrences with the same start, step and trip
+/// count. This holds within one loop. For two different loops it needs:
+/// - neither loop to contain the other: in the inner loop the outer recurrence
+///   stays fixed while the inner one moves (x[i] and x[j] in `for i, for j`);
+/// - every loop around ar2's loop to contain ar1's loop, so that the outer
+///   iterations at which ar2 was evaluated are the current ones at ar1.
+/// Matching the iterations of the two loops themselves is up to the caller.
 static bool addRecsCorrespond(const SCEVAddRecExpr *ar1,
                               const SCEVAddRecExpr *ar2) {
-  auto L1 = ar1->getLoop();
-  auto L2 = ar2->getLoop();
+  const Loop *L1 = ar1->getLoop();
+  const Loop *L2 = ar2->getLoop();
   if (L1 == L2)
     return true;
-  return !L1->contains(L2) && !L2->contains(L1);
+  if (L1->contains(L2) || L2->contains(L1))
+    return false;
+  const Loop *Parent2 = L2->getParentLoop();
+  return !Parent2 || Parent2->contains(L1);
 }
 
 Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
@@ -7777,6 +7781,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       //    << " step2: " << *ar2->getStepRecurrence(SE) <<
                       //    "\n";
 
+                      // The cache of li2 is indexed by the induction variable
+                      // of li2's loop. If li is in another loop, read li2 at
+                      // the current iteration of li's loop.
+                      if (l1.var != l2.var) {
+                        Value *iteration = available.lookup(l1.var);
+                        if (!iteration)
+                          continue;
+                        available[l2.var] = iteration;
+                      }
                       inst = li2;
                       break;
                     }
@@ -8178,9 +8191,12 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
 
               auto origPH = cast_or_null<BasicBlock>(isOriginal(ctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+
+              // The memcpy reads the memory of every iteration ahead of the
+              // loop, so the loop has to read it on every iteration as well.
+              if (!executesEveryIteration(origInst->getParent(), ar1->getLoop(),
+                                          *OrigDT, notForAnalysis))
                 goto noSpeedCache;
-              }
 
               lim = unwrapM(l1.trueLimit, v,
                             /*available*/ ValueToValueMapTy(),
@@ -8227,25 +8243,14 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                   [this](Instruction *A, Instruction *B) {
                                     return OrigDT->dominates(A, B);
                                   });
+                bool needsPHI = false;
                 for (auto a : InsertedInstructions) {
+                  // If the expander inserted a phi, the start is only
+                  // available at the memcpy through a new induction variable
+                  // of a loop around it. Do without the memcpy then.
                   if (isa<PHINode>(a)) {
-                    std::string str;
-                    raw_string_ostream ss(str);
-                    ss << "oldFunc: " << *oldFunc << "\n";
-                    ss << "newFunc: " << *newFunc << "\n";
-                    ss << "li: " << *li << "\n";
-                    ss << "start0: " << *start0 << "\n";
-                    ss << "Inserted a phi node (" << *a
-                       << ") during unwrap of SCEV: " << *ar1->getStart()
-                       << "\n";
-                    if (CustomErrorHandler) {
-                      CustomErrorHandler(str.c_str(), wrap(li),
-                                         ErrorType::InternalError, nullptr,
-                                         nullptr, nullptr);
-                    } else {
-                      EmitFailure("InsertedPHISCEV", li->getDebugLoc(), li,
-                                  ss.str());
-                    }
+                    needsPHI = true;
+                    break;
                   }
                   auto uwV =
                       unwrapM(a, v, available, UnwrapMode::AttemptSingleUnwrap,
@@ -8269,19 +8274,25 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                     unwrappedLoads.erase(uw);
                 }
 
-                start =
-                    isa<Constant>(start0) ? start0 : (Value *)available[start0];
-                if (!start) {
+                if (!needsPHI)
+                  start = isa<Constant>(start0) ? start0
+                                                : (Value *)available[start0];
+                if (!start && !needsPHI) {
                   llvm::errs() << "old: " << *oldFunc << "\n";
                   llvm::errs() << "new: " << *newFunc << "\n";
                   llvm::errs() << "start0: " << *start0 << "\n";
                 }
-                assert(start);
+                assert((start || needsPHI) && "could not unwrap the start");
 
                 available.clear();
-                for (auto I : llvm::reverse(InsertedInstructions)) {
-                  assert(I->getNumUses() == 0);
+                // The phi of a new induction variable and its increment use
+                // one another.
+                for (auto I : InsertedInstructions) {
                   OrigSE->forgetValue(I);
+                  I->dropAllReferences();
+                }
+                for (auto I : InsertedInstructions) {
+                  assert(I->use_empty() && "expanded instruction is in use");
                   I->eraseFromParent();
                 }
 #endif
@@ -8318,9 +8329,11 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               bool failed = false;
               auto origPH = cast_or_null<BasicBlock>(isOriginal(nctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+              // Likewise, to hoist the memcpy out of a loop further out.
+              if (!executesEveryIteration(origInst->getParent(),
+                                          OrigLI->getLoopFor(isOriginal(ctx)),
+                                          *OrigDT, notForAnalysis))
                 break;
-              }
               Instruction *origTerm = origPH->getTerminator();
               allInstructionsBetween(
                   *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
