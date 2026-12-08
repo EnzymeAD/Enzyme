@@ -31,6 +31,7 @@
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/Demangle/ItaniumDemangle.h"
 
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstrTypes.h"
@@ -732,6 +733,31 @@ FnTypeInfo::knownIntegralValues(llvm::Value *val, const DominatorTree &DT,
   }
 
   return intseen[val];
+}
+
+/// Return true when Range is a non-empty subset of [1, 4096] or [-4096, -2],
+/// matching the small-integer constant rule in getConstantAnalysis.
+static bool isSmallIntegerConstantRange(const ConstantRange &Range) {
+  if (Range.isEmptySet() || Range.isFullSet())
+    return false;
+  unsigned BW = Range.getBitWidth();
+  if (BW < 16)
+    return true;
+  ConstantRange PosRange(APInt(BW, 1), APInt(BW, 4097));
+  if (PosRange.contains(Range))
+    return true;
+  ConstantRange NegRange(APInt(BW, -4096, /*isSigned=*/true),
+                         APInt(BW, -1, /*isSigned=*/true));
+  return NegRange.contains(Range);
+}
+
+static bool hasSmallIntegerRange(Value *Val, ScalarEvolution &SE) {
+  auto *IT = dyn_cast<IntegerType>(Val->getType());
+  if (!IT || IT->getBitWidth() < 16 || !SE.isSCEVable(IT))
+    return false;
+  const SCEV *S = SE.getSCEV(Val);
+  return isSmallIntegerConstantRange(SE.getSignedRange(S)) ||
+         isSmallIntegerConstantRange(SE.getUnsignedRange(S));
 }
 
 /// Given a constant value, deduce any type information applicable
@@ -2050,6 +2076,7 @@ void TypeAnalyzer::visitConstantExpr(ConstantExpr &CE) {
   if (workList.remove(I)) {
     workList.insert(&CE);
   }
+  SE.forgetValue(I);
   I->eraseFromParent();
 }
 
@@ -2768,9 +2795,11 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     }
 
     if (direction & DOWN) {
-      if (phi.getType()->isIntOrIntVectorTy() &&
-          PhiTypes.Inner0() == BaseType::Anything) {
-        if (mustRemainInteger(&phi)) {
+      if (phi.getType()->isIntOrIntVectorTy()) {
+        auto cur = PhiTypes.Inner0();
+        if ((cur == BaseType::Anything && mustRemainInteger(&phi)) ||
+            ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+             hasSmallIntegerRange(&phi, SE))) {
           PhiTypes = TypeTree(BaseType::Integer).Only(-1, &phi);
         }
       }
@@ -3002,12 +3031,16 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
       };
       auto cur = I.getType()->isIntegerTy() ? vd.Inner0() : vd[{-1}];
       if (cur == BaseType::Unknown || cur == BaseType::Anything) {
-        auto t = getIntType(I.getTrueValue());
-        auto f = getIntType(I.getFalseValue());
-        if ((t == BaseType::Integer || t == BaseType::Anything) &&
-            (f == BaseType::Integer || f == BaseType::Anything)) {
-          if (mustRemainInteger(&I)) {
-            vd = TypeTree(BaseType::Integer).Only(-1, &I);
+        if (hasSmallIntegerRange(&I, SE)) {
+          vd = TypeTree(BaseType::Integer).Only(-1, &I);
+        } else {
+          auto t = getIntType(I.getTrueValue());
+          auto f = getIntType(I.getFalseValue());
+          if ((t == BaseType::Integer || t == BaseType::Anything) &&
+              (f == BaseType::Integer || f == BaseType::Anything)) {
+            if (mustRemainInteger(&I)) {
+              vd = TypeTree(BaseType::Integer).Only(-1, &I);
+            }
           }
         }
       }
@@ -3975,6 +4008,15 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   TypeTree Ret = getAnalysis(&I);
   TypeTree LHS = getAnalysis(I.getOperand(0));
   TypeTree RHS = getAnalysis(I.getOperand(1));
+  bool smallInt = false;
+  if ((direction & DOWN) && I.getType()->isIntegerTy()) {
+    auto cur = Ret[{-1}];
+    if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+        hasSmallIntegerRange(&I, SE)) {
+      smallInt = true;
+      Ret = TypeTree(BaseType::Integer).Only(-1, &I);
+    }
+  }
   auto &DL = I.getParent()->getParent()->getParent()->getDataLayout();
   visitBinaryOperation(DL, I.getType(), I.getOpcode(), Args, Ret, LHS, RHS, &I);
 
@@ -3984,8 +4026,12 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   }
 
   if (direction & DOWN) {
-    if (I.getType()->isIntOrIntVectorTy() && Ret[{-1}] == BaseType::Anything) {
-      if (mustRemainInteger(&I)) {
+    if (I.getType()->isIntOrIntVectorTy()) {
+      auto cur = Ret[{-1}];
+      if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+          (smallInt || hasSmallIntegerRange(&I, SE))) {
+        Ret = TypeTree(BaseType::Integer).Only(-1, &I);
+      } else if (cur == BaseType::Anything && mustRemainInteger(&I)) {
         Ret = TypeTree(BaseType::Integer).Only(-1, &I);
       }
     }
