@@ -316,8 +316,6 @@ public:
 
   /// Add additional information to the Type info of val, readding it to the
   /// work queue as necessary
-  void updateAnalysis(llvm::Value *val, BaseType data, llvm::Value *origin);
-  void updateAnalysis(llvm::Value *val, ConcreteType data, llvm::Value *origin);
   void updateAnalysis(llvm::Value *val, TypeTree data, llvm::Value *origin);
 
   /// Analyze type info given by the arguments, possibly adding to work queue

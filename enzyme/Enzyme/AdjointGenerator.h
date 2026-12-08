@@ -132,6 +132,130 @@ public:
       gutils->eraseWithPlaceholder(newi, &I, "_replacementA", erase);
   }
 
+  /// Results of forwardReplayReadsRematerialization.
+  std::map<const llvm::Value *, bool> forwardReplayReads;
+
+  /// The reverse function of split mode (ReverseModeGradient) begins by
+  /// replaying a skeleton of the forward pass: its control flow, the stores
+  /// into allocations rematerialized there, and whatever these are computed
+  /// from. That replay is what fills any cache which the reverse function makes
+  /// for itself rather than reading from the tape: which predecessor a block
+  /// was entered from (see GradientUtils::branchToCorrespondingTarget), or a
+  /// value the reverse pass cannot recompute (see GradientUtils::lookupM).
+  ///
+  /// A store into an allocation which is rematerialized in a loop is run again
+  /// upon entering that loop in the reverse pass, which makes the store in the
+  /// replay redundant, unless the replay itself loads from the allocation.
+  /// Return whether it does, namely whether a value loaded from the
+  /// rematerializable allocation `alloc` reaches, without being read from the
+  /// tape instead:
+  ///   * the condition of a branch or switch preserved in the replay,
+  ///   * a phi preserved in the replay, which the reverse pass caches from
+  ///     there if it cannot tell the predecessor it was entered from,
+  ///   * a store preserved in the replay to rematerialize an allocation, or
+  ///   * the size of an allocation.
+  /// Which caches the reverse function makes for itself is only decided while
+  /// generating it, so this assumes that any such branch or phi is used.
+  bool forwardReplayReadsRematerialization(
+      const llvm::Value *alloc, const GradientUtils::Rematerializer &rmat) {
+    using namespace llvm;
+    auto cached = forwardReplayReads.find(alloc);
+    if (cached != forwardReplayReads.end())
+      return cached->second;
+
+    // Whether I is neither erased from the replay, nor read from the tape.
+    auto computedInReplay = [&](const Instruction *I) {
+      if (oldUnreachable.count(const_cast<BasicBlock *>(I->getParent())))
+        return false;
+      if (unnecessaryInstructions.count(I))
+        return false;
+      auto krc = gutils->knownRecomputeHeuristic.find(I);
+      return krc == gutils->knownRecomputeHeuristic.end() || krc->second;
+    };
+
+    SmallVector<const Instruction *, 8> todo;
+    SmallPtrSet<const Instruction *, 8> seen;
+    for (auto LI : rmat.loads)
+      todo.push_back(LI);
+    for (auto &LC : rmat.loadLikeCalls)
+      todo.push_back(LC.loadCall);
+
+    bool res = false;
+    while (!todo.empty() && !res) {
+      auto cur = todo.pop_back_val();
+      if (!seen.insert(cur).second)
+        continue;
+      if (!computedInReplay(cur))
+        continue;
+      for (auto U : cur->users()) {
+        auto I = dyn_cast<Instruction>(U);
+        if (!I || unnecessaryInstructions.count(I))
+          continue;
+        if (isAnyBranch(I) || isa<SwitchInst>(I) || isa<AllocaInst>(I) ||
+            isAllocationCall(I, gutils->TLI) ||
+            (isa<PHINode>(I) && computedInReplay(I))) {
+          res = true;
+          break;
+        }
+        if (I->mayWriteToMemory()) {
+          for (const auto &pair : gutils->rematerializableAllocations)
+            if (gutils->allocationsToBeRematerialized.count(pair.first) &&
+                pair.second.stores.count(I)) {
+              res = true;
+              break;
+            }
+          if (res)
+            break;
+          continue;
+        }
+        todo.push_back(I);
+      }
+    }
+    return forwardReplayReads[alloc] = res;
+  }
+
+  /// Whether the rematerializable allocation `alloc` is within a loop, and is
+  /// therefore created anew by the reverse pass each time it enters the loop
+  /// to rematerialize it.
+  bool isAllocatedInLoop(const llvm::Value *alloc) {
+    auto AI = llvm::dyn_cast<llvm::Instruction>(alloc);
+    return AI && gutils->OrigLI->getLoopFor(AI->getParent());
+  }
+
+  /// Whether the rematerializable allocation `alloc`, and the stores into it,
+  /// must exist in the replay of the forward pass done by the reverse function
+  /// of split mode, in addition to its rematerialization in a loop of the
+  /// reverse pass, since that replay loads from it (see
+  /// forwardReplayReadsRematerialization).
+  bool isRematerializationUsedInForwardReplay(const llvm::Value *alloc) {
+    if (Mode != DerivativeMode::ReverseModeGradient)
+      return false;
+    auto found = gutils->rematerializableAllocations.find(
+        const_cast<llvm::Value *>(alloc));
+    if (found == gutils->rematerializableAllocations.end())
+      return false;
+    return forwardReplayReadsRematerialization(alloc, found->second);
+  }
+
+  /// Whether the store-like instruction I, which writes to an allocation being
+  /// rematerialized, has no purpose within the reverse function of split mode
+  /// and can thus be erased regardless of whether its value was deemed needed.
+  /// This is the case if the reverse pass runs the store again upon entering
+  /// the loop it rematerializes the allocation in, and nothing in the replay of
+  /// the forward pass loads what was stored.
+  bool isRematerializedStoreUnusedInForwardReplay(
+      llvm::Instruction &I, const llvm::Value *alloc,
+      const GradientUtils::Rematerializer &rmat) {
+    assert(Mode == DerivativeMode::ReverseModeGradient &&
+           "only the split reverse function replays the forward pass");
+    assert(rmat.stores.count(&I) &&
+           "instruction does not store into the allocation");
+    // Not rematerialized in a loop, this store is the rematerialization.
+    if (!rmat.LI)
+      return false;
+    return !isRematerializationUsedInForwardReplay(alloc);
+  }
+
   /// Which pass(es) emit the shadow counterpart of the store-like
   /// instruction I into the duplicated memory at orig_ptr: the augmented
   /// primal (forwardsShadow) and/or the reverse pass (backwardsShadow, for
@@ -444,7 +568,8 @@ public:
       break;
     }
 
-    if (gutils->isConstantInstruction(&inst)) {
+    if (gutils->isConstantInstruction(&inst) &&
+        gutils->isConstantValue(&inst)) {
       if (Mode == DerivativeMode::ReverseModePrimal)
         return;
       eraseIfUnused(inst);
@@ -457,22 +582,20 @@ public:
     ss << "cannot handle unknown instruction\n" << inst;
     IRBuilder<> Builder2(&inst);
     getForwardBuilder(Builder2);
-    EmitNoDerivativeError(ss.str(), inst, gutils, Builder2);
+    Value *rval = EmitNoDerivativeError(ss.str(), inst, gutils, Builder2);
     if (!gutils->isConstantValue(&inst)) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError ||
-          Mode == DerivativeMode::ForwardModeSplit)
-        setDiffe(&inst,
-                 Constant::getNullValue(gutils->getShadowType(inst.getType())),
-                 Builder2);
-    }
-    if (!inst.getType()->isVoidTy()) {
-      for (auto &U :
-           make_early_inc_range(gutils->getNewFromOriginal(&inst)->uses())) {
-        U.set(UndefValue::get(inst.getType()));
+          Mode == DerivativeMode::ForwardModeSplit) {
+        if (!rval)
+          rval = Constant::getNullValue(gutils->getShadowType(inst.getType()));
+        setDiffe(&inst, rval, Builder2);
+      } else {
+        resolveShadowPlaceholder(inst, rval);
       }
     }
-    eraseIfUnused(inst, /*erase*/ true, /*check*/ false);
+    if (Mode != DerivativeMode::ReverseModePrimal)
+      eraseIfUnused(inst);
     return;
   }
 
@@ -1255,8 +1378,18 @@ public:
                                 /*errifnotfound*/ nullptr,
                                 /*pointerIntSame*/ true);
       if (!fp.isKnown() && valType->isIntOrIntVectorTy()) {
+        if (!gutils->isConstantValue(&I)) {
+          if (Mode == DerivativeMode::ForwardMode ||
+              Mode == DerivativeMode::ForwardModeError ||
+              Mode == DerivativeMode::ForwardModeSplit)
+            setDiffe(&I,
+                     Constant::getNullValue(gutils->getShadowType(I.getType())),
+                     BuilderZ);
+          else
+            resolveShadowPlaceholder(I);
+        }
         if (Mode == DerivativeMode::ReverseModeGradient ||
-            Mode == DerivativeMode::ReverseModeGradient) {
+            Mode == DerivativeMode::ForwardModeSplit) {
           eraseIfUnused(I, /*erase*/ true, /*check*/ false);
         } else
           eraseIfUnused(I);
@@ -1267,21 +1400,20 @@ public:
     llvm::raw_string_ostream ss(s);
     ss << *I.getParent()->getParent() << "\n" << I << "\n";
     ss << " Active atomic inst not yet handled";
-    EmitNoDerivativeError(ss.str(), I, gutils, BuilderZ);
+    Value *rval = EmitNoDerivativeError(ss.str(), I, gutils, BuilderZ);
     if (!gutils->isConstantValue(&I)) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError ||
-          Mode == DerivativeMode::ForwardModeSplit)
-        setDiffe(&I, Constant::getNullValue(gutils->getShadowType(I.getType())),
-                 BuilderZ);
-    }
-    if (!I.getType()->isVoidTy()) {
-      for (auto &U :
-           make_early_inc_range(gutils->getNewFromOriginal(&I)->uses())) {
-        U.set(UndefValue::get(I.getType()));
+          Mode == DerivativeMode::ForwardModeSplit) {
+        if (!rval)
+          rval = Constant::getNullValue(gutils->getShadowType(I.getType()));
+        setDiffe(&I, rval, BuilderZ);
+      } else {
+        resolveShadowPlaceholder(I, rval);
       }
     }
-    eraseIfUnused(I, /*erase*/ true, /*check*/ false);
+    if (Mode != DerivativeMode::ReverseModePrimal)
+      eraseIfUnused(I);
     return;
   }
 
@@ -1319,10 +1451,14 @@ public:
       for (const auto &pair : gutils->rematerializableAllocations) {
         // However, if we are rematerailizing the allocationa and not
         // inside the loop level rematerialization, we do still need the
-        // reverse passes ``fake primal'' store and therefore write barrier
+        // reverse passes ``fake primal'' store and therefore write barrier.
+        // The same holds for a loop level rematerialization which the replay
+        // of the forward pass loads from.
         if (gutils->allocationsToBeRematerialized.count(pair.first) &&
             pair.second.stores.count(&SI) &&
-            (!pair.second.LI || !pair.second.LI->contains(&SI))) {
+            (!pair.second.LI || !pair.second.LI->contains(&SI) ||
+             !isRematerializedStoreUnusedInForwardReplay(SI, pair.first,
+                                                         pair.second))) {
           forceErase = false;
         }
       }
@@ -3565,7 +3701,9 @@ public:
     if (Mode == DerivativeMode::ReverseModeGradient) {
       for (const auto &pair : gutils->rematerializableAllocations) {
         if (gutils->allocationsToBeRematerialized.count(pair.first) &&
-            pair.second.stores.count(&MS) && pair.second.LI) {
+            pair.second.stores.count(&MS) &&
+            isRematerializedStoreUnusedInForwardReplay(MS, pair.first,
+                                                       pair.second)) {
           forceErase = true;
         }
       }
@@ -6265,6 +6403,9 @@ public:
     }
 
     Value *tape = nullptr;
+    // Whether the subcall's heap tape is passed to its reverse pass as a
+    // pointer, rather than being loaded here.
+    bool tapeByRef = false;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6707,6 +6848,16 @@ public:
            Mode == DerivativeMode::ForwardModeSplit) &&
           shouldFree()) {
         assert(tape);
+        // A large tape stays in memory: the reverse pass of the subcall
+        // loads and frees it, so that it is never passed by value.
+        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
+                    isLargeTapeType(fnandtapetype->tapeType);
+      }
+      if (fnandtapetype && fnandtapetype->tapeType &&
+          (Mode == DerivativeMode::ReverseModeCombined ||
+           Mode == DerivativeMode::ReverseModeGradient ||
+           Mode == DerivativeMode::ForwardModeSplit) &&
+          shouldFree() && !tapeByRef) {
         auto tapep = BuilderZ.CreatePointerCast(
             tape, getPointerType(
                       fnandtapetype->tapeType,
@@ -6799,7 +6950,7 @@ public:
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
               .additionalType = tape ? tape->getType() : nullptr,
-              .forceAnonymousTape = false,
+              .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
               .strongZero = gutils->strongZero},

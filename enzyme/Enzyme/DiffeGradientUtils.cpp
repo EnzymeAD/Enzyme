@@ -683,21 +683,12 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
       for (auto idx : idxs)
         ss << *idx << ",";
       ss << "}\n";
-      if (auto inst = dyn_cast<Instruction>(val)) {
-        EmitNoTypeError(ss.str(), *inst, this, BuilderM);
-        return addedSelects;
-      } else if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        TR.dump(ss);
-        llvm::errs() << ss.str() << "\n";
-        llvm_unreachable("Cannot deduce adding type");
-        return addedSelects;
-      }
+      // Report this at the location of the builder, which is that of the
+      // instruction being differentiated: it is what requires the add, rather
+      // than the value whose type is unknown.
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
+      return addedSelects;
     }
     assert(addingType);
     assert(addingType->isFPOrFPVectorTy());
@@ -720,22 +711,9 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
          << " old: " << *old << " dif: " << *dif << "\n"
          << " oldBitSize: " << oldBitSize << " newBitSize: " << newBitSize
          << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        DebugLoc loc;
-        if (auto inst = dyn_cast<Instruction>(val))
-          EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
-        else {
-          llvm::errs() << ss.str() << "\n";
-          llvm_unreachable("Cannot deduce adding type");
-        }
-        return addedSelects;
-      }
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
+      return addedSelects;
     }
 
     Value *bcold = old;

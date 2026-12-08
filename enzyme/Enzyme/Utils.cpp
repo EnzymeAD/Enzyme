@@ -109,6 +109,12 @@ llvm::cl::opt<bool> EnzymeCheckDerivativeNaN(
 llvm::cl::opt<bool> EnzymeNonPower2Cache(
     "enzyme-non-power2-cache", cl::init(false), cl::Hidden,
     cl::desc("Disable caching of integers which are not a power of 2"));
+
+llvm::cl::opt<int> EnzymeMaxTapeFields(
+    "enzyme-max-tape-fields", cl::init(-1), cl::Hidden,
+    cl::desc("Keep a subcall tape with more scalar fields than this in heap "
+             "memory and pass it by pointer, instead of returning it by value "
+             "(-1: never)"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -635,6 +641,42 @@ llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C) {
   if (EnzymeDefaultTapeType)
     return cast<PointerType>(unwrap(EnzymeDefaultTapeType(wrap(&C))));
   return getInt8PtrTy(C);
+}
+
+/// Number of scalar fields in \p T, saturating at \p Limit.
+static uint64_t countScalarFields(Type *T, uint64_t Limit) {
+  if (auto ST = dyn_cast<StructType>(T)) {
+    uint64_t N = 0;
+    for (auto E : ST->elements()) {
+      N += countScalarFields(E, Limit);
+      if (N >= Limit)
+        return Limit;
+    }
+    return N;
+  }
+  uint64_t Count = 0;
+  Type *Elem = nullptr;
+  if (auto AT = dyn_cast<ArrayType>(T)) {
+    Count = AT->getNumElements();
+    Elem = AT->getElementType();
+  } else if (auto VT = dyn_cast<FixedVectorType>(T)) {
+    Count = VT->getNumElements();
+    Elem = VT->getElementType();
+  } else {
+    return 1;
+  }
+  uint64_t PerElem = countScalarFields(Elem, Limit);
+  if (PerElem == 0)
+    return 0;
+  // Both factors are at most Limit here, so the product cannot overflow.
+  return std::min(std::min(Count, Limit) * PerElem, Limit);
+}
+
+bool isLargeTapeType(Type *T) {
+  if (EnzymeMaxTapeFields < 0)
+    return false;
+  uint64_t Max = EnzymeMaxTapeFields;
+  return countScalarFields(T, Max + 1) > Max;
 }
 
 Function *getOrInsertExponentialAllocator(Module &M, Function *newFunc,
@@ -2473,6 +2515,89 @@ Function *getOrInsertMemcpyStrided(Module &M, Type *elementType, PointerType *T,
     IRBuilder<> B(end);
     B.CreateRetVoid();
   }
+
+  return F;
+}
+
+Function *getOrInsertMemcpyByteStrided(Module &M, Type *elementType,
+                                       PointerType *DstT, PointerType *SrcT,
+                                       IntegerType *IT, unsigned dstalign,
+                                       unsigned srcalign) {
+  std::string name = "__enzyme_memcpy_";
+  {
+    raw_string_ostream ss(name);
+    ss << *elementType;
+  }
+  name += "_" + std::to_string(IT->getBitWidth()) + "_da" +
+          std::to_string(dstalign) + "sa" + std::to_string(srcalign);
+  if (DstT->getAddressSpace())
+    name += "dadd" + std::to_string(DstT->getAddressSpace());
+  if (SrcT->getAddressSpace())
+    name += "sadd" + std::to_string(SrcT->getAddressSpace());
+  name += "bytestride";
+  FunctionType *FT = FunctionType::get(Type::getVoidTy(M.getContext()),
+                                       {DstT, SrcT, IT, IT}, false);
+
+  Function *F = cast<Function>(M.getOrInsertFunction(name, FT).getCallee());
+
+  if (!F->empty())
+    return F;
+
+  F->setLinkage(Function::LinkageTypes::InternalLinkage);
+#if LLVM_VERSION_MAJOR >= 16
+  F->setOnlyAccessesArgMemory();
+#else
+  F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+  F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::AlwaysInline);
+  addFunctionNoCapture(F, 0);
+  F->addParamAttr(0, Attribute::NoAlias);
+  addFunctionNoCapture(F, 1);
+  F->addParamAttr(1, Attribute::NoAlias);
+  F->addParamAttr(0, Attribute::WriteOnly);
+  F->addParamAttr(1, Attribute::ReadOnly);
+
+  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
+  BasicBlock *body = BasicBlock::Create(M.getContext(), "for.body", F);
+  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
+
+  auto dst = F->arg_begin();
+  dst->setName("dst");
+  auto src = dst + 1;
+  src->setName("src");
+  auto num = src + 1;
+  num->setName("num");
+  auto stride = num + 1;
+  stride->setName("stride");
+
+  IRBuilder<> B(entry);
+  Value *srcb = B.CreatePointerCast(
+      src, getInt8PtrTy(M.getContext(), SrcT->getAddressSpace()));
+  B.CreateCondBr(B.CreateICmpEQ(num, ConstantInt::get(IT, 0)), end, body);
+
+  B.SetInsertPoint(body);
+  PHINode *idx = B.CreatePHI(IT, 2, "idx");
+  idx->addIncoming(ConstantInt::get(IT, 0), entry);
+
+  Value *off = B.CreateNSWMul(idx, stride, "off");
+  Value *srci = B.CreatePointerCast(
+      B.CreateGEP(Type::getInt8Ty(M.getContext()), srcb, off), SrcT, "src.i");
+  LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
+  Value *dsti = B.CreateInBoundsGEP(elementType, dst, idx, "dst.i");
+  StoreInst *dsts = B.CreateStore(srcl, dsti);
+
+  if (dstalign)
+    dsts->setAlignment(Align(dstalign));
+  if (srcalign)
+    srcl->setAlignment(Align(srcalign));
+
+  Value *next = B.CreateNUWAdd(idx, ConstantInt::get(IT, 1), "idx.next");
+  idx->addIncoming(next, body);
+  B.CreateCondBr(B.CreateICmpEQ(num, next), end, body);
+
+  B.SetInsertPoint(end);
+  B.CreateRetVoid();
 
   return F;
 }
@@ -5283,21 +5408,25 @@ bool EmitNoDerivativeError(const std::string &message, Value *todiff,
   return false;
 }
 
-void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
-                     GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
+void EmitNoTypeError(const std::string &message, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &Builder2) {
+  auto inst = dyn_cast<Instruction>(&val);
+  Function *F = inst ? inst->getParent()->getParent() : gutils->oldFunc;
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(Builder2);
-    CustomErrorHandler(message.c_str(), wrap(&inst), ErrorType::NoType,
+    CustomErrorHandler(message.c_str(), wrap(&val), ErrorType::NoType,
                        gutils->TR.analyzer, nullptr, BR);
     finishCallbackBuilder(BR, Builder2);
   } else if (EnzymeRuntimeError) {
-    auto &M = *inst.getParent()->getParent()->getParent();
+    auto &M = *F->getParent();
     FunctionType *FT = FunctionType::get(Type::getInt32Ty(M.getContext()),
                                          {getInt8PtrTy(M.getContext())}, false);
     std::string str;
     raw_string_ostream ss(str);
     ss << message << "\n";
-    emit_backtrace(&inst, ss);
+    if (inst)
+      emit_backtrace(inst, ss);
     auto msg = getString(M, ss.str());
     auto PutsF = M.getOrInsertFunction("puts", FT);
     Builder2.CreateCall(PutsF, msg);
@@ -5311,16 +5440,21 @@ void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
                         ConstantInt::get(Type::getInt32Ty(M.getContext()), 1));
   } else {
     // Without a custom handler, append the function and its type analysis.
-    // (A custom handler is given the analyzer and the instruction and can
-    // produce these itself, if and as much as it wants.)
+    // (A custom handler is given the analyzer and the value and can produce
+    // these itself, if and as much as it wants.)
     std::string str;
     raw_string_ostream ss(str);
     ss << message << "\n";
-    ss << "fn: " << *inst.getParent()->getParent() << "\n";
+    ss << "fn: " << *F << "\n";
     if (gutils)
       gutils->TR.dump(ss);
-    EmitFailure("CannotDeduceType", inst.getDebugLoc(), &inst, ss.str());
+    EmitFailure("CannotDeduceType", Loc, F, ss.str());
   }
+}
+
+void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
+                     GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
+  EmitNoTypeError(message, inst, inst.getDebugLoc(), gutils, Builder2);
 }
 
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
@@ -5998,4 +6132,114 @@ llvm::SmallVector<llvm::Value *, 1> getJuliaObjects(llvm::Value *v,
     llvm_unreachable("unknown source of julia type");
   }
   return done;
+}
+
+bool isNoEscapingAllocation(const llvm::Function *F) {
+  if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
+    return true;
+  if (F->getName() == "llvm.enzyme.lifetime_start" ||
+      F->getName() == "llvm.enzyme.lifetime_end" ||
+      isRustPrintFunction(F->getName())) {
+    return true;
+  }
+  using namespace llvm;
+  switch (F->getIntrinsicID()) {
+  case Intrinsic::memset:
+  case Intrinsic::memcpy:
+  case Intrinsic::memmove:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::experimental_noalias_scope_decl:
+#endif
+  case Intrinsic::objectsize:
+  case Intrinsic::floor:
+  case Intrinsic::ceil:
+  case Intrinsic::trunc:
+  case Intrinsic::rint:
+  case Intrinsic::lrint:
+  case Intrinsic::llrint:
+  case Intrinsic::nearbyint:
+  case Intrinsic::round:
+  case Intrinsic::roundeven:
+  case Intrinsic::lround:
+  case Intrinsic::llround:
+#if LLVM_VERSION_MAJOR <= 20
+  case Intrinsic::nvvm_barrier0:
+#else
+  case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
+#endif
+#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
+  case Intrinsic::nvvm_barrier0_popc:
+  case Intrinsic::nvvm_barrier0_and:
+  case Intrinsic::nvvm_barrier0_or:
+#else
+  case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
+  case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
+  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
+#endif
+  case Intrinsic::nvvm_membar_cta:
+  case Intrinsic::nvvm_membar_gl:
+  case Intrinsic::nvvm_membar_sys:
+  case Intrinsic::amdgcn_s_barrier:
+  case Intrinsic::assume:
+  case Intrinsic::lifetime_start:
+  case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR <= 16
+  case Intrinsic::dbg_addr:
+#endif
+
+  case Intrinsic::dbg_declare:
+  case Intrinsic::dbg_value:
+  case Intrinsic::dbg_label:
+#if LLVM_VERSION_MAJOR >= 20
+  case Intrinsic::fake_use:
+#endif
+  case Intrinsic::invariant_start:
+  case Intrinsic::invariant_end:
+  case Intrinsic::var_annotation:
+  case Intrinsic::ptr_annotation:
+  case Intrinsic::annotation:
+  case Intrinsic::codeview_annotation:
+  case Intrinsic::expect:
+  case Intrinsic::type_test:
+  case Intrinsic::donothing:
+  case Intrinsic::prefetch:
+  case Intrinsic::trap:
+  case Intrinsic::is_constant:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::smax:
+  case Intrinsic::smin:
+  case Intrinsic::umax:
+  case Intrinsic::umin:
+#endif
+  case Intrinsic::ctlz:
+  case Intrinsic::cttz:
+  case Intrinsic::sadd_with_overflow:
+  case Intrinsic::uadd_with_overflow:
+  case Intrinsic::ssub_with_overflow:
+  case Intrinsic::usub_with_overflow:
+  case Intrinsic::smul_with_overflow:
+  case Intrinsic::umul_with_overflow:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::abs:
+#endif
+  case Intrinsic::sqrt:
+  case Intrinsic::exp:
+  case Intrinsic::cos:
+  case Intrinsic::sin:
+#if LLVM_VERSION_MAJOR >= 19
+  case Intrinsic::tanh:
+  case Intrinsic::cosh:
+  case Intrinsic::sinh:
+#endif
+  case Intrinsic::copysign:
+  case Intrinsic::fabs:
+    return true;
+  default:
+    break;
+  }
+  return false;
 }

@@ -67,6 +67,13 @@ static inline bool isRustDeallocationFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_dealloc");
 }
 
+/// Return whether Name is the Rust heap reallocation shim, which is called as
+/// (ptr, old_size, align, new_size), where old_size is the size of the
+/// allocation ptr currently refers to.
+static inline bool isRustReallocationFunction(llvm::StringRef Name) {
+  return isRustRuntimeFunction(Name, "__rust_realloc");
+}
+
 /// Return whether Name is a Rust allocator linkage marker shim.
 static inline bool isRustNoAllocShimFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_no_alloc_shim_is_unstable") ||
@@ -81,6 +88,52 @@ static inline bool isRustInactiveRuntimeFunction(llvm::StringRef Name) {
          isRustRuntimeFunction(Name, "__rust_start_panic") ||
          isRustRuntimeFunction(Name, "rust_begin_unwind") ||
          isRustRuntimeFunction(Name, "__rust_abort");
+}
+
+/// Return whether Name refers to Rust's `std::io::stdio::_print` or
+/// `std::io::stdio::_eprint` under legacy or Rust v0 symbol mangling.
+static inline bool isRustPrintFunction(llvm::StringRef Name) {
+  if (startsWith(Name, "_ZN3std2io5stdio6_print") ||
+      startsWith(Name, "_ZN3std2io5stdio7_eprint"))
+    return true;
+  if (!Name.contains("_print") && !Name.contains("_eprint"))
+    return false;
+  std::string Demangled = llvm::demangle(Name.str());
+  llvm::StringRef DemangledRef(Demangled);
+  for (llvm::StringRef Target :
+       {"std::io::stdio::_print", "std::io::stdio::_eprint"}) {
+    llvm::StringRef Rest = DemangledRef;
+    if (Rest.consume_front(Target) &&
+        (Rest.empty() || startsWith(Rest, "::h") || startsWith(Rest, " (")))
+      return true;
+  }
+  return false;
+}
+
+/// Return whether Name refers to a Rust `core::fmt` helper under legacy or
+/// Rust v0 symbol mangling.
+static inline bool isRustFmtFunction(llvm::StringRef Name) {
+  if (startsWith(Name, "_ZN4core3fmt"))
+    return true;
+  if (!Name.contains("core") || !Name.contains("fmt"))
+    return false;
+  std::string Demangled = llvm::demangle(Name.str());
+  return startsWith(Demangled, "core::fmt::") ||
+         startsWith(Demangled, "<core::fmt::");
+}
+
+static inline bool isCertainPrint(const llvm::StringRef name) {
+  if (name == "printf" || name == "puts" || name == "fprintf" ||
+      name == "putchar" || name == "fputc" ||
+      startsWith(name,
+                 "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_") ||
+      startsWith(name, "_ZNSolsE") || startsWith(name, "_ZNSo9_M_insert") ||
+      startsWith(name, "_ZSt16__ostream_insert") ||
+      startsWith(name, "_ZNSo3put") || startsWith(name, "_ZSt4endl") ||
+      startsWith(name, "_ZNSo5flushEv") || isRustPrintFunction(name) ||
+      isRustFmtFunction(name) || name == "vprintf")
+    return true;
+  return false;
 }
 
 /// Return the Rust deallocation symbol corresponding to AllocationName in
@@ -108,6 +161,35 @@ getRustDeallocationFunctionName(llvm::StringRef AllocationName,
       return Candidate.getName().str();
   }
   return "__rust_dealloc";
+}
+
+/// Return the name in ModuleRef of the Rust allocator shim UnmangledName
+/// (__rust_alloc or __rust_dealloc) which belongs with the reallocation shim
+/// ReallocationName.
+static inline std::string
+getRustReallocationCounterpartName(llvm::StringRef ReallocationName,
+                                   llvm::StringRef UnmangledName,
+                                   llvm::Module &ModuleRef) {
+  if (ReallocationName == "__rust_realloc")
+    return UnmangledName.str();
+  if (startsWith(ReallocationName, "_R")) {
+    // Rust v0 mangling writes an identifier as its length, an underscore if it
+    // starts with one or with a digit, and the identifier itself.
+    std::string Mangled = ReallocationName.str();
+    llvm::StringRef ReallocToken = "14___rust_realloc";
+    size_t ReallocPos = Mangled.find(ReallocToken.data());
+    if (ReallocPos != std::string::npos) {
+      Mangled.replace(ReallocPos, ReallocToken.size(),
+                      std::to_string(UnmangledName.size()) + "_" +
+                          UnmangledName.str());
+      return Mangled;
+    }
+  }
+  for (llvm::Function &Candidate : ModuleRef) {
+    if (isRustRuntimeFunction(Candidate.getName(), UnmangledName))
+      return Candidate.getName().str();
+  }
+  return UnmangledName.str();
 }
 
 class GradientUtils;
