@@ -2846,6 +2846,48 @@ GradientUtils::computeInvariantLoopHeaders(Value *val, BasicBlock *scope,
   return Result;
 }
 
+void GradientUtils::collectInvariantLoopHeaders(
+    std::map<const llvm::Value *, llvm::SmallVector<llvm::BasicBlock *, 4>>
+        &out) const {
+  for (const auto &entry : scopeMap) {
+    const LimitContext &lctx = entry.second.second;
+    if (lctx.InvariantLoopHeaders.empty())
+      continue;
+    const Value *origVal = isOriginal(entry.first);
+    if (!origVal)
+      continue;
+    auto &headers = out[origVal];
+    for (Loop *L = LI.getLoopFor(lctx.Block); L; L = L->getParentLoop()) {
+      if (lctx.InvariantLoopHeaders.count(L->getHeader())) {
+        if (BasicBlock *origH = isOriginal(L->getHeader()))
+          headers.push_back(origH);
+      }
+    }
+  }
+}
+
+SmallPtrSet<BasicBlock *, 4>
+GradientUtils::getInvariantLoopHeaders(Instruction *inst, BasicBlock *scope,
+                                       bool reverseLimit) {
+  if (primalInvariantLoopHeadersP) {
+    SmallPtrSet<BasicBlock *, 4> Result;
+    if (LI.getLoopFor(scope) == LI.getLoopFor(inst->getParent())) {
+      if (Value *orig = isOriginal(inst)) {
+        auto invIt = primalInvariantLoopHeadersP->find(orig);
+        if (invIt != primalInvariantLoopHeadersP->end()) {
+          for (BasicBlock *origH : invIt->second) {
+            BasicBlock *newH = getNewFromOriginal(origH);
+            assert(newH && "expected cloned header for omitted loop");
+            Result.insert(newH);
+          }
+        }
+      }
+    }
+    return Result;
+  }
+  return computeInvariantLoopHeaders(inst, scope, reverseLimit);
+}
+
 void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
                                        BasicBlock *scope, MDNode *TBAA) {
   assert(inst && "expected non-null instruction to cache");
@@ -2858,9 +2900,8 @@ void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
     scope = inst->getParent();
 
   LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
-  if (mode == DerivativeMode::ReverseModeCombined)
-    lctx.InvariantLoopHeaders =
-        computeInvariantLoopHeaders(inst, scope, lctx.ReverseLimit);
+  lctx.InvariantLoopHeaders =
+      getInvariantLoopHeaders(inst, scope, lctx.ReverseLimit);
 
   AllocaInst *cache =
       createCacheForScope(lctx, inst->getType(), inst->getName(), shouldFree);
@@ -3230,6 +3271,9 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
                          inst->getParent());
     if (auto found = findInMap(scopeMap, malloc)) {
       ctx = found->second;
+    } else if (auto inst = dyn_cast<Instruction>(malloc)) {
+      ctx.InvariantLoopHeaders =
+          getInvariantLoopHeaders(inst, ctx.Block, ctx.ReverseLimit);
     }
     assert(isOriginalBlock(*ctx.Block));
 
@@ -3258,7 +3302,14 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
       ret = (idx < 0) ? tape
                       : entryBuilder.CreateExtractValue(tape, {(unsigned)idx});
 
-      assert(malloc);
+      assert(malloc && "expected non-null cached value");
+
+      LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
+                        BuilderQ.GetInsertBlock());
+      if (LI.getLoopFor(lctx.Block) == LI.getLoopFor(ctx.Block))
+        lctx.InvariantLoopHeaders = ctx.InvariantLoopHeaders;
+      else
+        ctx.InvariantLoopHeaders.clear();
 
       Type *innerType = nullptr;
 
@@ -3267,13 +3318,10 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
       if (ret->getContext().supportsTypedPointers()) {
 #endif
         innerType = ret->getType();
-        for (size_t i = 0,
-                    limit = getSubLimits(
-                                /*inForwardPass*/ true, nullptr,
-                                LimitContext(
-                                    /*ReverseLimit*/ reverseBlocks.size() > 0,
-                                    BuilderQ.GetInsertBlock()))
-                                .size();
+        for (size_t
+                 i = 0,
+                 limit =
+                     getSubLimits(/*inForwardPass*/ true, nullptr, lctx).size();
              i < limit; ++i) {
           if (!isa<PointerType>(innerType)) {
             llvm::errs() << "mod: "
@@ -3340,8 +3388,6 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
         }
       }
 
-      LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
-                        BuilderQ.GetInsertBlock());
       AllocaInst *cache =
           createCacheForScope(lctx, innerType, "mdyncache_fromtape",
                               ((DiffeGradientUtils *)this)->FreeMemory, false);
@@ -3636,13 +3682,15 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
     if (toadd->getContext().supportsTypedPointers()) {
 #endif
       Type *innerType = toadd->getType();
-      for (size_t i = 0,
-                  limit = getSubLimits(
-                              /*inForwardPass*/ true, nullptr,
-                              LimitContext(
-                                  /*ReverseLimit*/ reverseBlocks.size() > 0,
-                                  BuilderQ.GetInsertBlock()))
-                              .size();
+      LimitContext checkCtx(/*ReverseLimit*/ reverseBlocks.size() > 0,
+                            BuilderQ.GetInsertBlock());
+      if (LI.getLoopFor(checkCtx.Block) ==
+          LI.getLoopFor(found2->second.second.Block))
+        checkCtx.InvariantLoopHeaders =
+            found2->second.second.InvariantLoopHeaders;
+      for (size_t i = 0, limit = getSubLimits(/*inForwardPass*/ true, nullptr,
+                                              checkCtx)
+                                     .size();
            i < limit; ++i) {
         innerType = innerType->getPointerElementType();
       }
