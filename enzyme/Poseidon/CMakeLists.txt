@@ -241,7 +241,6 @@ include(${CLANG_CMAKE_DIR}/AddClang.cmake)
 # --- The plugin
 
 set(POSEIDON_SRC
-    Support/CacheKey.cpp
     Sites/Canonicalize.cpp
     Model/CostModel.cpp
     Targets/MathLibrary.cpp
@@ -264,7 +263,6 @@ set(POSEIDON_SRC
     Techniques/Algebraic/Algebraic.cpp
     Core/FPCore.cpp
     Techniques/Algebraic/HerbieAnswers.cpp
-    Techniques/Algebraic/HerbieRun.cpp
     Support/Parallel.cpp
     Solve/DP.cpp
     Support/UniformReal.cpp
@@ -305,11 +303,20 @@ target_include_directories(
   poseidon_costtable
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Running Herbie and keying its cache, which read no LLVM IR:
+# poseidon-mlir-opt runs Herbie as the plugin does.
+add_library(
+  poseidon_herbie
+  OBJECT Support/CacheKey.cpp Techniques/Algebraic/HerbieRun.cpp)
+set_target_properties(poseidon_herbie PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(poseidon_herbie PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 set(POSEIDON_PLUGIN_TARGET Poseidon-${LLVM_VERSION_MAJOR})
 add_llvm_library(
   ${POSEIDON_PLUGIN_TARGET}
   ${POSEIDON_SRC}
   $<TARGET_OBJECTS:poseidon_costtable>
+  $<TARGET_OBJECTS:poseidon_herbie>
   MODULE
   PARTIAL_SOURCES_INTENDED
   PLUGIN_TOOL
@@ -417,6 +424,11 @@ set_source_files_properties(
   PROPERTIES
     COMPILE_DEFINITIONS
     POSEIDON_HERBIE_DEFAULT_BINARY="${POSEIDON_HERBIE_BINARY_PATH}")
+
+# POSEIDON_MLIR is declared at the top level, which finds MLIR for it.
+if(POSEIDON_MLIR)
+  add_subdirectory(MLIR)
+endif()
 
 # --- The CMake package
 
