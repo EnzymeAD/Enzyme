@@ -705,6 +705,21 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   // The selector's own test of the code as written, the frontier point of
   // cost 0 and accuracy cost 0.
   const bool asWrittenSelectable = admits(0, 0.0);
+  // A gain smaller than the uncertainty of the prices it is made of is no
+  // reason to give up the code as written.
+  const double gain = -scale.share(*best);
+  if (tau > 0.0 && O.Solver.MinGain > 0.0 && asWrittenSelectable &&
+      !costToSolutionMap.at(*best).empty() &&
+      costToAccuracyMap.at(*best) >= 0.0 && gain < O.Solver.MinGain) {
+    if (record)
+      record->belowMinGain = true;
+    if (print)
+      llvm::errs() << "[poseidon] " << names << ": modelled gain " << gain
+                   << " of the site's cost, no more accurate than as written, "
+                      "is below -poseidon-min-gain="
+                   << O.Solver.MinGain << "; the code as written stays\n";
+    return SmallVector<SolutionStep>();
+  }
   if (!takesSelectedPoint(O, *sites.front(), names, scale, *best,
                           costToAccuracyMap.at(*best),
                           costToSolutionMap.at(*best).empty(), tau,

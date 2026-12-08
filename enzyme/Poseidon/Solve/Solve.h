@@ -112,6 +112,9 @@ struct SolveRecord {
     bool taken;
   };
   std::optional<Time> time;
+  /// Whether the selected point was passed over for the code as written under
+  /// -poseidon-min-gain.
+  bool belowMinGain = false;
 };
 
 /// A site's DP table in the cache: the key of what it is solved from, the file

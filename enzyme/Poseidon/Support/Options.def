@@ -173,6 +173,11 @@ POSEIDON_SOLVER_OPTION(TauCheapest, Bool, true, "poseidon-tau-cheapest", Hidden,
                        "frontier point that meets it rather than the most "
                        "accurate one")
 POSEIDON_SOLVER_OPTION(
+    MinGain, Number, 0.0, "poseidon-min-gain", Hidden, Other, "share",
+    "Under an accuracy target, keep the code as written instead of a selected "
+    "point that is not more accurate and saves less than this share of the "
+    "site's profiled cost (0 = off)")
+POSEIDON_SOLVER_OPTION(
     EarlyPrune, Bool, false, "poseidon-early-prune", Hidden, SolveInput, "",
     "Solve an approximation, faster on sites with many units: after every "
     "optimization unit, drop a partial solution for one that is cheaper, no "
