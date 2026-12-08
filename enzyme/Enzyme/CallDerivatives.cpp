@@ -2680,9 +2680,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
   }
 
   if (funcName == "printf" || funcName == "puts" ||
-      startsWith(funcName, "_ZN3std2io5stdio6_print") ||
-      startsWith(funcName, "_ZN4core3fmt")) {
-    if (Mode == DerivativeMode::ReverseModeGradient) {
+      isRustPrintFunction(funcName) || isRustFmtFunction(funcName)) {
+    if (Mode == DerivativeMode::ReverseModeGradient ||
+        Mode == DerivativeMode::ForwardModeSplit) {
       eraseIfUnused(call, /*erase*/ true, /*check*/ false);
     }
     return true;
@@ -4120,8 +4120,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // allocation (but not always the other way around.
           if (AllocationLoop)
             assert(found->second.LI);
+          // In the reverse function of split mode, an allocation within a
+          // loop only exists in the rematerialized loop, unless the replay of
+          // the forward pass loads from it.
+          bool onlyInRematerializedLoop =
+              Mode == DerivativeMode::ReverseModeGradient && AllocationLoop &&
+              !isRematerializationUsedInForwardReplay(&call);
           if (auto MD = hasMetadata(&call, "enzyme_fromstack")) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop) {
+            if (onlyInRematerializedLoop) {
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             } else {
@@ -4133,7 +4139,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // No need to free GC.
           if (EnzymeJuliaAddrLoad && isa<PointerType>(call.getType()) &&
               cast<PointerType>(call.getType())->getAddressSpace() == 10) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (onlyInRematerializedLoop)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4154,14 +4160,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   freecall->getContext(),
                   {ConstantAsMetadata::get(
                       ConstantInt::getTrue(freecall->getContext()))});
-              newCall->setMetadata(
-                  "enzyme_cache_alloc",
-                  MDNode::get(freecall->getContext(), {ident}));
+              // If the allocation is preserved in the replay of the forward
+              // pass, it is freed there, and this instead frees the distinct
+              // allocation made by the rematerialized loop.
+              if (!(Mode == DerivativeMode::ReverseModeGradient &&
+                    AllocationLoop && !onlyInRematerializedLoop))
+                newCall->setMetadata(
+                    "enzyme_cache_alloc",
+                    MDNode::get(freecall->getContext(), {ident}));
               freecall->setMetadata(
                   "enzyme_cache_free",
                   MDNode::get(freecall->getContext(), {ident}));
             }
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (onlyInRematerializedLoop)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4901,6 +4912,11 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           eraseIfUnused(call);
           return true;
         } else if (Mode == DerivativeMode::ReverseModeGradient) {
+          // The replay of the forward pass frees what it allocates, the
+          // reverse pass frees what it rematerializes.
+          if (isAllocatedInLoop(rmat.first) &&
+              isRematerializationUsedInForwardReplay(rmat.first))
+            return true;
           eraseIfUnused(call, /*erase*/ true, /*check*/ false);
           return true;
         } else {

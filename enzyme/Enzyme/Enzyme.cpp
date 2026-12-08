@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
 #undef DEBUG_TYPE
@@ -1485,7 +1486,8 @@ public:
           width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1563,7 +1565,8 @@ public:
           options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1611,7 +1614,8 @@ public:
                               .freeMemory = freeMemory,
                               .AtomicAdd = AtomicAdd,
                               .additionalType = tapeType,
-                              .forceAnonymousTape = forceAnonymousTape,
+                              .forceAnonymousTape = forceAnonymousTape ||
+                                                    aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
                               .strongZero = options.strongZero},
@@ -3121,6 +3125,7 @@ AnalysisKey EnzymeNewPM::Key;
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 // #include "llvm/Transforms/IPO/MemProfContextDisambiguation.h"
+#include "llvm/CodeGen/UnreachableBlockElim.h"
 #include "llvm/Transforms/IPO/ArgumentPromotion.h"
 #include "llvm/Transforms/Scalar/ConstraintElimination.h"
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
@@ -3244,6 +3249,13 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false,
                                     /*PreserveCustomRuleLinkage*/ true,
                                     /*LTOPreLink*/ true));
+      // A ThinLTO backend only sees the functions imported into its module,
+      // and the importer follows calls, not the function an __enzyme_* call
+      // takes. Ask for those explicitly; the post-link pipeline then keeps
+      // the imported bodies around until Enzyme runs (see below).
+      if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::RequestImports));
       return;
     }
 #endif
@@ -3260,6 +3272,9 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     OptimizerPM.addPass(llvm::GVNPass());
     OptimizerPM.addPass(llvm::SROAPass());
 #endif
+    // Type analysis runs on the original functions, where a block unreachable
+    // from the entry may hold an instruction that uses itself.
+    OptimizerPM.addPass(UnreachableBlockElimPass());
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizerPM)));
     MPM.addPass(EnzymeNewPM(/*PostOpt=*/true));
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
@@ -3281,7 +3296,7 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // TODO need for perf reasons to move Enzyme pass to the pre vectorization.
   PB.registerOptimizerEarlyEPCallback(loadPass);
 
-  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel) {
+  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel, auto...) {
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
   };
 
@@ -3289,7 +3304,32 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // that requires a functionpass, and we have a modulepass.
   // PB.registerVectorizerStartEPCallback(loadPass);
   PB.registerPipelineStartEPCallback(loadNVVM);
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
+#if LLVM_VERSION_MAJOR >= 20
+  // ThinLTO post-link pipelines do not invoke PipelineStart or
+  // FullLinkTimeOptimizationEarly callbacks. The import has to run after
+  // PreserveNVVM, which loadNVVM registered first on this extension point.
+  PB.registerPipelineEarlySimplificationEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel Level,
+         ThinOrFullLTOPhase Phase) {
+        // Pack the registry before the simplification pipeline can fold or
+        // drop the registration globals PreserveNVVM left in place. An O0
+        // pre-link differentiates on its own (see loadPass).
+        if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink && EnzymeEnable &&
+            Level != OptimizationLevel::O0 && !EnzymeLTOPreLink)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
+        if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
+          return;
+        // The optimization pipeline drops the bodies of the functions ThinLTO
+        // imported before the OptimizerEarly callback that differentiates.
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::LocalizeImports));
+      });
+#else
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
+#endif
 
   auto preLTOPass = [&PB](ModulePassManager &MPM, OptimizationLevel Level) {
     // Create a function that performs CFI checks for cross-DSO calls with
@@ -3586,6 +3626,18 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
           MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
           return true;
         }
+#if LLVM_VERSION_MAJOR >= 20
+        if (Name == "enzyme-thinlto-pack") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
+          return true;
+        }
+        if (Name == "enzyme-thinlto-postlink") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::LocalizeImports));
+          return true;
+        }
+#endif
         if (Name == "print-type-analysis") {
           MPM.addPass(TypeAnalysisPrinterNewPM());
           return true;

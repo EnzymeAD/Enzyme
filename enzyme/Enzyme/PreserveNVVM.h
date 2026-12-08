@@ -36,6 +36,10 @@ class FunctionPass;
 } // namespace llvm
 
 llvm::ModulePass *createPreserveNVVMPass(bool Begin);
+
+/// The transformation behind PreserveNVVMNewPM with !LTOPreLink.
+bool preserveNVVM(bool Begin, llvm::Module &M,
+                  bool PreserveCustomRuleLinkage = true);
 llvm::FunctionPass *createPreserveNVVMFnPass(bool Begin);
 
 class PreserveNVVMNewPM final : public PassParent<PreserveNVVMNewPM> {
