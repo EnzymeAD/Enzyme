@@ -35,7 +35,7 @@ attributes #0 = { "enzyme_inactive" }
 
 ; The registry calls the declared functions the registrations name, which
 ; never runs but makes a module importing the registry import their bodies.
-; CHECK: define void @__enzyme_thinlto_registry() #[[REG:[0-9]+]] {
+; CHECK: define void @__enzyme_thinlto_registry() {
 ; CHECK-NEXT:   call void @g(ptr null, ptr null) #[[NOINL:[0-9]+]]
 ; CHECK-NEXT:   %{{.+}} = call ptr @aug_g(ptr null, ptr null, ptr null, ptr null) #[[NOINL]]
 ; CHECK-NEXT:   call void @rev_g(ptr null, ptr null, ptr null, ptr null, ptr null) #[[NOINL]]
@@ -47,7 +47,6 @@ attributes #0 = { "enzyme_inactive" }
 ; CHECK-NEXT:   call void (...) @__enzyme_thinlto_global.__enzyme_inactive_global_arr(ptr @arr)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
-; CHECK: attributes #[[REG]] = { noinline optnone }
 ; CHECK: attributes #[[NOINL]] = { noinline }
 
 ; ANNOT-NOT: __enzyme_thinlto
