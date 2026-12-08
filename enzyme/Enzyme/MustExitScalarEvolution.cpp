@@ -554,7 +554,7 @@ struct ExtendOpTraitsBase {
                                                       unsigned);
 #else
   typedef const SCEV *(ScalarEvolution::*GetExtendExprTy)(const SCEV *, Type *,
-                                                           unsigned);
+                                                          unsigned);
 #endif
 };
 
