@@ -3815,6 +3815,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
   }
   CloneOrigin[NewF] = F;
   NewF->setAttributes(F->getAttributes());
+  dropPreservedLinkage(NewF);
   if (EnzymeNoAlias)
     for (auto j = NewF->arg_begin(); j != NewF->arg_end(); j++) {
       if (j->getType()->isPointerTy()) {
@@ -4591,6 +4592,7 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                       Returns, "", nullptr);
     resetClonedGUID(NewF);
+    dropPreservedLinkage(NewF);
   }
   if (NewF->empty()) {
     auto entry = BasicBlock::Create(NewF->getContext(), "entry", NewF);

@@ -3058,6 +3058,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   IRBuilder<> ib(getFirstNonPHI(&NewF->getEntryBlock()));
 
@@ -6060,6 +6061,7 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6171,6 +6173,7 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -7043,6 +7046,7 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setVisibility(llvm::GlobalValue::DefaultVisibility);
   NewF->setLinkage(llvm::GlobalValue::InternalLinkage);
