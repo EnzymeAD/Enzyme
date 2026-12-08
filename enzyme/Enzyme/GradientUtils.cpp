@@ -9557,27 +9557,27 @@ void GradientUtils::forceAugmentedReturns() {
         continue;
       }
 
-      if (!isa<CallInst>(inst)) {
-        continue;
-      }
+      if (auto *op = dyn_cast<CallInst>(inst)) {
+        Function *called = op->getCalledFunction();
 
-      CallInst *op = cast<CallInst>(inst);
-      Function *called = op->getCalledFunction();
+        if ((mode == DerivativeMode::ReverseModeGradient ||
+             mode == DerivativeMode::ReverseModeCombined) &&
+            called && called->getName() == "llvm.julia.gc_preserve_begin") {
+          IRBuilder<> BuilderZ(inst);
+          getForwardBuilder(BuilderZ);
+          auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
+                                          op->getName() + "'ip");
+          anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
+          invertedPointers.insert(std::make_pair(
+              (const Value *)inst, InvertedPointerVH(this, anti)));
+          continue;
+        }
 
-      if ((mode == DerivativeMode::ReverseModeGradient ||
-           mode == DerivativeMode::ReverseModeCombined) &&
-          called && called->getName() == "llvm.julia.gc_preserve_begin") {
-        IRBuilder<> BuilderZ(inst);
-        getForwardBuilder(BuilderZ);
-        auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
-                                        op->getName() + "'ip");
-        anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
-        invertedPointers.insert(
-            std::make_pair((const Value *)inst, InvertedPointerVH(this, anti)));
-        continue;
-      }
-
-      if (isa<IntrinsicInst>(inst)) {
+        if (isa<IntrinsicInst>(inst)) {
+          continue;
+        }
+      } else if (!isa<AtomicCmpXchgInst, AtomicRMWInst, VAArgInst,
+                      LandingPadInst>(inst)) {
         continue;
       }
 
@@ -9616,17 +9616,18 @@ void GradientUtils::forceAugmentedReturns() {
       }
       Type *antiTy = getShadowType(inst->getType());
 
-      PHINode *anti = BuilderZ.CreatePHI(antiTy, 1, op->getName() + "'ip_phi");
+      PHINode *anti =
+          BuilderZ.CreatePHI(antiTy, 1, inst->getName() + "'ip_phi");
       if (hasNoCache(inst)) {
         anti->setMetadata("enzyme_nocache",
                           MDNode::get(inst->getContext(), {}));
       }
-      anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
+      anti->setDebugLoc(getNewFromOriginal(inst->getDebugLoc()));
       invertedPointers.insert(
           std::make_pair((const Value *)inst, InvertedPointerVH(this, anti)));
 
       if (isAllocationCall(inst, TLI)) {
-        anti->setName(op->getName() + "'mi");
+        anti->setName(inst->getName() + "'mi");
       }
     }
   }

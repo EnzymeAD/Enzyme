@@ -568,7 +568,8 @@ public:
       break;
     }
 
-    if (gutils->isConstantInstruction(&inst)) {
+    if (gutils->isConstantInstruction(&inst) &&
+        gutils->isConstantValue(&inst)) {
       if (Mode == DerivativeMode::ReverseModePrimal)
         return;
       eraseIfUnused(inst);
@@ -581,22 +582,20 @@ public:
     ss << "cannot handle unknown instruction\n" << inst;
     IRBuilder<> Builder2(&inst);
     getForwardBuilder(Builder2);
-    EmitNoDerivativeError(ss.str(), inst, gutils, Builder2);
+    Value *rval = EmitNoDerivativeError(ss.str(), inst, gutils, Builder2);
     if (!gutils->isConstantValue(&inst)) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError ||
-          Mode == DerivativeMode::ForwardModeSplit)
-        setDiffe(&inst,
-                 Constant::getNullValue(gutils->getShadowType(inst.getType())),
-                 Builder2);
-    }
-    if (!inst.getType()->isVoidTy()) {
-      for (auto &U :
-           make_early_inc_range(gutils->getNewFromOriginal(&inst)->uses())) {
-        U.set(UndefValue::get(inst.getType()));
+          Mode == DerivativeMode::ForwardModeSplit) {
+        if (!rval)
+          rval = Constant::getNullValue(gutils->getShadowType(inst.getType()));
+        setDiffe(&inst, rval, Builder2);
+      } else {
+        resolveShadowPlaceholder(inst, rval);
       }
     }
-    eraseIfUnused(inst, /*erase*/ true, /*check*/ false);
+    if (Mode != DerivativeMode::ReverseModePrimal)
+      eraseIfUnused(inst);
     return;
   }
 
@@ -1379,8 +1378,18 @@ public:
                                 /*errifnotfound*/ nullptr,
                                 /*pointerIntSame*/ true);
       if (!fp.isKnown() && valType->isIntOrIntVectorTy()) {
+        if (!gutils->isConstantValue(&I)) {
+          if (Mode == DerivativeMode::ForwardMode ||
+              Mode == DerivativeMode::ForwardModeError ||
+              Mode == DerivativeMode::ForwardModeSplit)
+            setDiffe(&I,
+                     Constant::getNullValue(gutils->getShadowType(I.getType())),
+                     BuilderZ);
+          else
+            resolveShadowPlaceholder(I);
+        }
         if (Mode == DerivativeMode::ReverseModeGradient ||
-            Mode == DerivativeMode::ReverseModeGradient) {
+            Mode == DerivativeMode::ForwardModeSplit) {
           eraseIfUnused(I, /*erase*/ true, /*check*/ false);
         } else
           eraseIfUnused(I);
@@ -1391,21 +1400,20 @@ public:
     llvm::raw_string_ostream ss(s);
     ss << *I.getParent()->getParent() << "\n" << I << "\n";
     ss << " Active atomic inst not yet handled";
-    EmitNoDerivativeError(ss.str(), I, gutils, BuilderZ);
+    Value *rval = EmitNoDerivativeError(ss.str(), I, gutils, BuilderZ);
     if (!gutils->isConstantValue(&I)) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError ||
-          Mode == DerivativeMode::ForwardModeSplit)
-        setDiffe(&I, Constant::getNullValue(gutils->getShadowType(I.getType())),
-                 BuilderZ);
-    }
-    if (!I.getType()->isVoidTy()) {
-      for (auto &U :
-           make_early_inc_range(gutils->getNewFromOriginal(&I)->uses())) {
-        U.set(UndefValue::get(I.getType()));
+          Mode == DerivativeMode::ForwardModeSplit) {
+        if (!rval)
+          rval = Constant::getNullValue(gutils->getShadowType(I.getType()));
+        setDiffe(&I, rval, BuilderZ);
+      } else {
+        resolveShadowPlaceholder(I, rval);
       }
     }
-    eraseIfUnused(I, /*erase*/ true, /*check*/ false);
+    if (Mode != DerivativeMode::ReverseModePrimal)
+      eraseIfUnused(I);
     return;
   }
 
