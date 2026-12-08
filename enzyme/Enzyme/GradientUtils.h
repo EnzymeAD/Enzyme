@@ -194,6 +194,8 @@ public:
   const std::set<const llvm::Value *> *primalUnnecessaryValuesP = nullptr;
   const std::map<const llvm::Value *, bool> *primalKnownRecomputeHeuristicP =
       nullptr;
+  const std::map<const llvm::Value *, llvm::SmallVector<llvm::BasicBlock *, 4>>
+      *primalInvariantLoopHeadersP = nullptr;
 
   llvm::SmallVector<llvm::OperandBundleDef, 2> getInvertedBundles(
       llvm::CallInst *orig, llvm::ArrayRef<ValueType> types,
@@ -571,6 +573,14 @@ public:
   llvm::SmallPtrSet<llvm::BasicBlock *, 4>
   computeInvariantLoopHeaders(llvm::Value *val, llvm::BasicBlock *scope,
                               bool reverseLimit);
+
+  llvm::SmallPtrSet<llvm::BasicBlock *, 4>
+  getInvariantLoopHeaders(llvm::Instruction *inst, llvm::BasicBlock *scope,
+                          bool reverseLimit);
+
+  void collectInvariantLoopHeaders(
+      std::map<const llvm::Value *, llvm::SmallVector<llvm::BasicBlock *, 4>>
+          &out) const;
 
   std::map<llvm::Instruction *,
            llvm::ValueMap<llvm::BasicBlock *, llvm::WeakTrackingVH>>

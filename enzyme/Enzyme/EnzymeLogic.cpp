@@ -3317,6 +3317,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       unnecessaryValues.begin(), unnecessaryValues.end());
   AugmentedCachedFunctions.find(tup)->second.primalKnownRecomputeHeuristic =
       gutils->knownRecomputeHeuristic;
+  gutils->collectInvariantLoopHeaders(
+      AugmentedCachedFunctions.find(tup)->second.primalInvariantLoopHeaders);
   AugmentedCachedFunctions.find(tup)->second.isComplete = true;
 
   for (auto pair : gfnusers) {
@@ -4462,6 +4464,9 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
   gutils->AtomicAdd = key.AtomicAdd;
   gutils->FreeMemory = key.freeMemory;
+  if (augmenteddata && key.mode == DerivativeMode::ReverseModeGradient)
+    gutils->primalInvariantLoopHeadersP =
+        &augmenteddata->primalInvariantLoopHeaders;
   insert_or_assign2<ReverseCacheKey, Function *>(ReverseCachedFunctions, key,
                                                  gutils->newFunc);
 
@@ -5157,6 +5162,10 @@ Function *EnzymeLogic::CreateForwardDiff(
       oldTypeInfo, retType,
       /*shadowReturn*/ retActive, diffeReturnArg, constant_args,
       /*returnTape*/ false, returnUsed, additionalArg, omp);
+
+  if (augmenteddata && mode == DerivativeMode::ForwardModeSplit)
+    gutils->primalInvariantLoopHeadersP =
+        &augmenteddata->primalInvariantLoopHeaders;
 
   insert_or_assign2<ForwardCacheKey, Function *>(ForwardCachedFunctions, tup,
                                                  gutils->newFunc);

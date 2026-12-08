@@ -131,6 +131,8 @@ public:
   //! differ, e.g. when only the augmented function returns the primal.
   std::set<const llvm::Value *> primalUnnecessaryValues;
   std::map<const llvm::Value *, bool> primalKnownRecomputeHeuristic;
+  std::map<const llvm::Value *, llvm::SmallVector<llvm::BasicBlock *, 4>>
+      primalInvariantLoopHeaders;
 
   bool isComplete;
 
