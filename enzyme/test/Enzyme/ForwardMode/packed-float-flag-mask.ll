@@ -18,7 +18,7 @@ entry:
 
 define float @test_fwd(float %a, float %da, i1 %flag) {
 entry:
-  %0 = tail call float (...) @__enzyme_fwddiff(ptr nonnull @tester, float %a, float %da, i1 %flag)
+  %0 = tail call float (...) @__enzyme_fwddiff(float (float, i1)* nonnull @tester, float %a, float %da, i1 %flag)
   ret float %0
 }
 

@@ -18,7 +18,7 @@ entry:
 
 define float @test_derivative(float %a, i1 %flag) {
 entry:
-  %0 = tail call float (...) @__enzyme_autodiff(ptr nonnull @tester, float %a, i1 %flag)
+  %0 = tail call float (...) @__enzyme_autodiff(float (float, i1)* nonnull @tester, float %a, i1 %flag)
   ret float %0
 }
 
