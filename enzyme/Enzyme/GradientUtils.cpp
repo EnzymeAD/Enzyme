@@ -10190,6 +10190,19 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     } else if (auto CI = dyn_cast<CallInst>(cur)) {
       StringRef funcName = getFuncNameFromCall(CI);
       if (isDeallocationFunction(funcName, TLI)) {
+        // A free that may also release another allocation, e.g. through a
+        // phi, cannot stay in the forward pass: the reverse pass frees that
+        // other allocation as well.
+        SmallVector<const Value *, 2> objects;
+        getUnderlyingObjects(CI->getArgOperand(0), objects);
+        for (auto obj : objects) {
+          if (obj == V || isa<ConstantPointerNull>(obj))
+            continue;
+          promotable = false;
+          EmitWarning("NotPromotable", *cur, " Could not promote allocation ",
+                      *V, " due to free of a merged pointer ", *cur);
+          break;
+        }
         frees.insert(CI);
         continue;
       }
