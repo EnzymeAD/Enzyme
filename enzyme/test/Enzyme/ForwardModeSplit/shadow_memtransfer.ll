@@ -32,7 +32,7 @@ entry:
 ; CHECK: call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %[[B:.+]], i64 16, i1 false)
 ; CHECK-NEXT: ret ptr
 
-; CHECK: define internal void @fwddiffecopyfloat(ptr noalias nocapture readonly %in, ptr nocapture %"in'", ptr noalias nocapture writeonly %out, ptr nocapture %"out'", ptr %tapeArg)
+; CHECK: define internal void @fwddiffecopyfloat({{.*}}%in, {{.*}}%"in'", {{.*}}%out, {{.*}}%"out'", ptr %tapeArg)
 ; CHECK: %[[DB:.+]] = alloca [2 x double], i64 1, align 8
 ; CHECK-NEXT: call void @llvm.memset.p0.i64(ptr nonnull dereferenceable(16) dereferenceable_or_null(16) %[[DB]], i8 0, i64 16, i1 false)
 ; CHECK: store double %{{.+}}, ptr %[[DB]], align 8

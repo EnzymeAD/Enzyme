@@ -10377,7 +10377,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   SetVector<Instruction *> storingOps;
   SmallPtrSet<Instruction *, 1> frees;
   SmallPtrSet<IntrinsicInst *, 1> LifetimeStarts;
-  SmallPtrSet<Instruction *, 1> floatTransfersInto;
+  SmallPtrSet<Instruction *, 1> floatTransfers;
   bool promotable = true;
   bool shadowpromotable = true;
 
@@ -10473,10 +10473,9 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
                         " due to transfer of non-floating-point data ", *cur);
             break;
           }
-          if (II->getArgOperand(0) == prev) {
+          floatTransfers.insert(II);
+          if (II->getArgOperand(0) == prev)
             storingOps.insert(II);
-            floatTransfersInto.insert(II);
-          }
           break;
         }
         default:
@@ -10635,6 +10634,8 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     outer = getAncestor(outer, OrigLI->getLoopFor(LI->getParent()));
   for (auto &LI : loadLikeCalls)
     outer = getAncestor(outer, OrigLI->getLoopFor(LI.loadCall->getParent()));
+  for (auto T : floatTransfers)
+    outer = getAncestor(outer, OrigLI->getLoopFor(T->getParent()));
 
   // An allocation in a loop is recreated in every iteration of the reverse
   // loop, along with its shadow, so it can only be rematerialized at the scope
@@ -10666,8 +10667,6 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       }
     }
   }
-  for (auto T : floatTransfersInto)
-    outer = getAncestor(outer, OrigLI->getLoopFor(T->getParent()));
 
   // May now read pointers for storing into other pointers. Therefore we
   // need to pre initialize the shadow.
