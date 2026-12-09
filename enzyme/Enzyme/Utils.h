@@ -3169,4 +3169,11 @@ const llvm::SCEV *evaluateAtIterationWithoutExt(const llvm::SCEVAddRecExpr *AR,
                                                 const llvm::SCEV *It,
                                                 llvm::ScalarEvolution &SE);
 
+/// The initializer of the shadow of \p GV when this module defines \p GV with
+/// external linkage and that shadow is not all zero: \p GV has a nonzero
+/// initializer whose every byte the `enzyme_type` metadata of \p GV types as
+/// non-pointer data. Floating-point bytes become zero and integer bytes keep
+/// their value. Returns nullptr otherwise.
+llvm::Constant *getInitializedGlobalShadowInit(llvm::GlobalVariable &GV);
+
 #endif // ENZYME_UTILS_H

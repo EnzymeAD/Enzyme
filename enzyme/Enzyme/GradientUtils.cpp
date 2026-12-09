@@ -4821,6 +4821,110 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
+/// True if \p TT gives a type to every byte of an object of \p Size bytes.
+static bool allBytesKnown(const TypeTree &TT, size_t Size,
+                          const DataLayout &DL) {
+  if (TT[{-1}].isKnown())
+    return true;
+  for (size_t I = 0; I < Size;) {
+    ConcreteType CT = TT[{(int)I}];
+    if (!CT.isKnown())
+      return false;
+    if (CT == BaseType::Pointer)
+      I += DL.getPointerSize(0);
+    else if (Type *FT = CT.isFloat())
+      I += (DL.getTypeSizeInBits(FT) + 7) / 8;
+    else
+      ++I;
+  }
+  return true;
+}
+
+/// Create the shadow of a global \p GV visible to other object files as a
+/// zero-initialized common symbol named `<name>_shadow`. Every object file that
+/// differentiates through \p GV (or declares it) emits the same symbol and the
+/// linker merges them, taking the largest size and alignment, so a separately
+/// compiled (ThinLTO) program shares a single shadow without any registration.
+/// A program may also define `<name>_shadow` itself, e.g. to read or seed the
+/// derivative, and that strong definition wins over the common ones.
+///
+/// The shadow of a nonzero initializer, as computed by \p InvertInitializer,
+/// need not be zero (integers keep their value). The object file that defines
+/// \p GV then defines `<name>_shadow` with that initializer, which prevails
+/// over the common copies of the other object files. A module that defines
+/// \p GV but does not differentiate through it emits that definition at
+/// ThinLTO pre-link (see getInitializedGlobalShadowInit).
+///
+/// Returns nullptr when such a shadow is not valid, and the caller then keeps
+/// the per-module shadow: local globals, constant globals, thread-local or
+/// non-default address spaces, a nonzero initializer that is not fully typed by
+/// \p TT, and a nonzero shadow initializer of a global this module does not
+/// define with external linkage.
+static GlobalVariable *getOrCreateCommonGlobalShadow(
+    GlobalVariable *GV, const TypeTree &TT,
+    function_ref<Value *(Constant *)> InvertInitializer) {
+  if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
+      GV->hasSection())
+    return nullptr;
+  if (GV->hasLocalLinkage())
+    return nullptr;
+  Type *T = GV->getValueType();
+  if (!T->isSized())
+    return nullptr;
+  Module &M = *GV->getParent();
+  const DataLayout &DL = M.getDataLayout();
+  Constant *ShadowInit = nullptr;
+  if (GV->hasInitializer() && !GV->getInitializer()->isNullValue()) {
+    if (!allBytesKnown(TT, DL.getTypeAllocSize(T).getFixedValue(), DL))
+      return nullptr;
+    ShadowInit = dyn_cast<Constant>(InvertInitializer(GV->getInitializer()));
+    if (!ShadowInit)
+      return nullptr;
+    if (ShadowInit->isNullValue())
+      ShadowInit = nullptr;
+    else if (!GV->hasExternalLinkage() ||
+             ShadowInit->getType() != GV->getValueType())
+      return nullptr;
+  }
+  if (DL.getTypeAllocSize(T).isZero())
+    return nullptr;
+
+  std::string name = (GV->getName() + "_shadow").str();
+  Align align = std::max(GV->getAlign().valueOrOne(), DL.getPreferredAlign(GV));
+  GlobalVariable *shadow = M.getNamedGlobal(name);
+  if (shadow) {
+    // A shadow the program declares or defines, or one created earlier for
+    // another function. Reuse it if it is external and covers all of GV.
+    if (shadow->hasLocalLinkage() || shadow->isConstant() ||
+        shadow->isThreadLocal() ||
+        shadow->getAddressSpace() != GV->getAddressSpace())
+      return nullptr;
+    if (!shadow->isDeclaration()) {
+      Type *ST = shadow->getValueType();
+      if (!ST->isSized() || DL.getTypeAllocSize(ST).getFixedValue() <
+                                DL.getTypeAllocSize(T).getFixedValue())
+        return nullptr;
+      return shadow;
+    }
+    // Defining a declaration of the same type as common keeps a definition
+    // elsewhere in the program prevailing.
+    if (shadow->getValueType() != T)
+      return nullptr;
+  } else {
+    shadow = new GlobalVariable(
+        M, T, /*isConstant*/ false, GlobalValue::ExternalLinkage, nullptr, name,
+        GV, GlobalValue::NotThreadLocal, GV->getAddressSpace());
+  }
+  shadow->setLinkage(ShadowInit ? GlobalValue::ExternalLinkage
+                                : GlobalValue::CommonLinkage);
+  shadow->setInitializer(ShadowInit ? ShadowInit : Constant::getNullValue(T));
+  shadow->setAlignment(std::max(shadow->getAlign().valueOrOne(), align));
+  shadow->setVisibility(GV->getVisibility());
+  shadow->setDSOLocal(!GV->hasLocalLinkage() && GV->isDSOLocal());
+  shadow->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
+  return shadow;
+}
+
 Constant *GradientUtils::GetOrCreateShadowConstant(
     RequestContext context, EnzymeLogic &Logic, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, Constant *oval, DerivativeMode mode, bool runtimeActivity,
@@ -5742,6 +5846,96 @@ static void zeroNonIntegerBytes(APInt &bits, size_t byteSize,
   }
 }
 
+/// The shadow of the constant \p C of type \p TT, as invertPointerM computes
+/// it at width 1 for data: bytes that may hold floating-point data are zero,
+/// integer bytes keep their value. Returns nullptr for pointers and any
+/// constant other than plain data.
+static Constant *invertDataConstant(Constant *C, const TypeTree &TT,
+                                    const DataLayout &DL) {
+  if (isa<ConstantPointerNull>(C) || isa<UndefValue>(C) ||
+      isa<ConstantAggregateZero>(C))
+    return Constant::getNullValue(C->getType());
+  if (isa<ConstantInt>(C) || isa<ConstantFP>(C)) {
+    if (TT.allFloat(C, DL, /*anythingIsFloat*/ true))
+      return Constant::getNullValue(C->getType());
+    if (!TT.anyFloat(C, DL))
+      return C;
+    APInt Bits = isa<ConstantInt>(C)
+                     ? cast<ConstantInt>(C)->getValue()
+                     : cast<ConstantFP>(C)->getValueAPF().bitcastToAPInt();
+    zeroNonIntegerBytes(Bits, (DL.getTypeSizeInBits(C->getType()) + 7) / 8, TT,
+                        DL);
+    if (auto *CI = dyn_cast<ConstantInt>(C))
+      return ConstantInt::get(CI->getType(), Bits);
+    return ConstantFP::get(
+        C->getContext(),
+        APFloat(cast<ConstantFP>(C)->getValueAPF().getSemantics(), Bits));
+  }
+  Type *ElTy = nullptr;
+  if (auto *AT = dyn_cast<ArrayType>(C->getType()))
+    ElTy = AT->getElementType();
+  else if (auto *VT = dyn_cast<FixedVectorType>(C->getType()))
+    ElTy = VT->getElementType();
+  auto *ST = dyn_cast<StructType>(C->getType());
+  if (!ElTy && !ST)
+    return nullptr;
+  unsigned N = isa<ConstantDataSequential>(C)
+                   ? cast<ConstantDataSequential>(C)->getNumElements()
+                   : C->getNumOperands();
+  SmallVector<Constant *, 8> Vals;
+  for (unsigned I = 0; I < N; ++I) {
+    Constant *El =
+        isa<ConstantDataSequential>(C)
+            ? cast<ConstantDataSequential>(C)->getElementAsConstant(I)
+            : cast<Constant>(C->getOperand(I));
+    size_t Off, Size;
+    if (ST) {
+      Off = DL.getStructLayout(ST)->getElementOffset(I);
+      Size = (DL.getTypeSizeInBits(ST->getElementType(I)) + 7) / 8;
+    } else {
+      Size = (DL.getTypeSizeInBits(ElTy) + 7) / 8;
+      Off = I * DL.getTypeAllocSize(ElTy).getFixedValue();
+    }
+    Constant *Inv =
+        invertDataConstant(El, sliceSubTypeTree(TT, DL, Off, Size), DL);
+    if (!Inv)
+      return nullptr;
+    Vals.push_back(Inv);
+  }
+  if (ST)
+    return ConstantStruct::get(ST, Vals);
+  if (isa<ArrayType>(C->getType()))
+    return ConstantArray::get(cast<ArrayType>(C->getType()), Vals);
+  return ConstantVector::get(Vals);
+}
+
+Constant *getInitializedGlobalShadowInit(GlobalVariable &GV) {
+  if (GV.isDeclaration() || !GV.hasExternalLinkage() || GV.isConstant() ||
+      GV.isThreadLocal() || GV.getAddressSpace() != 0 || GV.hasSection() ||
+      GV.getInitializer()->isNullValue())
+    return nullptr;
+  MDNode *MD = GV.getMetadata("enzyme_type");
+  if (!MD)
+    return nullptr;
+  const DataLayout &DL = GV.getParent()->getDataLayout();
+  Type *T = GV.getValueType();
+  if (!T->isSized())
+    return nullptr;
+  size_t Size = DL.getTypeAllocSize(T).getFixedValue();
+  TypeTree TT = TypeTree::fromMD(MD).Lookup(Size, DL);
+  // A shadow pointer needs the shadow of its target, which only a module that
+  // differentiates can create.
+  if (!allBytesKnown(TT, Size, DL))
+    return nullptr;
+  for (const auto &E : TT.getMapping())
+    if (E.second == BaseType::Pointer || E.first.size() > 1)
+      return nullptr;
+  Constant *Init = invertDataConstant(GV.getInitializer(), TT, DL);
+  if (!Init || Init->isNullValue())
+    return nullptr;
+  return Init;
+}
+
 Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                                      TypeTree TT) {
   assert(oval && "expected non-null value to invert");
@@ -6128,6 +6322,23 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         shadow->setAlignment(arg->getAlign());
         shadow->setUnnamedAddr(arg->getUnnamedAddr());
         return shadow;
+      }
+
+      if (getWidth() == 1) {
+        auto TTG = TR.query(arg).Lookup(
+            DL.getTypeAllocSize(arg->getValueType()).getFixedValue(), DL);
+        if (auto shadow =
+                getOrCreateCommonGlobalShadow(arg, TTG, [&](Constant *C) {
+                  return invertPointerM(C, BuilderM, TTG);
+                })) {
+          arg->setMetadata("enzyme_shadow",
+                           MDTuple::get(shadow->getContext(),
+                                        {ConstantAsMetadata::get(shadow)}));
+          Logic.replaceLocalGlobalShadows(arg, {shadow});
+          invertedPointers.insert(std::make_pair(
+              (const Value *)oval, InvertedPointerVH(this, shadow)));
+          return shadow;
+        }
       }
 
       // Create global variable locally if not externally visible
