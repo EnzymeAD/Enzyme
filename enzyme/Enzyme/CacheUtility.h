@@ -28,6 +28,7 @@
 #define ENZYME_CACHE_UTILITY_H
 
 #include <llvm/Config/llvm-config.h>
+#include <memory>
 #if LLVM_VERSION_MAJOR >= 16
 #define private public
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -268,6 +269,15 @@ public:
   }
 
   // Context information to request calculation of loop limit information
+  /// Layout of a cache that several values of one loop nest share. Each value
+  /// is stored at its iteration plus a per-loop offset, so that values which
+  /// read the same memory at shifted iterations use the same slot.
+  struct CacheShift {
+    /// Loop header -> {offset of this value, slots added to the loop}.
+    llvm::SmallDenseMap<llvm::BasicBlock *, std::pair<uint64_t, uint64_t>, 2>
+        Loops;
+  };
+
   struct LimitContext {
     // Whether the limit needs to be accessible for a reverse pass
     bool ReverseLimit;
@@ -276,6 +286,8 @@ public:
     llvm::BasicBlock *Block;
     // Instead of getting the actual limits, return a limit of one
     bool ForceSingleIteration;
+    // Set if the cache is shared with shifted values, see CacheShift.
+    std::shared_ptr<const CacheShift> Shift;
 
     LimitContext(bool ReverseLimit, llvm::BasicBlock *Block,
                  bool ForceSingleIteration = false)
@@ -323,7 +335,8 @@ private:
   llvm::Value *computeIndexOfChunk(
       bool inForwardPass, llvm::IRBuilder<> &v,
       llvm::ArrayRef<std::pair<LoopContext, llvm::Value *>> containedloops,
-      const llvm::ValueToValueMapTy &available);
+      const llvm::ValueToValueMapTy &available,
+      const CacheShift *Shift = nullptr);
 
 private:
   /// Given a cache allocation and an index denoting how many Chunks deep the

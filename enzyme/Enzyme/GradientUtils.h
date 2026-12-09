@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 
 #include <llvm/Config/llvm-config.h>
@@ -567,6 +568,31 @@ public:
   void ensureLookupCached(llvm::Instruction *inst, bool shouldFree = true,
                           llvm::BasicBlock *scope = nullptr,
                           llvm::MDNode *TBAA = nullptr);
+
+  /// Loads of one loop nest whose addresses differ by a constant number of
+  /// iterations, with no write to that memory inside the loops they are shifted
+  /// in. They read the same memory, so they share one cache.
+  struct ShiftedLoadGroup {
+    llvm::SmallVector<llvm::LoadInst *> Members;
+    /// Outermost loop any member is shifted in, or the loop of the loads.
+    const llvm::Loop *OuterLoop = nullptr;
+    /// Whether the sharing was checked to be legal, if checked yet.
+    std::optional<bool> Valid;
+    /// The shared cache, where the loads are stored by this function.
+    llvm::WeakTrackingVH Cache;
+    /// Whether a member already frees the allocation read from the tape.
+    bool Freed = false;
+  };
+  std::vector<ShiftedLoadGroup> shiftedLoadGroups;
+  llvm::DenseMap<const llvm::LoadInst *,
+                 std::pair<unsigned, std::shared_ptr<const CacheShift>>>
+      shiftedLoads;
+  bool shiftedLoadsComputed = false;
+  void computeShiftedLoads();
+  /// The group and cache layout of a cached load, or null if it has its own
+  /// cache.
+  const std::pair<unsigned, std::shared_ptr<const CacheShift>> *
+  getShiftedLoad(llvm::Value *inst);
 
   std::map<llvm::Instruction *,
            llvm::ValueMap<llvm::BasicBlock *, llvm::WeakTrackingVH>>
