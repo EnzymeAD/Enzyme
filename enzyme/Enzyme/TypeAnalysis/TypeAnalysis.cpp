@@ -2494,12 +2494,11 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   }
 
   // Stores pair ([whether first offset is zero], offset)
-  std::vector<std::pair<bool, int>> offsets;
+  std::vector<std::pair<bool, int64_t>> offsets;
   Value *firstIdx = *gep.idx_begin();
   if (VariableOffsets.size() == 0) {
     bool firstIsZero = cast<ConstantInt>(firstIdx)->getLimitedValue() == 0;
-    if (constOffset.isSignedIntN(32))
-      offsets.emplace_back(firstIsZero, (int)constOffset.getSExtValue());
+    offsets.emplace_back(firstIsZero, constOffset.getSExtValue());
   } else {
     bool firstIsZero = false;
     if (auto CI = dyn_cast<ConstantInt>(firstIdx))
@@ -2511,25 +2510,26 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         if (varpair.first == firstIdx)
           firstIsZero = const_value == 0;
       }
-      if (nextOffset.isSignedIntN(32))
-        offsets.emplace_back(firstIsZero, (int)nextOffset.getSExtValue());
+      offsets.emplace_back(firstIsZero, nextOffset.getSExtValue());
     }
   }
 
   bool seenIdx = false;
 
   for (auto [firstIsZero, off] : offsets) {
-    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
-    if (off == std::numeric_limits<int>::min())
+    // Type trees are indexed by int.
+    if (off > std::numeric_limits<int>::max() ||
+        off < -(int64_t)std::numeric_limits<int>::max())
       continue;
-    int baseStart = std::max(off, 0);
-    int gepStart = std::max(-off, 0);
+    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
+    int baseStart = std::max<int64_t>(off, 0);
+    int gepStart = std::max<int64_t>(-off, 0);
 
     int maxSize = -1;
     if (firstIsZero && !rebased && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
       if (off < 0)
-        maxSize = std::max(maxSize + off, 0);
+        maxSize = std::max<int64_t>(maxSize + off, 0);
     }
 
     if (direction & DOWN) {
