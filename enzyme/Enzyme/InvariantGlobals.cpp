@@ -28,6 +28,7 @@
 #include "InvariantGlobals.h"
 #include "LibraryFuncs.h"
 
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -114,7 +115,8 @@ struct Roots {
   /// The pointers held in the memory these pointers point to, when none of
   /// them comes from a local object (whose pointers these already are).
   Roots contents() const {
-    assert(!FromLocal);
+    assert(!FromLocal &&
+           "the contents of a local object are tracked separately");
     Roots R;
     for (auto i : Args)
       R.HeldByArgs.insert(i);
@@ -166,6 +168,8 @@ struct WriteSet {
       add(B, E - B);
   }
 };
+
+} // namespace
 
 /// Whether the memory of G may hold pointers. A global's "enzyme_type" (e.g.
 /// a flang COMMON block's) describes its address: a Pointer whose contents
@@ -245,6 +249,8 @@ flangStorageRange(const Instruction &I, const GlobalVariable *G) {
   return std::make_pair(Begin, End + 1);
 }
 
+namespace {
+
 struct CallEdge {
   const Function *Callee;
   unsigned ArgNo;
@@ -261,7 +267,7 @@ struct FunctionFacts {
   //   memory that is not local, or returned.
   // ArgCopyEscape: the pointers the argument's memory holds are copied (e.g.
   //   by memcpy) to memory that is not local.
-  std::vector<bool> ArgWrite, ArgWriteHeld, ArgEscape, ArgCopyEscape;
+  BitVector ArgWrite, ArgWriteHeld, ArgEscape, ArgCopyEscape;
   std::map<const GlobalVariable *, WriteSet> GlobalWrite;
   std::vector<CallEdge> Edges;
 };
@@ -875,10 +881,10 @@ private:
         continue;
       }
       auto &FF = Facts[F];
-      FF.ArgWrite.assign(F->arg_size(), false);
-      FF.ArgEscape.assign(F->arg_size(), false);
-      FF.ArgCopyEscape.assign(F->arg_size(), false);
-      FF.ArgWriteHeld.assign(F->arg_size(), false);
+      FF.ArgWrite = BitVector(F->arg_size());
+      FF.ArgEscape = BitVector(F->arg_size());
+      FF.ArgCopyEscape = BitVector(F->arg_size());
+      FF.ArgWriteHeld = BitVector(F->arg_size());
       visit(*F, FF);
     }
     if (GiveUp && !EnzymePrintInvariantGlobals)
@@ -888,16 +894,16 @@ private:
       if (F.isDeclaration() || Reach.count(&F))
         continue;
       auto &FF = Facts[&F];
-      FF.ArgWrite.assign(F.arg_size(), false);
-      FF.ArgEscape.assign(F.arg_size(), false);
-      FF.ArgCopyEscape.assign(F.arg_size(), false);
-      FF.ArgWriteHeld.assign(F.arg_size(), false);
+      FF.ArgWrite = BitVector(F.arg_size());
+      FF.ArgEscape = BitVector(F.arg_size());
+      FF.ArgCopyEscape = BitVector(F.arg_size());
+      FF.ArgWriteHeld = BitVector(F.arg_size());
       visit(F, FF);
     }
     Outside = false;
     // compose callee argument writes and escapes to a fixpoint
     bool Changed = true;
-    auto set = [&](std::vector<bool> &V, unsigned i) {
+    auto set = [&](BitVector &V, unsigned i) {
       if (i < V.size() && !V[i])
         V[i] = Changed = true;
     };
@@ -994,9 +1000,9 @@ public:
        << Reach.size() << " reachable functions):";
     if (GiveUp)
       OS << " none: " << GiveUpReason;
-    OS << "\n";
+    OS << '\n';
     for (auto &R : AllReasons)
-      OS << "  reason: " << R << "\n";
+      OS << "  reason: " << R << '\n';
     for (auto &G : M.globals()) {
       if (G.isConstant())
         continue;
@@ -1005,35 +1011,35 @@ public:
         auto found = EscapeWhy.find(&G);
         if (found != EscapeWhy.end())
           OS << " : " << found->second;
-        OS << "\n";
+        OS << '\n';
       } else if (Written.count(&G) && Written.at(&G).any()) {
         auto &W = Written.at(&G);
         OS << "  written " << G.getName();
         if (W.Whole)
           OS << " (all)";
         for (auto &[B, E] : W.Ranges)
-          OS << " [" << B << "," << E << ")";
-        OS << "\n";
+          OS << " [" << B << ',' << E << ')';
+        OS << '\n';
         auto whole = WholeWhy.find(&G);
         if (whole != WholeWhy.end())
           for (auto &Why : whole->second)
-            OS << "    all by " << Why << "\n";
+            OS << "    all by " << Why << '\n';
         auto found = WriteWhy.find(&G);
         if (found != WriteWhy.end())
           for (auto &W : found->second)
-            OS << "    by " << W << "\n";
+            OS << "    by " << W << '\n';
       } else
-        OS << "  invariant " << G.getName() << "\n";
+        OS << "  invariant " << G.getName() << '\n';
     }
   }
 };
+
+} // namespace
 
 static std::map<const Module *, std::unique_ptr<Analysis>> &cache() {
   static std::map<const Module *, std::unique_ptr<Analysis>> C;
   return C;
 }
-
-} // namespace
 
 bool isADInvariantGlobal(const GlobalVariable *G) {
   if (!EnzymeInvariantGlobalsAnalysis)
