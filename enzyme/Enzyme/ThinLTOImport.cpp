@@ -174,8 +174,9 @@ static bool packRegistry(Module &M) {
   // name give the registry call edges to them, so a module that imports the
   // registry also imports their bodies (and, through their calls, their
   // callees). Enzyme needs the body of a rule to know what memory it writes.
-  Registry->addFnAttr(Attribute::NoInline);
-  Registry->addFnAttr(Attribute::OptimizeNone);
+  // The registry itself must stay inlinable: the thin link does not import a
+  // noinline function, so marking it noinline or optnone would drop the
+  // registrations of the module that differentiates.
   IRBuilder<> B(BasicBlock::Create(Ctx, "", Registry));
   SmallSetVector<Function *, 8> Named;
   for (GlobalVariable *GV : Registrations) {
