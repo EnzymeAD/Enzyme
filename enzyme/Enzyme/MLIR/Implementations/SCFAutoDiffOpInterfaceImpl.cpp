@@ -402,7 +402,7 @@ public:
 
         for (auto &&[active, operand] :
              llvm::zip_equal(operandsActive, term->getOperands())) {
-          if (active) {
+          if (active && !gutils->isConstantValue(operand)) {
             // Zero the diffe at the start of each iteration because it should
             // not accumulate across iterations. The new gradient is passed as
             // an iter_arg in the reverse for.
@@ -416,7 +416,9 @@ public:
           if (active) {
             // If the same value is yielded multiple times in the original, the
             // gradients must be accumulated.
-            gutils->addToDiffe(operand, revBB.getArgument(argIdx), bodyBuilder);
+            if (!gutils->isConstantValue(operand))
+              gutils->addToDiffe(operand, revBB.getArgument(argIdx),
+                                 bodyBuilder);
             argIdx++;
           }
         }
