@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -229,6 +230,73 @@ static bool keepShadowDefinitions(Module &M) {
     return false;
   appendToCompilerUsed(M, Shadows);
   return true;
+}
+
+/// Returns the shadow of the initializer \p C when its LLVM types decide it:
+/// integers keep their value and floating-point values become zero. Returns
+/// nullptr when they do not: a nonzero byte (character data, or the bytes of
+/// a floating-point value) or a non-null pointer.
+static Constant *shadowInitializerFromTypes(Constant *C) {
+  Type *T = C->getType();
+  if (C->isNullValue() || isa<UndefValue>(C))
+    return Constant::getNullValue(T);
+  if (isa<ConstantFP>(C))
+    return Constant::getNullValue(T);
+  if (auto *CI = dyn_cast<ConstantInt>(C))
+    return CI->getBitWidth() > 8 ? C : nullptr;
+  if (!isa<ConstantAggregate>(C) && !isa<ConstantDataSequential>(C))
+    return nullptr;
+  unsigned N = isa<ConstantDataSequential>(C)
+                   ? cast<ConstantDataSequential>(C)->getNumElements()
+                   : C->getNumOperands();
+  SmallVector<Constant *, 8> Elements;
+  for (unsigned I = 0; I != N; ++I) {
+    Constant *S = shadowInitializerFromTypes(C->getAggregateElement(I));
+    if (!S)
+      return nullptr;
+    Elements.push_back(S);
+  }
+  if (auto *ST = dyn_cast<StructType>(T))
+    return ConstantStruct::get(ST, Elements);
+  if (auto *AT = dyn_cast<ArrayType>(T))
+    return ConstantArray::get(AT, Elements);
+  return ConstantVector::get(Elements);
+}
+
+/// Defines `<name>_shadow` with the shadow of the initializer for each global
+/// that \p M defines for other object files and whose shadow initializer is
+/// nonzero. Other object files that differentiate through the global only
+/// declare it, and give it a zero-initialized common shadow; this strong
+/// definition prevails over those, so the initial value is kept even when
+/// \p M itself never differentiates through the global.
+static bool emitShadowInitializers(Module &M) {
+  SmallVector<GlobalVariable *, 8> Globals;
+  for (GlobalVariable &GV : M.globals())
+    if (GV.hasExternalLinkage() && !GV.isDeclaration() && !GV.isConstant() &&
+        !GV.isThreadLocal() && GV.getAddressSpace() == 0 && !GV.hasSection() &&
+        !GV.getInitializer()->isNullValue())
+      Globals.push_back(&GV);
+  bool Changed = false;
+  for (GlobalVariable *G : Globals) {
+    GlobalVariable &GV = *G;
+    std::string Name = (GV.getName() + "_shadow").str();
+    if (M.getNamedValue(Name))
+      continue;
+    Constant *Init = shadowInitializerFromTypes(GV.getInitializer());
+    if (!Init || Init->isNullValue())
+      continue;
+    auto *Shadow = new GlobalVariable(
+        M, GV.getValueType(), /*isConstant*/ false,
+        GlobalValue::ExternalLinkage, Init, Name, nullptr,
+        GlobalValue::NotThreadLocal, GV.getAddressSpace());
+    const DataLayout &DL = M.getDataLayout();
+    Shadow->setAlignment(
+        std::max(GV.getAlign().valueOrOne(), DL.getPreferredAlign(&GV)));
+    Shadow->setVisibility(GV.getVisibility());
+    Shadow->setDSOLocal(GV.isDSOLocal());
+    Changed = true;
+  }
+  return Changed;
 }
 
 /// Named metadata that pairs interposable global definitions with their
@@ -449,6 +517,7 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   switch (S) {
   case Step::PackRegistry:
     Changed = packRegistry(M);
+    Changed |= emitShadowInitializers(M);
     Changed |= keepShadowDefinitions(M);
     Changed |= recordGlobalTypes(M);
     break;

@@ -4848,11 +4848,15 @@ static bool allBytesKnown(const TypeTree &TT, size_t Size,
 /// A program may also define `<name>_shadow` itself, e.g. to read or seed the
 /// derivative, and that strong definition wins over the common ones.
 ///
+/// A nonzero shadow initializer needs a definition of `<name>_shadow`: the
+/// ThinLTO pre-link emits one next to a global whose initializer decides it
+/// (see emitShadowInitializers in ThinLTOImport.cpp), and it is reused here.
+///
 /// Returns nullptr when such a shadow is not valid, and the caller then keeps
 /// the per-module shadow: local globals, constant globals, thread-local or
-/// non-default address spaces, and a nonzero initializer that is not fully
-/// typed by \p TT or whose shadow, as computed by \p InvertInitializer, is not
-/// all zero.
+/// non-default address spaces, and, without a definition of the shadow, a
+/// nonzero initializer that is not fully typed by \p TT or whose shadow, as
+/// computed by \p InvertInitializer, is not all zero.
 static GlobalVariable *getOrCreateCommonGlobalShadow(
     GlobalVariable *GV, const TypeTree &TT,
     function_ref<Value *(Constant *)> InvertInitializer) {
@@ -4866,7 +4870,17 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(
     return nullptr;
   Module &M = *GV->getParent();
   const DataLayout &DL = M.getDataLayout();
-  if (GV->hasInitializer() && !GV->getInitializer()->isNullValue()) {
+  if (DL.getTypeAllocSize(T).isZero())
+    return nullptr;
+
+  std::string name = (GV->getName() + "_shadow").str();
+  Align align = std::max(GV->getAlign().valueOrOne(), DL.getPreferredAlign(GV));
+  GlobalVariable *shadow = M.getNamedGlobal(name);
+  // A definition of the shadow, from the program or from the ThinLTO pre-link
+  // for a nonzero shadow initializer, already holds its initial value.
+  bool HasDefinition = shadow && !shadow->isDeclaration();
+  if (!HasDefinition && GV->hasInitializer() &&
+      !GV->getInitializer()->isNullValue()) {
     if (!allBytesKnown(TT, DL.getTypeAllocSize(T).getFixedValue(), DL))
       return nullptr;
     auto *ShadowInit =
@@ -4874,12 +4888,6 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(
     if (!ShadowInit || !ShadowInit->isNullValue())
       return nullptr;
   }
-  if (DL.getTypeAllocSize(T).isZero())
-    return nullptr;
-
-  std::string name = (GV->getName() + "_shadow").str();
-  Align align = std::max(GV->getAlign().valueOrOne(), DL.getPreferredAlign(GV));
-  GlobalVariable *shadow = M.getNamedGlobal(name);
   if (shadow) {
     // A shadow the program declares or defines, or one created earlier for
     // another function. Reuse it if it is external and covers all of GV.
