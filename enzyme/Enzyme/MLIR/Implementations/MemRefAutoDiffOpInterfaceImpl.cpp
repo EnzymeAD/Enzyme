@@ -112,7 +112,8 @@ struct LoadOpInterfaceReverse
           setDerivativeFastMath(enzyme::AtomicRMWOp::create(
               builder, loadOp.getLoc(), gradient.getType(),
               arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
-              memrefGradient, retrievedArguments, loadOp.getAlignmentAttr()));
+              memrefGradient, retrievedArguments, loadOp.getAlignmentAttr(),
+              arith::FastMathFlags::none, /*ignore_denormal_mode=*/true));
         }
       }
     }

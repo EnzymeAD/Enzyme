@@ -40,7 +40,8 @@ struct LowerAffineAtomicRmwPass
       auto lowered = enzyme::AtomicRMWOp::create(
           builder, rmw.getLoc(), rmw.getResult().getType(), rmw.getKind(),
           rmw.getOrdering(), rmw.getValue(), rmw.getMemref(), indices,
-          rmw.getAlignmentAttr(), rmw.getFastmath());
+          rmw.getAlignmentAttr(), rmw.getFastmath(),
+          rmw.getIgnoreDenormalMode());
       rmw.getResult().replaceAllUsesWith(lowered.getResult());
       rmw->erase();
     });

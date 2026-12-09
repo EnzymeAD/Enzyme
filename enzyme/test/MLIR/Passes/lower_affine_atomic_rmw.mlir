@@ -9,6 +9,11 @@ module {
     }
     return
   }
+
+  func.func @denormal(%arg0: f32, %arg2: memref<?xf32>, %i: index) {
+    %0 = enzyme.affine_atomic_rmw addf %arg0, %arg2, (#map) [%i] monotonic ignore_denormal_mode : (f32, memref<?xf32>) -> f32
+    return
+  }
 }
 
 // CHECK: #[[$ATTR_0:.+]] = affine_map<(d0) -> (d0)>
@@ -22,3 +27,6 @@ module {
 // CHECK:           return
 // CHECK:         }
 
+
+// CHECK-LABEL:   func.func @denormal(
+// CHECK:           enzyme.atomic_rmw addf %{{.+}}, %{{.+}}[%{{.+}}] monotonic ignore_denormal_mode : (f32, memref<?xf32>) -> f32
