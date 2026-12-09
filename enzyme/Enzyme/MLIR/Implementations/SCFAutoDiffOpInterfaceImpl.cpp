@@ -402,7 +402,6 @@ public:
 
         for (auto &&[active, operand] :
              llvm::zip_equal(operandsActive, term->getOperands())) {
-          // The slot can be active while the yielded value is constant.
           if (active && !gutils->isConstantValue(operand)) {
             // Zero the diffe at the start of each iteration because it should
             // not accumulate across iterations. The new gradient is passed as
@@ -416,8 +415,7 @@ public:
              llvm::zip_equal(operandsActive, term->getOperands())) {
           if (active) {
             // If the same value is yielded multiple times in the original, the
-            // gradients must be accumulated. A constant yielded value takes no
-            // adjoint.
+            // gradients must be accumulated.
             if (!gutils->isConstantValue(operand))
               gutils->addToDiffe(operand, revBB.getArgument(argIdx),
                                  bodyBuilder);

@@ -1232,7 +1232,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(term))) {
       if (active) {
-        // A constant yielded value takes no adjoint.
         if (!gutils->isConstantValue(operand))
           gutils->addToDiffe(operand, adjArgs[revIdx], builder);
         revIdx++;
@@ -1422,7 +1421,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      // The slot can be active while the yielded value is constant.
       if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
@@ -1443,7 +1441,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      // The slot can be active while the yielded value is constant.
       if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
@@ -1767,7 +1764,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
       if (active) {
-        // A constant yielded value takes no adjoint.
         if (!gutils->isConstantValue(operand))
           gutils->addToDiffe(operand, revLoopBody->getArgument(revIdx),
                              builder);
