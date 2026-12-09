@@ -2503,6 +2503,89 @@ Function *getOrInsertMemcpyStrided(Module &M, Type *elementType, PointerType *T,
   return F;
 }
 
+Function *getOrInsertMemcpyByteStrided(Module &M, Type *elementType,
+                                       PointerType *DstT, PointerType *SrcT,
+                                       IntegerType *IT, unsigned dstalign,
+                                       unsigned srcalign) {
+  std::string name = "__enzyme_memcpy_";
+  {
+    raw_string_ostream ss(name);
+    ss << *elementType;
+  }
+  name += "_" + std::to_string(IT->getBitWidth()) + "_da" +
+          std::to_string(dstalign) + "sa" + std::to_string(srcalign);
+  if (DstT->getAddressSpace())
+    name += "dadd" + std::to_string(DstT->getAddressSpace());
+  if (SrcT->getAddressSpace())
+    name += "sadd" + std::to_string(SrcT->getAddressSpace());
+  name += "bytestride";
+  FunctionType *FT = FunctionType::get(Type::getVoidTy(M.getContext()),
+                                       {DstT, SrcT, IT, IT}, false);
+
+  Function *F = cast<Function>(M.getOrInsertFunction(name, FT).getCallee());
+
+  if (!F->empty())
+    return F;
+
+  F->setLinkage(Function::LinkageTypes::InternalLinkage);
+#if LLVM_VERSION_MAJOR >= 16
+  F->setOnlyAccessesArgMemory();
+#else
+  F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+  F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::AlwaysInline);
+  addFunctionNoCapture(F, 0);
+  F->addParamAttr(0, Attribute::NoAlias);
+  addFunctionNoCapture(F, 1);
+  F->addParamAttr(1, Attribute::NoAlias);
+  F->addParamAttr(0, Attribute::WriteOnly);
+  F->addParamAttr(1, Attribute::ReadOnly);
+
+  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
+  BasicBlock *body = BasicBlock::Create(M.getContext(), "for.body", F);
+  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
+
+  auto dst = F->arg_begin();
+  dst->setName("dst");
+  auto src = dst + 1;
+  src->setName("src");
+  auto num = src + 1;
+  num->setName("num");
+  auto stride = num + 1;
+  stride->setName("stride");
+
+  IRBuilder<> B(entry);
+  Value *srcb = B.CreatePointerCast(
+      src, getInt8PtrTy(M.getContext(), SrcT->getAddressSpace()));
+  B.CreateCondBr(B.CreateICmpEQ(num, ConstantInt::get(IT, 0)), end, body);
+
+  B.SetInsertPoint(body);
+  PHINode *idx = B.CreatePHI(IT, 2, "idx");
+  idx->addIncoming(ConstantInt::get(IT, 0), entry);
+
+  Value *off = B.CreateNSWMul(idx, stride, "off");
+  Value *srci = B.CreatePointerCast(
+      B.CreateGEP(Type::getInt8Ty(M.getContext()), srcb, off), SrcT, "src.i");
+  LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
+  Value *dsti = B.CreateInBoundsGEP(elementType, dst, idx, "dst.i");
+  StoreInst *dsts = B.CreateStore(srcl, dsti);
+
+  if (dstalign)
+    dsts->setAlignment(Align(dstalign));
+  if (srcalign)
+    srcl->setAlignment(Align(srcalign));
+
+  Value *next = B.CreateNUWAdd(idx, ConstantInt::get(IT, 1), "idx.next");
+  idx->addIncoming(next, body);
+  B.CreateCondBr(B.CreateICmpEQ(num, next), end, body);
+
+  B.SetInsertPoint(end);
+  B.CreateRetVoid();
+
+  return F;
+}
+
 Function *getOrInsertMemcpyMat(Module &Mod, Type *elementType, PointerType *PT,
                                IntegerType *IT, unsigned dstalign,
                                unsigned srcalign) {
@@ -6024,4 +6107,114 @@ llvm::SmallVector<llvm::Value *, 1> getJuliaObjects(llvm::Value *v,
     llvm_unreachable("unknown source of julia type");
   }
   return done;
+}
+
+bool isNoEscapingAllocation(const llvm::Function *F) {
+  if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
+    return true;
+  if (F->getName() == "llvm.enzyme.lifetime_start" ||
+      F->getName() == "llvm.enzyme.lifetime_end" ||
+      isRustPrintFunction(F->getName())) {
+    return true;
+  }
+  using namespace llvm;
+  switch (F->getIntrinsicID()) {
+  case Intrinsic::memset:
+  case Intrinsic::memcpy:
+  case Intrinsic::memmove:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::experimental_noalias_scope_decl:
+#endif
+  case Intrinsic::objectsize:
+  case Intrinsic::floor:
+  case Intrinsic::ceil:
+  case Intrinsic::trunc:
+  case Intrinsic::rint:
+  case Intrinsic::lrint:
+  case Intrinsic::llrint:
+  case Intrinsic::nearbyint:
+  case Intrinsic::round:
+  case Intrinsic::roundeven:
+  case Intrinsic::lround:
+  case Intrinsic::llround:
+#if LLVM_VERSION_MAJOR <= 20
+  case Intrinsic::nvvm_barrier0:
+#else
+  case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
+#endif
+#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
+  case Intrinsic::nvvm_barrier0_popc:
+  case Intrinsic::nvvm_barrier0_and:
+  case Intrinsic::nvvm_barrier0_or:
+#else
+  case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
+  case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
+  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
+  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
+#endif
+  case Intrinsic::nvvm_membar_cta:
+  case Intrinsic::nvvm_membar_gl:
+  case Intrinsic::nvvm_membar_sys:
+  case Intrinsic::amdgcn_s_barrier:
+  case Intrinsic::assume:
+  case Intrinsic::lifetime_start:
+  case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR <= 16
+  case Intrinsic::dbg_addr:
+#endif
+
+  case Intrinsic::dbg_declare:
+  case Intrinsic::dbg_value:
+  case Intrinsic::dbg_label:
+#if LLVM_VERSION_MAJOR >= 20
+  case Intrinsic::fake_use:
+#endif
+  case Intrinsic::invariant_start:
+  case Intrinsic::invariant_end:
+  case Intrinsic::var_annotation:
+  case Intrinsic::ptr_annotation:
+  case Intrinsic::annotation:
+  case Intrinsic::codeview_annotation:
+  case Intrinsic::expect:
+  case Intrinsic::type_test:
+  case Intrinsic::donothing:
+  case Intrinsic::prefetch:
+  case Intrinsic::trap:
+  case Intrinsic::is_constant:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::smax:
+  case Intrinsic::smin:
+  case Intrinsic::umax:
+  case Intrinsic::umin:
+#endif
+  case Intrinsic::ctlz:
+  case Intrinsic::cttz:
+  case Intrinsic::sadd_with_overflow:
+  case Intrinsic::uadd_with_overflow:
+  case Intrinsic::ssub_with_overflow:
+  case Intrinsic::usub_with_overflow:
+  case Intrinsic::smul_with_overflow:
+  case Intrinsic::umul_with_overflow:
+#if LLVM_VERSION_MAJOR >= 12
+  case Intrinsic::abs:
+#endif
+  case Intrinsic::sqrt:
+  case Intrinsic::exp:
+  case Intrinsic::cos:
+  case Intrinsic::sin:
+#if LLVM_VERSION_MAJOR >= 19
+  case Intrinsic::tanh:
+  case Intrinsic::cosh:
+  case Intrinsic::sinh:
+#endif
+  case Intrinsic::copysign:
+  case Intrinsic::fabs:
+    return true;
+  default:
+    break;
+  }
+  return false;
 }

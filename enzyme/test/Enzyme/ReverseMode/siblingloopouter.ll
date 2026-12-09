@@ -1,18 +1,20 @@
 ; RUN: if [ %llvmver -ge 16 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg)" -S | FileCheck %s; fi
 
 ; Loop A is inside an outer loop and loop B, which loads the same h[2*i], is
-; not. The cache of the load in A is indexed by the outer loop's induction
-; variable too, which has no value in the reverse of B, so B caches its own
-; load instead of reading A's cache.
+; not. A cache of the load in A that is indexed by the outer loop's induction
+; variable too has no value for it in the reverse of B, so B caches its own
+; load instead of reading A's cache. The cache of A is filled ahead of the
+; outer loop here, but loads are not matched up across such loops.
 
 ; CHECK: define internal void @diffef(
-; CHECK: @malloc(i64 128), !enzyme_cache_alloc
+; CHECK: @malloc(i64 64), !enzyme_cache_alloc
 ; CHECK: [[CACHEB:%.+]] = tail call {{.*}} ptr @malloc(i64 64), !enzyme_cache_alloc
 ; CHECK: invertloopB:
 ; CHECK-NOT: undef
 ; CHECK: [[IVB:%.+]] = phi i64 [ 7, %{{.+}} ], [ %{{.+}}, %incinvertloopB ]
 ; CHECK-NOT: undef
-; CHECK: [[GEPB:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHEB]], i64 [[IVB]]
+; CHECK: [[BASEB:%.+]] = getelementptr inbounds {{.*}}, ptr [[CACHEB]], i64 0
+; CHECK-NEXT: [[GEPB:%.+]] = getelementptr inbounds {{.*}}, ptr [[BASEB]], i64 [[IVB]]
 ; CHECK-NEXT: load double, ptr [[GEPB]]
 ; CHECK-NOT: undef
 ; CHECK: incinvertloopB:
