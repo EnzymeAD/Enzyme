@@ -10035,6 +10035,28 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     return;
   }
 
+  // Likewise, a pointer that reaches a phi in the header of a loop around that
+  // scope from within the loop is carried into a later iteration, where it may
+  // be used after the allocation and shadow of its own iteration are gone.
+  if (outer) {
+    for (auto &[cur, prev] : seen) {
+      auto PN = dyn_cast<PHINode>(cur);
+      if (!PN || notForAnalysis.count(PN->getParent()))
+        continue;
+      Loop *PL = OrigLI->getLoopFor(PN->getParent());
+      if (!PL || PL->getHeader() != PN->getParent() || !PL->contains(outer))
+        continue;
+      for (unsigned i = 0; i < PN->getNumIncomingValues(); i++) {
+        if (PN->getIncomingValue(i) != prev ||
+            !PL->contains(PN->getIncomingBlock(i)))
+          continue;
+        EmitWarning("NotPromotable", *V, " Could not promote allocation ", *V,
+                    " due to use in a later iteration via ", *PN);
+        return;
+      }
+    }
+  }
+
   // May now read pointers for storing into other pointers. Therefore we
   // need to pre initialize the shadow.
   bool primalInitializationOfShadow = shadowPointerLoads.size() > 0;
