@@ -617,7 +617,7 @@ uint8_t EnzymeGradientUtilsGetUncacheableArgs(GradientUtils *gutils,
   }
   assert(found != gutils->overwritten_args_map_ptr->end());
 
-  const std::vector<bool> &overwritten_args = found->second.second;
+  const std::vector<bool> &overwritten_args = found->second.overwritten_args;
 
   if (size != overwritten_args.size()) {
     llvm::errs() << " orig: " << *call << "\n";
@@ -733,6 +733,8 @@ LLVMValueRef EnzymeCreatePrimalAndGradient(
           .constant_args = nconstant_args,
           .subsequent_calls_may_write = (bool)subsequent_calls_may_write,
           .overwritten_args = overwritten_args,
+          // Memory the caller says is overwritten counts as all of it.
+          .deep_overwritten_args = overwritten_args,
           .returnUsed = (bool)returnValue,
           .shadowReturnUsed = (bool)dretUsed,
           .mode = (DerivativeMode)mode,
@@ -776,7 +778,8 @@ EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
                      unwrap(request_ip)),
       F, (DIFFE_TYPE)retType, nconstant_args, eunwrap(TA), returnUsed,
       shadowReturnUsed, eunwrap(typeInfo, F), subsequent_calls_may_write,
-      overwritten_args, nowrite_shadows, forceAnonymousTape, runtimeActivity,
+      overwritten_args, /*deep_overwritten_args*/ overwritten_args,
+      /*private_args*/ {}, nowrite_shadows, forceAnonymousTape, runtimeActivity,
       strongZero, width, AtomicAdd));
 }
 

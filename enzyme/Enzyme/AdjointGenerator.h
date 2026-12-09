@@ -62,8 +62,7 @@ private:
   TypeResults &TR = gutils->TR;
   std::function<unsigned(llvm::Instruction *, CacheType, llvm::IRBuilder<> &)>
       getIndex;
-  const std::map<llvm::CallInst *, std::pair<bool, const std::vector<bool>>>
-      overwritten_args_map;
+  const std::map<llvm::CallInst *, CallSiteCacheInfo> overwritten_args_map;
   const AugmentedReturn *augmentedReturn;
   const std::map<llvm::ReturnInst *, llvm::StoreInst *> *replacedReturns;
 
@@ -80,8 +79,7 @@ public:
       std::function<unsigned(llvm::Instruction *, CacheType,
                              llvm::IRBuilder<> &)>
           getIndex,
-      const std::map<llvm::CallInst *, std::pair<bool, const std::vector<bool>>>
-          overwritten_args_map,
+      const std::map<llvm::CallInst *, CallSiteCacheInfo> overwritten_args_map,
       const AugmentedReturn *augmentedReturn,
       const std::map<llvm::ReturnInst *, llvm::StoreInst *> *replacedReturns,
       const llvm::SmallPtrSetImpl<const llvm::Value *> &unnecessaryValues,
@@ -5067,8 +5065,13 @@ public:
 
     auto found_ow = overwritten_args_map.find(&call);
     assert(found_ow != overwritten_args_map.end());
-    const bool subsequent_calls_may_write = found_ow->second.first;
-    const std::vector<bool> &overwritten_args = found_ow->second.second;
+    const bool subsequent_calls_may_write =
+        found_ow->second.subsequent_calls_may_write;
+    const std::vector<bool> &overwritten_args =
+        found_ow->second.overwritten_args;
+    const std::vector<bool> &deep_overwritten_args =
+        found_ow->second.deep_overwritten_args;
+    const std::vector<bool> &private_args = found_ow->second.private_args;
 
     IRBuilder<> BuilderZ(gutils->getNewFromOriginal(&call));
     BuilderZ.setFastMathFlags(getFast());
@@ -5244,9 +5247,9 @@ public:
             subretType, argsInverted, TR.analyzer->interprocedural,
             /*return is used*/ false,
             /*shadowReturnUsed*/ false, nextTypeInfo,
-            subsequent_calls_may_write, overwritten_args, nowrite_shadows,
-            false, gutils->runtimeActivity, gutils->strongZero,
-            gutils->getWidth(), /*AtomicAdd*/ true,
+            subsequent_calls_may_write, overwritten_args, deep_overwritten_args,
+            private_args, nowrite_shadows, false, gutils->runtimeActivity,
+            gutils->strongZero, gutils->getWidth(), /*AtomicAdd*/ true,
             /*OpenMP*/ true);
         if (Mode == DerivativeMode::ReverseModePrimal) {
           assert(augmentedReturn);
@@ -5462,6 +5465,8 @@ public:
                 .constant_args = argsInverted,
                 .subsequent_calls_may_write = subsequent_calls_may_write,
                 .overwritten_args = overwritten_args,
+                .deep_overwritten_args = deep_overwritten_args,
+                .private_args = private_args,
                 .returnUsed = false,
                 .shadowReturnUsed = false,
                 .mode = DerivativeMode::ReverseModeGradient,
@@ -5826,12 +5831,14 @@ public:
     }
   }
 
-  void recursivelyHandleSubfunction(llvm::CallInst &call,
-                                    llvm::Function *called,
-                                    bool subsequent_calls_may_write,
-                                    const std::vector<bool> &overwritten_args,
-                                    bool shadowReturnUsed,
-                                    DIFFE_TYPE subretType, bool subretused) {
+  void
+  recursivelyHandleSubfunction(llvm::CallInst &call, llvm::Function *called,
+                               bool subsequent_calls_may_write,
+                               const std::vector<bool> &overwritten_args,
+                               const std::vector<bool> &deep_overwritten_args,
+                               const std::vector<bool> &private_args,
+                               bool shadowReturnUsed, DIFFE_TYPE subretType,
+                               bool subretused) {
     using namespace llvm;
 
     IRBuilder<> BuilderZ(gutils->getNewFromOriginal(&call));
@@ -6477,9 +6484,10 @@ public:
               RequestContext(&call, &BuilderZ), cast<Function>(called),
               subretType, argsInverted, TR.analyzer->interprocedural,
               /*return is used*/ subretused, shadowReturnUsed, nextTypeInfo,
-              subsequent_calls_may_write, overwritten_args, nowrite_shadows,
-              false, gutils->runtimeActivity, gutils->strongZero,
-              gutils->getWidth(), gutils->AtomicAdd);
+              subsequent_calls_may_write, overwritten_args,
+              deep_overwritten_args, private_args, nowrite_shadows, false,
+              gutils->runtimeActivity, gutils->strongZero, gutils->getWidth(),
+              gutils->AtomicAdd);
           if (Mode == DerivativeMode::ReverseModePrimal) {
             assert(augmentedReturn);
             auto subaugmentations =
@@ -6939,6 +6947,8 @@ public:
               .constant_args = argsInverted,
               .subsequent_calls_may_write = subsequent_calls_may_write,
               .overwritten_args = overwritten_args,
+              .deep_overwritten_args = deep_overwritten_args,
+              .private_args = private_args,
               .returnUsed = replaceFunction && subretused,
               .shadowReturnUsed = shadowReturnUsed && replaceFunction,
               .mode = subMode,
@@ -7251,16 +7261,17 @@ public:
     assert(overwritten_args_map.find(&call) != overwritten_args_map.end() ||
            Mode == DerivativeMode::ForwardMode ||
            Mode == DerivativeMode::ForwardModeError);
+    const bool isForward = Mode == DerivativeMode::ForwardMode ||
+                           Mode == DerivativeMode::ForwardModeError;
+    const CallSiteCacheInfo noCacheInfo;
+    const CallSiteCacheInfo &cacheInfo =
+        isForward ? noCacheInfo : overwritten_args_map.find(&call)->second;
     const bool subsequent_calls_may_write =
-        (Mode == DerivativeMode::ForwardMode ||
-         Mode == DerivativeMode::ForwardModeError)
-            ? false
-            : overwritten_args_map.find(&call)->second.first;
-    const std::vector<bool> &overwritten_args =
-        (Mode == DerivativeMode::ForwardMode ||
-         Mode == DerivativeMode::ForwardModeError)
-            ? std::vector<bool>()
-            : overwritten_args_map.find(&call)->second.second;
+        cacheInfo.subsequent_calls_may_write;
+    const std::vector<bool> &overwritten_args = cacheInfo.overwritten_args;
+    const std::vector<bool> &deep_overwritten_args =
+        cacheInfo.deep_overwritten_args;
+    const std::vector<bool> &private_args = cacheInfo.private_args;
 
     auto called = getFunctionFromCall(&call);
 
@@ -7702,7 +7713,8 @@ public:
 
     return recursivelyHandleSubfunction(
         call, called, subsequent_calls_may_write, overwritten_args,
-        shadowReturnUsed, subretType, subretused);
+        deep_overwritten_args, private_args, shadowReturnUsed, subretType,
+        subretused);
   }
 };
 

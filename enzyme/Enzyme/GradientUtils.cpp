@@ -5093,7 +5093,8 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
         /*returnUsed*/ !fn->getReturnType()->isEmptyTy() &&
             !fn->getReturnType()->isVoidTy(),
         /*shadowReturnUsed*/ false, type_args, subsequent_calls_may_write,
-        overwritten_args, nowrite_shadows,
+        overwritten_args, /*deep_overwritten_args*/ overwritten_args,
+        /*private_args*/ {}, nowrite_shadows,
         /*forceAnonymousTape*/ true, runtimeActivity, strongZero, width,
         AtomicAdd);
     Constant *newf = Logic.CreateForwardDiff(
@@ -5138,7 +5139,8 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
     auto &augdata = Logic.CreateAugmentedPrimal(
         context, fn, retType, /*constant_args*/ types, TA, returnUsed,
         shadowReturnUsed, type_args, subsequent_calls_may_write,
-        overwritten_args, nowrite_shadows,
+        overwritten_args, /*deep_overwritten_args*/ overwritten_args,
+        /*private_args*/ {}, nowrite_shadows,
         /*forceAnonymousTape*/ true, runtimeActivity, strongZero, width,
         AtomicAdd);
     Constant *newf = Logic.CreatePrimalAndGradient(
@@ -5149,6 +5151,7 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
                           .subsequent_calls_may_write =
                               subsequent_calls_may_write,
                           .overwritten_args = overwritten_args,
+                          .deep_overwritten_args = overwritten_args,
                           .returnUsed = false,
                           .shadowReturnUsed = false,
                           .mode = DerivativeMode::ReverseModeGradient,

@@ -32,6 +32,7 @@
 #include "AdjointGenerator.h"
 #include "CApi.h"
 #include "EnzymeLogic.h"
+#include "PrivateGraph.h"
 #include "TypeAnalysis/TypeAnalysis.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
@@ -299,6 +300,13 @@ struct CacheAnalysis {
   const SmallPtrSetImpl<BasicBlock *> &unnecessaryBlocks;
   const bool subsequent_calls_may_write;
   const std::vector<bool> &overwritten_args;
+  /// Whether memory reachable from each argument through pointers loaded from
+  /// its memory may be overwritten after this function returns (see
+  /// CallSiteCacheInfo).
+  const std::vector<bool> &deep_overwritten_args;
+  /// The memory graphs private to the arguments the caller marked so, and to
+  /// local objects (see PrivateGraphAnalysis).
+  PrivateGraphAnalysis PGA;
   DerivativeMode mode;
   std::map<Value *, bool> seen;
   bool omp;
@@ -311,13 +319,46 @@ struct CacheAnalysis {
       LoopInfo &OrigLI, DominatorTree &OrigDT, TargetLibraryInfo &TLI,
       const SmallPtrSetImpl<BasicBlock *> &unnecessaryBlocks,
       bool subsequent_calls_may_write,
-      const std::vector<bool> &overwritten_args, DerivativeMode mode, bool omp)
+      const std::vector<bool> &overwritten_args,
+      const std::vector<bool> &deep_overwritten_args,
+      const std::vector<bool> &private_args, DerivativeMode mode, bool omp)
       : allocationsWithGuaranteedFree(allocationsWithGuaranteedFree),
         rematerializableAllocations(rematerializableAllocations), TR(TR),
         AA(AA), oldFunc(oldFunc), SE(SE), OrigLI(OrigLI), OrigDT(OrigDT),
         TLI(TLI), unnecessaryBlocks(unnecessaryBlocks),
         subsequent_calls_may_write(subsequent_calls_may_write),
-        overwritten_args(overwritten_args), mode(mode), omp(omp) {}
+        overwritten_args(overwritten_args),
+        deep_overwritten_args(deep_overwritten_args),
+        PGA(*oldFunc, TLI, private_args, &TR), mode(mode), omp(omp) {}
+
+  /// Whether memory reachable from argument argno through pointers loaded
+  /// from its memory may be overwritten after this function returns. Without
+  /// the information, the argument's own memory being overwritten is taken to
+  /// mean all of it is.
+  bool is_deep_overwritten_argument(unsigned argno) {
+    if (argno < deep_overwritten_args.size())
+      return deep_overwritten_args[argno];
+    return argno >= overwritten_args.size() || overwritten_args[argno];
+  }
+
+  /// Whether the memory ptr points to may be overwritten after this function
+  /// returns, judged by where that memory is reached from (see
+  /// PrivateGraphAnalysis::deepOrigin): the arguments it is loaded from, and
+  /// whether their reachable memory is overwritten; private graphs of local
+  /// objects, which only the caller can overwrite if they are returned to it;
+  /// or anywhere, in which case any subsequent write may do so.
+  bool is_deep_origin_overwritten(Value *ptr) {
+    auto origin = PGA.deepOrigin(ptr);
+    if (origin.unknown)
+      return subsequent_calls_may_write;
+    for (auto arg : origin.args)
+      if (is_deep_overwritten_argument(arg->getArgNo()))
+        return true;
+    for (auto G : origin.graphs)
+      if (G->returned && subsequent_calls_may_write)
+        return true;
+    return false;
+  }
 
   /// Whether the memory at obj may be overwritten after this function
   /// returns. Unknown writes (subsequent_calls_may_write) may overwrite any
@@ -411,6 +452,14 @@ struct CacheAnalysis {
         EmitWarning("UncacheableOrigin", *II,
                     "origin llvm.intel.subscript may need caching ", *II);
       }
+    } else if (isa<LoadInst>(obj)) {
+      // A pointer loaded from memory: the memory it points to is overwritten
+      // only if the memory reachable from wherever it was loaded from is.
+      mustcache = is_deep_origin_overwritten(obj);
+      if (mustcache) {
+        EmitWarning("UncacheableOrigin", *cast<Instruction>(obj),
+                    "unknown origin may need caching ", *obj);
+      }
     } else {
 
       // Pointer operands originating from call instructions that are not
@@ -428,6 +477,9 @@ struct CacheAnalysis {
         } else if (n == "julia.get_pgcstack" || n == "julia.ptls_states" ||
                    n == "jl_get_ptls_states") {
 
+        } else if (getBaseObject(obj_op) != obj_op) {
+          // A call passing a pointer through (julia.gc_loaded).
+          mustcache = is_value_mustcache_from_origin(getBaseObject(obj_op));
         } else {
           // OP is a non malloc/free call so we need to cache
           mustcache = true;
@@ -548,6 +600,11 @@ struct CacheAnalysis {
           }
         }
 
+        // A write into a private memory graph the load does not read, or
+        // from outside the graph the load reads (see PrivateGraphAnalysis).
+        if (PGA.cannotReach(inst2, li.getOperand(0)))
+          return false;
+
         if (!overwritesToMemoryReadBy(&TR, AA, TLI, SE, OrigLI, OrigDT, &li,
                                       inst2)) {
           return false;
@@ -643,7 +700,7 @@ struct CacheAnalysis {
     return can_modref_map;
   }
 
-  std::pair<bool, std::vector<bool>>
+  CallSiteCacheInfo
   compute_overwritten_args_for_one_callsite(CallInst *callsite_op) {
     auto Fn = getFunctionFromCall(callsite_op);
     if (!Fn)
@@ -698,6 +755,10 @@ struct CacheAnalysis {
     SmallVector<Value *, 4> args;
     SmallVector<Value *, 4> objs;
     SmallVector<bool, 4> args_safe;
+    // Whether the memory reachable from each argument through loaded
+    // pointers is known not to be overwritten.
+    SmallVector<bool, 4> deep_safe;
+    SmallVector<bool, 4> private_args;
 
     // First, we need to propagate the uncacheable status from the parent
     // function to the callee.
@@ -713,6 +774,9 @@ struct CacheAnalysis {
       objs.push_back(obj);
 
       bool init_safe = !is_origin_overwritten(obj);
+      bool init_deep_safe = true;
+      if (callsite_op->getArgOperand(i)->getType()->isPointerTy())
+        init_deep_safe = !is_deep_origin_overwritten(args[i]);
       if (!init_safe) {
         if (!TR.anyPointer(obj))
           init_safe = true;
@@ -724,7 +788,20 @@ struct CacheAnalysis {
                     *callsite_op->getArgOperand(i), " uncacheable from origin ",
                     *obj);
       }
+      if (!init_deep_safe && !isa<UndefValue>(obj) && !isa<ConstantInt>(obj) &&
+          !isa<Function>(obj)) {
+        EmitWarning("UncacheableOrigin", *callsite_op, "Callsite ",
+                    *callsite_op, " arg ", i, " ",
+                    *callsite_op->getArgOperand(i),
+                    " reachable memory uncacheable from origin ", *obj);
+      }
       args_safe.push_back(init_safe);
+      deep_safe.push_back(init_deep_safe);
+      private_args.push_back(PGA.isPrivateCallArgument(callsite_op, i));
+      if (private_args.back())
+        EmitWarning("PrivateArg", *callsite_op, "Callsite ", *callsite_op,
+                    " arg ", i, " ", *callsite_op->getArgOperand(i),
+                    " points into memory private to it");
     }
 
     bool next_subsequent_inst_may_write = subsequent_calls_may_write;
@@ -791,12 +868,15 @@ struct CacheAnalysis {
 
       // A write to uncaptured local or noalias argument memory is not an
       // unknown write: the callee can only reach that memory through an
-      // argument, which is marked overwritten below.
-      if (!writesOnlyUncapturedLocalOrNoaliasArgMemory(inst2, TLI))
+      // argument, which is marked overwritten below. Nor can such a write
+      // reach memory through a pointer loaded from an argument's memory: the
+      // written object's address is never stored.
+      bool localWrite = writesOnlyUncapturedLocalOrNoaliasArgMemory(inst2, TLI);
+      if (!localWrite)
         next_subsequent_inst_may_write = true;
 
       for (unsigned i = 0; i < args.size(); ++i) {
-        if (!args_safe[i])
+        if (!args_safe[i] && !deep_safe[i])
           continue;
 
         // Any use of an arg from a rematerializable allocation
@@ -807,7 +887,20 @@ struct CacheAnalysis {
         if (!TR.anyPointer(args[i]))
           continue;
 
-        if (!callsite_op->getArgOperand(i)->getType()->isPointerTy() ||
+        if (!callsite_op->getArgOperand(i)->getType()->isPointerTy()) {
+          args_safe[i] = false;
+          deep_safe[i] = false;
+          continue;
+        }
+
+        // A write into a private memory graph the argument is foreign to, or
+        // from outside the private graph the argument points into, touches
+        // neither the argument's memory nor memory reachable from it (see
+        // PrivateGraphAnalysis).
+        if (PGA.cannotReach(inst2, args[i]))
+          continue;
+
+        if (args_safe[i] &&
             writesToMemoryReadBy(
                 AA, TLI, MemoryLocation::getForArgument(callsite_op, i, TLI),
                 inst2)) {
@@ -819,11 +912,22 @@ struct CacheAnalysis {
                         *inst2);
           args_safe[i] = false;
         }
+        if (deep_safe[i] && !localWrite) {
+          if (!isa<ConstantInt>(callsite_op->getArgOperand(i)) &&
+              !isa<UndefValue>(callsite_op->getArgOperand(i)))
+            EmitWarning("UncacheableArg", *callsite_op, "Callsite ",
+                        *callsite_op, " arg ", i, " ",
+                        *callsite_op->getArgOperand(i),
+                        " reachable memory uncacheable due to ", *inst2);
+          deep_safe[i] = false;
+        }
       }
       return false;
     });
 
-    std::vector<bool> overwritten_args;
+    CallSiteCacheInfo info;
+    info.subsequent_calls_may_write = next_subsequent_inst_may_write;
+    auto &overwritten_args = info.overwritten_args;
 
     if (funcName == "__kmpc_fork_call") {
       Value *op = callsite_op->getArgOperand(2);
@@ -844,21 +948,29 @@ struct CacheAnalysis {
 
       // Global.tid is cacheable
       overwritten_args.push_back(false);
+      info.deep_overwritten_args.push_back(false);
+      info.private_args.push_back(false);
 
       // Bound.tid is cacheable
       overwritten_args.push_back(false);
+      info.deep_overwritten_args.push_back(false);
+      info.private_args.push_back(false);
 
       // Ignore first three arguments of fork call
       for (unsigned i = 3; i < args.size(); ++i) {
         overwritten_args.push_back(!args_safe[i]);
+        info.deep_overwritten_args.push_back(!deep_safe[i]);
+        info.private_args.push_back(private_args[i]);
       }
     } else {
       for (unsigned i = 0; i < args.size(); ++i) {
         overwritten_args.push_back(!args_safe[i]);
+        info.deep_overwritten_args.push_back(!deep_safe[i]);
+        info.private_args.push_back(private_args[i]);
       }
     }
 
-    return std::make_pair(next_subsequent_inst_may_write, overwritten_args);
+    return info;
   }
 
   // Given a function and the arguments passed to it by its caller that are
@@ -866,10 +978,9 @@ struct CacheAnalysis {
   //   the set of uncacheable arguments for each callsite inside the function. A
   //   pointer argument is uncacheable at a callsite if the memory pointed to
   //   might be modified after that callsite.
-  std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
+  std::map<CallInst *, CallSiteCacheInfo>
   compute_overwritten_args_for_callsites() {
-    std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
-        overwritten_args_map;
+    std::map<CallInst *, CallSiteCacheInfo> overwritten_args_map;
 
     for (auto &B : *oldFunc) {
       if (unnecessaryBlocks.count(&B))
@@ -886,9 +997,8 @@ struct CacheAnalysis {
 
           // For all other calls, we compute the uncacheable args for this
           // callsite.
-          overwritten_args_map.insert(
-              std::pair<CallInst *, std::pair<bool, const std::vector<bool>>>(
-                  op, compute_overwritten_args_for_one_callsite(op)));
+          overwritten_args_map.insert(std::make_pair(
+              op, compute_overwritten_args_for_one_callsite(op)));
         }
       }
     }
@@ -2230,6 +2340,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     ArrayRef<DIFFE_TYPE> constant_args, TypeAnalysis &TA, bool returnUsed,
     bool shadowReturnUsed, const FnTypeInfo &oldTypeInfo_,
     bool subsequent_calls_may_write, const std::vector<bool> _overwritten_args,
+    const std::vector<bool> &deep_overwritten_args,
+    const std::vector<bool> &private_args,
     const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
     bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
     bool omp) {
@@ -2251,6 +2363,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                            constant_args,
                            subsequent_calls_may_write,
                            _overwritten_args,
+                           deep_overwritten_args,
+                           private_args,
                            nowrite_shadows,
                            returnUsed,
                            shadowReturnUsed,
@@ -2353,8 +2467,9 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       auto &aug = CreateAugmentedPrimal(
           context, todiff, retType, next_constant_args, TA, returnUsed,
           shadowReturnUsed, oldTypeInfo_, subsequent_calls_may_write,
-          _overwritten_args, nowrite_shadows, forceAnonymousTape,
-          runtimeActivity, strongZero, width, AtomicAdd, omp);
+          _overwritten_args, deep_overwritten_args, private_args,
+          nowrite_shadows, forceAnonymousTape, runtimeActivity, strongZero,
+          width, AtomicAdd, omp);
 
       FunctionType *FTy =
           FunctionType::get(aug.fn->getReturnType(), dupargs,
@@ -2717,9 +2832,10 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                    PPC.FAM.getResult<ScalarEvolutionAnalysis>(*gutils->oldFunc),
                    *gutils->OrigLI, *gutils->OrigDT, TLI, guaranteedUnreachable,
                    subsequent_calls_may_write, _overwritten_argsPP,
+                   deep_overwritten_args, private_args,
                    DerivativeMode::ReverseModePrimal, omp);
-  const std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
-      overwritten_args_map = CA.compute_overwritten_args_for_callsites();
+  const std::map<CallInst *, CallSiteCacheInfo> overwritten_args_map =
+      CA.compute_overwritten_args_for_callsites();
   gutils->overwritten_args_map_ptr = &overwritten_args_map;
 
   const std::map<Instruction *, bool> can_modref_map =
@@ -4061,7 +4177,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       auto &aug = CreateAugmentedPrimal(
           context, key.todiff, key.retType, key.constant_args, TA,
           key.returnUsed, key.shadowReturnUsed, key.typeInfo,
-          key.subsequent_calls_may_write, key.overwritten_args, nowrite_shadows,
+          key.subsequent_calls_may_write, key.overwritten_args,
+          key.deep_overwritten_args, key.private_args, nowrite_shadows,
           /*forceAnonymousTape*/ false, key.runtimeActivity, key.strongZero,
           key.width, key.AtomicAdd, omp);
 
@@ -4108,6 +4225,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .retType = key.retType,
                             .constant_args = key.constant_args,
                             .overwritten_args = key.overwritten_args,
+                            .deep_overwritten_args = key.deep_overwritten_args,
+                            .private_args = key.private_args,
                             .returnUsed = false,
                             .shadowReturnUsed = false,
                             .mode = DerivativeMode::ReverseModeGradient,
@@ -4207,6 +4326,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .retType = nextRetType,
                             .constant_args = next_constant_args,
                             .overwritten_args = key.overwritten_args,
+                            .deep_overwritten_args = key.deep_overwritten_args,
+                            .private_args = key.private_args,
                             .returnUsed = key.returnUsed,
                             .shadowReturnUsed = false,
                             .mode = DerivativeMode::ReverseModeGradient,
@@ -4613,11 +4734,10 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                    PPC.FAM.getResult<ScalarEvolutionAnalysis>(*gutils->oldFunc),
                    *gutils->OrigLI, *gutils->OrigDT, TLI, guaranteedUnreachable,
                    key.subsequent_calls_may_write, _overwritten_argsPP,
-                   key.mode, omp);
-  const std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
-      overwritten_args_map =
-          (augmenteddata) ? augmenteddata->overwritten_args_map
-                          : CA.compute_overwritten_args_for_callsites();
+                   key.deep_overwritten_args, key.private_args, key.mode, omp);
+  const std::map<CallInst *, CallSiteCacheInfo> overwritten_args_map =
+      (augmenteddata) ? augmenteddata->overwritten_args_map
+                      : CA.compute_overwritten_args_for_callsites();
   gutils->overwritten_args_map_ptr = &overwritten_args_map;
 
   const std::map<Instruction *, bool> can_modref_map =
@@ -5332,9 +5452,11 @@ Function *EnzymeLogic::CreateForwardDiff(
         gutils->oldFunc,
         PPC.FAM.getResult<ScalarEvolutionAnalysis>(*gutils->oldFunc),
         *gutils->OrigLI, *gutils->OrigDT, TLI, guaranteedUnreachable,
-        subsequent_calls_may_write, _overwritten_argsPP, mode, omp);
-    const std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
-        overwritten_args_map = CA.compute_overwritten_args_for_callsites();
+        subsequent_calls_may_write, _overwritten_argsPP,
+        /*deep_overwritten_args*/ _overwritten_argsPP, /*private_args*/ {},
+        mode, omp);
+    const std::map<CallInst *, CallSiteCacheInfo> overwritten_args_map =
+        CA.compute_overwritten_args_for_callsites();
     gutils->overwritten_args_map_ptr = &overwritten_args_map;
     can_modref_map = std::make_unique<const std::map<Instruction *, bool>>(
         CA.compute_uncacheable_load_map());

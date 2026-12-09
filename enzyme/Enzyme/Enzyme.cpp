@@ -1481,9 +1481,10 @@ public:
       aug = &Logic.CreateAugmentedPrimal(
           context, fn, retType, constants, TA,
           /*returnUsed*/ false, /*shadowReturnUsed*/ false, type_args,
-          subsequent_calls_may_write, overwritten_args, nowrite_shadows,
-          forceAnonymousTape, options.runtimeActivity, options.strongZero,
-          width, /*atomicAdd*/ AtomicAdd);
+          subsequent_calls_may_write, overwritten_args,
+          /*deep_overwritten_args*/ overwritten_args, /*private_args*/ {},
+          nowrite_shadows, forceAnonymousTape, options.runtimeActivity,
+          options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
         // A tape kept in heap memory is returned as a pointer, which the
@@ -1535,6 +1536,7 @@ public:
                             .subsequent_calls_may_write =
                                 subsequent_calls_may_write,
                             .overwritten_args = overwritten_args,
+                            .deep_overwritten_args = overwritten_args,
                             .returnUsed = primalReturn,
                             .shadowReturnUsed = false,
                             .mode = mode,
@@ -1561,6 +1563,7 @@ public:
       aug = &Logic.CreateAugmentedPrimal(
           context, fn, retType, constants, TA, returnUsed, shadowReturnUsed,
           type_args, subsequent_calls_may_write, overwritten_args,
+          /*deep_overwritten_args*/ overwritten_args, /*private_args*/ {},
           nowrite_shadows, forceAnonymousTape, options.runtimeActivity,
           options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
@@ -1607,6 +1610,7 @@ public:
                               .subsequent_calls_may_write =
                                   subsequent_calls_may_write,
                               .overwritten_args = overwritten_args,
+                              .deep_overwritten_args = overwritten_args,
                               .returnUsed = false,
                               .shadowReturnUsed = false,
                               .mode = mode,

@@ -98,6 +98,23 @@ static inline llvm::raw_ostream &operator<<(llvm::raw_ostream &o, CacheType c) {
   return o << str(c);
 }
 
+/// What the cache analysis of a function tells of one of its call sites.
+struct CallSiteCacheInfo {
+  /// Whether an instruction after the call may write memory the callee read,
+  /// other than the arguments marked below.
+  bool subsequent_calls_may_write = false;
+  /// Whether the memory each argument points to may be overwritten after the
+  /// call, before the reverse pass of the callee.
+  std::vector<bool> overwritten_args;
+  /// Whether memory reachable from each argument through pointers loaded from
+  /// its memory may be overwritten after the call, before the reverse pass.
+  std::vector<bool> deep_overwritten_args;
+  /// Whether each argument points into memory private to it (see
+  /// PrivateGraphAnalysis): nothing but pointers derived from the argument
+  /// points into it.
+  std::vector<bool> private_args;
+};
+
 //! return structtype if recursive function
 class AugmentedReturn {
 public:
@@ -114,8 +131,7 @@ public:
   //! returned struct
   std::map<AugmentedStruct, int> returns;
 
-  std::map<llvm::CallInst *, std::pair<bool, const std::vector<bool>>>
-      overwritten_args_map;
+  std::map<llvm::CallInst *, CallSiteCacheInfo> overwritten_args_map;
 
   std::map<llvm::Instruction *, bool> can_modref_map;
 
@@ -138,8 +154,7 @@ public:
       llvm::Function *fn, llvm::Type *tapeType,
       std::map<std::pair<llvm::Instruction *, CacheType>, int> tapeIndices,
       std::map<AugmentedStruct, int> returns,
-      std::map<llvm::CallInst *, std::pair<bool, const std::vector<bool>>>
-          overwritten_args_map,
+      std::map<llvm::CallInst *, CallSiteCacheInfo> overwritten_args_map,
       std::map<llvm::Instruction *, bool> can_modref_map,
       const std::vector<DIFFE_TYPE> &constant_args, bool shadowReturnUsed)
       : fn(fn), tapeType(tapeType), tapeIndices(tapeIndices), returns(returns),
@@ -172,6 +187,8 @@ struct ReverseCacheKey {
   const std::vector<DIFFE_TYPE> constant_args;
   bool subsequent_calls_may_write;
   std::vector<bool> overwritten_args;
+  std::vector<bool> deep_overwritten_args;
+  std::vector<bool> private_args;
   bool returnUsed;
   bool shadowReturnUsed;
   DerivativeMode mode;
@@ -190,6 +207,8 @@ struct ReverseCacheKey {
             constant_args,
             subsequent_calls_may_write,
             overwritten_args,
+            deep_overwritten_args,
+            private_args,
             returnUsed,
             shadowReturnUsed,
             mode,
@@ -250,6 +269,24 @@ struct ReverseCacheKey {
     if (std::lexicographical_compare(
             rhs.overwritten_args.begin(), rhs.overwritten_args.end(),
             overwritten_args.begin(), overwritten_args.end()))
+      return false;
+
+    if (std::lexicographical_compare(
+            deep_overwritten_args.begin(), deep_overwritten_args.end(),
+            rhs.deep_overwritten_args.begin(), rhs.deep_overwritten_args.end()))
+      return true;
+    if (std::lexicographical_compare(
+            rhs.deep_overwritten_args.begin(), rhs.deep_overwritten_args.end(),
+            deep_overwritten_args.begin(), deep_overwritten_args.end()))
+      return false;
+
+    if (std::lexicographical_compare(private_args.begin(), private_args.end(),
+                                     rhs.private_args.begin(),
+                                     rhs.private_args.end()))
+      return true;
+    if (std::lexicographical_compare(rhs.private_args.begin(),
+                                     rhs.private_args.end(),
+                                     private_args.begin(), private_args.end()))
       return false;
 
     if (returnUsed < rhs.returnUsed)
@@ -492,6 +529,8 @@ public:
     const std::vector<DIFFE_TYPE> constant_args;
     bool subsequent_calls_may_write;
     std::vector<bool> overwritten_args;
+    std::vector<bool> deep_overwritten_args;
+    std::vector<bool> private_args;
     std::vector<bool> nowrite_shadows;
     bool returnUsed;
     bool shadowReturnUsed;
@@ -535,6 +574,26 @@ public:
       if (std::lexicographical_compare(
               rhs.overwritten_args.begin(), rhs.overwritten_args.end(),
               overwritten_args.begin(), overwritten_args.end()))
+        return false;
+
+      if (std::lexicographical_compare(deep_overwritten_args.begin(),
+                                       deep_overwritten_args.end(),
+                                       rhs.deep_overwritten_args.begin(),
+                                       rhs.deep_overwritten_args.end()))
+        return true;
+      if (std::lexicographical_compare(rhs.deep_overwritten_args.begin(),
+                                       rhs.deep_overwritten_args.end(),
+                                       deep_overwritten_args.begin(),
+                                       deep_overwritten_args.end()))
+        return false;
+
+      if (std::lexicographical_compare(private_args.begin(), private_args.end(),
+                                       rhs.private_args.begin(),
+                                       rhs.private_args.end()))
+        return true;
+      if (std::lexicographical_compare(
+              rhs.private_args.begin(), rhs.private_args.end(),
+              private_args.begin(), private_args.end()))
         return false;
 
       if (std::lexicographical_compare(
@@ -614,6 +673,11 @@ public:
   ///     may write to memory potentially read by this function.
   ///  \p _overwritten_args marks whether an argument may be rewritten before
   ///  loads in the generated function (and thus cannot be cached).
+  ///  \p deep_overwritten_args marks whether memory reachable from an
+  ///  argument through pointers loaded from it may be rewritten before the
+  ///  reverse pass (see CallSiteCacheInfo).
+  ///  \p private_args marks whether an argument points into memory private
+  ///  to it (see CallSiteCacheInfo).
   ///  \p forceAnonymousTape forces the tape to be an i8* rather than the true
   ///  tape structure
   ///  \p AtomicAdd is whether to perform all adjoint updates to
@@ -624,6 +688,8 @@ public:
       bool returnUsed, bool shadowReturnUsed, const FnTypeInfo &typeInfo,
       bool subsequent_calls_may_write,
       const std::vector<bool> _overwritten_args,
+      const std::vector<bool> &deep_overwritten_args,
+      const std::vector<bool> &private_args,
       const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
       bool omp = false);
