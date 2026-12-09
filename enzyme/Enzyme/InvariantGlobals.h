@@ -24,6 +24,7 @@ namespace llvm {
 class GlobalVariable;
 class LoadInst;
 class Module;
+class raw_ostream;
 } // namespace llvm
 
 /// Whether no function that may run while a derivative of this module runs
@@ -36,6 +37,12 @@ bool isADInvariantGlobal(const llvm::GlobalVariable *G);
 /// a pointer into G, may read.
 bool isADInvariantLoad(const llvm::GlobalVariable *G,
                        const llvm::LoadInst &Load);
+
+/// Print the bytes of the globals of M that code reachable from the
+/// functions named by -enzyme-ad-written-roots (or, without it, from the
+/// functions handed to __enzyme_* calls) may write. E.g. the state a
+/// checkpoint of one time step must save.
+void printADWrittenGlobals(const llvm::Module &M, llvm::raw_ostream &OS);
 
 /// Forget what was computed (the modules are about to change).
 void clearADInvariantGlobals();

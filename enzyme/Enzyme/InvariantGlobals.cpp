@@ -78,6 +78,11 @@ static cl::opt<bool> EnzymeAssumeDeclaredRules(
              "a definition in this module writes only through its "
              "arguments"));
 
+static cl::list<std::string> EnzymeWrittenGlobalsRoots(
+    "enzyme-ad-written-roots", cl::CommaSeparated, cl::Hidden,
+    cl::desc("For print-ad-written-globals: the functions whose calls to "
+             "analyse, in place of those handed to __enzyme_* calls"));
+
 namespace {
 
 /// Memory a pointer may point into, through any number of dereferences:
@@ -274,8 +279,9 @@ struct FunctionFacts {
 
 class Analysis {
 public:
-  Analysis(const Module &M)
-      : M(M), TLII(Triple(M.getTargetTriple())), TLI(TLII) {
+  Analysis(const Module &M, ArrayRef<const Function *> ExplicitRoots = {})
+      : M(M), TLII(Triple(M.getTargetTriple())), TLI(TLII),
+        ExplicitRoots(ExplicitRoots.begin(), ExplicitRoots.end()) {
     run();
   }
 
@@ -307,6 +313,8 @@ private:
   const Module &M;
   TargetLibraryInfoImpl TLII;
   TargetLibraryInfo TLI;
+  // Roots given by the caller, in place of the __enzyme_* call arguments.
+  SmallVector<const Function *, 4> ExplicitRoots;
   bool GiveUp = false;
   std::string GiveUpReason;
   std::set<std::string> AllReasons;
@@ -405,6 +413,30 @@ private:
   /// caller runs code between the forward and the reverse pass) the
   /// functions that make those calls and all their callers.
   void collectRoots() {
+    if (!ExplicitRoots.empty()) {
+      for (auto *F : ExplicitRoots)
+        addFunction(F);
+      // Custom derivatives run in place of their primal inside a derivative
+      // of a root. Before Enzyme has attached them as metadata they are only
+      // in the registration globals: add every function registered there.
+      for (auto &GV : M.globals()) {
+        if (!GV.getName().starts_with("__enzyme_register") ||
+            !GV.hasInitializer())
+          continue;
+        SmallVector<const Constant *, 8> Todo{GV.getInitializer()};
+        while (!Todo.empty()) {
+          auto *C = Todo.pop_back_val();
+          if (auto *Fn = dyn_cast<Function>(C->stripPointerCasts())) {
+            addFunction(Fn);
+            continue;
+          }
+          for (auto &Op : C->operands())
+            if (auto *OC = dyn_cast<Constant>(Op))
+              Todo.push_back(OC);
+        }
+      }
+      return;
+    }
     SmallVector<const Function *, 4> SplitCallers;
     for (auto &F : M) {
       // also wrappers such as flang's f__enzyme_autodiff_
@@ -995,6 +1027,39 @@ private:
   }
 
 public:
+  /// One line per global that code reachable from the roots may write:
+  /// "written NAME SIZE all", "written NAME SIZE B E [B E ...]" (byte
+  /// ranges [B, E)), or "escaped NAME SIZE"; or a single "giveup REASON".
+  void printWritten(raw_ostream &OS) const {
+    if (GiveUp) {
+      OS << "giveup " << GiveUpReason << "\n";
+      return;
+    }
+    auto &DL = M.getDataLayout();
+    for (auto &G : M.globals()) {
+      if (G.isConstant() || G.isDeclaration())
+        continue;
+      uint64_t Size = DL.getTypeAllocSize(G.getValueType()).getFixedValue();
+      if (Escaped.count(&G)) {
+        OS << "escaped " << G.getName() << " " << Size << "\n";
+        continue;
+      }
+      auto found = Written.find(&G);
+      if (found == Written.end() || !found->second.any())
+        continue;
+      OS << "written " << G.getName() << " " << Size;
+      if (found->second.Whole) {
+        OS << " all";
+      } else {
+        auto Ranges = found->second.Ranges;
+        llvm::sort(Ranges);
+        for (auto &[B, E] : Ranges)
+          OS << " " << B << " " << E;
+      }
+      OS << "\n";
+    }
+  }
+
   void print(raw_ostream &OS) const {
     OS << "AD-invariant globals of " << M.getModuleIdentifier() << " ("
        << Reach.size() << " reachable functions):";
@@ -1066,3 +1131,19 @@ bool isADInvariantLoad(const GlobalVariable *G, const LoadInst &Load) {
 }
 
 void clearADInvariantGlobals() { cache().clear(); }
+
+void printADWrittenGlobals(const Module &M, raw_ostream &OS) {
+  SmallVector<const Function *, 4> Roots;
+  for (auto &Name : EnzymeWrittenGlobalsRoots) {
+    auto *F = M.getFunction(Name);
+    if (!F) {
+      OS << "giveup no function " << Name << "\n";
+      return;
+    }
+    Roots.push_back(F);
+  }
+  Analysis A(M, Roots);
+  A.printWritten(OS);
+  if (EnzymePrintInvariantGlobals)
+    A.print(errs());
+}

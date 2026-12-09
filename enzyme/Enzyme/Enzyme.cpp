@@ -3098,6 +3098,7 @@ public:
 AnalysisKey EnzymeNewPM::Key;
 
 #include "ActivityAnalysisPrinter.h"
+#include "InvariantGlobals.h"
 #include "JLInstSimplify.h"
 #include "PreserveNVVM.h"
 #include "SimpleGVN.h"
@@ -3603,6 +3604,23 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 
 bool registerFixupJuliaPass(llvm::StringRef Name, llvm::ModulePassManager &MPM);
 
+namespace {
+/// print-ad-written-globals: the bytes of globals the code reachable from
+/// -enzyme-ad-written-roots may write (see InvariantGlobals.h).
+class ADWrittenGlobalsPrinterNewPM final
+    : public PassParent<ADWrittenGlobalsPrinterNewPM> {
+  friend PassParent<ADWrittenGlobalsPrinterNewPM>;
+
+public:
+  using Result = llvm::PreservedAnalyses;
+  Result run(llvm::Module &M, llvm::ModuleAnalysisManager &) {
+    printADWrittenGlobals(M, llvm::outs());
+    return llvm::PreservedAnalyses::all();
+  }
+  static bool isRequired() { return true; }
+};
+} // namespace
+
 extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
                                               bool augment = false) {
   if (augment) {
@@ -3644,6 +3662,10 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         }
         if (Name == "print-activity-analysis") {
           MPM.addPass(ActivityAnalysisPrinterNewPM());
+          return true;
+        }
+        if (Name == "print-ad-written-globals") {
+          MPM.addPass(ADWrittenGlobalsPrinterNewPM());
           return true;
         }
         return false;
