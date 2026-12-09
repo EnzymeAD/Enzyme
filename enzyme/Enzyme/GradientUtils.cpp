@@ -7778,8 +7778,6 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
       // this is guarded because havent told cacheForReverse how to move
       if (mode == DerivativeMode::ReverseModeCombined)
         if (!li->isVolatile() && EnzymeLoopInvariantCache) {
-          // The allocation may also be a heap allocation that was lowered
-          // back to the stack, which this cache does not handle.
           auto AI = dyn_cast<AllocaInst>(liobj);
           if (AI && isa<AllocaInst>(orig_liobj)) {
             if (auto AT = dyn_cast<ArrayType>(AI->getAllocatedType()))
