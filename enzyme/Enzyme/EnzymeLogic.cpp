@@ -87,8 +87,8 @@
 #include "FunctionUtils.h"
 #include "GradientUtils.h"
 #include "InstructionBatcher.h"
-#include "LibraryFuncs.h"
 #include "InvariantGlobals.h"
+#include "LibraryFuncs.h"
 #include "TraceGenerator.h"
 #include "Utils.h"
 
