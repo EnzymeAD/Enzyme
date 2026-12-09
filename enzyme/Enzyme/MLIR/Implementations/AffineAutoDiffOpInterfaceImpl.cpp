@@ -1126,13 +1126,15 @@ struct AffineLoadOpInterfaceReverse
             setDerivativeFastMath(enzyme::AtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
-                memrefGradient, indices, alignAttr));
+                memrefGradient, indices, alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           } else {
             setDerivativeFastMath(enzyme::AffineAtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
                 memrefGradient, retrievedArguments, loadOp.getAffineMap(),
-                alignAttr));
+                alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           }
         }
       }

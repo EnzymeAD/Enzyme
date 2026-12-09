@@ -45,7 +45,7 @@ func.func @dfoo(%x: memref<?xf32>, %dx: memref<?xf32>, %y: memref<?xf32>, %dy: m
 // CHECK-NEXT:      %2 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %3 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %4 = arith.addf %2, %3 fastmath<fast> : f32
-// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg4] monotonic fastmath<fast> : (f32, memref<?xf32>) -> f32
+// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg4] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<4xf32>
 // CHECK-NEXT:    return
@@ -100,7 +100,7 @@ func.func @dnonconst(%x: memref<?xf32>, %dx: memref<?xf32>, %y: memref<?xf32>, %
 // CHECK-NEXT:      %2 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %3 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %4 = arith.addf %2, %3 fastmath<fast> : f32
-// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg5] monotonic fastmath<fast> : (f32, memref<?xf32>) -> f32
+// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg5] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<?xf32>
 // CHECK-NEXT:    return
@@ -156,7 +156,7 @@ func.func @dnon_1_step(%x: memref<?xf32>, %dx: memref<?xf32>, %y: memref<?xf32>,
 // CHECK-NEXT:      %3 = arith.mulf %2, %1 fastmath<fast> : f32
 // CHECK-NEXT:      %4 = arith.mulf %2, %1 fastmath<fast> : f32
 // CHECK-NEXT:      %5 = arith.addf %3, %4 fastmath<fast> : f32
-// CHECK-NEXT:      %6 = enzyme.atomic_rmw addf %5, %arg1[%arg4] monotonic fastmath<fast> : (f32, memref<?xf32>) -> f32
+// CHECK-NEXT:      %6 = enzyme.atomic_rmw addf %5, %arg1[%arg4] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<2xf32>
 // CHECK-NEXT:    return
@@ -209,7 +209,7 @@ func.func @dpar2d(%x: memref<3x3xf32>, %dx: memref<3x3xf32>, %y: memref<3x3xf32>
 // CHECK-NEXT:      %2 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %3 = arith.mulf %1, %0 fastmath<fast> : f32
 // CHECK-NEXT:      %4 = arith.addf %2, %3 fastmath<fast> : f32
-// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg4, %arg5] monotonic fastmath<fast> : (f32, memref<3x3xf32>) -> f32
+// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %4, %arg1[%arg4, %arg5] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<3x3xf32>) -> f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<3x3xf32>
 // CHECK-NEXT:    return
@@ -276,7 +276,7 @@ func.func @dsome_inactive(%x: memref<3x3xf32>, %dx: memref<3x3xf32>, %inactive: 
 // CHECK-NEXT:      %1 = memref.load %arg4[%arg5, %arg6] : memref<3x3xf32>
 // CHECK-NEXT:      memref.store %cst, %arg4[%arg5, %arg6] : memref<3x3xf32>
 // CHECK-NEXT:      %2 = arith.mulf %1, %0 fastmath<fast> : f32
-// CHECK-NEXT:      %3 = enzyme.atomic_rmw addf %2, %arg1[%arg5, %arg6] monotonic fastmath<fast> : (f32, memref<3x3xf32>) -> f32
+// CHECK-NEXT:      %3 = enzyme.atomic_rmw addf %2, %arg1[%arg5, %arg6] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<3x3xf32>) -> f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<3x3xf32>
 // CHECK-NEXT:    return
