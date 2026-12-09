@@ -28,55 +28,55 @@ module {
   }
 }
 
-// CHECK:  func.func @affine(%arg0: f32, %arg1: memref<?xf32>, %arg2: memref<?xf32>, %arg3: memref<?xf32>, %arg4: memref<?xf32>) -> f32 {
+// CHECK:  func.func @affine(%[[ARG0:.+]]: f32, %[[ARG1:.+]]: memref<?xf32>, %[[ARG2:.+]]: memref<?xf32>, %[[ARG3:.+]]: memref<?xf32>, %[[ARG4:.+]]: memref<?xf32>) -> f32 {
 // CHECK-NEXT:    %cst = arith.constant 0.000000e+00 : f32
 // CHECK-NEXT:    %alloc = memref.alloc() : memref<4xf32>
-// CHECK-NEXT:    affine.parallel (%arg5) = (0) to (4) {
-// CHECK-NEXT:      %1 = affine.load %arg1[%arg5] : memref<?xf32>
-// CHECK-NEXT:      memref.store %1, %alloc[%arg5] : memref<4xf32>
-// CHECK-NEXT:      %2 = arith.mulf %1, %arg0 : f32
-// CHECK-NEXT:      affine.store %2, %arg3[%arg5] : memref<?xf32>
+// CHECK-NEXT:    affine.parallel (%[[ARG5:.+]]) = (0) to (4) {
+// CHECK-NEXT:      %[[V1:.+]] = affine.load %[[ARG1]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      memref.store %[[V1]], %alloc[%[[ARG5]]] : memref<4xf32>
+// CHECK-NEXT:      %[[V2:.+]] = arith.mulf %[[V1]], %[[ARG0]] : f32
+// CHECK-NEXT:      affine.store %[[V2]], %[[ARG3]][%[[ARG5]]] : memref<?xf32>
 // CHECK-NEXT:    }
-// CHECK-NEXT:    %0 = affine.parallel (%arg5) = (0) to (4) reduce ("addf") -> (f32) {
-// CHECK-NEXT:      %1 = memref.load %alloc[%arg5] : memref<4xf32>
-// CHECK-NEXT:      %2 = memref.load %arg4[%arg5] : memref<?xf32>
-// CHECK-NEXT:      memref.store %cst, %arg4[%arg5] : memref<?xf32>
-// CHECK-NEXT:      %3 = arith.mulf %2, %arg0 fastmath<fast> : f32
-// CHECK-NEXT:      %4 = arith.mulf %2, %1 fastmath<fast> : f32
-// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %3, %arg2[%arg5] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
-// CHECK-NEXT:      affine.yield %4 : f32
+// CHECK-NEXT:    %[[V0:.+]] = affine.parallel (%[[ARG5:.+]]) = (0) to (4) reduce ("addf") -> (f32) {
+// CHECK-NEXT:      %[[V1:.+]] = memref.load %alloc[%[[ARG5]]] : memref<4xf32>
+// CHECK-NEXT:      %[[V2:.+]] = memref.load %[[ARG4]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      memref.store %cst, %[[ARG4]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      %[[V3:.+]] = arith.mulf %[[V2]], %[[ARG0]] fastmath<fast> : f32
+// CHECK-NEXT:      %[[V4:.+]] = arith.mulf %[[V2]], %[[V1]] fastmath<fast> : f32
+// CHECK-NEXT:      %[[V5:.+]] = enzyme.atomic_rmw addf %[[V3]], %[[ARG2]][%[[ARG5]]] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
+// CHECK-NEXT:      affine.yield %[[V4]] : f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<4xf32>
-// CHECK-NEXT:    return %0 : f32
+// CHECK-NEXT:    return %[[V0]] : f32
 // CHECK-NEXT:  }
 
-// CHECK:  func.func @scf(%arg0: f32, %arg1: memref<?xf32>, %arg2: memref<?xf32>, %arg3: memref<?xf32>, %arg4: memref<?xf32>) -> f32 {
+// CHECK:  func.func @scf(%[[ARG0:.+]]: f32, %[[ARG1:.+]]: memref<?xf32>, %[[ARG2:.+]]: memref<?xf32>, %[[ARG3:.+]]: memref<?xf32>, %[[ARG4:.+]]: memref<?xf32>) -> f32 {
 // CHECK-NEXT:    %c4 = arith.constant 4 : index
 // CHECK-NEXT:    %c1 = arith.constant 1 : index
 // CHECK-NEXT:    %c0 = arith.constant 0 : index
 // CHECK-NEXT:    %cst = arith.constant 0.000000e+00 : f32
 // CHECK-NEXT:    %alloc = memref.alloc() : memref<4xf32>
-// CHECK-NEXT:    scf.parallel (%arg5) = (%c0) to (%c4) step (%c1) {
-// CHECK-NEXT:      %1 = memref.load %arg1[%arg5] : memref<?xf32>
-// CHECK-NEXT:      memref.store %1, %alloc[%arg5] : memref<4xf32>
-// CHECK-NEXT:      %2 = arith.mulf %1, %arg0 : f32
-// CHECK-NEXT:      memref.store %2, %arg3[%arg5] : memref<?xf32>
+// CHECK-NEXT:    scf.parallel (%[[ARG5:.+]]) = (%c0) to (%c4) step (%c1) {
+// CHECK-NEXT:      %[[V1:.+]] = memref.load %[[ARG1]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      memref.store %[[V1]], %alloc[%[[ARG5]]] : memref<4xf32>
+// CHECK-NEXT:      %[[V2:.+]] = arith.mulf %[[V1]], %[[ARG0]] : f32
+// CHECK-NEXT:      memref.store %[[V2]], %[[ARG3]][%[[ARG5]]] : memref<?xf32>
 // CHECK-NEXT:      scf.reduce
 // CHECK-NEXT:    }
-// CHECK-NEXT:    %0 = scf.parallel (%arg5) = (%c0) to (%c4) step (%c1) init (%cst) -> f32 {
-// CHECK-NEXT:      %1 = memref.load %alloc[%arg5] : memref<4xf32>
-// CHECK-NEXT:      %2 = memref.load %arg4[%arg5] : memref<?xf32>
-// CHECK-NEXT:      memref.store %cst, %arg4[%arg5] : memref<?xf32>
-// CHECK-NEXT:      %3 = arith.mulf %2, %arg0 fastmath<fast> : f32
-// CHECK-NEXT:      %4 = arith.mulf %2, %1 fastmath<fast> : f32
-// CHECK-NEXT:      %5 = enzyme.atomic_rmw addf %3, %arg2[%arg5] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
-// CHECK-NEXT:      scf.reduce(%4 : f32) {
-// CHECK-NEXT:      ^bb0(%arg6: f32, %arg7: f32):
-// CHECK-NEXT:        %6 = arith.addf %arg6, %arg7 fastmath<fast> : f32
-// CHECK-NEXT:        scf.reduce.return %6 : f32
+// CHECK-NEXT:    %[[V0:.+]] = scf.parallel (%[[ARG5:.+]]) = (%c0) to (%c4) step (%c1) init (%cst) -> f32 {
+// CHECK-NEXT:      %[[V1:.+]] = memref.load %alloc[%[[ARG5]]] : memref<4xf32>
+// CHECK-NEXT:      %[[V2:.+]] = memref.load %[[ARG4]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      memref.store %cst, %[[ARG4]][%[[ARG5]]] : memref<?xf32>
+// CHECK-NEXT:      %[[V3:.+]] = arith.mulf %[[V2]], %[[ARG0]] fastmath<fast> : f32
+// CHECK-NEXT:      %[[V4:.+]] = arith.mulf %[[V2]], %[[V1]] fastmath<fast> : f32
+// CHECK-NEXT:      %[[V5:.+]] = enzyme.atomic_rmw addf %[[V3]], %[[ARG2]][%[[ARG5]]] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<?xf32>) -> f32
+// CHECK-NEXT:      scf.reduce(%[[V4]] : f32) {
+// CHECK-NEXT:      ^bb0(%[[ARG6:.+]]: f32, %[[ARG7:.+]]: f32):
+// CHECK-NEXT:        %[[V6:.+]] = arith.addf %[[ARG6]], %[[ARG7]] fastmath<fast> : f32
+// CHECK-NEXT:        scf.reduce.return %[[V6]] : f32
 // CHECK-NEXT:      }
 // CHECK-NEXT:    }
 // CHECK-NEXT:    memref.dealloc %alloc : memref<4xf32>
-// CHECK-NEXT:    return %0 : f32
+// CHECK-NEXT:    return %[[V0]] : f32
 // CHECK-NEXT:  }
 
