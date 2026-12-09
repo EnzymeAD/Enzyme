@@ -1036,8 +1036,11 @@ public:
 
 } // namespace
 
+// ThinLTO runs one backend per thread, each differentiating its own module,
+// so the cache is per thread: a shared map would race on insertion and
+// clearADInvariantGlobals would free another thread's analysis.
 static std::map<const Module *, std::unique_ptr<Analysis>> &cache() {
-  static std::map<const Module *, std::unique_ptr<Analysis>> C;
+  static thread_local std::map<const Module *, std::unique_ptr<Analysis>> C;
   return C;
 }
 
