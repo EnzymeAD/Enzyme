@@ -3887,6 +3887,14 @@ public:
       }
 
       if (!vd.isKnownPastPointer()) {
+        // All-ones bytes are a NaN in every floating point type, so a memset
+        // of them does not write floating point data to differentiate.
+        if (auto CI = dyn_cast<ConstantInt>(MS.getOperand(1)))
+          if (CI->isMinusOne())
+            vd = TypeTree(BaseType::Integer).Only(-1, &MS);
+      }
+
+      if (!vd.isKnownPastPointer()) {
         // If unknown type results, consider the intersection of all incoming.
         if (isa<PHINode>(MS.getOperand(0)) ||
             isa<SelectInst>(MS.getOperand(0))) {
