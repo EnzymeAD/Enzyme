@@ -45,6 +45,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 
 #include "llvm/Passes/PassBuilder.h"
 
@@ -79,6 +80,7 @@
 #include "EnzymeLogic.h"
 #include "GradientUtils.h"
 #include "PassUtils.h"
+#include "SkipZeroAdjointLoops.h"
 #include "TraceInterface.h"
 #include "TraceUtils.h"
 #include "Utils.h"
@@ -2816,6 +2818,12 @@ public:
       changed = true;
     }
 
+    // The functions that hold derivative code after the post-optimization
+    // pipeline: the ones Enzyme generated and the callers it rewrote.
+    StringSet<> ExistingFunctions, RewrittenFunctions;
+    for (Function &F : M)
+      ExistingFunctions.insert(F.getName());
+
     std::set<Function *> done;
     lowered.clear();
     prepared.clear();
@@ -2823,7 +2831,10 @@ public:
       if (F.empty())
         continue;
 
-      changed |= lowerEnzymeCalls(F, done);
+      if (lowerEnzymeCalls(F, done)) {
+        changed = true;
+        RewrittenFunctions.insert(F.getName());
+      }
     }
 
     for (Function &F : M) {
@@ -3017,6 +3028,17 @@ public:
       auto PM = PB.buildModuleSimplificationPipeline(OptimizationLevel::O2,
                                                      ThinOrFullLTOPhase::None);
       PM.run(M, MAM);
+      if (EnzymeSkipZeroAdjointLoops) {
+        for (Function &F : M) {
+          if (F.empty() || (ExistingFunctions.count(F.getName()) &&
+                            !RewrittenFunctions.count(F.getName())))
+            continue;
+          auto &LI = FAM.getResult<LoopAnalysis>(F);
+          auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
+          if (skipZeroAdjointLoops(F, LI, SE))
+            FAM.invalidate(F, PreservedAnalyses::none());
+        }
+      }
       if (EnzymeOMPOpt) {
         OpenMPOptPass().run(M, MAM);
         /// Attributor is run second time for promoted args to get attributes.
@@ -3657,6 +3679,10 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         }
         if (Name == "simple-gvn") {
           FPM.addPass(SimpleGVNNewPM());
+          return true;
+        }
+        if (Name == "enzyme-skip-zero-adjoint-loops") {
+          FPM.addPass(SkipZeroAdjointLoopsNewPM());
           return true;
         }
         return false;
