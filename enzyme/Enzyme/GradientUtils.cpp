@@ -7801,8 +7801,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
       // this is guarded because havent told cacheForReverse how to move
       if (mode == DerivativeMode::ReverseModeCombined)
         if (!li->isVolatile() && EnzymeLoopInvariantCache) {
-          if (auto AI = dyn_cast<AllocaInst>(liobj)) {
-            assert(isa<AllocaInst>(orig_liobj));
+          // The allocation may also be a heap allocation that was lowered
+          // back to the stack, which this cache does not handle.
+          auto AI = dyn_cast<AllocaInst>(liobj);
+          if (AI && isa<AllocaInst>(orig_liobj)) {
             if (auto AT = dyn_cast<ArrayType>(AI->getAllocatedType()))
               if (auto GEP =
                       dyn_cast<GetElementPtrInst>(li->getPointerOperand())) {
@@ -10157,14 +10159,51 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     }
   }
 
-  // Find the outermost loop of all stores, and the allocation/lifetime
-  Loop *outer = OrigLI->getLoopFor(V->getParent());
+  // Find the outermost loop of the allocation/lifetime and of all accesses.
+  Loop *AllocationLoop = OrigLI->getLoopFor(V->getParent());
+  Loop *outer = AllocationLoop;
   if (LifetimeStarts.size() == 1) {
     outer = OrigLI->getLoopFor((*LifetimeStarts.begin())->getParent());
   }
 
-  for (auto S : stores) {
+  for (auto S : stores)
     outer = getAncestor(outer, OrigLI->getLoopFor(S->getParent()));
+  for (auto S : storingOps)
+    outer = getAncestor(outer, OrigLI->getLoopFor(S->getParent()));
+  for (auto LI : loads)
+    outer = getAncestor(outer, OrigLI->getLoopFor(LI->getParent()));
+  for (auto &LI : loadLikeCalls)
+    outer = getAncestor(outer, OrigLI->getLoopFor(LI.loadCall->getParent()));
+
+  // An allocation in a loop is recreated in every iteration of the reverse
+  // loop, along with its shadow, so it can only be rematerialized at the scope
+  // of that loop.
+  if (AllocationLoop && outer != AllocationLoop) {
+    EmitWarning("NotPromotable", *V, " Could not promote allocation ", *V,
+                " due to use outside of its allocation loop");
+    return;
+  }
+
+  // Likewise, a pointer that reaches a phi in the header of a loop around that
+  // scope from within the loop is carried into a later iteration, where it may
+  // be used after the allocation and shadow of its own iteration are gone.
+  if (outer) {
+    for (auto &[cur, prev] : seen) {
+      auto PN = dyn_cast<PHINode>(cur);
+      if (!PN || notForAnalysis.count(PN->getParent()))
+        continue;
+      Loop *PL = OrigLI->getLoopFor(PN->getParent());
+      if (!PL || PL->getHeader() != PN->getParent() || !PL->contains(outer))
+        continue;
+      for (unsigned i = 0; i < PN->getNumIncomingValues(); i++) {
+        if (PN->getIncomingValue(i) != prev ||
+            !PL->contains(PN->getIncomingBlock(i)))
+          continue;
+        EmitWarning("NotPromotable", *V, " Could not promote allocation ", *V,
+                    " due to use in a later iteration via ", *PN);
+        return;
+      }
+    }
   }
   for (auto T : floatTransfersInto)
     outer = getAncestor(outer, OrigLI->getLoopFor(T->getParent()));
