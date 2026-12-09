@@ -212,6 +212,32 @@ static bool packRegistry(Module &M) {
   return true;
 }
 
+/// Defines `<name>_shadow` for the globals \p M defines whose shadow has a
+/// nonzero initializer (integer data keeps its value in the shadow). The other
+/// object files give such a global a zero-initialized common shadow, which this
+/// definition prevails over, so all of them see the initialized shadow even
+/// when no module that differentiates through the global defines it.
+static bool defineInitializedShadows(Module &M) {
+  bool Changed = false;
+  for (GlobalVariable &GV : M.globals()) {
+    if (M.getNamedValue((GV.getName() + "_shadow").str()))
+      continue;
+    Constant *Init = getInitializedGlobalShadowInit(GV);
+    if (!Init)
+      continue;
+    auto *Shadow = new GlobalVariable(
+        M, GV.getValueType(), /*isConstant=*/false,
+        GlobalValue::ExternalLinkage, Init, GV.getName() + "_shadow", &GV,
+        GlobalValue::NotThreadLocal, GV.getAddressSpace());
+    Shadow->setAlignment(std::max(GV.getAlign().valueOrOne(),
+                                  M.getDataLayout().getPreferredAlign(&GV)));
+    Shadow->setVisibility(GV.getVisibility());
+    Shadow->setDSOLocal(GV.isDSOLocal());
+    Changed = true;
+  }
+  return Changed;
+}
+
 /// Keeps the shadows that \p M defines for other object files external. Enzyme
 /// gives a global visible to other object files the common shadow
 /// `<name>_shadow` (see getOrCreateCommonGlobalShadow), and a program may
@@ -280,6 +306,7 @@ static bool restoreGlobalTypes(Module &M) {
 static bool requestImports(Module &M) {
   // Normally done already, unless the pipeline skipped that step.
   bool Changed = packRegistry(M);
+  Changed |= defineInitializedShadows(M);
   Changed |= keepShadowDefinitions(M);
   Changed |= recordGlobalTypes(M);
   DenseSet<GlobalValue::GUID> GUIDs;
@@ -449,6 +476,7 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   switch (S) {
   case Step::PackRegistry:
     Changed = packRegistry(M);
+    Changed |= defineInitializedShadows(M);
     Changed |= keepShadowDefinitions(M);
     Changed |= recordGlobalTypes(M);
     break;
