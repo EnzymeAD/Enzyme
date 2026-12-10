@@ -1654,6 +1654,69 @@ bool legalCombinedForwardReverse(
       }
       return;
     }
+    if (auto *MTI = dyn_cast<MemTransferInst>(I)) {
+      Value *origDst = MTI->getArgOperand(0);
+      if (!gutils->isConstantValue(origDst) &&
+          !isa<ConstantPointerNull>(origDst) &&
+          gutils->TR.query(origDst)[{-1}] != BaseType::Anything) {
+        // SubTransferHelper emits a forward-pass shadow copy for any non-float
+        // segment, which would read shadow/primal source memory before origop
+        // runs in the reverse pass.
+        auto &DL = MTI->getModule()->getDataLayout();
+        int shiftSize = -1;
+        size_t size = 1;
+        bool skip = false;
+        if (auto *ci = dyn_cast<ConstantInt>(MTI->getArgOperand(2))) {
+          size = ci->getLimitedValue();
+          if (size <= 1)
+            skip = true;
+          else
+            shiftSize = size > (size_t)INT_MAX ? -1 : (int)size;
+        }
+        if (!skip) {
+          TypeTree vd;
+          if (auto *MD = hasMetadata(MTI, "enzyme_truetype")) {
+            vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+          } else {
+            vd = gutils->TR.query(origDst).Data0().ShiftIndices(DL, 0,
+                                                                shiftSize, 0);
+            vd |= gutils->TR.query(MTI->getArgOperand(1))
+                      .Data0()
+                      .PurgeAnything()
+                      .ShiftIndices(DL, 0, shiftSize, 0);
+            if (MTI->getAttributes().hasParamAttr(0, "enzyme_type")) {
+              auto attr = MTI->getAttributes().getParamAttr(0, "enzyme_type");
+              auto TT =
+                  TypeTree::parse(attr.getValueAsString(), MTI->getContext());
+              vd |= TT.Data0().ShiftIndices(DL, 0, shiftSize, 0);
+            }
+          }
+          bool hasFloat = false;
+          bool allFloat = true;
+          for (const auto &pair : vd.getMapping()) {
+            if (pair.first.size() == 1) {
+              if (!pair.second.isFloat()) {
+                allFloat = false;
+                break;
+              }
+              hasFloat = true;
+            }
+          }
+          if (!hasFloat || !allFloat) {
+            legal = false;
+            if (EnzymePrintPerf) {
+              if (called)
+                llvm::errs() << " [mti] failed to replace function "
+                             << (called->getName()) << " due to " << *I << "\n";
+              else
+                llvm::errs() << " [mti] failed to replace function "
+                             << (*calledValue) << " due to " << *I << "\n";
+            }
+            return;
+          }
+        }
+      }
+    }
     if (I != origop && !isa<IntrinsicInst>(I) && isa<CallInst>(I)) {
       legal = false;
       if (EnzymePrintPerf) {
