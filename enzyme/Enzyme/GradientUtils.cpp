@@ -11360,8 +11360,7 @@ void GradientUtils::noteOwnCacheChunk(BasicBlock *header, BasicBlock *target,
     ownCacheChunks.insert(*key);
 }
 
-bool GradientUtils::mustUseOwnCacheChunk(BasicBlock *header,
-                                         BasicBlock *target,
+bool GradientUtils::mustUseOwnCacheChunk(BasicBlock *header, BasicBlock *target,
                                          Value *extraSize) const {
   if (!primalOwnCacheChunksP)
     return false;

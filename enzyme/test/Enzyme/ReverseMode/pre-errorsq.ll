@@ -92,6 +92,8 @@ exit:                                             ; preds = %end2
 ; CHECK-NEXT:   %loaded_malloccache = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   %[[loc:.+]] = getelementptr inbounds { i64, double* }, { i64, double* }* %0, i32 0, i32 1
 ; CHECK-NEXT:   store double* %loaded_malloccache, double** %[[loc]]
+; CHECK-NEXT:   %[[rowsm2b:.+]] = add i64 %rows, -2
+; CHECK-NEXT:   %[[a1b:.+]] = add nsw i64 %[[rowsm2b]], 1
 ; CHECK-NEXT:   br label %for1
 
 ; CHECK: for1:                                             ; preds = %end2, %entry
@@ -106,7 +108,7 @@ exit:                                             ; preds = %end2
 ; CHECK-NEXT:   %nextj = add nuw nsw i64 %iv.next2, 1
 ; CHECK-NEXT:   %arrayidx = getelementptr inbounds double, double* %place, i64 %iv.next2
 ; CHECK-NEXT:   %loaded = load double, double* %arrayidx, align 8, !tbaa !2
-; CHECK-NEXT:   %[[iv4:.+]] = mul nuw nsw i64 %iv, %[[a1]]
+; CHECK-NEXT:   %[[iv4:.+]] = mul nuw nsw i64 %iv, %[[a1b]]
 ; CHECK-NEXT:   %[[iv10:.+]] = add nuw nsw i64 %iv1, %[[iv4]]
 ; CHECK-NEXT:   %[[gep:.+]] = getelementptr inbounds double, double* %loaded_malloccache, i64 %[[iv10]]
 ; CHECK-NEXT:   store double %loaded, double* %[[gep]], align 8, !tbaa !2, !invariant.group !

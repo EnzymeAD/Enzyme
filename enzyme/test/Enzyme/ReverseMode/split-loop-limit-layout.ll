@@ -1,5 +1,9 @@
-; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-global-activity=1 -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 17 ]; then %opt < %s %OPnewLoadEnzyme -enzyme-global-activity=1 -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s; fi
 
+; LLVM 15 and 16 pick other values to cache here (%lo and %hi rather than %n),
+; which avoids the layout question this test is about. The layout below was
+; checked on LLVM 24.
+;
 ; In split mode the augmented forward pass and the reverse pass must lay out
 ; the cache of %v the same way. The inner trip count %n comes from loads of
 ; @bounds that may be overwritten after the call, so the reverse pass cannot
