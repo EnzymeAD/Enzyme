@@ -3526,7 +3526,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
 
   // PHINodes to replace that will contain true iff the predecessor was given
   // basicblock
-  std::map<BasicBlock *, PHINode *> replacePHIs;
+  MapVector<BasicBlock *, PHINode *> replacePHIs;
   SmallVector<SelectInst *, 4> selects;
 
   IRBuilder<> phibuilder(BB2);
@@ -3812,7 +3812,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
         targetToPreds.begin()->first);
 
   } else {
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         phiTargetToPreds;
     for (auto pair : replacePHIs) {
       phiTargetToPreds[pair.first].emplace_back(pair.first, BB);
@@ -3828,7 +3828,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
     gutils->branchToCorrespondingTarget(BB, phibuilder, phiTargetToPreds,
                                         &replacePHIs);
 
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         targetToPreds;
     for (auto pred : predecessors(BB)) {
       targetToPreds[gutils->getReverseOrLatchMerge(pred, BB)].emplace_back(pred,

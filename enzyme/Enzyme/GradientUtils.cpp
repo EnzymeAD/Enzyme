@@ -8634,11 +8634,11 @@ BasicBlock *GradientUtils::originalForReverseBlock(BasicBlock &BB2) const {
 //   particular target
 void GradientUtils::branchToCorrespondingTarget(
     BasicBlock *ctx, IRBuilder<> &BuilderM,
-    const std::map<BasicBlock *,
-                   std::vector<std::pair</*pred*/ BasicBlock *,
-                                         /*successor*/ BasicBlock *>>>
+    const MapVector<BasicBlock *,
+                    std::vector<std::pair</*pred*/ BasicBlock *,
+                                          /*successor*/ BasicBlock *>>>
         &targetToPreds,
-    const std::map<BasicBlock *, PHINode *> *replacePHIs) {
+    const MapVector<BasicBlock *, PHINode *> *replacePHIs) {
   assert(targetToPreds.size() > 0);
   if (replacePHIs) {
     if (replacePHIs->size() == 0)
@@ -8676,6 +8676,7 @@ void GradientUtils::branchToCorrespondingTarget(
   std::map<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
            std::set<BasicBlock *>>
       done;
+  SmallSetVector<BasicBlock *, 8> blocks;
   {
     std::deque<
         std::tuple<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
@@ -8702,6 +8703,7 @@ void GradientUtils::branchToCorrespondingTarget(
       if (done[edge].count(target))
         continue;
       done[edge].insert(target);
+      blocks.insert(block);
 
       // If this block dominates the context, don't go back up as any
       // predecessors won't contain the conditions.
@@ -8733,20 +8735,6 @@ void GradientUtils::branchToCorrespondingTarget(
     T = Type::getInt32Ty(BuilderM.getContext());
 
   Instruction *equivalentTerminator = nullptr;
-
-  std::set<BasicBlock *> blocks;
-
-  // llvm::errs() << "\n\n<DONE = " << ctx->getName() << ">\n";
-  for (auto pair : done) {
-    const auto &edge = pair.first;
-    blocks.insert(edge.first);
-    // llvm::errs() << " edge  (" << edge.first->getName() << ", "
-    //             << edge.second->getName() << ") : [";
-    // for (auto s : pair.second)
-    //  llvm::errs() << s->getName() << ",";
-    // llvm::errs() << "]\n";
-  }
-  // llvm::errs() << "</DONE>\n";
 
   if (targetToPreds.size() == 3) {
     // Try `block` as a potential first split point.
@@ -9127,9 +9115,10 @@ nofast:;
   SmallVector<BasicBlock *, 4> targets;
   {
     size_t idx = 0;
-    std::map<BasicBlock * /*storingblock*/,
-             std::map<ConstantInt * /*target*/,
-                      std::vector<BasicBlock *> /*predecessors*/>>
+    // Preserve insertion order so cache stores are emitted deterministically.
+    MapVector<BasicBlock * /*storingblock*/,
+              std::map<ConstantInt * /*target*/,
+                       std::vector<BasicBlock *> /*predecessors*/>>
         storing;
     for (const auto &pair : targetToPreds) {
       for (auto pred : pair.second) {
