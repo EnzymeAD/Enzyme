@@ -4878,12 +4878,34 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     auto callval = call.getCalledOperand();
 
     for (auto rmat : gutils->backwardsOnlyShadows) {
-      if (gutils->allocationsToBeRematerialized.count(rmat.first) &&
-          rmat.second.frees.count(&call)) {
+      if (rmat.second.frees.count(&call)) {
+        // The forward pass of split mode has its own copy of a shadow which
+        // the primal initializes: the reverse pass creates another, so
+        // nothing hands this one to it. Free it along with the primal,
+        // whether or not the primal itself is rematerialized.
         bool shouldFree = false;
         if (rmat.second.primalInitialize) {
           if (Mode == DerivativeMode::ReverseModePrimal)
             shouldFree = true;
+        }
+
+        // A call that may free several allocations, e.g. through a phi, frees
+        // the shadow of whichever it is given. That is only the forward
+        // pass's to free if it owns the shadow of each of them.
+        if (shouldFree) {
+          SmallVector<const Value *, 2> objects;
+          getUnderlyingObjects(call.getArgOperand(0), objects);
+          for (auto obj : objects) {
+            if (isa<ConstantPointerNull>(obj))
+              continue;
+            auto found =
+                gutils->backwardsOnlyShadows.find(const_cast<Value *>(obj));
+            if (found == gutils->backwardsOnlyShadows.end() ||
+                !found->second.primalInitialize) {
+              shouldFree = false;
+              break;
+            }
+          }
         }
 
         if (shouldFree) {
@@ -4892,10 +4914,20 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           auto origfree = call.getArgOperand(0);
           auto tofree = gutils->invertPointerM(origfree, Builder2);
           if (tofree != origfree) {
-            SmallVector<Value *, 2> args = {tofree};
-            CallInst *CI =
-                Builder2.CreateCall(call.getFunctionType(), callval, args);
-            CI->setAttributes(call.getAttributes());
+            // Any further arguments, e.g. the size of a sized delete, are
+            // those of the primal.
+            auto rule = [&](Value *tofree) {
+              SmallVector<Value *, 2> args = {tofree};
+              for (size_t i = 1; i < call.arg_size(); i++)
+                args.push_back(
+                    gutils->getNewFromOriginal(call.getArgOperand(i)));
+              CallInst *CI =
+                  Builder2.CreateCall(call.getFunctionType(), callval, args);
+              CI->setAttributes(call.getAttributes());
+              CI->setCallingConv(call.getCallingConv());
+              CI->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+            };
+            applyChainRule(Builder2, rule, tofree);
           }
         }
         break;
