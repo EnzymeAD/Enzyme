@@ -1577,19 +1577,49 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         limit = contexts[i].allocLimit;
 
       // Attempt to compute the limit of this loop at the corresponding
-      // allocation preheader. This is null if it was not legal to compute
-      limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
-                            UnwrapMode::AttemptFullUnwrap);
+      // allocation preheader. This is null if it was not legal to compute.
+      //
+      // In split mode, the augmented forward pass and the reverse pass each
+      // compute this, and must agree: one allocates the cache and the other
+      // indexes it. They can disagree in both directions:
+      //  * The forward pass still has every primal value, the reverse pass
+      //    only those it can recompute or reads from the tape. So decide
+      //    whether the limit can be moved by recomputing it alone, not by
+      //    reusing a primal value that happens to dominate the preheader
+      //    (only the forward pass has it).
+      //  * The reverse pass reads memory in its final state, so it can
+      //    recompute loads at the preheader that the forward pass cannot.
+      //    So the reverse pass gives a loop its own chunk whenever the
+      //    forward pass did (see mustUseOwnCacheChunk).
+      bool shared = cacheLayoutSharedAcrossPasses();
+      BasicBlock *const target = allocationPreheaders[i];
+      Value *const keyExtra = i == 0 ? extraSize : nullptr;
+      bool forcedOwn =
+          shared && mustUseOwnCacheChunk(contexts[i].header, target, keyExtra);
+      if (forcedOwn) {
+        limitMinus1 = nullptr;
+      } else if (shared) {
+        bool prev = unwrapOnlyRecomputable;
+        unwrapOnlyRecomputable = true;
+        limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
+                              UnwrapMode::AttemptFullUnwrap,
+                              /*scope*/ nullptr, /*permitCache*/ false);
+        unwrapOnlyRecomputable = prev;
+      } else
+        limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
+                              UnwrapMode::AttemptFullUnwrap);
 
       // We have a loop with static bounds, but whose limit is not available
       // to be computed at the current loop preheader (such as the innermost
       // loop of triangular iteration domain) Handle this case like a dynamic
       // loop and create a new chunk.
       if (limitMinus1 == nullptr) {
-        EmitWarning("NoOuterLimit", *cast<Instruction>(&*limit),
-                    "Could not compute outermost loop limit by moving value ",
-                    *limit, " computed at block", contexts[i].header->getName(),
-                    " function ", contexts[i].header->getParent()->getName());
+        if (!forcedOwn)
+          EmitWarning("NoOuterLimit", *cast<Instruction>(&*limit),
+                      "Could not compute outermost loop limit by moving value ",
+                      *limit, " computed at block",
+                      contexts[i].header->getName(), " function ",
+                      contexts[i].header->getParent()->getName());
         allocationPreheaders[i] = contexts[i].preheader;
         allocationBuilder.SetInsertPoint(&allocationPreheaders[i]->back());
         limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
@@ -1600,9 +1630,16 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
           llvm::errs() << "limit: " << *limit << "\n";
         }
         assert(limitMinus1 != nullptr);
-      } else if (i == 0 && extraSize &&
-                 unwrapM(extraSize, allocationBuilder, prevMap,
-                         UnwrapMode::AttemptFullUnwrap) == nullptr) {
+      } else if (i == 0 && extraSize && [&]() {
+                   bool prev = unwrapOnlyRecomputable;
+                   unwrapOnlyRecomputable = shared;
+                   Value *v = unwrapM(extraSize, allocationBuilder, prevMap,
+                                      UnwrapMode::AttemptFullUnwrap,
+                                      /*scope*/ nullptr,
+                                      /*permitCache*/ !shared);
+                   unwrapOnlyRecomputable = prev;
+                   return v == nullptr;
+                 }()) {
         EmitWarning(
             "NoOuterLimit", *cast<Instruction>(extraSize), newFunc,
             cast<Instruction>(extraSize)->getParent(),
@@ -1613,6 +1650,8 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         allocationBuilder.SetInsertPoint(&allocationPreheaders[i]->back());
       }
       assert(limitMinus1 != nullptr);
+      if (shared && allocationPreheaders[i] == contexts[i].preheader)
+        noteOwnCacheChunk(contexts[i].header, target, keyExtra);
 
       ValueToValueMapTy reverseMap;
       // Iterate from outermost loop down

@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "llvm/IR/Function.h"
@@ -98,6 +99,13 @@ static inline llvm::raw_ostream &operator<<(llvm::raw_ostream &o, CacheType c) {
   return o << str(c);
 }
 
+//! A loop whose cache got its own chunk in getSubLimits: the original loop
+//! header, the original allocation preheader it was not allocated at, the
+//! original extra size (if any) and whether there was an extra size.
+using OwnCacheChunkKey =
+    std::tuple<const llvm::BasicBlock *, const llvm::BasicBlock *,
+               const llvm::Value *, bool>;
+
 //! return structtype if recursive function
 class AugmentedReturn {
 public:
@@ -131,6 +139,10 @@ public:
   //! differ, e.g. when only the augmented function returns the primal.
   std::set<const llvm::Value *> primalUnnecessaryValues;
   std::map<const llvm::Value *, bool> primalKnownRecomputeHeuristic;
+
+  //! The loops whose cache the augmented pass gave their own chunk. The
+  //! reverse pass of split mode does the same for them, see getSubLimits.
+  std::set<OwnCacheChunkKey> ownCacheChunks;
 
   bool isComplete;
 

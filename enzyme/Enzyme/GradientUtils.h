@@ -195,6 +195,13 @@ public:
   const std::map<const llvm::Value *, bool> *primalKnownRecomputeHeuristicP =
       nullptr;
 
+  /// The loops (by original header, original allocation target and original
+  /// extra size, see noteOwnCacheChunk) that the augmented pass gave their own
+  /// cache chunk. Recorded in ReverseModePrimal.
+  std::set<OwnCacheChunkKey> ownCacheChunks;
+  /// In the reverse pass of split mode, the augmented pass's ownCacheChunks.
+  const std::set<OwnCacheChunkKey> *primalOwnCacheChunksP = nullptr;
+
   llvm::SmallVector<llvm::OperandBundleDef, 2> getInvertedBundles(
       llvm::CallInst *orig, llvm::ArrayRef<ValueType> types,
       llvm::IRBuilder<> &Builder2, bool lookup,
@@ -226,6 +233,19 @@ public:
                                            bool pickTrue);
 
   bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) const override;
+
+  bool cacheLayoutSharedAcrossPasses() const override {
+    return mode == DerivativeMode::ReverseModePrimal ||
+           mode == DerivativeMode::ReverseModeGradient;
+  }
+
+  std::optional<OwnCacheChunkKey>
+  getOwnCacheChunkKey(llvm::BasicBlock *header, llvm::BasicBlock *target,
+                      llvm::Value *extraSize) const;
+  void noteOwnCacheChunk(llvm::BasicBlock *header, llvm::BasicBlock *target,
+                         llvm::Value *extraSize) override;
+  bool mustUseOwnCacheChunk(llvm::BasicBlock *header, llvm::BasicBlock *target,
+                            llvm::Value *extraSize) const override;
 
   llvm::DebugLoc getNewFromOriginal(const llvm::DebugLoc L) const;
 

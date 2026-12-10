@@ -801,7 +801,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     // if (inst->getParent() == &newFunc->getEntryBlock()) {
     //  return inst;
     //}
-    if (inst->getParent()->getParent() == newFunc &&
+    if (!unwrapOnlyRecomputable && inst->getParent()->getParent() == newFunc &&
         isOriginalBlock(*BuilderM.GetInsertBlock())) {
       if (BuilderM.GetInsertBlock()->size() &&
           BuilderM.GetInsertPoint() != BuilderM.GetInsertBlock()->end()) {
@@ -2534,7 +2534,8 @@ endCheck:
   }
 
   if (auto inst = dyn_cast<Instruction>(val)) {
-    if (isOriginalBlock(*BuilderM.GetInsertBlock())) {
+    if (!unwrapOnlyRecomputable &&
+        isOriginalBlock(*BuilderM.GetInsertBlock())) {
       if (BuilderM.GetInsertBlock()->size() &&
           BuilderM.GetInsertPoint() != BuilderM.GetInsertBlock()->end()) {
         if (DT.dominates(inst, &*BuilderM.GetInsertPoint())) {
@@ -11336,4 +11337,34 @@ void GradientUtils::replaceAndRemoveUnwrapCacheFor(llvm::Value *A,
   for (auto I : toErase) {
     erase(I);
   }
+}
+
+std::optional<OwnCacheChunkKey>
+GradientUtils::getOwnCacheChunkKey(BasicBlock *header, BasicBlock *target,
+                                   Value *extraSize) const {
+  auto *origHeader = isOriginal(header);
+  auto *origTarget = isOriginal(target);
+  if (!origHeader || !origTarget)
+    return {};
+  const Value *origExtra = extraSize ? isOriginal(extraSize) : nullptr;
+  return OwnCacheChunkKey(origHeader, origTarget, origExtra,
+                          extraSize != nullptr);
+}
+
+void GradientUtils::noteOwnCacheChunk(BasicBlock *header, BasicBlock *target,
+                                      Value *extraSize) {
+  if (mode != DerivativeMode::ReverseModePrimal)
+    return;
+  if (auto key = getOwnCacheChunkKey(header, target, extraSize))
+    ownCacheChunks.insert(*key);
+}
+
+bool GradientUtils::mustUseOwnCacheChunk(BasicBlock *header,
+                                         BasicBlock *target,
+                                         Value *extraSize) const {
+  if (!primalOwnCacheChunksP)
+    return false;
+  if (auto key = getOwnCacheChunkKey(header, target, extraSize))
+    return primalOwnCacheChunksP->count(*key);
+  return false;
 }

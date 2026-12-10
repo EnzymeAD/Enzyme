@@ -3318,6 +3318,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       unnecessaryValues.begin(), unnecessaryValues.end());
   AugmentedCachedFunctions.find(tup)->second.primalKnownRecomputeHeuristic =
       gutils->knownRecomputeHeuristic;
+  AugmentedCachedFunctions.find(tup)->second.ownCacheChunks =
+      gutils->ownCacheChunks;
   AugmentedCachedFunctions.find(tup)->second.isComplete = true;
 
   for (auto pair : gfnusers) {
@@ -4529,6 +4531,9 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       augmenteddata ? augmenteddata->can_modref_map
                     : CA.compute_uncacheable_load_map();
   gutils->can_modref_map = &can_modref_map;
+  // Set before anything below can create a cache (see getSubLimits).
+  if (augmenteddata && key.mode == DerivativeMode::ReverseModeGradient)
+    gutils->primalOwnCacheChunksP = &augmenteddata->ownCacheChunks;
 
   std::map<std::pair<Instruction *, CacheType>, int> mapping;
   if (augmenteddata)

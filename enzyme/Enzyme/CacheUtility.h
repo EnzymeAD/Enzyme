@@ -404,6 +404,36 @@ public:
 
   virtual bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) const = 0;
 
+  /// True if the cache layout chosen here must also be chosen by a separately
+  /// generated pass (the augmented forward pass and the reverse pass of split
+  /// mode). getSubLimits then decides whether a loop limit can be computed
+  /// outside its loop from the legality of recomputing it alone, never from a
+  /// value only one of the passes has (see unwrapM).
+  virtual bool cacheLayoutSharedAcrossPasses() const { return false; }
+
+  /// Called by getSubLimits when it gives the loop with the given header its
+  /// own cache chunk, instead of allocating it at target (the allocation
+  /// preheader of the enclosing chunk). extraSize is the one getSubLimits got.
+  virtual void noteOwnCacheChunk(llvm::BasicBlock *header,
+                                 llvm::BasicBlock *target,
+                                 llvm::Value *extraSize) {}
+
+  /// True if getSubLimits must give the loop with the given header its own
+  /// cache chunk, because a separately generated pass that shares the cache
+  /// did so (see noteOwnCacheChunk).
+  virtual bool mustUseOwnCacheChunk(llvm::BasicBlock *header,
+                                    llvm::BasicBlock *target,
+                                    llvm::Value *extraSize) const {
+    return false;
+  }
+
+protected:
+  /// While set, unwrapM does not reuse an instruction of the function just
+  /// because it dominates the insertion point: it unwraps it as if it had to
+  /// be recomputed. Set by getSubLimits, see cacheLayoutSharedAcrossPasses.
+  bool unwrapOnlyRecomputable = false;
+
+public:
   /// If an allocation is requested to be freed, this subclass will be called to
   /// chose how and where to free it. It is by default not implemented, falling
   /// back to an error. Subclasses who want to free memory should implement this
