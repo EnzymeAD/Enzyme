@@ -52,6 +52,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -10054,6 +10055,8 @@ struct ByteRange {
   int64_t End;
 };
 
+} // namespace
+
 // Return the exact half-open byte range [Begin, End) relative to BaseV accessed
 // by a simple load, store, or constant-length memset, when the pointer resolves
 // strictly through bitcasts and constant-offset GEPs in BaseV's address space
@@ -10153,6 +10156,8 @@ static std::optional<ByteRange> getConstantAccessRange(const DataLayout &DL,
                    static_cast<int64_t>(Begin + Size)};
 }
 
+namespace {
+
 // Static interval tree over constant-range stores in a single BasicBlock.
 // Each node tracks the maximum End offset and the latest instruction (by
 // comesBefore) in its range, allowing O(log S) pruning of both non-overlapping
@@ -10189,14 +10194,13 @@ struct FixedStoreIntervalTree {
   void finalize() {
     if (Entries.empty())
       return;
-    std::sort(Entries.begin(), Entries.end(),
-              [](const Entry &A, const Entry &B) {
-                if (A.Begin != B.Begin)
-                  return A.Begin < B.Begin;
-                if (A.End != B.End)
-                  return A.End < B.End;
-                return A.Inst->comesBefore(B.Inst);
-              });
+    llvm::sort(Entries, [](const Entry &A, const Entry &B) {
+      if (A.Begin != B.Begin)
+        return A.Begin < B.Begin;
+      if (A.End != B.End)
+        return A.End < B.End;
+      return A.Inst->comesBefore(B.Inst);
+    });
     Nodes.resize(4 * Entries.size());
     build(1, 0, Entries.size() - 1);
   }
@@ -10299,8 +10303,8 @@ public:
     };
     for (auto &KV : PerBlock) {
       auto &BS = KV.second;
-      std::sort(BS.AllStores.begin(), BS.AllStores.end(), ByOrder);
-      std::sort(BS.UnknownStores.begin(), BS.UnknownStores.end(), ByOrder);
+      llvm::sort(BS.AllStores, ByOrder);
+      llvm::sort(BS.UnknownStores, ByOrder);
       BS.FixedTree.finalize();
     }
   }
