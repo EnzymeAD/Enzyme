@@ -10483,7 +10483,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   exitL:;
     if (shadowpromotable) {
       backwardsOnlyShadows[V] = ShadowRematerializer(
-          stores, frees, primalInitializationOfShadow, outer);
+          stores, frees, floatTransfers, primalInitializationOfShadow, outer);
     }
   }
 

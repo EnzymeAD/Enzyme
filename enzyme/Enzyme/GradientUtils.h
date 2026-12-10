@@ -298,6 +298,12 @@ public:
     /// Operations which deallocate the value.
     llvm::SmallPtrSet<llvm::Instruction *, 1> frees;
 
+    /// Memory transfers of floating point data to or from the value. Their
+    /// derivative only touches the shadows in the reverse pass, so unlike the
+    /// stores nothing is rerun for them. The derivative of the transfer checks
+    /// that it indeed treats all of the data as floating point.
+    llvm::SmallPtrSet<llvm::Instruction *, 1> floatTransfers;
+
     /// Whether the shadow must be initialized in the primal.
     bool primalInitialize;
 
@@ -309,10 +315,12 @@ public:
     ShadowRematerializer(
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &stores,
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &frees,
+        const llvm::SmallPtrSetImpl<llvm::Instruction *> &floatTransfers,
         bool primalInitialize, llvm::Loop *LI)
         : stores(stores.begin(), stores.end()),
-          frees(frees.begin(), frees.end()), primalInitialize(primalInitialize),
-          LI(LI) {}
+          frees(frees.begin(), frees.end()),
+          floatTransfers(floatTransfers.begin(), floatTransfers.end()),
+          primalInitialize(primalInitialize), LI(LI) {}
   };
 
   llvm::ValueMap<llvm::Value *, Rematerializer> rematerializableAllocations;

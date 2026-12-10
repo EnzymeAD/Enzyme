@@ -4402,6 +4402,18 @@ public:
     // llvm::errs() << "MIT: " << MTI << "|size: " << size << " vd: " <<
     // vd.str() << "\n";
 
+#ifndef NDEBUG
+    // computeForwardingProperties lets the shadow of an allocation that this
+    // transfer uses be created in the reverse pass only, because all of the
+    // data is floating point. Any other data would have its shadow copied in
+    // the forward pass, where that allocation has no shadow.
+    for (const auto &pair : gutils->backwardsOnlyShadows)
+      if (pair.second.floatTransfers.count(&MTI))
+        for (const auto &segment : toIterate)
+          assert(std::get<0>(segment) &&
+                 "non floating point data in a float memory transfer");
+#endif
+
     unsigned dstalign = dstAlign.valueOrOne().value();
     unsigned srcalign = srcAlign.valueOrOne().value();
 
