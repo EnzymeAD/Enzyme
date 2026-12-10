@@ -10164,6 +10164,7 @@ static void
 computeShadowZeroNeeds(Instruction *V, TypeResults &TR,
                        const TargetLibraryInfo &TLI, const DataLayout &DL,
                        const SmallPtrSetImpl<BasicBlock *> &NotForAnalysis,
+                       const SmallPtrSetImpl<Instruction *> &FloatTransfers,
                        bool &NeedsZero, bool &PrimalNeedsZero) {
   NeedsZero = false;
   PrimalNeedsZero = false;
@@ -10288,6 +10289,12 @@ computeShadowZeroNeeds(Instruction *V, TypeResults &TR,
             NeedsZero = true;
             PrimalNeedsZero = true;
           }
+          break;
+        case Intrinsic::memcpy:
+        case Intrinsic::memmove:
+          NeedsZero = true;
+          if (!FloatTransfers.count(II))
+            PrimalNeedsZero = true;
           break;
         default:
           NeedsZero = true;
@@ -10719,13 +10726,13 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       bool primalNeedsZero = true;
       if (primalInitializationOfShadow && outer &&
           outer->contains(V->getParent())) {
-        computeShadowZeroNeeds(V, TR, TLI,
-                               newFunc->getParent()->getDataLayout(),
-                               notForAnalysis, needsZero, primalNeedsZero);
+        computeShadowZeroNeeds(
+            V, TR, TLI, newFunc->getParent()->getDataLayout(), notForAnalysis,
+            floatTransfers, needsZero, primalNeedsZero);
       }
-      backwardsOnlyShadows[V] =
-          ShadowRematerializer(stores, frees, primalInitializationOfShadow,
-                               needsZero, primalNeedsZero, outer);
+      backwardsOnlyShadows[V] = ShadowRematerializer(
+          stores, frees, floatTransfers, primalInitializationOfShadow,
+          needsZero, primalNeedsZero, outer);
     }
   }
 
