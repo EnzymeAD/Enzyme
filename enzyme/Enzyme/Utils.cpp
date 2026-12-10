@@ -5432,6 +5432,45 @@ void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
   EmitNoTypeError(message, inst, inst.getDebugLoc(), gutils, Builder2);
 }
 
+llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
+                               const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                               llvm::IRBuilder<> &Builder2,
+                               llvm::StringRef RemarkName) {
+  auto *inst = dyn_cast<Instruction>(&val);
+  Function *F = inst ? inst->getParent()->getParent() : gutils->oldFunc;
+  if (CustomErrorHandler) {
+    LLVMBuilderRef BR = startCallbackBuilder(Builder2);
+    Value *res = unwrap(CustomErrorHandler(
+        message.c_str(), wrap(&val), ErrorType::NoShadow, gutils, nullptr, BR));
+    finishCallbackBuilder(BR, Builder2);
+    return res;
+  } else if (EnzymeRuntimeError) {
+    auto &M = *F->getParent();
+    FunctionType *FT = FunctionType::get(Type::getInt32Ty(M.getContext()),
+                                         {getInt8PtrTy(M.getContext())}, false);
+    std::string str;
+    raw_string_ostream ss(str);
+    ss << message << "\n";
+    if (inst)
+      emit_backtrace(inst, ss);
+    auto msg = getString(M, ss.str());
+    auto PutsF = M.getOrInsertFunction("puts", FT);
+    Builder2.CreateCall(PutsF, msg);
+
+    FunctionType *FT2 =
+        FunctionType::get(Type::getVoidTy(M.getContext()),
+                          {Type::getInt32Ty(M.getContext())}, false);
+
+    auto ExitF = M.getOrInsertFunction("exit", FT2);
+    Builder2.CreateCall(ExitF,
+                        ConstantInt::get(Type::getInt32Ty(M.getContext()), 1));
+    return nullptr;
+  } else {
+    EmitFailure(RemarkName, Loc, F, message);
+    return nullptr;
+  }
+}
+
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length) {
   // Each (type, offset) entry describes the bytes from its offset up to the

@@ -231,6 +231,7 @@ extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
+extern llvm::cl::opt<bool> EnzymeRuntimeError;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -446,6 +447,17 @@ void EmitNoTypeError(const std::string &, llvm::Value &val,
 /// As above, reported at the location of inst.
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
+
+/// Report that a shadow value could not be found for val. val need not be an
+/// instruction (e.g. it may be an argument, global variable, or constant), and
+/// Loc is where to report the error, in the function of val if it is an
+/// instruction and the one gutils is differentiating otherwise. Returns the
+/// shadow value supplied by a custom error handler, or nullptr if none was
+/// supplied.
+llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
+                               const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                               llvm::IRBuilder<> &B,
+                               llvm::StringRef RemarkName = "NoShadow");
 
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();

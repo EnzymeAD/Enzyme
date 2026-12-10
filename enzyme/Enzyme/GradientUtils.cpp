@@ -6408,40 +6408,24 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       ss << "cannot compute with global variable that doesn't have marked "
             "shadow global\n";
       ss << *arg << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res =
-            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                      ErrorType::NoShadow, this, nullptr, BR));
-        finishCallbackBuilder(BR, BuilderM);
+      if (Value *res = EmitNoShadowError(ss.str(), *arg,
+                                         BuilderM.getCurrentDebugLocation(),
+                                         this, BuilderM, "InvertGlobal"))
         return res;
-      } else {
-        EmitFailure("InvertGlobal", BuilderM.getCurrentDebugLocation(), oldFunc,
-                    ss.str());
-      }
       return UndefValue::get(getShadowType(arg->getType()));
     }
     auto md = arg->getMetadata("enzyme_shadow");
     if (!isa<MDTuple>(md)) {
-      llvm::errs() << *arg << "\n";
-      llvm::errs() << *md << "\n";
       std::string s;
       llvm::raw_string_ostream ss(s);
       ss << "cannot compute with global variable that doesn't have marked "
             "shadow global as mdtuple\n";
       ss << *arg << "\n";
       ss << " md: " << *md << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res =
-            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                      ErrorType::NoShadow, this, nullptr, BR));
-        finishCallbackBuilder(BR, BuilderM);
+      if (Value *res = EmitNoShadowError(ss.str(), *arg,
+                                         BuilderM.getCurrentDebugLocation(),
+                                         this, BuilderM, "InvertGlobal"))
         return res;
-      } else {
-        EmitFailure("InvertGlobal", BuilderM.getCurrentDebugLocation(), oldFunc,
-                    ss.str());
-      }
       return UndefValue::get(getShadowType(arg->getType()));
     }
     auto md2 = cast<MDTuple>(md);
@@ -7331,30 +7315,27 @@ end:;
     return Constant::getNullValue(getShadowType(oval->getType()));
   }
 
-  if (CustomErrorHandler) {
-    std::string str;
-    raw_string_ostream ss(str);
-    ss << "cannot find shadow for " << *oval;
-    LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-    auto iv = unwrap(CustomErrorHandler(
-        str.c_str(), wrap(oval), ErrorType::NoShadow, this, nullptr, BR));
-    finishCallbackBuilder(BR, BuilderM);
-    if (iv) {
-      invertedPointers.insert(
-          std::make_pair((const Value *)oval, InvertedPointerVH(this, iv)));
-      return iv;
-    }
+  std::string str;
+  raw_string_ostream ss(str);
+  ss << "cannot find shadow for " << *oval;
+  DebugLoc loc = BuilderM.getCurrentDebugLocation();
+  if (auto *inst = dyn_cast<Instruction>(oval))
+    if (inst->getDebugLoc())
+      loc = inst->getDebugLoc();
+  if (Value *iv = EmitNoShadowError(ss.str(), *oval, loc, this, BuilderM)) {
+    invertedPointers.insert(
+        std::make_pair((const Value *)oval, InvertedPointerVH(this, iv)));
+    return iv;
   }
 
-  llvm::errs() << *newFunc->getParent() << "\n";
-  llvm::errs() << "fn:" << *newFunc << "\noval=" << *oval
-               << " icv=" << isConstantValue(oval) << "\n";
-  for (auto z : invertedPointers) {
-    llvm::errs() << "available inversion for " << *z.first << " of "
-                 << *z.second << "\n";
-  }
-  assert(0 && "cannot find deal with ptr that isnt arg");
-  report_fatal_error("cannot find deal with ptr that isnt arg");
+  Type *shadowTy = getShadowType(oval->getType());
+  Value *fallback = shadowTy->isTokenTy()
+                        ? static_cast<Value *>(UndefValue::get(shadowTy))
+                        : Constant::getNullValue(shadowTy);
+  if (!EnzymeRuntimeError)
+    invertedPointers.insert(
+        std::make_pair((const Value *)oval, InvertedPointerVH(this, fallback)));
+  return fallback;
 }
 
 /// Whether an access through ar2 can stand in for an access through ar1 at the
