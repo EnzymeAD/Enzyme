@@ -301,18 +301,29 @@ public:
     /// Whether the shadow must be initialized in the primal.
     bool primalInitialize;
 
+    /// Whether the shadow must be zeroed for reverse or split-forward
+    /// derivative computation (i.e. it may hold floating-point data).
+    bool needsZero;
+
+    /// Whether the augmented forward pass's own copy of a primal-initialized
+    /// shadow must be zeroed (e.g. when un-mirrored float bytes could be read
+    /// by a subcall or a mixed/untyped load).
+    bool primalNeedsZero;
+
     /// Loop scope (null if not loop scoped).
     llvm::Loop *LI;
 
     ShadowRematerializer()
-        : stores(), frees(), primalInitialize(), LI(nullptr) {}
+        : stores(), frees(), primalInitialize(), needsZero(true),
+          primalNeedsZero(true), LI(nullptr) {}
     ShadowRematerializer(
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &stores,
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &frees,
-        bool primalInitialize, llvm::Loop *LI)
+        bool primalInitialize, bool needsZero, bool primalNeedsZero,
+        llvm::Loop *LI)
         : stores(stores.begin(), stores.end()),
           frees(frees.begin(), frees.end()), primalInitialize(primalInitialize),
-          LI(LI) {}
+          needsZero(needsZero), primalNeedsZero(primalNeedsZero), LI(LI) {}
   };
 
   llvm::ValueMap<llvm::Value *, Rematerializer> rematerializableAllocations;

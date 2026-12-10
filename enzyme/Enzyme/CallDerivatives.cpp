@@ -3620,12 +3620,16 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         bool backwardsShadow = false;
         bool forwardsShadow = true;
         bool inLoop = false;
+        bool shadowNeedsZero = true;
+        bool primalShadowNeedsZero = true;
         bool isAlloca = isa<AllocaInst>(&call);
         {
           auto found = gutils->backwardsOnlyShadows.find(&call);
           if (found != gutils->backwardsOnlyShadows.end()) {
             backwardsShadow = true;
             forwardsShadow = found->second.primalInitialize;
+            shadowNeedsZero = found->second.needsZero;
+            primalShadowNeedsZero = found->second.primalNeedsZero;
             // If in a loop context, maintain the same free behavior.
             if (found->second.LI &&
                 found->second.LI->contains(call.getParent()))
@@ -3685,6 +3689,10 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
           } else {
             bool zeroed = false;
+            bool shouldZero =
+                !inLoop || (Mode == DerivativeMode::ReverseModePrimal
+                                ? primalShadowNeedsZero
+                                : shadowNeedsZero);
             uint64_t idx = 0;
             Value *prev = nullptr;
             ;
@@ -3749,7 +3757,13 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                    backwardsShadow) ||
                   (Mode == DerivativeMode::ForwardModeSplit &&
                    backwardsShadow)) {
-                if (!inLoop) {
+                // For an allocation in a loop whose shadow the forward pass
+                // also initializes (primalInitialize), nothing else zeroes it,
+                // unlike a shadow only created in the reverse pass. Zero it
+                // when floating-point shadow bytes may be accessed (and in the
+                // augmented forward pass only when un-mirrored float bytes
+                // could be read).
+                if (shouldZero) {
                   zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
                                       &call);
                   zeroed = true;
@@ -3871,8 +3885,8 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 (Mode == DerivativeMode::ReverseModeGradient &&
                  backwardsShadow) ||
                 (Mode == DerivativeMode::ForwardModeSplit && backwardsShadow)) {
-              if (!inLoop) {
-                assert(zeroed);
+              if (shouldZero) {
+                assert(zeroed && "the shadow allocation must be zeroed");
               }
             }
           }
