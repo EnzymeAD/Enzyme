@@ -717,6 +717,15 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
               continue;
             }
 
+            if (AS == "enzyme_writes_only_args" && Func) {
+              Func->addAttribute(
+                  AttributeList::FunctionIndex,
+                  Attribute::get(Func->getContext(), "enzyme_writes_only_args"));
+              changed = true;
+              replacements.push_back(Constant::getNullValue(CAOp->getType()));
+              continue;
+            }
+
             if (AS == "enzyme_no_escaping_allocation" && Func) {
               Func->addAttribute(
                   AttributeList::FunctionIndex,
@@ -914,6 +923,39 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
                        << g << '\n'
                        << *V << '\n';
           llvm_unreachable("__enzyme_no_escaping_allocation");
+        }
+      }
+    }
+    // A function without a body that writes no program memory but what its
+    // pointer arguments reach (and its own, inaccessible state), e.g. a
+    // library such as NetCDF. The invariant-globals analysis then need not
+    // assume a call to it writes every global.
+    if (g.getName().contains("__enzyme_writes_only_args")) {
+      if (g.hasInitializer()) {
+        Value *V = g.getInitializer();
+        while (1) {
+          if (auto CE = dyn_cast<ConstantExpr>(V)) {
+            V = CE->getOperand(0);
+            continue;
+          }
+          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
+            V = CA->getOperand(0);
+            continue;
+          }
+          break;
+        }
+        if (auto F = dyn_cast<Function>(V)) {
+          F->addAttribute(
+              AttributeList::FunctionIndex,
+              Attribute::get(g.getContext(), "enzyme_writes_only_args"));
+          toErase.push_back(&g);
+          changed = true;
+        } else {
+          llvm::errs() << "Param of __enzyme_writes_only_args must be a "
+                          "constant function"
+                       << g << '\n'
+                       << *V << '\n';
+          llvm_unreachable("__enzyme_writes_only_args");
         }
       }
     }

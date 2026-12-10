@@ -126,7 +126,7 @@ static bool isRegistrationName(StringRef Name) {
       "__enzyme_inactivenoblockfn",        "__enzyme_nofree",
       "__enzyme_no_escaping_allocation",   "__enzyme_function_like",
       "__enzyme_allocation_like",          "__enzyme_sparse_accumulate",
-      "__enzyme_inactive_global"};
+      "__enzyme_inactive_global",          "__enzyme_writes_only_args"};
   return llvm::any_of(Kinds, [&](StringRef K) { return Name.contains(K); });
 }
 

@@ -705,6 +705,9 @@ private:
     if (isKnownLibFunc(Callee) || N == "gettimeofday" || N == "clock_gettime" ||
         N == "getrusage")
       return true;
+    // registered with __enzyme_writes_only_args
+    if (Callee.hasFnAttribute("enzyme_writes_only_args"))
+      return true;
     if (RuleImpls.count(&Callee) && EnzymeAssumeDeclaredRules)
       return true;
     return Callee.onlyAccessesArgMemory() || Callee.onlyReadsMemory() ||
