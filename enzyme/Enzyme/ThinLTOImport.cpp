@@ -449,8 +449,11 @@ static bool unpackRegistry(Module &M,
   return true;
 }
 
-static bool localizeImports(Module &M) {
-  SmallSetVector<Function *, 8> ImportedRules;
+/// Restores the global types, unpacks the registries and drops the anchor
+/// requestImports added. Adds the custom rules an imported registry names to
+/// \p ImportedRules.
+static bool unpackImports(Module &M,
+                          SmallSetVector<Function *, 8> &ImportedRules) {
   bool Changed = restoreGlobalTypes(M);
   Changed |= unpackRegistry(M, ImportedRules);
   if (Function *Anchor = M.getFunction(AnchorName)) {
@@ -458,6 +461,29 @@ static bool localizeImports(Module &M) {
     Anchor->eraseFromParent();
     Changed = true;
   }
+  return Changed;
+}
+
+/// Drops the bodies of the imported functions that call __enzyme_*. The module
+/// that defines such a function lowers those calls itself, and this module need
+/// not have imported the functions they differentiate.
+static bool dropImportedCallers(Module &M) {
+  SmallVector<Function *, 4> Callers;
+  for (Function &F : M)
+    if (F.hasAvailableExternallyLinkage() && !F.isDeclaration() &&
+        llvm::any_of(instructions(F), [](Instruction &I) {
+          auto *CB = dyn_cast<CallBase>(&I);
+          return CB && isEnzymeCall(*CB);
+        }))
+      Callers.push_back(&F);
+  for (Function *F : Callers)
+    F->deleteBody();
+  return !Callers.empty();
+}
+
+static bool localizeImports(Module &M) {
+  SmallSetVector<Function *, 8> ImportedRules;
+  bool Changed = unpackImports(M, ImportedRules);
   // The callees of the imported rules too, which Enzyme analyzes to know what
   // a rule writes. (PreserveNVVM already keeps the rules themselves.)
   for (Function *F : functionsToDifferentiate(M, ImportedRules.getArrayRef()))
@@ -486,6 +512,13 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
   case Step::LocalizeImports:
     Changed = localizeImports(M);
     break;
+  case Step::UnpackRegistry: {
+    // Imported bodies are still available here, so nothing needs localizing.
+    SmallSetVector<Function *, 8> ImportedRules;
+    Changed = unpackImports(M, ImportedRules);
+    Changed |= dropImportedCallers(M);
+    break;
+  }
   }
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
