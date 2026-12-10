@@ -851,9 +851,15 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     }
   }
 
+  // The augmented pass must answer AttemptFullUnwrap like the pass that reads
+  // its tape, since both lay out loop caches by the result. That pass only has
+  // a value chosen to be cached, not necessarily the operands it was computed
+  // from.
   if (this->mode == DerivativeMode::ReverseModeGradient ||
       this->mode == DerivativeMode::ForwardModeSplit ||
-      this->mode == DerivativeMode::ReverseModeCombined)
+      this->mode == DerivativeMode::ReverseModeCombined ||
+      (this->mode == DerivativeMode::ReverseModePrimal &&
+       unwrapMode == UnwrapMode::AttemptFullUnwrap))
     if (auto inst = dyn_cast<Instruction>(val)) {
       if (inst->getParent()->getParent() == newFunc) {
         if (unwrapMode == UnwrapMode::LegalFullUnwrap &&
