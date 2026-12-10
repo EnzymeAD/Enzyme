@@ -2705,9 +2705,9 @@ GradientUtils::getShiftedLoad(Value *val) {
     return nullptr;
 
   ShiftedLoadGroup &group = shiftedLoadGroups[found->second.first];
-  if (!group.Valid) {
-    group.Valid = true;
-    auto &loops = found->second.second->Loops;
+  auto &loops = found->second.second->Loops;
+  if (!group.ValidIgnoringLayout) {
+    bool valid = true;
 
     // The cache index of a padded loop must not select an allocation, and the
     // number of slots must be known when allocating.
@@ -2715,9 +2715,47 @@ GradientUtils::getShiftedLoad(Value *val) {
       LoopContext lc;
       if (!getContext(pair.first, lc) || lc.dynamic || !lc.maxLimit ||
           lc.offset || lc.allocLimit)
-        group.Valid = false;
+        valid = false;
     }
-    if (*group.Valid && !loops.empty()) {
+
+    // Members store to the same slot at different times, which needs the
+    // memory to keep its value in between.
+    if (valid)
+      for (BasicBlock *BB : group.OuterLoop->blocks()) {
+        for (Instruction &I : *BB) {
+          if (!I.mayWriteToMemory())
+            continue;
+          for (LoadInst *Member : group.Members)
+            if (writesToMemoryReadBy(&TR, *OrigAA, TLI, Member, &I)) {
+              valid = false;
+              break;
+            }
+          if (!valid)
+            break;
+        }
+        if (!valid)
+          break;
+      }
+    group.ValidIgnoringLayout = valid;
+  }
+  if (!*group.ValidIgnoringLayout)
+    return nullptr;
+
+  // Every padded loop must be in the innermost chunk of the cache. Which loops
+  // that chunk holds depends, in the augmented pass of split mode, on what is
+  // cached (see reusableInEveryPass). While computeMinCache still decides
+  // that, the layout is not final: asking for it now would both give an
+  // answer the reverse pass does not get, and record own cache chunks
+  // (noteOwnCacheChunk) that the caches created later do not have. So until
+  // then assume the layout permits the sharing. This only steers what
+  // computeMinCache caches; a load cached for a sharing that turns out not to
+  // be legal gets a cache of its own.
+  if (recomputeHeuristicPending)
+    return &found->second;
+
+  if (!group.Valid) {
+    group.Valid = true;
+    if (!loops.empty()) {
       auto sublimits =
           getSubLimits(/*inForwardPass*/ true, nullptr,
                        LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0,
@@ -2729,25 +2767,6 @@ GradientUtils::getShiftedLoad(Value *val) {
       if (inner != loops.size())
         group.Valid = false;
     }
-
-    // Members store to the same slot at different times, which needs the
-    // memory to keep its value in between.
-    if (*group.Valid)
-      for (BasicBlock *BB : group.OuterLoop->blocks()) {
-        for (Instruction &I : *BB) {
-          if (!I.mayWriteToMemory())
-            continue;
-          for (LoadInst *Member : group.Members)
-            if (writesToMemoryReadBy(&TR, *OrigAA, TLI, Member, &I)) {
-              group.Valid = false;
-              break;
-            }
-          if (!*group.Valid)
-            break;
-        }
-        if (!*group.Valid)
-          break;
-      }
   }
   return *group.Valid ? &found->second : nullptr;
 }
@@ -9360,6 +9379,10 @@ void GradientUtils::computeMinCache() {
       }
     }
 
+    // From here until knownRecomputeHeuristic is complete, the cache layout is
+    // not final (see recomputeHeuristicPending).
+    recomputeHeuristicPending = true;
+
     // A load that shares its cache with a load which is cached in any case
     // costs no memory, so cache it too.
     {
@@ -9537,6 +9560,7 @@ void GradientUtils::computeMinCache() {
       }
     }
   }
+  recomputeHeuristicPending = false;
   if (rematerializableAllocations.size()) {
 
     // We iterate through the instructions here to ensure a consistent order for

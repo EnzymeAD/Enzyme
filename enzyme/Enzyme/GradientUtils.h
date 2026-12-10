@@ -569,8 +569,12 @@ public:
     llvm::SmallVector<llvm::LoadInst *> Members;
     /// Outermost loop any member is shifted in, or the loop of the loads.
     const llvm::Loop *OuterLoop = nullptr;
-    /// Whether the sharing was checked to be legal, if checked yet.
+    /// Whether the sharing was checked to be legal, if checked yet. This
+    /// includes the check of the cache layout (see LayoutChecked).
     std::optional<bool> Valid;
+    /// Whether the sharing passed the checks that do not depend on the cache
+    /// layout, if checked yet.
+    std::optional<bool> ValidIgnoringLayout;
     /// The shared cache, where the loads are stored by this function.
     llvm::WeakTrackingVH Cache;
     /// Whether a member already frees the allocation read from the tape.
@@ -581,6 +585,11 @@ public:
                  std::pair<unsigned, std::shared_ptr<const CacheShift>>>
       shiftedLoads;
   bool shiftedLoadsComputed = false;
+  /// Set while computeMinCache decides what to cache. The cache layout
+  /// (getSubLimits) depends on that decision in the augmented pass of split
+  /// mode (see reusableInEveryPass), so until it is made getShiftedLoad neither
+  /// asks for the layout nor remembers an answer that depends on it.
+  bool recomputeHeuristicPending = false;
   void computeShiftedLoads();
   /// The group and cache layout of a cached load, or null if it has its own
   /// cache.
