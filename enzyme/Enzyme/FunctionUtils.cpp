@@ -70,6 +70,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScopedNoAliasAA.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 
 #include "llvm/Support/TimeProfiler.h"
 
@@ -159,6 +160,11 @@ cl::opt<bool> EnzymeCoalese("enzyme-coalese", cl::init(false), cl::Hidden,
 static cl::opt<bool> EnzymePHIRestructure(
     "enzyme-phi-restructure", cl::init(false), cl::Hidden,
     cl::desc("Whether to restructure phi's to have better unwrap behavior"));
+
+static cl::opt<bool> EnzymeMergeSeparatedLoops(
+    "enzyme-merge-separated-loops", cl::init(true), cl::Hidden,
+    cl::desc("Merge separated skip loops back into their parent loop when the "
+             "merged loop has a computable trip count"));
 
 cl::opt<bool>
     EnzymeNameInstructions("enzyme-name-instructions", cl::init(false),
@@ -1676,8 +1682,2068 @@ static void ForceRecursiveInlining(Function *NewF, size_t Limit) {
   }
 }
 
+namespace {
+
+enum class MinMaxKind { None, UMax, SMax, UMin, SMin };
+
+static MinMaxKind matchMinMax(Value *V, Value *&A, Value *&B) {
+#if LLVM_VERSION_MAJOR >= 12
+  if (auto *II = dyn_cast<IntrinsicInst>(V)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::umax:
+      A = II->getArgOperand(0);
+      B = II->getArgOperand(1);
+      return MinMaxKind::UMax;
+    case Intrinsic::smax:
+      A = II->getArgOperand(0);
+      B = II->getArgOperand(1);
+      return MinMaxKind::SMax;
+    case Intrinsic::umin:
+      A = II->getArgOperand(0);
+      B = II->getArgOperand(1);
+      return MinMaxKind::UMin;
+    case Intrinsic::smin:
+      A = II->getArgOperand(0);
+      B = II->getArgOperand(1);
+      return MinMaxKind::SMin;
+    default:
+      break;
+    }
+  }
+#endif
+  if (auto *SI = dyn_cast<SelectInst>(V)) {
+    auto *IC = dyn_cast<ICmpInst>(SI->getCondition());
+    if (!IC)
+      return MinMaxKind::None;
+    Value *L = IC->getOperand(0);
+    Value *R = IC->getOperand(1);
+    ICmpInst::Predicate P = IC->getPredicate();
+    if (SI->getTrueValue() == L && SI->getFalseValue() == R) {
+      // keep P
+    } else if (SI->getTrueValue() == R && SI->getFalseValue() == L) {
+      P = ICmpInst::getInversePredicate(P);
+    } else {
+      return MinMaxKind::None;
+    }
+    A = L;
+    B = R;
+    switch (P) {
+    case ICmpInst::ICMP_UGT:
+    case ICmpInst::ICMP_UGE:
+      return MinMaxKind::UMax;
+    case ICmpInst::ICMP_SGT:
+    case ICmpInst::ICMP_SGE:
+      return MinMaxKind::SMax;
+    case ICmpInst::ICMP_ULT:
+    case ICmpInst::ICMP_ULE:
+      return MinMaxKind::UMin;
+    case ICmpInst::ICMP_SLT:
+    case ICmpInst::ICMP_SLE:
+      return MinMaxKind::SMin;
+    default:
+      break;
+    }
+  }
+  return MinMaxKind::None;
+}
+
+static bool predImplies(ICmpInst::Predicate Actual,
+                        ICmpInst::Predicate Required) {
+  if (Actual == Required)
+    return true;
+  switch (Required) {
+  case ICmpInst::ICMP_ULE:
+    return Actual == ICmpInst::ICMP_ULT || Actual == ICmpInst::ICMP_EQ;
+  case ICmpInst::ICMP_SLE:
+    return Actual == ICmpInst::ICMP_SLT || Actual == ICmpInst::ICMP_EQ;
+  case ICmpInst::ICMP_UGE:
+    return Actual == ICmpInst::ICMP_UGT || Actual == ICmpInst::ICMP_EQ;
+  case ICmpInst::ICMP_SGE:
+    return Actual == ICmpInst::ICMP_SGT || Actual == ICmpInst::ICMP_EQ;
+  default:
+    return false;
+  }
+}
+
+static bool edgeImpliesCmp(BasicBlock *From, BasicBlock *To,
+                           ICmpInst::Predicate ReqPred, Value *LHS,
+                           Value *RHS) {
+  if (auto *CL = dyn_cast<ConstantInt>(LHS)) {
+    if (ReqPred == ICmpInst::ICMP_ULE && CL->isZero())
+      return true;
+    if (ReqPred == ICmpInst::ICMP_UGE && CL->isMaxValue(false))
+      return true;
+    if (ReqPred == ICmpInst::ICMP_SLE && CL->isMinValue(true))
+      return true;
+    if (ReqPred == ICmpInst::ICMP_SGE && CL->isMaxValue(true))
+      return true;
+  }
+  if (auto *CR = dyn_cast<ConstantInt>(RHS)) {
+    if (ReqPred == ICmpInst::ICMP_ULE && CR->isMaxValue(false))
+      return true;
+    if (ReqPred == ICmpInst::ICMP_UGE && CR->isZero())
+      return true;
+    if (ReqPred == ICmpInst::ICMP_SLE && CR->isMaxValue(true))
+      return true;
+    if (ReqPred == ICmpInst::ICMP_SGE && CR->isMinValue(true))
+      return true;
+  }
+
+  BasicBlock *Cur = From;
+  BasicBlock *Dest = To;
+  for (unsigned Hops = 0; Hops < 4 && Cur; ++Hops) {
+    Instruction *Term = Cur->getTerminator();
+    if (isConditionalBranch(Term) &&
+        Term->getSuccessor(0) != Term->getSuccessor(1)) {
+      bool TakenTrue = (Term->getSuccessor(0) == Dest);
+      bool TakenFalse = (Term->getSuccessor(1) == Dest);
+      if (TakenTrue || TakenFalse) {
+        if (auto *IC = dyn_cast<ICmpInst>(getBranchCondition(Term))) {
+          ICmpInst::Predicate P =
+              TakenTrue ? IC->getPredicate() : IC->getInversePredicate();
+          Value *L = IC->getOperand(0);
+          Value *R = IC->getOperand(1);
+          if (L == LHS && R == RHS && predImplies(P, ReqPred))
+            return true;
+          if (L == RHS && R == LHS &&
+              predImplies(ICmpInst::getSwappedPredicate(P), ReqPred))
+            return true;
+        }
+      }
+    }
+    if (!isUnconditionalBranch(Term))
+      break;
+    Dest = Cur;
+    Cur = Cur->getSinglePredecessor();
+  }
+  return false;
+}
+
+static bool edgeImpliesMinMaxEquals(BasicBlock *From, BasicBlock *To,
+                                    MinMaxKind Kind, Value *Other,
+                                    Value *Result) {
+  switch (Kind) {
+  case MinMaxKind::UMax:
+    return edgeImpliesCmp(From, To, ICmpInst::ICMP_ULE, Other, Result);
+  case MinMaxKind::SMax:
+    return edgeImpliesCmp(From, To, ICmpInst::ICMP_SLE, Other, Result);
+  case MinMaxKind::UMin:
+    return edgeImpliesCmp(From, To, ICmpInst::ICMP_UGE, Other, Result);
+  case MinMaxKind::SMin:
+    return edgeImpliesCmp(From, To, ICmpInst::ICMP_SGE, Other, Result);
+  default:
+    return false;
+  }
+}
+
+static Value *peelSingleValuePHI(Value *V) {
+  SmallPtrSet<Value *, 8> Seen;
+  while (auto *PN = dyn_cast<PHINode>(V)) {
+    if (!Seen.insert(PN).second)
+      break;
+    Value *Unique = nullptr;
+    bool OK = true;
+    for (Value *Inc : PN->incoming_values()) {
+      if (Inc == PN || isa<UndefValue>(Inc))
+        continue;
+      if (!Unique)
+        Unique = Inc;
+      else if (Unique != Inc) {
+        OK = false;
+        break;
+      }
+    }
+    if (!OK || !Unique)
+      break;
+    V = Unique;
+  }
+  return V;
+}
+
+static bool peelsToBase(Value *V, Value *TargetBase,
+                        SmallPtrSetImpl<Value *> &Visited) {
+  if (V == TargetBase)
+    return true;
+  auto *PN = dyn_cast<PHINode>(V);
+  if (!PN || !Visited.insert(PN).second)
+    return false;
+  bool SawIncoming = false;
+  for (unsigned i = 0, e = PN->getNumIncomingValues(); i != e; ++i) {
+    Value *IncV = PN->getIncomingValue(i);
+    BasicBlock *PredBB = PN->getIncomingBlock(i);
+    if (IncV == PN || isa<UndefValue>(IncV))
+      continue;
+    SawIncoming = true;
+    if (peelsToBase(IncV, TargetBase, Visited))
+      continue;
+    if (edgeImpliesCmp(PredBB, PN->getParent(), ICmpInst::ICMP_EQ, TargetBase,
+                       IncV))
+      continue;
+    return false;
+  }
+  return SawIncoming;
+}
+
+struct IVStep {
+  bool IsGEP = false;
+  bool IsSub = false;
+  bool HasNUW = false;
+  bool HasNSW = false;
+  bool HasConstByteOffset = false;
+  Value *Step = nullptr;
+  Type *GEPSrcElemTy = nullptr;
+  APInt ByteOffset;
+#if LLVM_VERSION_MAJOR >= 19
+  GEPNoWrapFlags GEPFlags = GEPNoWrapFlags::none();
+#else
+  bool GEPInBounds = false;
+#endif
+};
+
+static bool matchIVStep(Value *V, Value *ExpectedBase, const Loop *InvLoop,
+                        IVStep &Out, bool AllowPeel = true) {
+  auto MatchesBase = [&](Value *Cand) {
+    if (Cand == ExpectedBase)
+      return true;
+    if (!AllowPeel)
+      return false;
+    SmallPtrSet<Value *, 8> Visited;
+    return peelsToBase(Cand, ExpectedBase, Visited);
+  };
+  if (auto *BO = dyn_cast<BinaryOperator>(V)) {
+    Out = IVStep();
+    if (BO->getOpcode() == Instruction::Add) {
+      Value *Op0 = BO->getOperand(0);
+      Value *Op1 = BO->getOperand(1);
+      if (MatchesBase(Op0) && InvLoop->isLoopInvariant(Op1)) {
+        Out.Step = Op1;
+      } else if (MatchesBase(Op1) && InvLoop->isLoopInvariant(Op0)) {
+        Out.Step = Op0;
+      } else {
+        return false;
+      }
+      Out.IsSub = false;
+      Out.HasNUW = BO->hasNoUnsignedWrap();
+      Out.HasNSW = BO->hasNoSignedWrap();
+      return true;
+    }
+    if (BO->getOpcode() == Instruction::Sub) {
+      Value *Op0 = BO->getOperand(0);
+      Value *Op1 = BO->getOperand(1);
+      if (MatchesBase(Op0) && InvLoop->isLoopInvariant(Op1)) {
+        Out.Step = Op1;
+        Out.IsSub = true;
+        Out.HasNUW = BO->hasNoUnsignedWrap();
+        Out.HasNSW = BO->hasNoSignedWrap();
+        return true;
+      }
+    }
+    return false;
+  }
+  if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
+    if (GEP->getType() != ExpectedBase->getType() ||
+        !GEP->getType()->isPointerTy() ||
+        !MatchesBase(GEP->getPointerOperand()))
+      return false;
+    Out = IVStep();
+    Out.IsGEP = true;
+    const DataLayout &DL = GEP->getModule()->getDataLayout();
+    APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+    if (GEP->accumulateConstantOffset(DL, Offset)) {
+      if (Offset.isZero())
+        return false;
+      Out.HasConstByteOffset = true;
+      Out.ByteOffset = Offset;
+    } else if (GEP->getNumIndices() == 1 &&
+               InvLoop->isLoopInvariant(GEP->getOperand(1))) {
+      Out.Step = GEP->getOperand(1);
+      Out.GEPSrcElemTy = GEP->getSourceElementType();
+    } else {
+      return false;
+    }
+#if LLVM_VERSION_MAJOR >= 19
+    Out.GEPFlags = GEP->getNoWrapFlags();
+#else
+    Out.GEPInBounds = GEP->isInBounds();
+#endif
+    return true;
+  }
+  return false;
+}
+
+static bool stepsMatch(const IVStep &A, const IVStep &B) {
+  if (A.IsGEP != B.IsGEP)
+    return false;
+  if (A.IsGEP) {
+    if (A.HasConstByteOffset != B.HasConstByteOffset)
+      return false;
+    if (A.HasConstByteOffset)
+      return A.ByteOffset.getBitWidth() == B.ByteOffset.getBitWidth() &&
+             A.ByteOffset == B.ByteOffset;
+    return A.Step == B.Step && A.GEPSrcElemTy == B.GEPSrcElemTy;
+  }
+  if (A.Step == B.Step && A.IsSub == B.IsSub)
+    return true;
+  auto *C1 = dyn_cast<ConstantInt>(A.Step);
+  auto *C2 = dyn_cast<ConstantInt>(B.Step);
+  if (!C1 || !C2 || C1->getBitWidth() != C2->getBitWidth())
+    return false;
+  APInt V1 = A.IsSub ? -C1->getValue() : C1->getValue();
+  APInt V2 = B.IsSub ? -C2->getValue() : C2->getValue();
+  return V1 == V2;
+}
+
+static void intersectStepFlags(IVStep &Acc, const IVStep &Other) {
+  Acc.HasNUW &= Other.HasNUW;
+  Acc.HasNSW &= Other.HasNSW;
+#if LLVM_VERSION_MAJOR >= 19
+  Acc.GEPFlags &= Other.GEPFlags;
+#else
+  Acc.GEPInBounds &= Other.GEPInBounds;
+#endif
+}
+
+static int getConstantUnitStep(const IVStep &S) {
+  if (S.IsGEP)
+    return 0;
+  auto *C = dyn_cast<ConstantInt>(S.Step);
+  if (!C)
+    return 0;
+  APInt V = S.IsSub ? -C->getValue() : C->getValue();
+  if (V.isOne())
+    return 1;
+  if (V.isAllOnes())
+    return -1;
+  return 0;
+}
+
+static void replaceSucc(Instruction *Term, BasicBlock *OldBB,
+                        BasicBlock *NewBB) {
+  for (unsigned i = 0, e = Term->getNumSuccessors(); i != e; ++i)
+    if (Term->getSuccessor(i) == OldBB)
+      Term->setSuccessor(i, NewBB);
+}
+
+static unsigned countSuccEdges(Instruction *Term, BasicBlock *Target) {
+  unsigned Count = 0;
+  for (unsigned i = 0, e = Term->getNumSuccessors(); i != e; ++i)
+    if (Term->getSuccessor(i) == Target)
+      ++Count;
+  return Count;
+}
+
+static bool hasSimpleLoopForm(Loop *L) {
+  BasicBlock *H = L->getHeader();
+  BasicBlock *PH = L->getLoopPreheader();
+  BasicBlock *Latch = L->getLoopLatch();
+  if (!H || !PH || !Latch || H->hasAddressTaken())
+    return false;
+  if (PH == Latch)
+    return false;
+  if (!isUnconditionalBranch(PH->getTerminator()))
+    return false;
+  Instruction *LatchTerm = Latch->getTerminator();
+  if (!isAnyBranch(LatchTerm))
+    return false;
+  if (countSuccEdges(LatchTerm, H) != 1)
+    return false;
+  unsigned PredCount = 0;
+  for (BasicBlock *P : predecessors(H)) {
+    (void)P;
+    ++PredCount;
+  }
+  return PredCount == 2;
+}
+
+static bool isEmptyForwardBlock(BasicBlock *BB, BasicBlock *&Succ) {
+  if (!BB->phis().empty())
+    return false;
+  Instruction *Term = BB->getTerminator();
+  if (!isUnconditionalBranch(Term))
+    return false;
+  for (Instruction &I : *BB)
+    if (&I != Term && !isa<DbgInfoIntrinsic>(&I))
+      return false;
+  Succ = Term->getSuccessor(0);
+  return true;
+}
+
+static bool isShape2GuardHeader(Loop *OuterL, Loop *InnerL,
+                                BasicBlock *&InnerEntry,
+                                BasicBlock *&OuterExit) {
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *InnerH = InnerL->getHeader();
+  BasicBlock *InnerPH = InnerL->getLoopPreheader();
+  Instruction *Term = OuterH->getTerminator();
+  if (!isConditionalBranch(Term) ||
+      Term->getSuccessor(0) == Term->getSuccessor(1))
+    return false;
+  BasicBlock *S0 = Term->getSuccessor(0);
+  BasicBlock *S1 = Term->getSuccessor(1);
+  auto MatchesInner = [&](BasicBlock *Cand) {
+    if (Cand == InnerH)
+      return true;
+    BasicBlock *Target = nullptr;
+    return Cand == InnerPH && Cand->getSinglePredecessor() == OuterH &&
+           isEmptyForwardBlock(Cand, Target) && Target == InnerH;
+  };
+  if (MatchesInner(S0) && !OuterL->contains(S1)) {
+    InnerEntry = S0;
+    OuterExit = S1;
+    return true;
+  }
+  if (MatchesInner(S1) && !OuterL->contains(S0)) {
+    InnerEntry = S1;
+    OuterExit = S0;
+    return true;
+  }
+  return false;
+}
+
+static bool isSeparatedLoopCandidate(Loop *OuterL, Loop *InnerL,
+                                     bool &IsShape2) {
+  if (!hasSimpleLoopForm(OuterL) || !hasSimpleLoopForm(InnerL))
+    return false;
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *InnerH = InnerL->getHeader();
+  BasicBlock *InnerPH = InnerL->getLoopPreheader();
+  BasicBlock *OuterLatch = OuterL->getLoopLatch();
+  BasicBlock *InnerLatch = InnerL->getLoopLatch();
+
+  BasicBlock *InnerEntry = nullptr;
+  BasicBlock *OuterExit = nullptr;
+  if (OuterH == InnerPH && OuterH->getSingleSuccessor() == InnerH) {
+    IsShape2 = false;
+  } else if (isShape2GuardHeader(OuterL, InnerL, InnerEntry, OuterExit)) {
+    IsShape2 = true;
+  } else {
+    return false;
+  }
+
+  // Require a shared integer or pointer induction variable stepped identically
+  // along the inner and outer backedges so genuine nested loops (whose inner IV
+  // resets) are filtered out without cloning.
+  for (PHINode &InnerIV : InnerH->phis()) {
+    if (!InnerIV.getType()->isIntOrPtrTy())
+      continue;
+    auto *OuterIV =
+        dyn_cast<PHINode>(InnerIV.getIncomingValueForBlock(InnerPH));
+    if (!OuterIV || OuterIV->getParent() != OuterH)
+      continue;
+    Value *InnerNext =
+        peelSingleValuePHI(InnerIV.getIncomingValueForBlock(InnerLatch));
+
+    // When InnerL itself wraps a nested skip loop (e.g. 3-level separation),
+    // the step instruction operates on the innermost loop's IV seeded from
+    // InnerIV. Follow that single-chain seed to find the stepped base PHI.
+    PHINode *SteppedBase = &InnerIV;
+    Loop *CurL = InnerL;
+    for (unsigned Depth = 0; Depth < 8; ++Depth) {
+      IVStep StepTmp;
+      if (matchIVStep(InnerNext, SteppedBase, OuterL, StepTmp,
+                      /*AllowPeel=*/false))
+        break;
+      PHINode *NextBase = nullptr;
+      Loop *NextL = nullptr;
+      for (Loop *SubL : CurL->getSubLoops()) {
+        BasicBlock *SubH = SubL->getHeader();
+        BasicBlock *SubPH = SubL->getLoopPreheader();
+        if (!SubH || !SubPH)
+          continue;
+        for (PHINode &SubP : SubH->phis()) {
+          if (SubP.getIncomingValueForBlock(SubPH) == SteppedBase) {
+            NextBase = &SubP;
+            NextL = SubL;
+            break;
+          }
+        }
+        if (NextBase)
+          break;
+      }
+      if (!NextBase)
+        break;
+      SteppedBase = NextBase;
+      CurL = NextL;
+    }
+
+    IVStep Step1;
+    if (!matchIVStep(InnerNext, SteppedBase, OuterL, Step1,
+                     /*AllowPeel=*/false))
+      continue;
+
+    Value *OuterNext =
+        peelSingleValuePHI(OuterIV->getIncomingValueForBlock(OuterLatch));
+    if (OuterNext == InnerNext)
+      return true;
+    IVStep Step2;
+    if (matchIVStep(OuterNext, SteppedBase, OuterL, Step2,
+                    /*AllowPeel=*/true) &&
+        stepsMatch(Step1, Step2))
+      return true;
+  }
+  return false;
+}
+
+/// Simplify `icmp eq/ne X, umax(X, B)` -> `icmp uge/ult X, B` (and likewise
+/// for smax/umin/smin) on branch conditions in OuterH and OuterLatch. LLVM's
+/// IndVarSimplify emits this form before InstCombine folds it back post-Enzyme,
+/// obscuring both the edge guard on `OuterLatch -> OuterH` and `OuterH`'s
+/// guard on `InnerL`.
+static void simplifyMinMaxEqBranches(Loop *OuterL) {
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *OuterLatch = OuterL->getLoopLatch();
+  SmallVector<BasicBlock *, 2> Blocks = {OuterH};
+  if (OuterLatch && OuterLatch != OuterH)
+    Blocks.push_back(OuterLatch);
+
+  for (BasicBlock *BB : Blocks) {
+    Instruction *Term = BB->getTerminator();
+    if (!isConditionalBranch(Term))
+      continue;
+    auto *IC = dyn_cast<ICmpInst>(getBranchCondition(Term));
+    if (!IC || !IC->isEquality())
+      continue;
+    bool IsEq = (IC->getPredicate() == ICmpInst::ICMP_EQ);
+
+    for (unsigned Side = 0; Side < 2; ++Side) {
+      Value *X = IC->getOperand(Side);
+      Value *MMVal = IC->getOperand(1 - Side);
+      Value *A = nullptr, *B = nullptr;
+      MinMaxKind K = matchMinMax(MMVal, A, B);
+      if (K == MinMaxKind::None)
+        continue;
+      Value *Other = nullptr;
+      if (A == X)
+        Other = B;
+      else if (B == X)
+        Other = A;
+      else
+        continue;
+
+      ICmpInst::Predicate NewPred = ICmpInst::BAD_ICMP_PREDICATE;
+      switch (K) {
+      case MinMaxKind::UMax:
+        NewPred = IsEq ? ICmpInst::ICMP_UGE : ICmpInst::ICMP_ULT;
+        break;
+      case MinMaxKind::SMax:
+        NewPred = IsEq ? ICmpInst::ICMP_SGE : ICmpInst::ICMP_SLT;
+        break;
+      case MinMaxKind::UMin:
+        NewPred = IsEq ? ICmpInst::ICMP_ULE : ICmpInst::ICMP_UGT;
+        break;
+      case MinMaxKind::SMin:
+        NewPred = IsEq ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_SGT;
+        break;
+      default:
+        continue;
+      }
+
+      IRBuilder<> Builder(Term);
+      Builder.SetCurrentDebugLocation(IC->getDebugLoc());
+      Value *NewCmp = Builder.CreateICmp(NewPred, X, Other, IC->getName());
+      setBranchCondition(Term, NewCmp);
+      if (IC->use_empty())
+        IC->eraseFromParent();
+      if (auto *MMI = dyn_cast<Instruction>(MMVal); MMI && MMI->use_empty())
+        MMI->eraseFromParent();
+      break;
+    }
+  }
+}
+
+static void simplifyOuterHeaderMinMaxPHIs(Loop *OuterL, DominatorTree &DT) {
+  BasicBlock *OuterH = OuterL->getHeader();
+  SmallVector<Instruction *, 4> MaybeDead;
+  for (BasicBlock::iterator II = OuterH->begin(); isa<PHINode>(II);) {
+    PHINode *PN = cast<PHINode>(II++);
+    if (!PN->getType()->isIntegerTy())
+      continue;
+    Value *Common = nullptr;
+    bool OK = true;
+    SmallVector<Instruction *, 2> UsedMinMax;
+    for (unsigned i = 0, e = PN->getNumIncomingValues(); i != e; ++i) {
+      Value *IncV = PN->getIncomingValue(i);
+      BasicBlock *PredBB = PN->getIncomingBlock(i);
+      if (IncV == PN)
+        continue;
+      Value *Eff = IncV;
+      Value *A = nullptr, *B = nullptr;
+      MinMaxKind K = matchMinMax(IncV, A, B);
+      if (K != MinMaxKind::None) {
+        if (edgeImpliesMinMaxEquals(PredBB, OuterH, K, A, B)) {
+          Eff = B;
+          if (auto *I = dyn_cast<Instruction>(IncV))
+            UsedMinMax.push_back(I);
+        } else if (edgeImpliesMinMaxEquals(PredBB, OuterH, K, B, A)) {
+          Eff = A;
+          if (auto *I = dyn_cast<Instruction>(IncV))
+            UsedMinMax.push_back(I);
+        }
+      }
+      if (!Common)
+        Common = Eff;
+      else if (Common != Eff) {
+        OK = false;
+        break;
+      }
+    }
+    if (!OK || !Common || !OuterL->isLoopInvariant(Common))
+      continue;
+    if (auto *CI = dyn_cast<Instruction>(Common))
+      if (!DT.dominates(CI, OuterH))
+        continue;
+    PN->replaceAllUsesWith(Common);
+    PN->eraseFromParent();
+    append_range(MaybeDead, UsedMinMax);
+  }
+  for (Instruction *I : MaybeDead)
+    if (I->use_empty())
+      I->eraseFromParent();
+}
+
+static void undoInnerLoopMinMaxLFTR(Loop *OuterL, Loop *InnerL,
+                                    DominatorTree &DT) {
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *InnerH = InnerL->getHeader();
+  BasicBlock *InnerPH = InnerL->getLoopPreheader();
+  BasicBlock *InnerLatch = InnerL->getLoopLatch();
+
+  // If OuterH guards entry to InnerL (Shape 2), simplify any min/max in OuterH
+  // whose outcome is determined on the OuterH -> InnerEntry edge for all uses
+  // inside InnerL.
+  BasicBlock *InnerEntry = nullptr;
+  BasicBlock *OuterExit = nullptr;
+  if (isShape2GuardHeader(OuterL, InnerL, InnerEntry, OuterExit)) {
+    for (Instruction &I : make_early_inc_range(*OuterH)) {
+      if (isa<PHINode>(&I) || I.isTerminator())
+        continue;
+      Value *A = nullptr, *B = nullptr;
+      MinMaxKind K = matchMinMax(&I, A, B);
+      if (K == MinMaxKind::None)
+        continue;
+      Value *Repl = nullptr;
+      if (edgeImpliesMinMaxEquals(OuterH, InnerEntry, K, A, B) &&
+          OuterL->isLoopInvariant(B))
+        Repl = B;
+      else if (edgeImpliesMinMaxEquals(OuterH, InnerEntry, K, B, A) &&
+               OuterL->isLoopInvariant(A))
+        Repl = A;
+      if (!Repl)
+        continue;
+      SmallVector<Use *, 4> InnerUses;
+      for (Use &U : I.uses()) {
+        auto *UserI = dyn_cast<Instruction>(U.getUser());
+        if (!UserI)
+          continue;
+        if (InnerL->contains(UserI->getParent())) {
+          InnerUses.push_back(&U);
+        } else if (auto *PN = dyn_cast<PHINode>(UserI)) {
+          if (InnerL->contains(PN->getIncomingBlock(U)))
+            InnerUses.push_back(&U);
+        }
+      }
+      for (Use *U : InnerUses)
+        U->set(Repl);
+      if (I.use_empty())
+        I.eraseFromParent();
+    }
+  }
+
+  // Undo IndVarSimplify LFTR `icmp eq IV, umax(IV_start, Bound)` on InnerL
+  // exits dominating InnerLatch back into an ordered comparison against Bound.
+  SmallVector<BasicBlock *, 4> ExitingBlocks;
+  InnerL->getExitingBlocks(ExitingBlocks);
+  for (BasicBlock *ExitingBB : ExitingBlocks) {
+    if (!DT.dominates(ExitingBB, InnerLatch))
+      continue;
+    Instruction *Term = ExitingBB->getTerminator();
+    if (!isConditionalBranch(Term) ||
+        Term->getSuccessor(0) == Term->getSuccessor(1))
+      continue;
+    bool ExitIfTrue = !InnerL->contains(Term->getSuccessor(0));
+    if (ExitIfTrue != InnerL->contains(Term->getSuccessor(1)))
+      continue;
+    BasicBlock *ExitSucc =
+        ExitIfTrue ? Term->getSuccessor(0) : Term->getSuccessor(1);
+    auto *Cmp = dyn_cast<ICmpInst>(getBranchCondition(Term));
+    if (!Cmp)
+      continue;
+    ICmpInst::Predicate ExitPred =
+        ExitIfTrue ? Cmp->getPredicate() : Cmp->getInversePredicate();
+    if (ExitPred != ICmpInst::ICMP_EQ)
+      continue;
+
+    for (unsigned Side = 0; Side < 2; ++Side) {
+      Value *IV = Cmp->getOperand(Side);
+      auto *BoundInst = dyn_cast<Instruction>(Cmp->getOperand(1 - Side));
+      if (!BoundInst || (BoundInst->getParent() != OuterH &&
+                         BoundInst->getParent() != InnerPH))
+        continue;
+      Value *Op0 = nullptr, *Op1 = nullptr;
+      MinMaxKind K = matchMinMax(BoundInst, Op0, Op1);
+      if (K == MinMaxKind::None)
+        continue;
+
+      // Identify IV as a unit-step induction variable of InnerL (pre-inc or
+      // post-inc).
+      PHINode *IVPhi = dyn_cast<PHINode>(IV);
+      bool IsPostInc = false;
+      IVStep StepInfo;
+      if (IVPhi && IVPhi->getParent() == InnerH) {
+        Value *InnerNext = IVPhi->getIncomingValueForBlock(InnerLatch);
+        if (!matchIVStep(InnerNext, IVPhi, InnerL, StepInfo,
+                         /*AllowPeel=*/false))
+          continue;
+      } else {
+        // Post-inc: IV == InnerPhi +/- 1.
+        auto *BO = dyn_cast<BinaryOperator>(IV);
+        if (!BO)
+          continue;
+        IVPhi = nullptr;
+        for (PHINode &Cand : InnerH->phis()) {
+          if (Cand.getIncomingValueForBlock(InnerLatch) == IV &&
+              matchIVStep(IV, &Cand, InnerL, StepInfo, /*AllowPeel=*/false)) {
+            IVPhi = &Cand;
+            IsPostInc = true;
+            break;
+          }
+        }
+        if (!IVPhi)
+          continue;
+      }
+
+      int UnitStep = getConstantUnitStep(StepInfo);
+      if (UnitStep == 0)
+        continue;
+
+      Value *StartVal = IVPhi->getIncomingValueForBlock(InnerPH);
+      auto MatchesIVStart = [&](Value *Cand) {
+        if (!IsPostInc)
+          return Cand == StartVal;
+        IVStep CStep;
+        return matchIVStep(Cand, StartVal, InnerL, CStep,
+                           /*AllowPeel=*/false) &&
+               getConstantUnitStep(CStep) == UnitStep;
+      };
+
+      Value *Bound = nullptr;
+      if (MatchesIVStart(Op0) && OuterL->isLoopInvariant(Op1))
+        Bound = Op1;
+      else if (MatchesIVStart(Op1) && OuterL->isLoopInvariant(Op0))
+        Bound = Op0;
+      if (!Bound || isa<UndefValue>(Bound))
+        continue;
+      if (auto *BI = dyn_cast<Instruction>(Bound))
+        if (!DT.dominates(BI, ExitingBB))
+          continue;
+
+      ICmpInst::Predicate NewExitPred = ICmpInst::BAD_ICMP_PREDICATE;
+      if (UnitStep == 1 && K == MinMaxKind::UMax)
+        NewExitPred = ICmpInst::ICMP_UGE;
+      else if (UnitStep == 1 && K == MinMaxKind::SMax)
+        NewExitPred = ICmpInst::ICMP_SGE;
+      else if (UnitStep == -1 && K == MinMaxKind::UMin)
+        NewExitPred = ICmpInst::ICMP_ULE;
+      else if (UnitStep == -1 && K == MinMaxKind::SMin)
+        NewExitPred = ICmpInst::ICMP_SLE;
+      else
+        continue;
+
+      ICmpInst::Predicate NewBranchPred =
+          ExitIfTrue ? NewExitPred : ICmpInst::getInversePredicate(NewExitPred);
+      IRBuilder<> B(Term);
+      B.SetCurrentDebugLocation(Cmp->getDebugLoc());
+      Value *NewCmp = B.CreateICmp(NewBranchPred, IV, Bound, Cmp->getName());
+      setBranchCondition(Term, NewCmp);
+      if (Cmp->use_empty())
+        Cmp->eraseFromParent();
+
+      // Along ExitingBB -> ExitSucc we just proved IV == BoundInst, so any PHI
+      // receiving BoundInst along this exit edge (including through dedicated
+      // single-predecessor exit blocks inserted by LoopSimplify) can receive IV
+      // instead.
+      BasicBlock *EdgePred = ExitingBB;
+      BasicBlock *EdgeSucc = ExitSucc;
+      for (unsigned Hops = 0; Hops < 4; ++Hops) {
+        for (PHINode &EP : EdgeSucc->phis()) {
+          for (unsigned i = 0, e = EP.getNumIncomingValues(); i != e; ++i)
+            if (EP.getIncomingBlock(i) == EdgePred &&
+                EP.getIncomingValue(i) == BoundInst)
+              EP.setIncomingValue(i, IV);
+        }
+        if (EdgeSucc->getSinglePredecessor() != EdgePred)
+          break;
+        for (Instruction &I : *EdgeSucc) {
+          if (isa<PHINode>(&I))
+            continue;
+          for (Use &U : I.operands())
+            if (U.get() == BoundInst)
+              U.set(IV);
+        }
+        Instruction *SuccTerm = EdgeSucc->getTerminator();
+        if (!isUnconditionalBranch(SuccTerm))
+          break;
+        EdgePred = EdgeSucc;
+        EdgeSucc = SuccTerm->getSuccessor(0);
+      }
+
+      if (BoundInst->use_empty())
+        BoundInst->eraseFromParent();
+      break;
+    }
+  }
+}
+
+static void collapseTrivialLoopPHIs(Loop *OuterL, Loop *InnerL,
+                                    DominatorTree &DT) {
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    for (BasicBlock *BB : OuterL->blocks()) {
+      if (BB == OuterL->getHeader() || (InnerL && InnerL->contains(BB)))
+        continue;
+      for (BasicBlock::iterator II = BB->begin(); isa<PHINode>(II);) {
+        PHINode *PN = cast<PHINode>(II++);
+        Value *Unique = nullptr;
+        bool OK = true;
+        for (Value *IncV : PN->incoming_values()) {
+          if (IncV == PN || isa<UndefValue>(IncV))
+            continue;
+          if (!Unique)
+            Unique = IncV;
+          else if (Unique != IncV) {
+            OK = false;
+            break;
+          }
+        }
+        if (!OK || !Unique)
+          continue;
+        if (auto *UI = dyn_cast<Instruction>(Unique))
+          if (!DT.dominates(UI, PN))
+            continue;
+        PN->replaceAllUsesWith(Unique);
+        PN->eraseFromParent();
+        Changed = true;
+      }
+    }
+  }
+}
+
+static bool canCloneOuterHeaderInsts(BasicBlock *OuterH, bool NeedSpeculatable,
+                                     SmallVectorImpl<Instruction *> &Insts) {
+  for (Instruction &I : *OuterH) {
+    if (isa<PHINode>(&I) || isa<DbgInfoIntrinsic>(&I) || I.isTerminator())
+      continue;
+    if (isa<AllocaInst>(&I) || I.getType()->isTokenTy())
+      return false;
+    if (auto *CB = dyn_cast<CallBase>(&I))
+      if (CB->isConvergent() || CB->cannotDuplicate())
+        return false;
+    if (NeedSpeculatable && !isSafeToSpeculativelyExecute(&I))
+      return false;
+    Insts.push_back(&I);
+    if (Insts.size() > 16)
+      return false;
+  }
+  return true;
+}
+
+static BasicBlock *mergeInnerIntoOuterShape1(Loop *OuterL, Loop *InnerL,
+                                             DominatorTree &DT) {
+  BasicBlock *OuterPH = OuterL->getLoopPreheader();
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *OuterLatch = OuterL->getLoopLatch();
+  BasicBlock *InnerH = InnerL->getHeader();
+  BasicBlock *InnerLatch = InnerL->getLoopLatch();
+  assert(OuterH == InnerL->getLoopPreheader() &&
+         OuterH->getSingleSuccessor() == InnerH &&
+         "Shape 1 merge requires OuterH to unconditionally branch to InnerH");
+
+  bool OuterLatchIsCond = isConditionalBranch(OuterLatch->getTerminator());
+  SmallVector<Instruction *, 8> OuterInsts;
+  if (!canCloneOuterHeaderInsts(OuterH, /*NeedSpeculatable=*/OuterLatchIsCond,
+                                OuterInsts))
+    return nullptr;
+
+  collapseTrivialLoopPHIs(OuterL, InnerL, DT);
+
+  SmallVector<PHINode *, 8> OuterPHIs;
+  DenseMap<PHINode *, Value *> EntryVal, BackVal;
+  for (PHINode &P : OuterH->phis()) {
+    OuterPHIs.push_back(&P);
+    EntryVal[&P] = P.getIncomingValueForBlock(OuterPH);
+    BackVal[&P] = P.getIncomingValueForBlock(OuterLatch);
+  }
+
+  SmallVector<PHINode *, 8> OrigInnerPHIs;
+  for (PHINode &Q : InnerH->phis())
+    OrigInnerPHIs.push_back(&Q);
+
+  // Classify values in OuterH that are still referenced outside OuterH (other
+  // than as the entry incoming value of an InnerH PHI from OuterH).
+  SmallSetVector<Instruction *, 8> NeededOuterVals;
+  SmallPtrSet<Instruction *, 8> LiveInBackMap;
+  auto IsOuterHVal = [&](Value *V) -> Instruction * {
+    if (auto *I = dyn_cast<Instruction>(V))
+      if (I->getParent() == OuterH && !I->isTerminator())
+        return I;
+    return nullptr;
+  };
+  auto IsInnerEntryUse = [&](const Use &U) {
+    if (auto *Q = dyn_cast<PHINode>(U.getUser()))
+      return Q->getParent() == InnerH && Q->getIncomingBlock(U) == OuterH;
+    return false;
+  };
+
+  for (PHINode *P : OuterPHIs) {
+    for (const Use &U : P->uses()) {
+      auto *UI = dyn_cast<Instruction>(U.getUser());
+      if (!UI || UI->getParent() == OuterH)
+        continue;
+      if (IsInnerEntryUse(U))
+        LiveInBackMap.insert(P);
+      else {
+        NeededOuterVals.insert(P);
+        LiveInBackMap.insert(P);
+      }
+    }
+  }
+  for (Instruction *I : OuterInsts) {
+    for (const Use &U : I->uses()) {
+      auto *UI = dyn_cast<Instruction>(U.getUser());
+      if (!UI || UI->getParent() == OuterH)
+        continue;
+      if (IsInnerEntryUse(U))
+        LiveInBackMap.insert(I);
+      else {
+        NeededOuterVals.insert(I);
+        LiveInBackMap.insert(I);
+      }
+    }
+  }
+
+  // Close LiveInBackMap and NeededOuterVals transitively across OuterInsts and
+  // OuterH PHI backedge references.
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    SmallVector<Instruction *, 8> Worklist(LiveInBackMap.begin(),
+                                           LiveInBackMap.end());
+    for (Instruction *V : Worklist) {
+      if (auto *P = dyn_cast<PHINode>(V)) {
+        if (Instruction *BV = IsOuterHVal(BackVal[P])) {
+          if (NeededOuterVals.insert(BV))
+            Changed = true;
+          if (LiveInBackMap.insert(BV).second)
+            Changed = true;
+        }
+      } else {
+        for (Value *Op : V->operands()) {
+          if (Instruction *OI = IsOuterHVal(Op))
+            if (LiveInBackMap.insert(OI).second)
+              Changed = true;
+        }
+      }
+    }
+  }
+
+  // Clone live OuterH non-PHI instructions into OuterPH for loop entry.
+  DenseMap<Value *, Value *> EntryMap;
+  for (PHINode *P : OuterPHIs)
+    EntryMap[P] = EntryVal[P];
+  for (Instruction *I : OuterInsts) {
+    if (!LiveInBackMap.count(I))
+      continue;
+    Instruction *Cloned = I->clone();
+    insertBeforeInst(Cloned, OuterPH->getTerminator());
+    for (unsigned i = 0, e = Cloned->getNumOperands(); i != e; ++i)
+      if (auto It = EntryMap.find(Cloned->getOperand(i)); It != EntryMap.end())
+        Cloned->setOperand(i, It->second);
+    EntryMap[I] = Cloned;
+  }
+
+  Function *F = OuterH->getParent();
+  BasicBlock *MergedLatch = BasicBlock::Create(
+      F->getContext(), InnerH->getName() + ".merged.latch", F, OuterH);
+  Instruction *MergedLatchBr = IRBuilder<>(MergedLatch).CreateBr(InnerH);
+  if (MDNode *LoopMD = OuterL->getLoopID())
+    MergedLatchBr->setMetadata(LLVMContext::MD_loop, LoopMD);
+
+  // Create header + latch PHIs for every OuterH value used outside OuterH.
+  IRBuilder<> InnerPhiB(InnerH, InnerH->begin());
+  IRBuilder<> LatchPhiB(MergedLatchBr);
+  DenseMap<Instruction *, PHINode *> MergedPhi;
+  DenseMap<Instruction *, PHINode *> BackPhi;
+  for (Instruction *V : NeededOuterVals) {
+    PHINode *MP = InnerPhiB.CreatePHI(V->getType(), 2, V->getName() + ".m");
+    PHINode *BP = LatchPhiB.CreatePHI(V->getType(), 2, V->getName() + ".m.be");
+    MP->addIncoming(EntryMap[V], OuterPH);
+    MP->addIncoming(BP, MergedLatch);
+    MergedPhi[V] = MP;
+    BackPhi[V] = BP;
+  }
+
+  // Replace external (non-InnerH-entry) uses of NeededOuterVals with MergedPhi.
+  for (Instruction *V : NeededOuterVals) {
+    PHINode *MP = MergedPhi[V];
+    SmallVector<Use *, 8> UsesToReplace;
+    for (Use &U : V->uses()) {
+      auto *UI = dyn_cast<Instruction>(U.getUser());
+      if (!UI || UI->getParent() == OuterH || IsInnerEntryUse(U))
+        continue;
+      UsesToReplace.push_back(&U);
+    }
+    for (Use *U : UsesToReplace)
+      U->set(MP);
+  }
+  for (PHINode *P : OuterPHIs) {
+    if (Instruction *BV = IsOuterHVal(BackVal[P])) {
+      if (auto It = MergedPhi.find(BV); It != MergedPhi.end())
+        BackVal[P] = It->second;
+    }
+  }
+
+  // Clone live OuterH non-PHI instructions into OuterLatch for outer backedge.
+  DenseMap<Value *, Value *> BackMap;
+  for (PHINode *P : OuterPHIs)
+    BackMap[P] = BackVal[P];
+  for (Instruction *I : OuterInsts) {
+    if (!LiveInBackMap.count(I))
+      continue;
+    Instruction *Cloned = I->clone();
+    insertBeforeInst(Cloned, OuterLatch->getTerminator());
+    for (unsigned i = 0, e = Cloned->getNumOperands(); i != e; ++i)
+      if (auto It = BackMap.find(Cloned->getOperand(i)); It != BackMap.end())
+        Cloned->setOperand(i, It->second);
+    BackMap[I] = Cloned;
+  }
+
+  for (Instruction *V : NeededOuterVals) {
+    PHINode *MP = MergedPhi[V];
+    PHINode *BP = BackPhi[V];
+    Value *OuterBackV = BackMap[V];
+    if (OuterBackV == MP) {
+      // Constant throughout the loop: collapses to EntryMap[V].
+      MP->replaceAllUsesWith(EntryMap[V]);
+      MP->eraseFromParent();
+      BP->eraseFromParent();
+    } else {
+      BP->addIncoming(MP, InnerLatch);
+      BP->addIncoming(OuterBackV, OuterLatch);
+    }
+  }
+
+  // Update original InnerH PHIs to take entry from OuterPH and backedge from
+  // MergedLatch.
+  for (PHINode *Q : OrigInnerPHIs) {
+    Value *VEntry = Q->getIncomingValueForBlock(OuterH);
+    Value *VInner = Q->getIncomingValueForBlock(InnerLatch);
+    Value *NewEntry = EntryMap.count(VEntry) ? EntryMap[VEntry] : VEntry;
+    Value *NewOuterBack = BackMap.count(VEntry) ? BackMap[VEntry] : VEntry;
+    Value *NewLatchVal = nullptr;
+    if (VInner == NewOuterBack) {
+      NewLatchVal = VInner;
+    } else {
+      PHINode *QBe = LatchPhiB.CreatePHI(Q->getType(), 2, Q->getName() + ".be");
+      QBe->addIncoming(VInner, InnerLatch);
+      QBe->addIncoming(NewOuterBack, OuterLatch);
+      NewLatchVal = QBe;
+    }
+    for (unsigned i = 0, e = Q->getNumIncomingValues(); i != e; ++i) {
+      if (Q->getIncomingBlock(i) == OuterH) {
+        Q->setIncomingBlock(i, OuterPH);
+        Q->setIncomingValue(i, NewEntry);
+      } else if (Q->getIncomingBlock(i) == InnerLatch) {
+        Q->setIncomingBlock(i, MergedLatch);
+        Q->setIncomingValue(i, NewLatchVal);
+      }
+    }
+  }
+
+  // Rewire CFG edges and erase OuterH.
+  replaceSucc(OuterPH->getTerminator(), OuterH, InnerH);
+  replaceSucc(InnerLatch->getTerminator(), InnerH, MergedLatch);
+  replaceSucc(OuterLatch->getTerminator(), OuterH, MergedLatch);
+
+  OuterH->dropAllReferences();
+  OuterH->eraseFromParent();
+  return InnerH;
+}
+
+static BasicBlock *mergeInnerIntoOuterShape2(Loop *OuterL, Loop *InnerL,
+                                             DominatorTree &DT) {
+  BasicBlock *OuterH = OuterL->getHeader();
+  BasicBlock *OuterLatch = OuterL->getLoopLatch();
+  BasicBlock *InnerH = InnerL->getHeader();
+  BasicBlock *InnerPH = InnerL->getLoopPreheader();
+  BasicBlock *InnerLatch = InnerL->getLoopLatch();
+
+  BasicBlock *InnerEntry = nullptr;
+  BasicBlock *OuterExit = nullptr;
+  if (!isShape2GuardHeader(OuterL, InnerL, InnerEntry, OuterExit))
+    return nullptr;
+
+  Instruction *OuterTerm = OuterH->getTerminator();
+  auto *OuterGuard = dyn_cast<ICmpInst>(getBranchCondition(OuterTerm));
+  if (!OuterGuard)
+    return nullptr;
+
+  // OuterH must contain no non-PHI instructions other than OuterGuard and its
+  // terminator.
+  for (Instruction &I : *OuterH) {
+    if (isa<PHINode>(&I) || isa<DbgInfoIntrinsic>(&I) || &I == OuterGuard ||
+        &I == OuterTerm)
+      continue;
+    return nullptr;
+  }
+
+  bool OuterEnterOnTrue = (OuterTerm->getSuccessor(0) == InnerEntry);
+  ICmpInst::Predicate OuterPred = OuterEnterOnTrue
+                                      ? OuterGuard->getPredicate()
+                                      : OuterGuard->getInversePredicate();
+  PHINode *OuterIV = nullptr;
+  Value *Bound = nullptr;
+  if (auto *P0 = dyn_cast<PHINode>(OuterGuard->getOperand(0));
+      P0 && P0->getParent() == OuterH &&
+      OuterL->isLoopInvariant(OuterGuard->getOperand(1))) {
+    OuterIV = P0;
+    Bound = OuterGuard->getOperand(1);
+  } else if (auto *P1 = dyn_cast<PHINode>(OuterGuard->getOperand(1));
+             P1 && P1->getParent() == OuterH &&
+             OuterL->isLoopInvariant(OuterGuard->getOperand(0))) {
+    OuterIV = P1;
+    Bound = OuterGuard->getOperand(0);
+    OuterPred = ICmpInst::getSwappedPredicate(OuterPred);
+  } else {
+    return nullptr;
+  }
+
+  Instruction *InnerTerm = InnerLatch->getTerminator();
+  if (!isConditionalBranch(InnerTerm) ||
+      InnerTerm->getSuccessor(0) == InnerTerm->getSuccessor(1))
+    return nullptr;
+  bool InnerContOnTrue = (InnerTerm->getSuccessor(0) == InnerH);
+  BasicBlock *InnerExit =
+      InnerContOnTrue ? InnerTerm->getSuccessor(1) : InnerTerm->getSuccessor(0);
+  if (OuterL->contains(InnerExit))
+    return nullptr;
+  auto *InnerCmp = dyn_cast<ICmpInst>(getBranchCondition(InnerTerm));
+  if (!InnerCmp)
+    return nullptr;
+  ICmpInst::Predicate InnerPred = InnerContOnTrue
+                                      ? InnerCmp->getPredicate()
+                                      : InnerCmp->getInversePredicate();
+
+  // Match InnerH's IV phi fed by OuterIV.
+  PHINode *InnerIV = nullptr;
+  Value *InnerNext = nullptr;
+  IVStep StepInfo;
+  for (PHINode &Q : InnerH->phis()) {
+    if (Q.getIncomingValueForBlock(InnerPH) == OuterIV) {
+      Value *CandNext = Q.getIncomingValueForBlock(InnerLatch);
+      if (matchIVStep(CandNext, &Q, OuterL, StepInfo, /*AllowPeel=*/false)) {
+        InnerIV = &Q;
+        InnerNext = CandNext;
+        break;
+      }
+    }
+  }
+  if (!InnerIV)
+    return nullptr;
+
+  // Check InnerCmp tests InnerNext against the exact same Bound with an
+  // equivalent predicate.
+  if (InnerCmp->getOperand(0) == InnerNext &&
+      InnerCmp->getOperand(1) == Bound) {
+    // keep InnerPred
+  } else if (InnerCmp->getOperand(1) == InnerNext &&
+             InnerCmp->getOperand(0) == Bound) {
+    InnerPred = ICmpInst::getSwappedPredicate(InnerPred);
+  } else {
+    return nullptr;
+  }
+
+  int UnitStep = getConstantUnitStep(StepInfo);
+  bool PredsMatch = (InnerPred == OuterPred);
+  if (!PredsMatch && InnerPred == ICmpInst::ICMP_NE) {
+    if (UnitStep == 1 &&
+        (OuterPred == ICmpInst::ICMP_ULT || OuterPred == ICmpInst::ICMP_SLT))
+      PredsMatch = true;
+    else if (UnitStep == -1 && (OuterPred == ICmpInst::ICMP_UGT ||
+                                OuterPred == ICmpInst::ICMP_SGT))
+      PredsMatch = true;
+  }
+  if (!PredsMatch)
+    return nullptr;
+
+  // Verify every InnerH PHI is seeded from a distinct OuterH PHI.
+  DenseMap<PHINode *, PHINode *> OuterToInnerPhi;
+  for (PHINode &Q : InnerH->phis()) {
+    auto *OP = dyn_cast<PHINode>(Q.getIncomingValueForBlock(InnerPH));
+    if (!OP || OP->getParent() != OuterH)
+      return nullptr;
+    if (!OuterToInnerPhi.insert({OP, &Q}).second)
+      return nullptr;
+  }
+
+  // Verify InnerExit and OuterExit reach the same destination with identical
+  // exit values.
+  auto ResolveExit = [](BasicBlock *Pred, BasicBlock *Exit,
+                        BasicBlock *&RealPred, BasicBlock *&RealExit,
+                        bool &IsForward) {
+    BasicBlock *Succ = nullptr;
+    if (Exit->getSinglePredecessor() == Pred &&
+        isEmptyForwardBlock(Exit, Succ)) {
+      RealPred = Exit;
+      RealExit = Succ;
+      IsForward = true;
+    } else {
+      RealPred = Pred;
+      RealExit = Exit;
+      IsForward = false;
+    }
+  };
+  BasicBlock *PredFromInner = nullptr, *RealInnerExit = nullptr;
+  BasicBlock *PredFromOuter = nullptr, *RealOuterExit = nullptr;
+  bool InnerExitIsForward = false, OuterExitIsForward = false;
+  ResolveExit(InnerLatch, InnerExit, PredFromInner, RealInnerExit,
+              InnerExitIsForward);
+  ResolveExit(OuterH, OuterExit, PredFromOuter, RealOuterExit,
+              OuterExitIsForward);
+  if (RealInnerExit != RealOuterExit)
+    return nullptr;
+
+  for (PHINode &EP : RealOuterExit->phis()) {
+    Value *VI = EP.getIncomingValueForBlock(PredFromInner);
+    Value *VO = EP.getIncomingValueForBlock(PredFromOuter);
+    if (VI == VO)
+      continue;
+    if (auto *OP = dyn_cast<PHINode>(VO)) {
+      if (auto It = OuterToInnerPhi.find(OP); It != OuterToInnerPhi.end()) {
+        if (VI == It->second->getIncomingValueForBlock(InnerLatch))
+          continue;
+      }
+    }
+    return nullptr;
+  }
+
+  collapseTrivialLoopPHIs(OuterL, InnerL, DT);
+
+  Function *F = OuterH->getParent();
+  BasicBlock *MergedLatch = BasicBlock::Create(
+      F->getContext(), OuterH->getName() + ".merged.latch", F, OuterH);
+  Instruction *MergedLatchBr = IRBuilder<>(MergedLatch).CreateBr(OuterH);
+  if (MDNode *LoopMD = OuterL->getLoopID())
+    MergedLatchBr->setMetadata(LLVMContext::MD_loop, LoopMD);
+  IRBuilder<> LatchPhiB(MergedLatchBr);
+
+  // Update OuterH PHIs to receive InnerLatch and OuterLatch via MergedLatch.
+  for (PHINode &P : OuterH->phis()) {
+    Value *BackFromOuter = P.getIncomingValueForBlock(OuterLatch);
+    Value *BackFromInner = &P;
+    if (auto It = OuterToInnerPhi.find(&P); It != OuterToInnerPhi.end())
+      BackFromInner = It->second->getIncomingValueForBlock(InnerLatch);
+
+    Value *NewBack = nullptr;
+    if (BackFromOuter == BackFromInner) {
+      NewBack = BackFromOuter;
+    } else {
+      PHINode *PBe = LatchPhiB.CreatePHI(P.getType(), 2, P.getName() + ".be");
+      PBe->addIncoming(BackFromInner, InnerLatch);
+      PBe->addIncoming(BackFromOuter, OuterLatch);
+      NewBack = PBe;
+    }
+    for (unsigned i = 0, e = P.getNumIncomingValues(); i != e; ++i) {
+      if (P.getIncomingBlock(i) == OuterLatch) {
+        P.setIncomingBlock(i, MergedLatch);
+        P.setIncomingValue(i, NewBack);
+      }
+    }
+  }
+
+  // Collapse InnerH PHIs (InnerH now has only InnerPH as predecessor).
+  for (BasicBlock::iterator II = InnerH->begin(); isa<PHINode>(II);) {
+    PHINode *Q = cast<PHINode>(II++);
+    Value *EntryV = Q->getIncomingValueForBlock(InnerPH);
+    Q->replaceAllUsesWith(EntryV);
+    Q->eraseFromParent();
+  }
+
+  // Redirect InnerLatch unconditionally to MergedLatch and remove the dead
+  // exit edge.
+  for (PHINode &EP : RealOuterExit->phis())
+    EP.removeIncomingValue(PredFromInner, /*DeletePHIIfEmpty=*/false);
+  InnerTerm->eraseFromParent();
+  IRBuilder<>(InnerLatch).CreateBr(MergedLatch);
+  if (InnerCmp->use_empty())
+    InnerCmp->eraseFromParent();
+  if (InnerExitIsForward && pred_empty(InnerExit))
+    InnerExit->eraseFromParent();
+
+  replaceSucc(OuterLatch->getTerminator(), OuterH, MergedLatch);
+  return OuterH;
+}
+
+static bool isEntryGuardedForPred(Loop *L, ICmpInst::Predicate OrdPred,
+                                  Value *Init, Value *Bound,
+                                  MustExitScalarEvolution &SE) {
+  const SCEV *InitS = SE.getSCEV(Init);
+  const SCEV *BoundS = SE.getSCEV(Bound);
+  if (SE.isLoopEntryGuardedByCond(L, OrdPred, InitS, BoundS))
+    return true;
+  if (OrdPred == ICmpInst::ICMP_ULT) {
+    if (auto *CI = dyn_cast<ConstantInt>(Init); CI && CI->isZero())
+      if (SE.isLoopEntryGuardedByCond(L, ICmpInst::ICMP_NE, BoundS,
+                                      SE.getZero(Bound->getType())))
+        return true;
+  }
+  return false;
+}
+
+static bool unifyLoopLatchExits(Loop *L, DominatorTree &DT,
+                                MustExitScalarEvolution &SE) {
+  BasicBlock *H = L->getHeader();
+  BasicBlock *PH = L->getLoopPreheader();
+  BasicBlock *Latch = L->getLoopLatch();
+  if (!H || !PH || !Latch)
+    return false;
+  Instruction *LatchTerm = Latch->getTerminator();
+  if (!isUnconditionalBranch(LatchTerm) || LatchTerm->getSuccessor(0) != H)
+    return false;
+  // Require Latch to contain only PHIs + unconditional branch.
+  for (Instruction &I : *Latch)
+    if (!isa<PHINode>(&I) && !isa<DbgInfoIntrinsic>(&I) && &I != LatchTerm)
+      return false;
+
+  SmallVector<BasicBlock *, 4> Preds;
+  SmallPtrSet<BasicBlock *, 4> PredSet;
+  for (BasicBlock *P : predecessors(Latch)) {
+    if (!L->contains(P) || !PredSet.insert(P).second)
+      return false;
+    Preds.push_back(P);
+  }
+  if (Preds.size() < 2)
+    return false;
+
+  struct PredInfo {
+    BasicBlock *BB;
+    BasicBlock *ExitBB;
+    ICmpInst *Cmp;
+    ICmpInst::Predicate ContPred;
+    Value *IncVal;
+  };
+  SmallVector<PredInfo, 4> Infos;
+  for (BasicBlock *P : Preds) {
+    Instruction *PT = P->getTerminator();
+    if (!isConditionalBranch(PT) || PT->getSuccessor(0) == PT->getSuccessor(1))
+      return false;
+    bool ContOnTrue = (PT->getSuccessor(0) == Latch);
+    bool ContOnFalse = (PT->getSuccessor(1) == Latch);
+    if (!ContOnTrue && !ContOnFalse)
+      return false;
+    BasicBlock *ExitBB = ContOnTrue ? PT->getSuccessor(1) : PT->getSuccessor(0);
+    if (L->contains(ExitBB))
+      return false;
+    auto *Cmp = dyn_cast<ICmpInst>(getBranchCondition(PT));
+    if (!Cmp)
+      return false;
+    ICmpInst::Predicate ContPred =
+        ContOnTrue ? Cmp->getPredicate() : Cmp->getInversePredicate();
+    Infos.push_back({P, ExitBB, Cmp, ContPred, nullptr});
+  }
+
+  // Find a header integer or pointer IV whose next value is computed
+  // identically across all latch predecessors and compared against the same
+  // loop-invariant bound.
+  PHINode *MatchedIV = nullptr;
+  PHINode *LatchIVPhi = nullptr;
+  Value *SharedIncExisting = nullptr;
+  IVStep MatchedStep;
+  Value *MatchedBound = nullptr;
+  ICmpInst::Predicate SharedPred = ICmpInst::BAD_ICMP_PREDICATE;
+
+  for (PHINode &IV : H->phis()) {
+    if (!IV.getType()->isIntOrPtrTy())
+      continue;
+    Value *Init = IV.getIncomingValueForBlock(PH);
+    Value *NextVal = IV.getIncomingValueForBlock(Latch);
+
+    IVStep StepAcc;
+    PHINode *NextPhi = dyn_cast<PHINode>(NextVal);
+    Value *ExistingInc = nullptr;
+    bool StepOK = true;
+
+    if (NextPhi && NextPhi->getParent() == Latch) {
+      for (unsigned i = 0; i < Infos.size(); ++i) {
+        Value *Inc = NextPhi->getIncomingValueForBlock(Infos[i].BB);
+        IVStep S;
+        if (!matchIVStep(Inc, &IV, L, S, /*AllowPeel=*/false)) {
+          StepOK = false;
+          break;
+        }
+        if (i == 0) {
+          StepAcc = S;
+        } else if (!stepsMatch(StepAcc, S)) {
+          StepOK = false;
+          break;
+        } else {
+          intersectStepFlags(StepAcc, S);
+        }
+        Infos[i].IncVal = Inc;
+      }
+    } else {
+      if (!matchIVStep(NextVal, &IV, L, StepAcc, /*AllowPeel=*/false))
+        continue;
+      if (auto *NI = dyn_cast<Instruction>(NextVal))
+        if (!DT.dominates(NI, Latch))
+          continue;
+      ExistingInc = NextVal;
+      for (auto &Info : Infos)
+        Info.IncVal = NextVal;
+    }
+    if (!StepOK)
+      continue;
+
+    Value *Bound = nullptr;
+    bool CondsOK = true;
+    SmallVector<ICmpInst::Predicate, 4> OrientedPreds;
+    for (auto &Info : Infos) {
+      Value *L0 = Info.Cmp->getOperand(0);
+      Value *R0 = Info.Cmp->getOperand(1);
+      ICmpInst::Predicate P = Info.ContPred;
+      Value *B = nullptr;
+      if (L0 == Info.IncVal) {
+        B = R0;
+      } else if (R0 == Info.IncVal) {
+        B = L0;
+        P = ICmpInst::getSwappedPredicate(P);
+      } else {
+        CondsOK = false;
+        break;
+      }
+      if (!L->isLoopInvariant(B)) {
+        CondsOK = false;
+        break;
+      }
+      if (!Bound)
+        Bound = B;
+      else if (Bound != B) {
+        CondsOK = false;
+        break;
+      }
+      OrientedPreds.push_back(P);
+    }
+    if (!CondsOK || !Bound)
+      continue;
+
+    // Determine whether all oriented predicates are identical or provably
+    // equivalent on this loop.
+    ICmpInst::Predicate UnifiedP = OrientedPreds[0];
+    bool AllSame = true;
+    for (auto P : OrientedPreds)
+      if (P != UnifiedP)
+        AllSame = false;
+
+    if (!AllSame) {
+      ICmpInst::Predicate OrdPred = ICmpInst::BAD_ICMP_PREDICATE;
+      bool MixOK = true;
+      for (auto P : OrientedPreds) {
+        if (P == ICmpInst::ICMP_NE)
+          continue;
+        if (OrdPred == ICmpInst::BAD_ICMP_PREDICATE)
+          OrdPred = P;
+        else if (OrdPred != P) {
+          MixOK = false;
+          break;
+        }
+      }
+      if (!MixOK || OrdPred == ICmpInst::BAD_ICMP_PREDICATE)
+        continue;
+      int UnitStep = getConstantUnitStep(StepAcc);
+      bool DirOK =
+          (UnitStep == 1 &&
+           (OrdPred == ICmpInst::ICMP_ULT || OrdPred == ICmpInst::ICMP_SLT)) ||
+          (UnitStep == -1 &&
+           (OrdPred == ICmpInst::ICMP_UGT || OrdPred == ICmpInst::ICMP_SGT));
+      if (!DirOK || !isEntryGuardedForPred(L, OrdPred, Init, Bound, SE))
+        continue;
+      UnifiedP = OrdPred;
+    }
+
+    MatchedIV = &IV;
+    LatchIVPhi = (ExistingInc ? nullptr : NextPhi);
+    SharedIncExisting = ExistingInc;
+    MatchedStep = StepAcc;
+    MatchedBound = Bound;
+    SharedPred = UnifiedP;
+    break;
+  }
+  if (!MatchedIV)
+    return false;
+
+  // Group distinct exit targets.
+  SmallVector<BasicBlock *, 4> DistinctExits;
+  DenseMap<BasicBlock *, unsigned> ExitToIdx;
+  for (auto &Info : Infos) {
+    if (!ExitToIdx.count(Info.ExitBB)) {
+      ExitToIdx[Info.ExitBB] = DistinctExits.size();
+      DistinctExits.push_back(Info.ExitBB);
+    }
+  }
+
+  auto DominatesLatchExit = [&](Value *V) {
+    auto *I = dyn_cast<Instruction>(V);
+    if (!I)
+      return true;
+    return I->getParent() == Latch || DT.dominates(I, Latch);
+  };
+
+  // Any instruction inside L that does not dominate Latch (e.g. a counter
+  // increment in one latch predecessor) will no longer dominate uses outside L
+  // once the exit edges move through Latch. Collect such uses and verify they
+  // are dominated by an exit block whose predecessors are all in PredSet.
+  SmallPtrSet<BasicBlock *, 4> ExclusiveExits;
+  for (BasicBlock *ExitBB : DistinctExits) {
+    bool AllFromInfos = true;
+    for (BasicBlock *P : predecessors(ExitBB))
+      if (!PredSet.count(P)) {
+        AllFromInfos = false;
+        break;
+      }
+    if (AllFromInfos)
+      ExclusiveExits.insert(ExitBB);
+  }
+
+  SmallVector<std::pair<Instruction *, Use *>, 4> NonDomOutsideUses;
+  for (BasicBlock *BB : L->blocks()) {
+    if (DT.dominates(BB, Latch))
+      continue;
+    for (Instruction &Def : *BB) {
+      for (Use &U : Def.uses()) {
+        auto *UserI = dyn_cast<Instruction>(U.getUser());
+        if (!UserI)
+          continue;
+        BasicBlock *UseBB = UserI->getParent();
+        if (auto *PN = dyn_cast<PHINode>(UserI)) {
+          BasicBlock *IncBB = PN->getIncomingBlock(U);
+          // Direct PHI uses in DistinctExits from Infos are handled below.
+          if (ExitToIdx.count(UseBB) && PredSet.count(IncBB))
+            continue;
+          if (L->contains(IncBB))
+            continue;
+          UseBB = IncBB;
+        } else if (L->contains(UseBB)) {
+          continue;
+        }
+        bool Covered = false;
+        for (BasicBlock *ExitBB : ExclusiveExits) {
+          if (!DT.dominates(ExitBB, UseBB))
+            continue;
+          bool DefDomAll = true;
+          for (auto &Info : Infos)
+            if (Info.ExitBB == ExitBB && !DT.dominates(BB, Info.BB)) {
+              DefDomAll = false;
+              break;
+            }
+          if (DefDomAll) {
+            Covered = true;
+            break;
+          }
+        }
+        if (!Covered)
+          return false;
+        NonDomOutsideUses.emplace_back(&Def, &U);
+      }
+    }
+  }
+
+  // Materialize the shared increment and exit test in Latch.
+  IRBuilder<> LatchB(LatchTerm);
+  Value *SharedInc = SharedIncExisting;
+  if (!SharedInc) {
+    if (MatchedStep.IsGEP) {
+      Type *ElemTy = MatchedStep.HasConstByteOffset
+                         ? Type::getInt8Ty(H->getContext())
+                         : MatchedStep.GEPSrcElemTy;
+      Value *Idx =
+          MatchedStep.HasConstByteOffset
+              ? ConstantInt::get(H->getContext(), MatchedStep.ByteOffset)
+              : MatchedStep.Step;
+#if LLVM_VERSION_MAJOR >= 19
+      SharedInc = LatchB.CreateGEP(ElemTy, MatchedIV, Idx,
+                                   MatchedIV->getName() + ".next",
+                                   MatchedStep.GEPFlags);
+#else
+      SharedInc = MatchedStep.GEPInBounds
+                      ? LatchB.CreateInBoundsGEP(ElemTy, MatchedIV, Idx,
+                                                 MatchedIV->getName() + ".next")
+                      : LatchB.CreateGEP(ElemTy, MatchedIV, Idx,
+                                         MatchedIV->getName() + ".next");
+#endif
+    } else if (MatchedStep.IsSub) {
+      SharedInc = LatchB.CreateSub(MatchedIV, MatchedStep.Step,
+                                   MatchedIV->getName() + ".next",
+                                   MatchedStep.HasNUW, MatchedStep.HasNSW);
+    } else {
+      SharedInc = LatchB.CreateAdd(MatchedIV, MatchedStep.Step,
+                                   MatchedIV->getName() + ".next",
+                                   MatchedStep.HasNUW, MatchedStep.HasNSW);
+    }
+    LatchIVPhi->replaceAllUsesWith(SharedInc);
+    LatchIVPhi->eraseFromParent();
+  }
+  Value *SharedCond =
+      LatchB.CreateICmp(SharedPred, SharedInc, MatchedBound, "merged.exitcond");
+
+  IRBuilder<> LatchPhiB(Latch, Latch->begin());
+
+  // Thread non-dominating loop defs used outside L through a Latch PHI
+  // (reusing an existing Latch PHI when one already carries the value on every
+  // predecessor dominated by Def).
+  DenseMap<Instruction *, Value *> ThreadedDefs;
+  for (auto &[Def, U] : NonDomOutsideUses) {
+    Value *Repl = ThreadedDefs.lookup(Def);
+    if (!Repl) {
+      for (PHINode &LP : Latch->phis()) {
+        if (LP.getType() != Def->getType())
+          continue;
+        bool Matches = true;
+        for (auto &Info : Infos) {
+          if (DT.dominates(Def->getParent(), Info.BB) &&
+              LP.getIncomingValueForBlock(Info.BB) != Def) {
+            Matches = false;
+            break;
+          }
+        }
+        if (Matches) {
+          Repl = &LP;
+          break;
+        }
+      }
+      if (!Repl) {
+        PHINode *DefPhi = LatchPhiB.CreatePHI(Def->getType(), Infos.size(),
+                                              Def->getName() + ".l");
+        for (auto &Info : Infos) {
+          if (DT.dominates(Def->getParent(), Info.BB))
+            DefPhi->addIncoming(Def, Info.BB);
+          else
+            DefPhi->addIncoming(UndefValue::get(Def->getType()), Info.BB);
+        }
+        Repl = DefPhi;
+      }
+      ThreadedDefs[Def] = Repl;
+    }
+    U->set(Repl);
+  }
+  if (DistinctExits.size() == 1) {
+    BasicBlock *CommonExit = DistinctExits[0];
+    for (PHINode &EP : CommonExit->phis()) {
+      SmallVector<Value *, 4> Vals;
+      Value *Unique = nullptr;
+      bool AllEq = true;
+      bool AllMatchInc = true;
+      for (auto &Info : Infos) {
+        Value *V = EP.getIncomingValueForBlock(Info.BB);
+        Vals.push_back(V);
+        if (V != Info.IncVal)
+          AllMatchInc = false;
+        if (!Unique)
+          Unique = V;
+        else if (Unique != V)
+          AllEq = false;
+      }
+      Value *MergedVal = nullptr;
+      if (AllMatchInc) {
+        MergedVal = SharedInc;
+      } else if (AllEq && DominatesLatchExit(Unique)) {
+        MergedVal = Unique;
+      } else {
+        PHINode *EPhi = LatchPhiB.CreatePHI(EP.getType(), Infos.size(),
+                                            EP.getName() + ".l");
+        for (unsigned i = 0; i < Infos.size(); ++i)
+          EPhi->addIncoming(Vals[i], Infos[i].BB);
+        MergedVal = EPhi;
+      }
+      for (auto &Info : Infos)
+        EP.removeIncomingValue(Info.BB, /*DeletePHIIfEmpty=*/false);
+      EP.addIncoming(MergedVal, Latch);
+    }
+
+    for (auto &Info : Infos) {
+      Info.BB->getTerminator()->eraseFromParent();
+      IRBuilder<>(Info.BB).CreateBr(Latch);
+    }
+    LatchTerm->eraseFromParent();
+    IRBuilder<>(Latch).CreateCondBr(SharedCond, H, CommonExit);
+  } else {
+    Function *F = H->getParent();
+    BasicBlock *MergedExit = BasicBlock::Create(
+        F->getContext(), Latch->getName() + ".exit", F, DistinctExits[0]);
+    Type *SelTy = DistinctExits.size() == 2 ? Type::getInt1Ty(F->getContext())
+                                            : Type::getInt32Ty(F->getContext());
+    PHINode *WhichExit =
+        LatchPhiB.CreatePHI(SelTy, Infos.size(), "merged.exit.sel");
+    for (auto &Info : Infos)
+      WhichExit->addIncoming(ConstantInt::get(SelTy, ExitToIdx[Info.ExitBB]),
+                             Info.BB);
+
+    for (unsigned EIdx = 0; EIdx < DistinctExits.size(); ++EIdx) {
+      BasicBlock *ExitBB = DistinctExits[EIdx];
+      for (PHINode &EP : ExitBB->phis()) {
+        Value *Unique = nullptr;
+        bool AllEq = true;
+        bool AllMatchInc = true;
+        for (auto &Info : Infos) {
+          if (Info.ExitBB != ExitBB)
+            continue;
+          Value *V = EP.getIncomingValueForBlock(Info.BB);
+          if (V != Info.IncVal)
+            AllMatchInc = false;
+          if (!Unique)
+            Unique = V;
+          else if (Unique != V)
+            AllEq = false;
+        }
+        Value *MergedVal = nullptr;
+        if (AllMatchInc) {
+          MergedVal = SharedInc;
+        } else if (AllEq && DominatesLatchExit(Unique)) {
+          MergedVal = Unique;
+        } else {
+          PHINode *EPhi = LatchPhiB.CreatePHI(EP.getType(), Infos.size(),
+                                              EP.getName() + ".l");
+          for (auto &Info : Infos) {
+            if (Info.ExitBB == ExitBB)
+              EPhi->addIncoming(EP.getIncomingValueForBlock(Info.BB), Info.BB);
+            else
+              EPhi->addIncoming(UndefValue::get(EP.getType()), Info.BB);
+          }
+          MergedVal = EPhi;
+        }
+        for (auto &Info : Infos)
+          if (Info.ExitBB == ExitBB)
+            EP.removeIncomingValue(Info.BB, /*DeletePHIIfEmpty=*/false);
+        EP.addIncoming(MergedVal, MergedExit);
+      }
+    }
+
+    for (auto &Info : Infos) {
+      Info.BB->getTerminator()->eraseFromParent();
+      IRBuilder<>(Info.BB).CreateBr(Latch);
+    }
+    LatchTerm->eraseFromParent();
+    IRBuilder<>(Latch).CreateCondBr(SharedCond, H, MergedExit);
+
+    IRBuilder<> ExitB(MergedExit);
+    if (DistinctExits.size() == 2) {
+      ExitB.CreateCondBr(WhichExit, DistinctExits[1], DistinctExits[0]);
+    } else {
+      SwitchInst *SI = ExitB.CreateSwitch(WhichExit, DistinctExits[0],
+                                          DistinctExits.size() - 1);
+      for (unsigned EIdx = 1; EIdx < DistinctExits.size(); ++EIdx)
+        SI->addCase(cast<ConstantInt>(ConstantInt::get(SelTy, EIdx)),
+                    DistinctExits[EIdx]);
+    }
+  }
+
+  // Clean up dead comparisons and increments left in latch predecessors.
+  for (auto &Info : Infos) {
+    if (Info.Cmp->use_empty())
+      Info.Cmp->eraseFromParent();
+    if (!SharedIncExisting)
+      if (auto *IncI = dyn_cast<Instruction>(Info.IncVal))
+        if (IncI->use_empty())
+          IncI->eraseFromParent();
+  }
+  return true;
+}
+
+static bool isAcceptableMergedLimit(Loop *L, MustExitScalarEvolution &SE,
+                                    bool OuterHadMax) {
+  auto [Limit, MaxIter] = computeLoopLimit(L, SE);
+  if (Limit != SE.getCouldNotCompute())
+    return true;
+  if (EfficientMaxCache && !OuterHadMax && MaxIter != SE.getCouldNotCompute() &&
+      SE.isAvailableAtLoopEntry(MaxIter, L))
+    return true;
+  return false;
+}
+
+/// Apply up to MaxSteps merges from innermost up ChainHeaders (outermost to
+/// innermost). When Checking is true, stops at the earliest step whose merged
+/// loop has a computable limit and reports the number of steps in StepsUsed.
+static bool applyChainMerges(Function *F, ArrayRef<BasicBlock *> ChainHeaders,
+                             ArrayRef<bool> ChainHadMax, TargetLibraryInfo &TLI,
+                             bool Checking, unsigned MaxSteps,
+                             unsigned &StepsUsed) {
+  assert(ChainHeaders.size() >= 2 &&
+         ChainHadMax.size() == ChainHeaders.size() &&
+         "Separated loop chain must contain at least two loops");
+  BasicBlock *CurInnerH = ChainHeaders.back();
+  unsigned TotalSteps = ChainHeaders.size() - 1;
+  unsigned LimitSteps = std::min(TotalSteps, MaxSteps);
+
+  for (unsigned Step = 0; Step < LimitSteps; ++Step) {
+    unsigned OuterIdx = ChainHeaders.size() - 2 - Step;
+    BasicBlock *CurOuterH = ChainHeaders[OuterIdx];
+    bool OuterHadMax = ChainHadMax[OuterIdx];
+    DominatorTree DT(*F);
+    LoopInfo LI(DT);
+    Loop *OuterL = LI.getLoopFor(CurOuterH);
+    Loop *InnerL = LI.getLoopFor(CurInnerH);
+    if (!OuterL || OuterL->getHeader() != CurOuterH || !InnerL ||
+        InnerL->getHeader() != CurInnerH || InnerL->getParentLoop() != OuterL)
+      return false;
+
+    bool IsShape2 = false;
+    if (!isSeparatedLoopCandidate(OuterL, InnerL, IsShape2))
+      return false;
+
+    simplifyMinMaxEqBranches(OuterL);
+    simplifyOuterHeaderMinMaxPHIs(OuterL, DT);
+    undoInnerLoopMinMaxLFTR(OuterL, InnerL, DT);
+
+    BasicBlock *NewHeader = IsShape2
+                                ? mergeInnerIntoOuterShape2(OuterL, InnerL, DT)
+                                : mergeInnerIntoOuterShape1(OuterL, InnerL, DT);
+    if (!NewHeader)
+      return false;
+
+    // Recompute analyses and unify rotated conditional latch exits if needed.
+    DominatorTree PostDT(*F);
+    LoopInfo PostLI(PostDT);
+    AssumptionCache PostAC(*F);
+    MustExitScalarEvolution PostSE(*F, TLI, PostAC, PostDT, PostLI);
+    Loop *MergedL = PostLI.getLoopFor(NewHeader);
+    if (!MergedL || MergedL->getHeader() != NewHeader)
+      return false;
+
+    if (!isAcceptableMergedLimit(MergedL, PostSE, OuterHadMax)) {
+      if (unifyLoopLatchExits(MergedL, PostDT, PostSE)) {
+        DominatorTree PostDT2(*F);
+        LoopInfo PostLI2(PostDT2);
+        AssumptionCache PostAC2(*F);
+        MustExitScalarEvolution PostSE2(*F, TLI, PostAC2, PostDT2, PostLI2);
+        Loop *MergedL2 = PostLI2.getLoopFor(NewHeader);
+        if (!MergedL2 || MergedL2->getHeader() != NewHeader)
+          return false;
+        if (Checking &&
+            isAcceptableMergedLimit(MergedL2, PostSE2, OuterHadMax)) {
+          if (llvm::verifyFunction(*F))
+            return false;
+          StepsUsed = Step + 1;
+          return true;
+        }
+      }
+    } else if (Checking) {
+      if (llvm::verifyFunction(*F))
+        return false;
+      StepsUsed = Step + 1;
+      return true;
+    }
+
+    CurInnerH = NewHeader;
+  }
+
+  return !Checking;
+}
+
+static void MergeSeparatedLoops(Function *F, FunctionAnalysisManager &FAM) {
+  if (!EnzymeMergeSeparatedLoops)
+    return;
+
+  SmallPtrSet<BasicBlock *, 8> FailedHeaders;
+  TargetLibraryInfo &TLI = FAM.getResult<TargetLibraryAnalysis>(*F);
+
+  auto CloneTrial = [&](ValueToValueMapTy &VMap) -> Function * {
+    Function *TrialF = Function::Create(F->getFunctionType(), F->getLinkage(),
+                                        "", F->getParent());
+    for (auto FI = F->arg_begin(), TI = TrialF->arg_begin(); FI != F->arg_end();
+         ++FI, ++TI)
+      VMap[&*FI] = &*TI;
+    SmallVector<ReturnInst *, 4> Returns;
+    CloneFunctionInto(TrialF, F, VMap,
+                      CloneFunctionChangeType::LocalChangesOnly, Returns, "",
+                      nullptr);
+    TrialF->setAttributes(F->getAttributes());
+    if (TrialF->hasLocalLinkage() ||
+        TrialF->getVisibility() != GlobalValue::DefaultVisibility)
+      TrialF->setDSOLocal(true);
+    return TrialF;
+  };
+
+  // Phase 1: Merge separated skip-loop chains (OuterL -> ... -> InnerL).
+  while (true) {
+    DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*F);
+    LoopInfo &LI = FAM.getResult<LoopAnalysis>(*F);
+    AssumptionCache &AC = FAM.getResult<AssumptionAnalysis>(*F);
+    MustExitScalarEvolution SE(*F, TLI, AC, DT, LI);
+
+    // Find candidate parent->child edges where both loops are uncountable.
+    SmallVector<Loop *, 4> CandidateParents;
+    DenseMap<Loop *, Loop *> ChildSkipLoop;
+    SmallPtrSet<Loop *, 8> HasCandidateParent;
+    DenseMap<Loop *, bool> LoopHasMax;
+    auto IsUncountable = [&](Loop *L) {
+      auto [Lim, MaxLim] = computeLoopLimit(L, SE);
+      LoopHasMax[L] = (MaxLim != SE.getCouldNotCompute() &&
+                       SE.isAvailableAtLoopEntry(MaxLim, L));
+      return Lim == SE.getCouldNotCompute();
+    };
+
+    for (Loop *L : LI.getLoopsInPreorder()) {
+      Loop *Parent = L->getParentLoop();
+      if (!Parent)
+        continue;
+      if (FailedHeaders.count(L->getHeader()) ||
+          FailedHeaders.count(Parent->getHeader()))
+        continue;
+      bool IsShape2 = false;
+      if (!isSeparatedLoopCandidate(Parent, L, IsShape2))
+        continue;
+      if (!IsUncountable(Parent) || !IsUncountable(L))
+        continue;
+      if (ChildSkipLoop.insert({Parent, L}).second)
+        CandidateParents.push_back(Parent);
+      HasCandidateParent.insert(L);
+    }
+
+    SmallVector<BasicBlock *, 4> BestChain;
+    SmallVector<bool, 4> BestHadMax;
+    for (Loop *Root : CandidateParents) {
+      if (HasCandidateParent.count(Root))
+        continue;
+      SmallVector<BasicBlock *, 4> Chain;
+      SmallVector<bool, 4> HadMax;
+      Loop *Cur = Root;
+      while (true) {
+        Chain.push_back(Cur->getHeader());
+        HadMax.push_back(LoopHasMax[Cur]);
+        auto It = ChildSkipLoop.find(Cur);
+        if (It == ChildSkipLoop.end())
+          break;
+        Cur = It->second;
+      }
+      if (Chain.size() >= 2) {
+        BestChain = std::move(Chain);
+        BestHadMax = std::move(HadMax);
+        break;
+      }
+    }
+
+    if (BestChain.empty())
+      break;
+
+    ValueToValueMapTy VMap;
+    Function *TrialF = CloneTrial(VMap);
+    SmallVector<BasicBlock *, 4> TrialHeaders;
+    for (BasicBlock *H : BestChain)
+      TrialHeaders.push_back(cast<BasicBlock>(VMap[H]));
+
+    unsigned StepsUsed = 0;
+    bool OK =
+        applyChainMerges(TrialF, TrialHeaders, BestHadMax, TLI,
+                         /*Checking=*/true, TrialHeaders.size() - 1, StepsUsed);
+    TrialF->eraseFromParent();
+
+    if (!OK) {
+      for (BasicBlock *H : BestChain)
+        FailedHeaders.insert(H);
+      continue;
+    }
+
+    unsigned Dummy = 0;
+    bool Applied = applyChainMerges(F, BestChain, BestHadMax, TLI,
+                                    /*Checking=*/false, StepsUsed, Dummy);
+    assert(Applied && "Deterministic chain merge failed after trial succeeded");
+    (void)Applied;
+
+    FAM.invalidate(*F, PreservedAnalyses::none());
+    auto PA = LoopSimplifyPass().run(*F, FAM);
+    FAM.invalidate(*F, PA);
+  }
+
+  // Phase 2: Unify duplicated conditional exits on single uncountable loops
+  // whose unique latch is an unconditional merge block (e.g. flattened skip
+  // loops whose continue and body paths both test the same loop bound).
+  SmallPtrSet<BasicBlock *, 8> FailedSingleLoops;
+  while (true) {
+    DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*F);
+    LoopInfo &LI = FAM.getResult<LoopAnalysis>(*F);
+    AssumptionCache &AC = FAM.getResult<AssumptionAnalysis>(*F);
+    MustExitScalarEvolution SE(*F, TLI, AC, DT, LI);
+
+    BasicBlock *CandHeader = nullptr;
+    bool HadMax = false;
+    for (Loop *L : LI.getLoopsInPreorder()) {
+      BasicBlock *H = L->getHeader();
+      BasicBlock *Latch = L->getLoopLatch();
+      if (FailedSingleLoops.count(H) || !Latch ||
+          !isUnconditionalBranch(Latch->getTerminator()))
+        continue;
+      if (!Latch->hasNPredecessorsOrMore(2))
+        continue;
+      auto [Lim, MaxLim] = computeLoopLimit(L, SE);
+      if (Lim != SE.getCouldNotCompute())
+        continue;
+      CandHeader = H;
+      HadMax = (MaxLim != SE.getCouldNotCompute() &&
+                SE.isAvailableAtLoopEntry(MaxLim, L));
+      break;
+    }
+    if (!CandHeader)
+      break;
+
+    ValueToValueMapTy VMap;
+    Function *TrialF = CloneTrial(VMap);
+    BasicBlock *TrialH = cast<BasicBlock>(VMap[CandHeader]);
+    bool OK = false;
+    {
+      DominatorTree TrialDT(*TrialF);
+      LoopInfo TrialLI(TrialDT);
+      AssumptionCache TrialAC(*TrialF);
+      MustExitScalarEvolution TrialSE(*TrialF, TLI, TrialAC, TrialDT, TrialLI);
+      if (Loop *TrialL = TrialLI.getLoopFor(TrialH);
+          TrialL && TrialL->getHeader() == TrialH &&
+          unifyLoopLatchExits(TrialL, TrialDT, TrialSE)) {
+        DominatorTree PostDT(*TrialF);
+        LoopInfo PostLI(PostDT);
+        AssumptionCache PostAC(*TrialF);
+        MustExitScalarEvolution PostSE(*TrialF, TLI, PostAC, PostDT, PostLI);
+        if (Loop *PostL = PostLI.getLoopFor(TrialH);
+            PostL && PostL->getHeader() == TrialH &&
+            isAcceptableMergedLimit(PostL, PostSE, HadMax) &&
+            !llvm::verifyFunction(*TrialF)) {
+          OK = true;
+        }
+      }
+    }
+    TrialF->eraseFromParent();
+
+    if (!OK) {
+      FailedSingleLoops.insert(CandHeader);
+      continue;
+    }
+
+    Loop *RealL = LI.getLoopFor(CandHeader);
+    bool Applied = unifyLoopLatchExits(RealL, DT, SE);
+    assert(Applied && "Deterministic latch unification failed after trial");
+    (void)Applied;
+
+    FAM.invalidate(*F, PreservedAnalyses::none());
+    auto PA = LoopSimplifyPass().run(*F, FAM);
+    FAM.invalidate(*F, PA);
+  }
+}
+
+} // namespace
+
 void CanonicalizeLoops(Function *F, FunctionAnalysisManager &FAM) {
-  LoopSimplifyPass().run(*F, FAM);
+  {
+    auto PA = LoopSimplifyPass().run(*F, FAM);
+    FAM.invalidate(*F, PA);
+  }
+  MergeSeparatedLoops(F, FAM);
   DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(*F);
   LoopInfo &LI = FAM.getResult<LoopAnalysis>(*F);
   AssumptionCache &AC = FAM.getResult<AssumptionAnalysis>(*F);

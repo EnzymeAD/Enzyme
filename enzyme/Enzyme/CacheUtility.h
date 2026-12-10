@@ -57,6 +57,8 @@ extern "C" {
 extern llvm::cl::opt<bool> EfficientBoolCache;
 
 extern llvm::cl::opt<bool> EnzymeZeroCache;
+
+extern llvm::cl::opt<bool> EfficientMaxCache;
 }
 
 /// Container for all loop information to synthesize gradients
@@ -460,6 +462,12 @@ protected:
 std::pair<llvm::PHINode *, llvm::Instruction *>
 InsertNewCanonicalIV(llvm::Loop *L, llvm::Type *Ty,
                      const llvm::Twine &Name = "iv");
+
+// Compute the exact backedge-taken count of L (CouldNotCompute if it is not
+// statically known) and the maximum number of iterations, ignoring exits that
+// are guaranteed to reach unreachable.
+std::pair<const llvm::SCEV *, const llvm::SCEV *>
+computeLoopLimit(llvm::Loop *L, MustExitScalarEvolution &SE);
 
 // Attempt to rewrite all phinode's in the loop in terms of the
 // induction variable
