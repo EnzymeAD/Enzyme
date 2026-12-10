@@ -126,9 +126,8 @@ entry:
 ; created its own cache for %x while unwrapping %p; cacheForReverse replaced
 ; that cache with the tape and removed its stores and frees. The cache
 ; allocation stays until then (it was erased with the free before).
-; The order of the two extractvalues depends on the LLVM version.
-; CHECK-DAG:    [[R0:%[0-9]+]] = extractvalue { ptr, ptr } %truetape, 0
-; CHECK-DAG:    [[R1:%[0-9]+]] = extractvalue { ptr, ptr } %truetape, 1
+; CHECK-NEXT:   [[R0:%.+]] = extractvalue { ptr, ptr } %truetape, 0
+; CHECK-NEXT:   [[R1:%.+]] = extractvalue { ptr, ptr } %truetape, 1
 ; CHECK-NEXT:   [[R2:%[0-9]+]] = add i64 %n, -1
 ; CHECK-NEXT:   [[PSIZE:%[^ ]+]] = mul nuw nsw i64 %n, 8
 ; CHECK-NEXT:   [[PCACHE:%[^ ]+]] = tail call noalias nonnull ptr @malloc(i64 [[PSIZE]])
@@ -162,8 +161,8 @@ entry:
 ; CHECK-NEXT: invertentry:
 ; CHECK-NEXT:   tail call void @free(ptr nonnull [[PCACHE]])
 ; Only the tape caches are freed; no free of the removed cache remains.
-; CHECK-DAG:    tail call void @free(ptr nonnull [[R0]])
-; CHECK-DAG:    tail call void @free(ptr nonnull [[R1]])
+; CHECK-NEXT:   tail call void @free(ptr nonnull [[R0]])
+; CHECK-NEXT:   tail call void @free(ptr nonnull [[R1]])
 ; CHECK-NEXT:   ret void
 ; CHECK-EMPTY:
 ; CHECK-NEXT: invertloop:

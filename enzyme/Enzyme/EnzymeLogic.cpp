@@ -1954,28 +1954,31 @@ void restoreCache(
   // behavior and unwrap behavior for all replacements.
   SmallVector<std::pair<Value *, Value *>, 4> newIToNextI;
 
-  for (const auto &m : mapping) {
-    if (m.first.second == CacheType::Self &&
-        gutils->knownRecomputeHeuristic.count(m.first.first)) {
-      assert(gutils->knownRecomputeHeuristic.count(m.first.first));
-      if (!isa<CallInst>(m.first.first)) {
-        auto newi = gutils->getNewFromOriginal(m.first.first);
+  // Restore cached values in program order; mapping is ordered by Instruction*
+  // address.
+  for (auto &BB : *gutils->oldFunc)
+    for (auto &I : BB) {
+      auto found = mapping.find(std::make_pair(&I, CacheType::Self));
+      if (found == mapping.end() || !gutils->knownRecomputeHeuristic.count(&I))
+        continue;
+      if (!isa<CallInst>(&I)) {
+        auto newi = gutils->getNewFromOriginal(&I);
         if (auto PN = dyn_cast<PHINode>(newi))
           if (gutils->fictiousPHIs.count(PN)) {
-            assert(gutils->fictiousPHIs[PN] == m.first.first);
+            assert(gutils->fictiousPHIs[PN] == &I &&
+                   "fictitious PHI must map back to its original instruction");
             gutils->fictiousPHIs.erase(PN);
           }
         IRBuilder<> BuilderZ(
             gutils->getFirstNonPHIOrPlaceholder(newi->getNextNode()));
-        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, m.second,
+        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, found->second,
                                                /*replace*/ false);
         newIToNextI.emplace_back(newi, nexti);
       } else {
-        auto newi = gutils->getNewFromOriginal((Value *)m.first.first);
+        auto newi = gutils->getNewFromOriginal(static_cast<Value *>(&I));
         newIToNextI.emplace_back(newi, newi);
       }
     }
-  }
 
   std::map<Value *, SmallVector<Instruction *, 4>> unwrapToOrig;
   for (auto pair : gutils->unwrappedLoads)
