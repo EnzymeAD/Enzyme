@@ -38,6 +38,7 @@
 #include "SCEV/ScalarEvolutionExpander.h"
 #endif
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -46,6 +47,7 @@
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/ValueMap.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
@@ -331,11 +333,11 @@ private:
   /// used to describe loads/stores to the indexed pointer
   /// Note that the cache allocation should either be an allocainst (if in
   /// fwd/both) or an extraction from the tape
-  std::map<std::pair<llvm::Value *, int>, llvm::MDNode *>
+  llvm::ValueMap<const llvm::Value *, llvm::DenseMap<int, llvm::MDNode *>>
       CachePointerInvariantGroups;
   /// Given a value being cached, return the invariant metadata of any
   /// loads/stores to memory storing that value
-  std::map<llvm::Value *, llvm::MDNode *> ValueInvariantGroups;
+  llvm::ValueMap<const llvm::Value *, llvm::MDNode *> ValueInvariantGroups;
 
 protected:
   /// A map of values being cached to their underlying allocation/limit context
