@@ -11362,6 +11362,15 @@ void GradientUtils::noteOwnCacheChunk(BasicBlock *header, BasicBlock *target,
 
 bool GradientUtils::mustUseOwnCacheChunk(BasicBlock *header, BasicBlock *target,
                                          Value *extraSize) const {
+  // The augmented pass keeps to its own earlier decision: the reverse pass
+  // will give this loop its own chunk for every cache, so a later cache of
+  // the augmented pass must not be laid out differently because more became
+  // reusable in the meantime (see reusableInEveryPass).
+  if (mode == DerivativeMode::ReverseModePrimal) {
+    if (auto key = getOwnCacheChunkKey(header, target, extraSize))
+      return ownCacheChunks.count(*key);
+    return false;
+  }
   if (!primalOwnCacheChunksP)
     return false;
   if (auto key = getOwnCacheChunkKey(header, target, extraSize))
