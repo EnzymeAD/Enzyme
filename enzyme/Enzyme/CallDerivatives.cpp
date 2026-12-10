@@ -3749,11 +3749,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                    backwardsShadow) ||
                   (Mode == DerivativeMode::ForwardModeSplit &&
                    backwardsShadow)) {
-                if (!inLoop) {
-                  zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
-                                      &call);
-                  zeroed = true;
-                }
+                // This is also the shadow of an allocation in a loop whose
+                // shadow the forward pass initializes. Unlike a shadow only
+                // created in the reverse pass, which is allocated and zeroed
+                // upon entering the rematerialized loop, nothing else zeroes
+                // it.
+                zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
+                                    &call);
+                zeroed = true;
               }
               idx++;
               prev = anti;
@@ -3871,9 +3874,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 (Mode == DerivativeMode::ReverseModeGradient &&
                  backwardsShadow) ||
                 (Mode == DerivativeMode::ForwardModeSplit && backwardsShadow)) {
-              if (!inLoop) {
-                assert(zeroed);
-              }
+              assert(zeroed && "the shadow allocation must be zeroed");
             }
           }
           gutils->invertedPointers.insert(
