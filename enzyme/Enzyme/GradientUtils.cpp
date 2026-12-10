@@ -2565,18 +2565,308 @@ endCheck:
   return nullptr;
 }
 
+static bool isSCEVInvariantInLoop(const SCEV *S, const Loop *OrigL,
+                                  const BasicBlock *LoadBB,
+                                  DenseMap<const SCEV *, bool> &Memo) {
+  if (!S || isa<SCEVCouldNotCompute>(S))
+    return false;
+  auto Found = Memo.find(S);
+  if (Found != Memo.end())
+    return Found->second;
+  bool Res = false;
+  if (isa<SCEVConstant>(S)) {
+    Res = true;
+  } else if (auto *U = dyn_cast<SCEVUnknown>(S)) {
+    Res = OrigL->isLoopInvariant(U->getValue());
+  } else if (auto *AR = dyn_cast<SCEVAddRecExpr>(S)) {
+    if (AR->getLoop() != OrigL && AR->getLoop()->contains(LoadBB)) {
+      Res = true;
+      for (const SCEV *Op : AR->operands()) {
+        if (!isSCEVInvariantInLoop(Op, OrigL, LoadBB, Memo)) {
+          Res = false;
+          break;
+        }
+      }
+    }
+  } else if (auto *N = dyn_cast<SCEVNAryExpr>(S)) {
+    Res = true;
+    for (const SCEV *Op : N->operands()) {
+      if (!isSCEVInvariantInLoop(Op, OrigL, LoadBB, Memo)) {
+        Res = false;
+        break;
+      }
+    }
+  } else if (auto *C = dyn_cast<SCEVCastExpr>(S)) {
+    Res = isSCEVInvariantInLoop(C->getOperand(), OrigL, LoadBB, Memo);
+  } else if (auto *D = dyn_cast<SCEVUDivExpr>(S)) {
+    Res = isSCEVInvariantInLoop(D->getLHS(), OrigL, LoadBB, Memo) &&
+          isSCEVInvariantInLoop(D->getRHS(), OrigL, LoadBB, Memo);
+  }
+  Memo[S] = Res;
+  return Res;
+}
+
+static bool canUnwrapLimitAt(Value *V, BasicBlock *Preheader,
+                             const GradientUtils &GU,
+                             DenseMap<Value *, bool> &Memo) {
+  if (!V || !Preheader)
+    return false;
+  if (isa<Argument>(V) || isa<Constant>(V))
+    return true;
+  auto *I = dyn_cast<Instruction>(V);
+  if (!I)
+    return false;
+  auto Found = Memo.find(V);
+  if (Found != Memo.end())
+    return Found->second;
+  if (GU.inversionAllocs && I->getParent() == GU.inversionAllocs) {
+    Memo[V] = true;
+    return true;
+  }
+  if (I->getParent()->getParent() != GU.newFunc) {
+    Memo[V] = false;
+    return false;
+  }
+  Instruction *Term = Preheader->getTerminator();
+  if (!Term) {
+    Memo[V] = false;
+    return false;
+  }
+  if (GU.DT.dominates(I, Term)) {
+    Memo[V] = true;
+    return true;
+  }
+  if (GU.TapesToPreventRecomputation.count(I)) {
+    Memo[V] = false;
+    return false;
+  }
+  // Do not speculate past a value chosen to be cached on the tape, which
+  // unwrapM refuses to recompute in split modes.
+  if (auto *Orig = GU.isOriginal(I)) {
+    auto KRC = GU.knownRecomputeHeuristic.find(Orig);
+    if (KRC != GU.knownRecomputeHeuristic.end() && !KRC->second) {
+      Memo[V] = false;
+      return false;
+    }
+  }
+  bool AllowedOp = isa<CastInst>(I) || isa<BinaryOperator>(I) ||
+                   isa<ICmpInst>(I) || isa<SelectInst>(I) || isa<FreezeInst>(I);
+  if (!AllowedOp) {
+    if (auto *II = dyn_cast<IntrinsicInst>(I)) {
+#if LLVM_VERSION_MAJOR >= 14
+      AllowedOp = II->doesNotAccessMemory();
+#else
+      AllowedOp = II->hasFnAttr(Attribute::ReadNone);
+#endif
+    }
+  }
+  if (!AllowedOp || !isSafeToSpeculativelyExecute(I)) {
+    Memo[V] = false;
+    return false;
+  }
+  // Guard against any unexpected cycle.
+  Memo[V] = false;
+  for (Value *Op : I->operands()) {
+    if (auto *II = dyn_cast<IntrinsicInst>(I))
+      if (Op == II->getCalledOperand())
+        continue;
+    if (!canUnwrapLimitAt(Op, Preheader, GU, Memo))
+      return false;
+  }
+  Memo[V] = true;
+  return true;
+}
+
+SmallPtrSet<BasicBlock *, 4>
+GradientUtils::computeInvariantLoopHeaders(Value *val, BasicBlock *scope,
+                                           bool reverseLimit) {
+  SmallPtrSet<BasicBlock *, 4> Result;
+  if (!EnzymeLoopInvariantCache || omp || !val || !scope || !OrigSE ||
+      !OrigLI || !OrigAA || !OrigDT)
+    return Result;
+
+  auto *origLI = dyn_cast_or_null<LoadInst>(isOriginal(val));
+  if (!origLI || !origLI->isSimple())
+    return Result;
+
+  // Collect enclosing LoopContexts from innermost (0) to outermost (m - 1).
+  SmallVector<LoopContext, 4> allContexts;
+  for (BasicBlock *blk = scope; blk != nullptr;) {
+    LoopContext idx;
+    if (!CacheUtility::getContext(blk, idx, reverseLimit))
+      break;
+    allContexts.emplace_back(std::move(idx));
+    blk = idx.preheader;
+  }
+  if (allContexts.size() <= 1)
+    return Result;
+
+  // Map each loop to its counterpart in oldFunc.
+  SmallVector<Loop *, 4> origLoops;
+  origLoops.reserve(allContexts.size());
+  for (const auto &lc : allContexts) {
+    BasicBlock *origHeader = isOriginal(lc.header);
+    if (!origHeader)
+      return Result;
+    Loop *origL = OrigLI->getLoopFor(origHeader);
+    if (!origL || origL->getHeader() != origHeader ||
+        !origL->contains(origLI->getParent()))
+      return Result;
+    origLoops.push_back(origL);
+  }
+
+  Value *ptr = origLI->getPointerOperand();
+  const SCEV *ptrSCEV = OrigSE->getSCEV(ptr);
+  if (!ptrSCEV || isa<SCEVCouldNotCompute>(ptrSCEV))
+    return Result;
+
+  SetVector<Value *> objs = getBaseObjects(ptr);
+  if (objs.empty())
+    return Result;
+  for (Value *obj : objs) {
+    if (!obj->getType()->isPointerTy() || isa<ConstantPointerNull>(obj) ||
+        isa<UndefValue>(obj))
+      return Result;
+  }
+
+  // Determine which enclosing loops leave both the address and underlying
+  // memory of origLI completely invariant across iterations.
+  SmallVector<bool, 4> rawInvariant(allContexts.size(), false);
+  for (size_t k = 0; k < allContexts.size(); ++k) {
+    if (allContexts[k].offset || allContexts[k].allocLimit)
+      continue;
+    // Never omit a loop enclosing a dynamic or OpenMP loop.
+    bool hasBlockingInner = false;
+    for (size_t j = 0; j < k; ++j) {
+      if (!allContexts[j].maxLimit || allContexts[j].offset ||
+          allContexts[j].allocLimit) {
+        hasBlockingInner = true;
+        break;
+      }
+    }
+    if (hasBlockingInner)
+      continue;
+
+    Loop *origL = origLoops[k];
+    DenseMap<const SCEV *, bool> scevMemo;
+    if (!isSCEVInvariantInLoop(ptrSCEV, origL, origLI->getParent(), scevMemo))
+      continue;
+
+    bool baseInvariant = true;
+    for (Value *obj : objs) {
+      if (!origL->isLoopInvariant(obj)) {
+        baseInvariant = false;
+        break;
+      }
+    }
+    if (!baseInvariant)
+      continue;
+
+    bool modified = false;
+    for (BasicBlock *BB : origL->blocks()) {
+      if (notForAnalysis.count(BB))
+        continue;
+      for (Instruction &I : *BB) {
+        if (!I.mayWriteToMemory())
+          continue;
+        for (Value *obj : objs) {
+          if (writesToMemoryReadBy(*OrigAA, TLI,
+                                   MemoryLocation::getBeforeOrAfter(obj), &I)) {
+            modified = true;
+            break;
+          }
+        }
+        if (modified)
+          break;
+      }
+      if (modified)
+        break;
+    }
+    if (!modified)
+      rawInvariant[k] = true;
+  }
+
+  // Validate whether a candidate omission bitmask preserves all getSubLimits
+  // invariants: at least one kept loop, unwrappable bounds, and no kept chunk
+  // preheader placed inside any omitted loop.
+  BasicBlock *outermostPH = allContexts.back().preheader;
+  auto isValidOmission = [&](const SmallVectorImpl<bool> &omit) -> bool {
+    SmallVector<size_t, 4> keptIdx;
+    SmallVector<BasicBlock *, 4> effPH;
+    SmallVector<bool, 4> insideOmitted;
+    BasicBlock *pendingPH = nullptr;
+    bool seenOmitted = false;
+    for (int i = (int)allContexts.size() - 1; i >= 0; --i) {
+      if (omit[i]) {
+        if (!pendingPH)
+          pendingPH = allContexts[i].preheader;
+        seenOmitted = true;
+        continue;
+      }
+      BasicBlock *ph = pendingPH ? pendingPH : allContexts[i].preheader;
+      pendingPH = nullptr;
+      keptIdx.push_back((size_t)i);
+      effPH.push_back(ph);
+      insideOmitted.push_back(seenOmitted);
+    }
+    if (keptIdx.empty())
+      return false;
+
+    for (size_t idx = 0; idx < keptIdx.size(); ++idx) {
+      if (!insideOmitted[idx])
+        continue;
+      const LoopContext &lc = allContexts[keptIdx[idx]];
+      if (!lc.maxLimit || lc.offset || lc.allocLimit)
+        return false;
+      BasicBlock *origEffPH = isOriginal(effPH[idx]);
+      if (!origEffPH)
+        return false;
+      bool effPHInsideOmitted = false;
+      for (size_t o = 0; o < allContexts.size(); ++o) {
+        if (omit[o] && origLoops[o]->contains(origEffPH)) {
+          effPHInsideOmitted = true;
+          break;
+        }
+      }
+      BasicBlock *checkPH = effPHInsideOmitted ? outermostPH : effPH[idx];
+      DenseMap<Value *, bool> unwrapMemo;
+      if (!canUnwrapLimitAt(lc.maxLimit, checkPH, *this, unwrapMemo))
+        return false;
+    }
+    return true;
+  };
+
+  SmallVector<bool, 4> omit(allContexts.size(), false);
+  for (int k = (int)allContexts.size() - 1; k >= 0; --k) {
+    if (!rawInvariant[k])
+      continue;
+    omit[k] = true;
+    if (!isValidOmission(omit))
+      omit[k] = false;
+  }
+
+  for (size_t k = 0; k < allContexts.size(); ++k) {
+    if (omit[k])
+      Result.insert(allContexts[k].header);
+  }
+  return Result;
+}
+
 void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
                                        BasicBlock *scope, MDNode *TBAA) {
-  assert(inst);
+  assert(inst && "expected non-null instruction to cache");
   if (scopeMap.find(inst) != scopeMap.end())
     return;
   if (shouldFree)
-    assert(reverseBlocks.size());
+    assert(reverseBlocks.size() && "freeing cache requires reverse blocks");
 
   if (scope == nullptr)
     scope = inst->getParent();
 
   LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
+  if (mode == DerivativeMode::ReverseModeCombined)
+    lctx.InvariantLoopHeaders =
+        computeInvariantLoopHeaders(inst, scope, lctx.ReverseLimit);
 
   AllocaInst *cache =
       createCacheForScope(lctx, inst->getType(), inst->getName(), shouldFree);
@@ -8180,6 +8470,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
           // If the loads of a loop read addresses a fixed stride apart, the
           // cache can be filled by one copy ahead of the loop: a memcpy if
           // they read consecutive memory, and a strided copy otherwise.
+          SmallPtrSet<BasicBlock *, 4> invLoops;
           Value *lim = nullptr;
           BasicBlock *ctx = nullptr;
           Value *start = nullptr;
@@ -8197,6 +8488,32 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (strideSCEV && li->getType()->isIntegerTy(1) &&
                   EfficientBoolCache)
                 goto noSpeedCache;
+
+              invLoops = computeInvariantLoopHeaders(
+                  inst, loadScope ? loadScope : inst->getParent(),
+                  reverseBlocks.size() > 0);
+              if (!invLoops.empty()) {
+                // Copy-ahead hoists out of contiguous enclosing loops starting
+                // from ar1->getLoop(). If an invariant loop would remain
+                // outside the hoisted copy, skip copy-ahead so
+                // ensureLookupCached omits all invariant dimensions instead.
+                const Loop *stopLoop = nullptr;
+                for (const Loop *OL = ar1->getLoop()->getParentLoop(); OL;
+                     OL = OL->getParentLoop()) {
+                  if (!executesEveryIteration(origInst->getParent(), OL,
+                                              *OrigDT, notForAnalysis) ||
+                      !OrigSE->isLoopInvariant(ar1->getStart(), OL) ||
+                      (strideSCEV &&
+                       !OrigSE->isLoopInvariant(strideSCEV, OL))) {
+                    stopLoop = OL;
+                    break;
+                  }
+                }
+                for (const Loop *OL = stopLoop; OL; OL = OL->getParentLoop()) {
+                  if (invLoops.count(getNewFromOriginal(OL->getHeader())))
+                    goto noSpeedCache;
+                }
+              }
 
               LoopContext l1;
               getContext(getNewFromOriginal(ar1->getLoop()->getHeader()), l1);
@@ -8384,6 +8701,11 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               start = nstart;
               stride = nstride;
               ctx = nctx;
+            }
+            if (!invLoops.empty()) {
+              for (Loop *L = LI.getLoopFor(ctx); L; L = L->getParentLoop())
+                if (invLoops.count(L->getHeader()))
+                  goto noSpeedCache;
             }
             IRBuilder<> v(ctx->getTerminator());
 
