@@ -1,3 +1,4 @@
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s
 ; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme" -S | %lli - | FileCheck %s --check-prefix=EVAL
 
 ; In split mode the augmented pass allocates the cache of %v and the reverse or
@@ -60,6 +61,33 @@ exit:
   ret void
 }
 
+; The cache of %v holds one allocation per outer iteration.
+; CHECK-LABEL: define internal ptr @augmented_f(
+; CHECK: outer:
+; CHECK-NEXT: [[OUTER:%.+]] = phi i64
+; CHECK: inner:
+; CHECK-NEXT: [[INNER:%.+]] = phi i64
+; CHECK: [[SLOT:%.+]] = getelementptr {{.+}}, ptr %{{.+}}, i64 [[OUTER]]{{$}}
+; CHECK-NEXT: [[CHUNK:%.+]] = load ptr, ptr [[SLOT]],
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr [[CHUNK]], i64 [[INNER]]{{$}}
+; CHECK-NEXT: store double %v, ptr [[ELEMENT]],
+
+; CHECK-LABEL: define internal void @diffef(
+; CHECK: invertinner:
+; CHECK: [[CHUNK:%.+]] = load ptr, ptr %{{.+}}
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr [[CHUNK]], i64 %{{.+}}
+; CHECK-NEXT: %{{.+}} = load double, ptr [[ELEMENT]],
+
+; CHECK-LABEL: define internal void @fwddiffef(
+; CHECK: outer:
+; CHECK-NEXT: [[OUTER:%.+]] = phi i64
+; CHECK: inner:
+; CHECK-NEXT: [[INNER:%.+]] = phi i64
+; CHECK: [[SLOT:%.+]] = getelementptr {{.+}}, ptr %{{.+}}, i64 [[OUTER]]{{$}}
+; CHECK-NEXT: [[CHUNK:%.+]] = load ptr, ptr [[SLOT]],
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr [[CHUNK]], i64 [[INNER]]{{$}}
+; CHECK-NEXT: %{{.+}} = load double, ptr [[ELEMENT]],
+
 ; Like @f, but computes %n in a loop that runs before the loop nest.
 define void @h(i1 %again) {
 entry:
@@ -97,6 +125,34 @@ outer.latch:
 exit:
   ret void
 }
+
+; The cache of %v is a single allocation, indexed by both loops.
+; CHECK-LABEL: define internal ptr @augmented_h(
+; CHECK: outer:
+; CHECK-NEXT: [[OUTER:%.+]] = phi i64
+; CHECK: inner:
+; CHECK-NEXT: [[INNER:%.+]] = phi i64
+; CHECK: [[OFFSET:%.+]] = mul nuw nsw i64 [[OUTER]], %{{.+}}
+; CHECK-NEXT: [[INDEX:%.+]] = add nuw nsw i64 [[INNER]], [[OFFSET]]{{$}}
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr %{{.+}}, i64 [[INDEX]]{{$}}
+; CHECK-NEXT: store double %v, ptr [[ELEMENT]],
+
+; CHECK-LABEL: define internal void @diffeh(
+; CHECK: invertinner:
+; CHECK: [[OFFSET:%.+]] = mul nuw nsw i64 %{{.+}}, %{{.+}}
+; CHECK-NEXT: [[INDEX:%.+]] = add nuw nsw i64 %{{.+}}, [[OFFSET]]{{$}}
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr %{{.+}}, i64 [[INDEX]]{{$}}
+; CHECK-NEXT: %{{.+}} = load double, ptr [[ELEMENT]],
+
+; CHECK-LABEL: define internal void @fwddiffeh(
+; CHECK: outer:
+; CHECK-NEXT: [[OUTER:%.+]] = phi i64
+; CHECK: inner:
+; CHECK-NEXT: [[INNER:%.+]] = phi i64
+; CHECK: [[OFFSET:%.+]] = mul nuw nsw i64 [[OUTER]], %{{.+}}
+; CHECK-NEXT: [[INDEX:%.+]] = add nuw nsw i64 [[INNER]], [[OFFSET]]{{$}}
+; CHECK-NEXT: [[ELEMENT:%.+]] = getelementptr {{.+}}, ptr %{{.+}}, i64 [[INDEX]]{{$}}
+; CHECK-NEXT: %{{.+}} = load double, ptr [[ELEMENT]],
 
 define void @reset() {
   store i32 0, ptr @bounds, align 4
