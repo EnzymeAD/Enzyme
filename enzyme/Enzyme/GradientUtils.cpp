@@ -801,7 +801,8 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     // if (inst->getParent() == &newFunc->getEntryBlock()) {
     //  return inst;
     //}
-    if (!unwrapOnlyRecomputable && inst->getParent()->getParent() == newFunc &&
+    if ((!unwrapForSharedCacheLayout || reusableInEveryPass(inst)) &&
+        inst->getParent()->getParent() == newFunc &&
         isOriginalBlock(*BuilderM.GetInsertBlock())) {
       if (BuilderM.GetInsertBlock()->size() &&
           BuilderM.GetInsertPoint() != BuilderM.GetInsertBlock()->end()) {
@@ -2534,7 +2535,7 @@ endCheck:
   }
 
   if (auto inst = dyn_cast<Instruction>(val)) {
-    if (!unwrapOnlyRecomputable &&
+    if ((!unwrapForSharedCacheLayout || reusableInEveryPass(inst)) &&
         isOriginalBlock(*BuilderM.GetInsertBlock())) {
       if (BuilderM.GetInsertBlock()->size() &&
           BuilderM.GetInsertPoint() != BuilderM.GetInsertBlock()->end()) {
@@ -11367,4 +11368,21 @@ bool GradientUtils::mustUseOwnCacheChunk(BasicBlock *header,
   if (auto key = getOwnCacheChunkKey(header, target, extraSize))
     return primalOwnCacheChunksP->count(*key);
   return false;
+}
+
+bool GradientUtils::reusableInEveryPass(const Instruction *inst) const {
+  // The reverse pass of split mode follows the layout decisions the augmented
+  // pass made (mustUseOwnCacheChunk) where it could do more, so it may reuse
+  // anything it has.
+  if (mode != DerivativeMode::ReverseModePrimal)
+    return true;
+  // The reverse pass reads a value cached outside of all loops from the tape,
+  // so it has it wherever the augmented pass has it. Any other value it may
+  // not have at all (not needed in the reverse, or not recomputable there),
+  // so the augmented pass must unwrap it like the reverse pass would.
+  auto *orig = isOriginal(inst);
+  if (!orig || OrigLI->getLoopFor(orig->getParent()))
+    return false;
+  auto found = knownRecomputeHeuristic.find(orig);
+  return found != knownRecomputeHeuristic.end() && !found->second;
 }

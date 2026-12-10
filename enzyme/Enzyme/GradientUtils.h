@@ -239,6 +239,11 @@ public:
            mode == DerivativeMode::ReverseModeGradient;
   }
 
+  /// Whether unwrapM may reuse inst where it dominates the insertion point
+  /// while unwrapForSharedCacheLayout is set: true if every pass sharing the
+  /// cache layout has inst there too.
+  bool reusableInEveryPass(const llvm::Instruction *inst) const;
+
   std::optional<OwnCacheChunkKey>
   getOwnCacheChunkKey(llvm::BasicBlock *header, llvm::BasicBlock *target,
                       llvm::Value *extraSize) const;

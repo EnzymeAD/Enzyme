@@ -1583,10 +1583,9 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
       // compute this, and must agree: one allocates the cache and the other
       // indexes it. They can disagree in both directions:
       //  * The forward pass still has every primal value, the reverse pass
-      //    only those it can recompute or reads from the tape. So decide
-      //    whether the limit can be moved by recomputing it alone, not by
-      //    reusing a primal value that happens to dominate the preheader
-      //    (only the forward pass has it).
+      //    only those it recomputes or reads from the tape. So the forward
+      //    pass reuses a value that dominates the preheader only if the
+      //    reverse pass has it there too (see unwrapForSharedCacheLayout).
       //  * The reverse pass reads memory in its final state, so it can
       //    recompute loads at the preheader that the forward pass cannot.
       //    So the reverse pass gives a loop its own chunk whenever the
@@ -1599,12 +1598,12 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
       if (forcedOwn) {
         limitMinus1 = nullptr;
       } else if (shared) {
-        bool prev = unwrapOnlyRecomputable;
-        unwrapOnlyRecomputable = true;
+        bool prev = unwrapForSharedCacheLayout;
+        unwrapForSharedCacheLayout = true;
         limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
                               UnwrapMode::AttemptFullUnwrap,
                               /*scope*/ nullptr, /*permitCache*/ false);
-        unwrapOnlyRecomputable = prev;
+        unwrapForSharedCacheLayout = prev;
       } else
         limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
                               UnwrapMode::AttemptFullUnwrap);
@@ -1631,13 +1630,13 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         }
         assert(limitMinus1 != nullptr);
       } else if (i == 0 && extraSize && [&]() {
-                   bool prev = unwrapOnlyRecomputable;
-                   unwrapOnlyRecomputable = shared;
+                   bool prev = unwrapForSharedCacheLayout;
+                   unwrapForSharedCacheLayout = shared;
                    Value *v = unwrapM(extraSize, allocationBuilder, prevMap,
                                       UnwrapMode::AttemptFullUnwrap,
                                       /*scope*/ nullptr,
                                       /*permitCache*/ !shared);
-                   unwrapOnlyRecomputable = prev;
+                   unwrapForSharedCacheLayout = prev;
                    return v == nullptr;
                  }()) {
         EmitWarning(

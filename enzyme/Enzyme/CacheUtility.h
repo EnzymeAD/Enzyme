@@ -407,8 +407,9 @@ public:
   /// True if the cache layout chosen here must also be chosen by a separately
   /// generated pass (the augmented forward pass and the reverse pass of split
   /// mode). getSubLimits then decides whether a loop limit can be computed
-  /// outside its loop from the legality of recomputing it alone, never from a
-  /// value only one of the passes has (see unwrapM).
+  /// outside its loop without using a value only one of the passes has (see
+  /// unwrapForSharedCacheLayout), and the reverse pass gives a loop its own
+  /// chunk whenever the augmented pass did (see mustUseOwnCacheChunk).
   virtual bool cacheLayoutSharedAcrossPasses() const { return false; }
 
   /// Called by getSubLimits when it gives the loop with the given header its
@@ -428,10 +429,12 @@ public:
   }
 
 protected:
-  /// While set, unwrapM does not reuse an instruction of the function just
-  /// because it dominates the insertion point: it unwraps it as if it had to
-  /// be recomputed. Set by getSubLimits, see cacheLayoutSharedAcrossPasses.
-  bool unwrapOnlyRecomputable = false;
+  /// While set, unwrapM reuses an instruction of the function that dominates
+  /// the insertion point only if every pass sharing the cache layout has it
+  /// there too (see GradientUtils::reusableInEveryPass); otherwise it unwraps
+  /// it as if it had to be recomputed. Set by getSubLimits, see
+  /// cacheLayoutSharedAcrossPasses.
+  bool unwrapForSharedCacheLayout = false;
 
 public:
   /// If an allocation is requested to be freed, this subclass will be called to

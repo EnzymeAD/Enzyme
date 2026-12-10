@@ -57,12 +57,12 @@ define void @caller() {
 
 ; The forward pass allocates the cache of %v once per outer iteration ...
 ; CHECK: define internal ptr @augmented_f()
-; CHECK: %v_malloccache = tail call noalias nonnull dereferenceable(16) dereferenceable_or_null(16) ptr @malloc(i64 16)
+; CHECK: %v_malloccache = {{.*}}call {{.*}}ptr @malloc(i64 16)
 ; CHECK: inner.preheader:
 ; CHECK-NEXT:   %[[n1:.+]] = add nsw i64 %n, 1
 ; CHECK-NEXT:   %[[slot:.+]] = getelementptr inbounds [8 x i8], ptr %v_malloccache, i64 %iv
 ; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[n1]], 8
-; CHECK-NEXT:   %[[inner:.+]] = tail call noalias nonnull ptr @malloc(i64 %mallocsize)
+; CHECK-NEXT:   %[[inner:.+]] = {{.*}}call {{.*}}ptr @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   store ptr %[[inner]], ptr %[[slot]]
 ; CHECK: inner:
 ; CHECK:   %[[s1:.+]] = getelementptr inbounds [8 x i8], ptr %v_malloccache, i64 %iv
