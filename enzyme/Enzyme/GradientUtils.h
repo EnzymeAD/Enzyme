@@ -45,6 +45,7 @@
 #endif
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -597,13 +598,15 @@ public:
       TypeAnalysis &TA, llvm::Function *F, DerivativeMode mode,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd);
 
+  // Target and PHI maps use MapVector so code emission follows insertion order.
   void branchToCorrespondingTarget(
       llvm::BasicBlock *ctx, llvm::IRBuilder<> &BuilderM,
-      const std::map<llvm::BasicBlock *,
-                     std::vector<std::pair</*pred*/ llvm::BasicBlock *,
-                                           /*successor*/ llvm::BasicBlock *>>>
+      const llvm::MapVector<
+          llvm::BasicBlock *,
+          std::vector<std::pair</*pred*/ llvm::BasicBlock *,
+                                /*successor*/ llvm::BasicBlock *>>>
           &targetToPreds,
-      const std::map<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
+      const llvm::MapVector<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
           nullptr);
 
   void getReverseBuilder(llvm::IRBuilder<> &Builder2, bool original = true);
