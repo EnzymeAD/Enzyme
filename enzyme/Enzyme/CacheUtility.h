@@ -209,6 +209,11 @@ public:
       llvm::errs() << "   scopeMap[" << *a.first << "] = " << *a.second.first
                    << " ctx:" << a.second.second.Block->getName() << "\n";
     }
+    for (auto a : allocaScopeMap) {
+      llvm::errs() << "   allocaScopeMap[" << *a.first.first << ", "
+                   << a.first.second->getName() << "] = " << *a.second.first
+                   << " ctx:" << a.second.second.Block->getName() << "\n";
+    }
     llvm::errs() << "end scope\n";
   }
 
@@ -342,6 +347,12 @@ protected:
   std::map<llvm::Value *,
            std::pair<llvm::AssertingVH<llvm::AllocaInst>, LimitContext>>
       scopeMap;
+
+  /// A map of (alloca, snapshot block) pairs to their underlying
+  /// allocation/limit context for loop-invariant alloca caching.
+  std::map<std::pair<llvm::AllocaInst *, llvm::BasicBlock *>,
+           std::pair<llvm::AssertingVH<llvm::AllocaInst>, LimitContext>>
+      allocaScopeMap;
 
   /// A map of allocations to a vector of instruction used to create by the
   /// allocation Keeping track of these values is useful for deallocation. This
