@@ -4123,6 +4123,148 @@ bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                               maybeReader, maybeWriter);
 }
 
+static bool getWriteMemoryLocation(llvm::Instruction *I,
+                                   llvm::MemoryLocation &Loc) {
+  using namespace llvm;
+  if (auto *SI = dyn_cast<StoreInst>(I)) {
+    Loc = MemoryLocation::get(SI);
+    return true;
+  }
+  if (auto *MI = dyn_cast<MemIntrinsic>(I)) {
+    Loc = MemoryLocation::getForDest(MI);
+    return true;
+  }
+  if (auto *RMW = dyn_cast<AtomicRMWInst>(I)) {
+    Loc = MemoryLocation::get(RMW);
+    return true;
+  }
+  if (auto *XCHG = dyn_cast<AtomicCmpXchgInst>(I)) {
+    Loc = MemoryLocation::get(XCHG);
+    return true;
+  }
+  return false;
+}
+
+static bool isNonWritingCallForAlias(llvm::CallBase *call,
+                                     llvm::TargetLibraryInfo &TLI) {
+  using namespace llvm;
+  StringRef funcName = getFuncNameFromCall(call);
+  if (isDebugFunction(call->getCalledFunction()))
+    return true;
+  if (isCertainPrint(funcName) || isAllocationFunction(funcName, TLI) ||
+      isDeallocationFunction(funcName, TLI) || isReadOnlyOrThrow(call) ||
+      isMemFreeLibMFunction(funcName) || isRustNoAllocShimFunction(funcName))
+    return true;
+  if (funcName == "jl_array_copy" || funcName == "ijl_array_copy" ||
+      funcName == "jl_genericmemory_copy_slice" ||
+      funcName == "ijl_genericmemory_copy_slice" ||
+      funcName == "jl_new_array" || funcName == "ijl_new_array" ||
+      funcName == "julia.safepoint" || funcName == "jl_idtable_rehash" ||
+      funcName == "ijl_idtable_rehash" || funcName == "MPI_Send" ||
+      funcName == "PMPI_Send" || funcName == "llvm.enzyme.lifetime_start" ||
+      funcName == "llvm.enzyme.lifetime_end")
+    return true;
+  if (auto *II = dyn_cast<IntrinsicInst>(call)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::stacksave:
+    case Intrinsic::stackrestore:
+    case Intrinsic::trap:
+    case Intrinsic::assume:
+    case Intrinsic::lifetime_start:
+    case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR >= 13
+    case Intrinsic::experimental_noalias_scope_decl:
+#endif
+      return true;
+    default:
+      break;
+    }
+  }
+  if (auto *iasm = dyn_cast<InlineAsm>(call->getCalledOperand())) {
+    if (StringRef(iasm->getAsmString()).contains("exit"))
+      return true;
+  }
+  return false;
+}
+
+static bool callHasOnlyArgWrites(llvm::CallInst *call) {
+  using namespace llvm;
+  if (isLocalReadOnlyOrThrow(call))
+    return true;
+  if (!call->hasOperandBundles()) {
+    auto F2 = getFunctionFromCall(call);
+    if (!F2 || F2->getCallingConv() == call->getCallingConv()) {
+#if LLVM_VERSION_MAJOR >= 16
+      auto allowed = MemoryEffects::readOnly() |
+                     MemoryEffects::argMemOnly(ModRefInfo::ModRef);
+      return (call->getMemoryEffects() & allowed) == call->getMemoryEffects();
+#else
+      return call->onlyAccessesArgMemory();
+#endif
+    }
+  }
+  return false;
+}
+
+/// Return whether maybeWriter1 and maybeWriter2 can write to aliasing memory
+bool writesToMemoryWrittenBy(llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+                             llvm::Instruction *maybeWriter1,
+                             llvm::Instruction *maybeWriter2) {
+  using namespace llvm;
+  if (!maybeWriter1->mayWriteToMemory() || !maybeWriter2->mayWriteToMemory())
+    return false;
+  if (isa<FenceInst>(maybeWriter1) || isa<FenceInst>(maybeWriter2))
+    return false;
+
+  auto *cb1 = dyn_cast<CallBase>(maybeWriter1);
+  auto *cb2 = dyn_cast<CallBase>(maybeWriter2);
+  if (cb1 && isNonWritingCallForAlias(cb1, TLI))
+    return false;
+  if (cb2 && isNonWritingCallForAlias(cb2, TLI))
+    return false;
+
+  MemoryLocation loc;
+  if (getWriteMemoryLocation(maybeWriter1, loc))
+    return writesToMemoryReadBy(AA, TLI, loc, maybeWriter2);
+  if (getWriteMemoryLocation(maybeWriter2, loc))
+    return writesToMemoryReadBy(AA, TLI, loc, maybeWriter1);
+
+  if (auto *ci1 = dyn_cast<CallInst>(maybeWriter1)) {
+    if (callHasOnlyArgWrites(ci1)) {
+      for (unsigned i = 0; i < ci1->arg_size(); ++i) {
+        auto *arg = ci1->getArgOperand(i);
+        if (!arg->getType()->isPointerTy() || isReadOnly(ci1, i))
+          continue;
+        if (writesToMemoryReadBy(AA, TLI,
+                                 MemoryLocation::getForArgument(ci1, i, TLI),
+                                 maybeWriter2))
+          return true;
+      }
+      return false;
+    }
+  }
+  if (auto *ci2 = dyn_cast<CallInst>(maybeWriter2)) {
+    if (callHasOnlyArgWrites(ci2)) {
+      for (unsigned i = 0; i < ci2->arg_size(); ++i) {
+        auto *arg = ci2->getArgOperand(i);
+        if (!arg->getType()->isPointerTy() || isReadOnly(ci2, i))
+          continue;
+        if (writesToMemoryReadBy(AA, TLI,
+                                 MemoryLocation::getForArgument(ci2, i, TLI),
+                                 maybeWriter1))
+          return true;
+      }
+      return false;
+    }
+  }
+
+  if (cb1 && cb2)
+    return isModSet(AA.getModRefInfo(cb1, cb2)) &&
+           isModSet(AA.getModRefInfo(cb2, cb1));
+
+  return true;
+}
+
 // Find the base pointer of ptr and the offset in bytes from the start of
 // the returned base pointer to this value.
 AllocaInst *getBaseAndOffset(Value *ptr, size_t &offset) {

@@ -1311,6 +1311,11 @@ bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                           llvm::Instruction *maybeReader,
                           llvm::Instruction *maybeWriter);
 
+/// Return whether maybeWriter1 and maybeWriter2 can write to aliasing memory
+bool writesToMemoryWrittenBy(llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+                             llvm::Instruction *maybeWriter1,
+                             llvm::Instruction *maybeWriter2);
+
 // A more advanced version of writesToMemoryReadBy, where the writing
 // instruction comes after the reading function. Specifically, even if the two
 // instructions may access the same location, this variant checks whether

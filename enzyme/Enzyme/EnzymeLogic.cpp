@@ -1725,7 +1725,10 @@ bool legalCombinedForwardReverse(
   // instruction
 
   for (auto inst : usetree) {
-    if (!inst->mayReadFromMemory())
+    bool checkRead = inst->mayReadFromMemory();
+    bool checkWrite = inst->mayWriteToMemory() &&
+                      (inst == origop || !unnecessaryInstructions.count(inst));
+    if (!checkRead && !checkWrite)
       continue;
     allFollowersOf(inst, [&](Instruction *post) {
       if (unnecessaryInstructions.count(post)) {
@@ -1733,7 +1736,8 @@ bool legalCombinedForwardReverse(
       }
       if (!post->mayWriteToMemory())
         return false;
-      if (writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
+      if (checkRead &&
+          writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                /*maybeReader*/ inst,
                                /*maybeWriter*/ post)) {
         if (EnzymePrintPerf) {
@@ -1743,6 +1747,21 @@ bool legalCombinedForwardReverse(
                          << " usetree: " << *inst << "\n";
           else
             llvm::errs() << " [mem] failed to replace function "
+                         << (*calledValue) << " due to " << *post
+                         << " usetree: " << *inst << "\n";
+        }
+        legal = false;
+        return true;
+      }
+      if (checkWrite && (post == inst || !usetree.count(post)) &&
+          writesToMemoryWrittenBy(*gutils->OrigAA, gutils->TLI, inst, post)) {
+        if (EnzymePrintPerf) {
+          if (called)
+            llvm::errs() << " [waw] failed to replace function "
+                         << (called->getName()) << " due to " << *post
+                         << " usetree: " << *inst << "\n";
+          else
+            llvm::errs() << " [waw] failed to replace function "
                          << (*calledValue) << " due to " << *post
                          << " usetree: " << *inst << "\n";
         }
