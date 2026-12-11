@@ -46,6 +46,11 @@ class MemoryIdentityOp<string dialect_, string opName_, list<int> ptrargs_, list
 
 class ReadOnlyIdentityOp<string dialect_, string opName_, list<int> ptrargs_, dag patternToMatch=(Unimplemented), list<dag> reverse_ = []> : MemoryIdentityOp<dialect_, opName_, ptrargs_, [], patternToMatch, reverse_>;
 
+// A read-only identity op whose results are views of the memory its ptrargs
+// point to. It has no adjoint; in reverse mode the shadow of a result is the
+// op applied to the shadows of the ptrargs.
+class MemoryViewIdentityOp<string dialect_, string opName_, list<int> ptrargs_> : ReadOnlyIdentityOp<dialect_, opName_, ptrargs_>;
+
 class ReturnOp<string dialect_, string opName_> {
   string dialect = dialect_;
   string opName = opName_;
