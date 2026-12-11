@@ -1396,19 +1396,18 @@ Function *CreateMPIWrapper(Function *F) {
   auto FT = FunctionType::get(ReturnType, types, false);
   Function *W = Function::Create(FT, GlobalVariable::InternalLinkage, name,
                                  F->getParent());
-  llvm::Attribute::AttrKind attrs[] = {
-    Attribute::WillReturn,
-    Attribute::MustProgress,
+  llvm::Attribute::AttrKind attrs[] = {Attribute::WillReturn,
+                                       Attribute::MustProgress,
 #if LLVM_VERSION_MAJOR < 16
-    Attribute::ReadOnly,
+                                       Attribute::ReadOnly,
 #endif
-    Attribute::Speculatable,
-    Attribute::NoUnwind,
-    Attribute::AlwaysInline,
-    Attribute::NoFree,
-    Attribute::NoSync,
+                                       Attribute::Speculatable,
+                                       Attribute::NoUnwind,
+                                       Attribute::AlwaysInline,
+                                       Attribute::NoFree,
+                                       Attribute::NoSync,
 #if LLVM_VERSION_MAJOR < 16
-    Attribute::InaccessibleMemOnly
+                                       Attribute::InaccessibleMemOnly
 #endif
   };
   for (auto attr : attrs) {
@@ -3901,8 +3900,8 @@ Function *PreProcessCache::preprocessForClone(Function *F,
     NewF->removeParamAttr(Arg.getArgNo(), "enzyme_type");
     TypeTree DT;
     DT.insert({-1}, BaseType::Pointer);
-    Arg.addAttr(llvm::Attribute::get(NewF->getContext(), "enzyme_type",
-                                     DT.str()));
+    Arg.addAttr(
+        llvm::Attribute::get(NewF->getContext(), "enzyme_type", DT.str()));
     for (auto *U : Arg.users()) {
       auto *LI = dyn_cast<LoadInst>(U);
       if (!LI)
