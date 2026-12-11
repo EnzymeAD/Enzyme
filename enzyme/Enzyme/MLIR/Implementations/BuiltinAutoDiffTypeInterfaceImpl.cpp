@@ -15,12 +15,14 @@
 #include "Interfaces/AutoDiffTypeInterface.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir;
 using namespace mlir::enzyme;
@@ -332,6 +334,122 @@ public:
     return 2 * elSize;
   }
 };
+class VectorTypeInterface
+    : public AutoDiffTypeInterface::ExternalModel<VectorTypeInterface,
+                                                  VectorType> {
+public:
+  Attribute createNullAttr(Type self) const {
+    auto vecType = cast<VectorType>(self);
+    auto elementType = vecType.getElementType();
+
+    if (auto floatType = dyn_cast<FloatType>(elementType)) {
+      APFloat apvalue(floatType.getFloatSemantics(), 0);
+      return DenseElementsAttr::get(vecType, apvalue);
+    }
+    if (auto complexType = dyn_cast<ComplexType>(elementType)) {
+      if (auto floatType = dyn_cast<FloatType>(complexType.getElementType())) {
+        APFloat apvalue(floatType.getFloatSemantics(), 0);
+        mlir::Complex<APFloat> c(apvalue, apvalue);
+        return DenseElementsAttr::get(vecType, c);
+      }
+    }
+    if (auto integerType = dyn_cast<IntegerType>(elementType)) {
+      APInt apvalue(integerType.getWidth(), 0);
+      return DenseElementsAttr::get(vecType, apvalue);
+    }
+    if (isa<IndexType>(elementType)) {
+      APInt apvalue(IndexType::kInternalStorageBitWidth, 0);
+      return DenseElementsAttr::get(vecType, apvalue);
+    }
+    llvm::errs() << " cannot create null value of vector type: " << vecType
+                 << "\n";
+    llvm_unreachable("cannot create a null attribute for this vector type");
+  }
+  Value createNullValue(Type self, OpBuilder &builder, Location loc) const {
+    auto vecType = cast<VectorType>(self);
+    // A constant pointer vector stored into duplicated memory still requires
+    // a zero shadow, even though active pointer vectors are unsupported.
+    if (isa<LLVM::LLVMPointerType>(vecType.getElementType()))
+      return LLVM::ZeroOp::create(builder, loc, vecType);
+    auto attr = createNullAttr(self);
+    assert(attr && "expected a null attribute for this vector type");
+    return arith::ConstantOp::create(builder, loc, vecType,
+                                     cast<TypedAttr>(attr));
+  }
+
+  Value createAddOp(Type self, OpBuilder &builder, Location loc, Value a,
+                    Value b) const {
+    auto vecType = cast<VectorType>(self);
+    auto elementType = vecType.getElementType();
+    auto iface = cast<AutoDiffTypeInterface>(elementType);
+    return iface.createAddOp(builder, loc, a, b);
+  }
+
+  Value createConjOp(Type self, OpBuilder &builder, Location loc,
+                     Value a) const {
+    auto vecType = cast<VectorType>(self);
+    auto elementType = vecType.getElementType();
+    if (auto iface = dyn_cast<AutoDiffTypeInterface>(elementType))
+      return iface.createConjOp(builder, loc, a);
+    return a;
+  }
+
+  Type getShadowType(Type self, int64_t width) const {
+    return batchType(self, width);
+  }
+
+  bool isMutable(Type self) const { return false; }
+
+  LogicalResult zeroInPlace(Type self, OpBuilder &builder, Location loc,
+                            Value val) const {
+    return failure();
+  }
+
+  bool isZero(Type self, Value val) const {
+    auto vecType = cast<VectorType>(self);
+    auto elementType = vecType.getElementType();
+    DenseElementsAttr eAttr;
+
+    if (!matchPattern(val, m_Constant(&eAttr)))
+      return false;
+
+    if (!eAttr.isSplat())
+      return false;
+    // recurse on the individual element type
+    auto splatVal = eAttr.getSplatValue<Attribute>();
+    auto elementInterface = dyn_cast<AutoDiffTypeInterface>(elementType);
+    return elementInterface && elementInterface.isZeroAttr(splatVal);
+  }
+
+  bool isZeroAttr(Type self, Attribute attr) const {
+    auto eAttr = dyn_cast<DenseElementsAttr>(attr);
+    if (!eAttr)
+      return false;
+
+    if (!eAttr.isSplat())
+      return false;
+
+    auto elementType = eAttr.getType().getElementType();
+    auto elementInterface = dyn_cast<AutoDiffTypeInterface>(elementType);
+
+    if (!elementInterface)
+      return false;
+
+    return elementInterface.isZeroAttr(eAttr.getSplatValue<Attribute>());
+  }
+
+  int64_t getApproxSize(Type self) const {
+    auto vecType = cast<VectorType>(self);
+    auto elementType = vecType.getElementType();
+    if (auto iface = dyn_cast<AutoDiffTypeInterface>(elementType)) {
+      auto elSize = iface.getApproxSize();
+      if (elSize == INT64_MAX)
+        return elSize;
+      return vecType.getNumElements() * elSize;
+    }
+    return INT64_MAX;
+  }
+};
 } // namespace
 
 void mlir::enzyme::registerBuiltinDialectAutoDiffInterface(
@@ -346,5 +464,6 @@ void mlir::enzyme::registerBuiltinDialectAutoDiffInterface(
     UnrankedTensorType::attachInterface<TensorTypeInterface>(*context);
     RankedTensorType::attachInterface<TensorTypeInterface>(*context);
     ComplexType::attachInterface<ComplexTypeInterface>(*context);
+    VectorType::attachInterface<VectorTypeInterface>(*context);
   });
 }
