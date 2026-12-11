@@ -3101,7 +3101,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
       queue.push_back(UserFrame{V, U, V->user_begin(), V->user_end()});
   };
   pushUsers(val, PUA);
-  DenseSet<std::pair<std::pair<User *, Value *>, unsigned>> done;
+  DenseSet<std::tuple<User *, Value *, unsigned>> done;
 
   SmallSet<Value *, 1> AllocaSet;
 
@@ -3121,7 +3121,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
     ++Frame.Next;
     Value *parent = Frame.Parent;
     UseActivity UA = Frame.UA;
-    if (!done.insert({{a, parent}, static_cast<unsigned>(UA)}).second)
+    if (!done.insert(std::make_tuple(a, parent, static_cast<unsigned>(UA)))
+             .second)
       continue;
 
     if (auto LI = dyn_cast<LoadInst>(a)) {
@@ -3253,8 +3254,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
             if (EnzymePrintActivity)
               llvm::errs() << "      -- continuing indirect store from " << *val
                            << " into:\n";
-            done.insert({{(User *)SI, SI->getValueOperand()},
-                         static_cast<unsigned>(UA)});
+            done.insert(std::make_tuple((User *)SI, SI->getValueOperand(),
+                                        static_cast<unsigned>(UA)));
             for (auto TmpOrig : newAllocaSet) {
               pushUsers(TmpOrig, UA);
               if (EnzymePrintActivity)
@@ -3291,8 +3292,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
             continue;
           }
           if (isa<AllocaInst>(TmpOrig) || isAllocationCall(TmpOrig, TLI)) {
-            done.insert({{(User *)SI, SI->getPointerOperand()},
-                         static_cast<unsigned>(UA)});
+            done.insert(std::make_tuple((User *)SI, SI->getPointerOperand(),
+                                        static_cast<unsigned>(UA)));
             // If we are capturing a variable v, we need to check any loads or
             // stores into that variable, even if we are checking only for
             // stores.
@@ -3561,8 +3562,9 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                     break;
                   }
                   if (isa<AllocaInst>(TmpOrig)) {
-                    done.insert({{(User *)call, call->getArgOperand(arg)},
-                                 static_cast<unsigned>(UA)});
+                    done.insert(std::make_tuple((User *)call,
+                                                call->getArgOperand(arg),
+                                                static_cast<unsigned>(UA)));
                     pushUsers(TmpOrig, UA);
                     AllocaSet.insert(TmpOrig);
                     shouldContinue = true;
@@ -3574,8 +3576,9 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                       continue;
                     }
                     if (isAllocationCall(TmpOrig, TLI)) {
-                      done.insert({{(User *)call, call->getArgOperand(arg)},
-                                   static_cast<unsigned>(UA)});
+                      done.insert(std::make_tuple((User *)call,
+                                                  call->getArgOperand(arg),
+                                                  static_cast<unsigned>(UA)));
                       pushUsers(TmpOrig, UA);
                       AllocaSet.insert(TmpOrig);
                       shouldContinue = true;
@@ -3622,7 +3625,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                 break;
               }
               if (isa<AllocaInst>(TmpOrig2)) {
-                done.insert({{(User *)call, a}, static_cast<unsigned>(UA)});
+                done.insert(std::make_tuple((User *)call, a,
+                                            static_cast<unsigned>(UA)));
                 pushUsers(TmpOrig2, UA);
                 AllocaSet.insert(TmpOrig2);
                 subValue = true;
@@ -3631,7 +3635,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
 
               if (PUA == UseActivity::None) {
                 if (isAllocationCall(TmpOrig2, TLI)) {
-                  done.insert({{(User *)call, a}, static_cast<unsigned>(UA)});
+                  done.insert(std::make_tuple((User *)call, a,
+                                              static_cast<unsigned>(UA)));
                   pushUsers(TmpOrig2, UA);
                   AllocaSet.insert(TmpOrig2);
                   subValue = true;
