@@ -31,6 +31,7 @@
 #include <memory>
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ImmutableSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringMap.h"
@@ -3088,12 +3089,19 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                  << " UA=" << to_string(PUA) << "\n";
 
   bool seenuse = false;
-  // user, predecessor
-  std::deque<std::tuple<User *, Value *, UseActivity>> todo;
-  for (const auto a : val->users()) {
-    todo.push_back(std::make_tuple(a, val, PUA));
-  }
-  std::set<std::tuple<User *, Value *, UseActivity>> done = {};
+  struct UserFrame {
+    Value *Parent;
+    UseActivity UA;
+    Value::user_iterator Next;
+    Value::user_iterator End;
+  };
+  std::deque<UserFrame> queue;
+  auto pushUsers = [&](Value *V, UseActivity U) {
+    if (!V->use_empty())
+      queue.push_back(UserFrame{V, U, V->user_begin(), V->user_end()});
+  };
+  pushUsers(val, PUA);
+  DenseSet<std::pair<std::pair<User *, Value *>, unsigned>> done;
 
   SmallSet<Value *, 1> AllocaSet;
 
@@ -3103,15 +3111,18 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
   if (PUA == UseActivity::None && isAllocationCall(val, TLI))
     AllocaSet.insert(val);
 
-  while (todo.size()) {
-    auto pair = todo.front();
-    todo.pop_front();
-    if (done.count(pair))
+  while (!queue.empty()) {
+    UserFrame &Frame = queue.front();
+    if (Frame.Next == Frame.End) {
+      queue.pop_front();
       continue;
-    done.insert(pair);
-    User *a = std::get<0>(pair);
-    Value *parent = std::get<1>(pair);
-    UseActivity UA = std::get<2>(pair);
+    }
+    User *a = *Frame.Next;
+    ++Frame.Next;
+    Value *parent = Frame.Parent;
+    UseActivity UA = Frame.UA;
+    if (!done.insert({{a, parent}, static_cast<unsigned>(UA)}).second)
+      continue;
 
     if (auto LI = dyn_cast<LoadInst>(a)) {
       if (UA == UseActivity::OnlyStores)
@@ -3242,14 +3253,13 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
             if (EnzymePrintActivity)
               llvm::errs() << "      -- continuing indirect store from " << *val
                            << " into:\n";
-            done.insert(std::make_tuple((User *)SI, SI->getValueOperand(), UA));
+            done.insert({{(User *)SI, SI->getValueOperand()},
+                         static_cast<unsigned>(UA)});
             for (auto TmpOrig : newAllocaSet) {
-
-              for (const auto a : TmpOrig->users()) {
-                todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                if (EnzymePrintActivity)
-                  llvm::errs() << "         ** " << *a << "\n";
-              }
+              pushUsers(TmpOrig, UA);
+              if (EnzymePrintActivity)
+                for (const auto u : TmpOrig->users())
+                  llvm::errs() << "         ** " << *u << '\n';
               AllocaSet.insert(TmpOrig);
               shouldContinue = true;
             }
@@ -3281,8 +3291,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
             continue;
           }
           if (isa<AllocaInst>(TmpOrig) || isAllocationCall(TmpOrig, TLI)) {
-            done.insert(
-                std::make_tuple((User *)SI, SI->getPointerOperand(), UA));
+            done.insert({{(User *)SI, SI->getPointerOperand()},
+                         static_cast<unsigned>(UA)});
             // If we are capturing a variable v, we need to check any loads or
             // stores into that variable, even if we are checking only for
             // stores.
@@ -3291,9 +3301,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                 UA == UseActivity::OnlyNonPointerStores ||
                 UA == UseActivity::AllStores)
               UA2 = UseActivity::None;
-            for (const auto a : TmpOrig->users()) {
-              todo.push_back(std::make_tuple(a, TmpOrig, UA2));
-            }
+            pushUsers(TmpOrig, UA2);
             AllocaSet.insert(TmpOrig);
             if (EnzymePrintActivity)
               llvm::errs()
@@ -3353,9 +3361,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
 
     if (!isa<Instruction>(a)) {
       if (auto CE = dyn_cast<ConstantExpr>(a)) {
-        for (auto u : CE->users()) {
-          todo.push_back(std::make_tuple(u, (Value *)CE, UA));
-        }
+        pushUsers(CE, UA);
         continue;
       }
       if (isa<ConstantData>(a)) {
@@ -3555,11 +3561,9 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                     break;
                   }
                   if (isa<AllocaInst>(TmpOrig)) {
-                    done.insert(std::make_tuple((User *)call,
-                                                call->getArgOperand(arg), UA));
-                    for (const auto a : TmpOrig->users()) {
-                      todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                    }
+                    done.insert({{(User *)call, call->getArgOperand(arg)},
+                                 static_cast<unsigned>(UA)});
+                    pushUsers(TmpOrig, UA);
                     AllocaSet.insert(TmpOrig);
                     shouldContinue = true;
                     break;
@@ -3570,11 +3574,9 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                       continue;
                     }
                     if (isAllocationCall(TmpOrig, TLI)) {
-                      done.insert(std::make_tuple(
-                          (User *)call, call->getArgOperand(arg), UA));
-                      for (const auto a : TmpOrig->users()) {
-                        todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                      }
+                      done.insert({{(User *)call, call->getArgOperand(arg)},
+                                   static_cast<unsigned>(UA)});
+                      pushUsers(TmpOrig, UA);
                       AllocaSet.insert(TmpOrig);
                       shouldContinue = true;
                       break;
@@ -3620,10 +3622,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                 break;
               }
               if (isa<AllocaInst>(TmpOrig2)) {
-                done.insert(std::make_tuple((User *)call, a, UA));
-                for (const auto a : TmpOrig2->users()) {
-                  todo.push_back(std::make_tuple(a, TmpOrig2, UA));
-                }
+                done.insert({{(User *)call, a}, static_cast<unsigned>(UA)});
+                pushUsers(TmpOrig2, UA);
                 AllocaSet.insert(TmpOrig2);
                 subValue = true;
                 break;
@@ -3631,10 +3631,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
 
               if (PUA == UseActivity::None) {
                 if (isAllocationCall(TmpOrig2, TLI)) {
-                  done.insert(std::make_tuple((User *)call, a, UA));
-                  for (const auto a : TmpOrig2->users()) {
-                    todo.push_back(std::make_tuple(a, TmpOrig2, UA));
-                  }
+                  done.insert({{(User *)call, a}, static_cast<unsigned>(UA)});
+                  pushUsers(TmpOrig2, UA);
                   AllocaSet.insert(TmpOrig2);
                   subValue = true;
                   break;
@@ -3661,9 +3659,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
                             "constant as all stored functions are constant val:"
                          << *val << " user " << *call << "\n";
           }
-          for (auto u : call->users()) {
-            todo.push_back(std::make_tuple(u, a, UseActivity::None));
-          }
+          pushUsers(call, UseActivity::None);
           continue;
         }
       }
@@ -3710,9 +3706,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
           llvm::errs() << "Adding users of value " << *I << " now with sub UA "
                        << to_string(NU) << "\n";
         }
-        for (auto u : I->users()) {
-          todo.push_back(std::make_tuple(u, (Value *)I, NU));
-        }
+        pushUsers(I, NU);
         continue;
       }
       if (!I->mayWriteToMemory() || isa<LoadInst>(I)) {
@@ -3729,9 +3723,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
             NU = UseActivity::None;
         }
 
-        for (auto u : I->users()) {
-          todo.push_back(std::make_tuple(u, (Value *)I, NU));
-        }
+        pushUsers(I, NU);
         if (EnzymePrintActivity) {
           llvm::errs() << "Adding users2 of value " << *I << " now with sub UA "
                        << to_string(UA) << "\n";
