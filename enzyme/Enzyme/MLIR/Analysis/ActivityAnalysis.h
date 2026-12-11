@@ -101,6 +101,27 @@ private:
   /// activity.
   llvm::SmallPtrSet<Value, 1> DeducingPointers;
 
+  /// Root analyzer owning shared witness caches.
+  ActivityAnalyzer *const Root = nullptr;
+
+  /// Witness forest on the root analyzer for isValueInactiveFromUsers with
+  /// UseActivity::None and FoundInst == nullptr. Every value v in
+  /// ActiveUserOrder has a pure path (no AllocaSet, Store/Memcpy/Memmove/Call,
+  /// or ConstantOperations-gated steps) to an active sink along which
+  /// ActiveUserOrder strictly decreases toward 0, and every op on such a path
+  /// whose step depends on !ConstantOperations.count(op) has
+  /// ActiveUserOpMinOrder[op] <= ActiveUserOrder[v].
+  DenseMap<Value, uint32_t> ActiveUserOrder;
+  DenseMap<Operation *, uint32_t> ActiveUserOpMinOrder;
+  uint32_t NextActiveUserOrder = 1;
+
+  bool isWitnessValidForOrder(uint32_t ord) const {
+    return !ConstantOperations.anyAddedSinceRoot([&](Operation *op) {
+      auto it = Root->ActiveUserOpMinOrder.find(op);
+      return it != Root->ActiveUserOpMinOrder.end() && it->second <= ord;
+    });
+  }
+
 public:
   /// Construct the analyzer from the a previous set of constant and active
   /// values and whether returns are active. The all arguments of the functions
@@ -117,7 +138,7 @@ public:
       : notForAnalysis(notForAnalysis_), readOnlyCache(readOnlyCache_),
         ActiveReturns(ActiveReturns), directions(UP | DOWN),
         ConstantValues(ConstantValues.begin(), ConstantValues.end()),
-        ActiveValues(ActiveValues.begin(), ActiveValues.end()) {}
+        ActiveValues(ActiveValues.begin(), ActiveValues.end()), Root(this) {}
 
   /// Return whether this operation is known not to propagate adjoints
   /// Note that operations could return an active pointer, but
@@ -147,7 +168,8 @@ private:
         readOnlyCache(Other.readOnlyCache), ActiveReturns(Other.ActiveReturns),
         directions(directions), ConstantOperations(Other.ConstantOperations),
         ActiveOperations(Other.ActiveOperations),
-        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues) {
+        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        Root(Other.Root) {
     // DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);
