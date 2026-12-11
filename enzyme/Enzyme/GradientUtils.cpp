@@ -3396,7 +3396,7 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
   SmallSetVector<Instruction *, 1> loopShadowZeroInits;
   SmallPtrSet<Instruction *, 1> loopShadowRematerializations;
   Loop *origLI = nullptr;
-  for (auto pair : rematerializableAllocations) {
+  for (const auto &pair : rematerializableAllocations) {
     if (pair.second.LI &&
         getNewFromOriginal(pair.second.LI->getHeader()) == header) {
       if (allocationsToBeRematerialized.count(pair.first)) {
@@ -3410,7 +3410,7 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
       }
     }
   }
-  for (auto pair : backwardsOnlyShadows) {
+  for (const auto &pair : backwardsOnlyShadows) {
     if (pair.second.LI &&
         getNewFromOriginal(pair.second.LI->getHeader()) == header) {
       if (auto inst = dyn_cast<Instruction>(pair.first)) {
@@ -8509,7 +8509,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
           scopeI = &newFunc->getEntryBlock();
       }
   } else {
-    for (auto pair : backwardsOnlyShadows) {
+    for (const auto &pair : backwardsOnlyShadows) {
       if (auto pinst = dyn_cast<Instruction>(pair.first))
         if (!pair.second.primalInitialize && pair.second.LI &&
             pair.second.LI->contains(pinst->getParent())) {

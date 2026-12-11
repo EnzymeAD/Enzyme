@@ -1198,7 +1198,7 @@ void calculateUnusedValuesInFunction(
           StringRef funcName = CF ? CF->getName() : "";
           if (isa<MemTransferInst>(inst) || isa<StoreInst>(inst) ||
               isa<MemSetInst>(inst) || isJuliaWriteBarrier(funcName)) {
-            for (auto pair : gutils->rematerializableAllocations) {
+            for (const auto &pair : gutils->rematerializableAllocations) {
               if (pair.second.stores.count(inst)) {
                 if (DifferentialUseAnalysis::is_value_needed_in_reverse<
                         QueryType::Primal>(gutils, pair.first, mode, PrimalSeen,

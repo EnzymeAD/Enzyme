@@ -3412,7 +3412,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             gutils->populateSeenFromKnownRecompute();
         bool backwardsShadow = false;
         bool forwardsShadow = true;
-        for (auto pair : gutils->backwardsOnlyShadows) {
+        for (const auto &pair : gutils->backwardsOnlyShadows) {
           if (pair.second.stores.count(&call)) {
             backwardsShadow = true;
             forwardsShadow = pair.second.primalInitialize;
@@ -4447,7 +4447,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
     bool backwardsShadow = false;
     bool forwardsShadow = true;
-    for (auto pair : gutils->backwardsOnlyShadows) {
+    for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&call)) {
         backwardsShadow = true;
         forwardsShadow = pair.second.primalInitialize;
@@ -4877,7 +4877,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     }
     auto callval = call.getCalledOperand();
 
-    for (auto rmat : gutils->backwardsOnlyShadows) {
+    for (const auto &rmat : gutils->backwardsOnlyShadows) {
       if (rmat.second.frees.count(&call)) {
         // The forward pass of split mode has its own copy of a shadow which
         // the primal initializes: the reverse pass creates another, so
@@ -4935,7 +4935,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     }
 
     // If a rematerializable allocation.
-    for (auto rmat : gutils->rematerializableAllocations) {
+    for (const auto &rmat : gutils->rematerializableAllocations) {
       if (gutils->allocationsToBeRematerialized.count(rmat.first) &&
           rmat.second.frees.count(&call)) {
         // Leave the original free behavior since this won't be used
