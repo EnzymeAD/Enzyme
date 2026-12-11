@@ -3075,10 +3075,13 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
       queue.pop_front();
       continue;
     }
-    Operation *a = *frame.next;
+    Operation *a;
+    Value parent;
+    UseActivity UA;
+    a = *frame.next;
     ++frame.next;
-    Value parent = frame.parent;
-    UseActivity UA = frame.ua;
+    parent = frame.parent;
+    UA = frame.ua;
     if (!done.insert(std::make_tuple(a, parent, UA)).second)
       continue;
 
