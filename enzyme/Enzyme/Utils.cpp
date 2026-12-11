@@ -36,6 +36,7 @@
 #endif
 
 #include "TypeAnalysis/TBAA.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -3328,31 +3329,7 @@ void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
                      const llvm::SetVector<Instruction *> &stores,
                      const llvm::Loop *region) {
   using namespace llvm;
-  std::map<BasicBlock *, SmallVector<Instruction *, 1>> maybeBlocks;
   BasicBlock *instBlk = inst->getParent();
-  for (auto store : stores) {
-    BasicBlock *storeBlk = store->getParent();
-    if (instBlk == storeBlk) {
-      // if store doesn't come before, exit.
-
-      if (store != inst) {
-        BasicBlock::const_iterator It = storeBlk->begin();
-        for (; &*It != store && &*It != inst; ++It)
-          /*empty*/;
-        // if inst comes first (e.g. before store) in the
-        // block, return true
-        if (&*It == inst) {
-          results.push_back(store);
-        }
-      }
-      maybeBlocks[storeBlk].push_back(store);
-    } else {
-      maybeBlocks[storeBlk].push_back(store);
-    }
-  }
-
-  if (maybeBlocks.size() == 0)
-    return;
 
   llvm::SmallVector<BasicBlock *, 2> todo;
   for (auto B : successors(instBlk)) {
@@ -3362,18 +3339,40 @@ void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
     todo.push_back(B);
   }
 
-  SmallPtrSet<BasicBlock *, 2> seen;
-  while (todo.size()) {
-    auto cur = todo.back();
-    todo.pop_back();
-    if (seen.count(cur))
+  if (todo.empty()) {
+    for (auto store : stores) {
+      if (store->getParent() == instBlk && inst->comesBefore(store)) {
+        results.push_back(store);
+      }
+    }
+    return;
+  }
+
+  DenseMap<BasicBlock *, SmallVector<Instruction *, 1>> maybeBlocks;
+  for (auto store : stores) {
+    BasicBlock *storeBlk = store->getParent();
+    if (instBlk == storeBlk && inst->comesBefore(store)) {
+      results.push_back(store);
+    } else {
+      maybeBlocks[storeBlk].push_back(store);
+    }
+  }
+
+  if (maybeBlocks.empty())
+    return;
+
+  SmallPtrSet<BasicBlock *, 4> seen;
+  while (!todo.empty()) {
+    auto cur = todo.pop_back_val();
+    if (!seen.insert(cur).second)
       continue;
-    seen.insert(cur);
     auto found = maybeBlocks.find(cur);
     if (found != maybeBlocks.end()) {
       for (auto store : found->second)
         results.push_back(store);
       maybeBlocks.erase(found);
+      if (maybeBlocks.empty())
+        break;
     }
     for (auto B : successors(cur)) {
       if (region && region->getHeader() == B) {
