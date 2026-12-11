@@ -317,7 +317,10 @@ inline bool is_value_needed_in_reverse(
         }
       }
       if (isStored) {
-        for (auto pair : gutils->rematerializableAllocations) {
+        for (const auto &pair : gutils->rematerializableAllocations) {
+          if (!pair.second.stores.count(user))
+            continue;
+
           // If already decided to cache the whole allocation, ignore
           if (gutils->needsCacheWholeAllocation(pair.first)) {
             continue;
@@ -342,36 +345,34 @@ inline bool is_value_needed_in_reverse(
           // we'll set it to unused, then check the gep, then here we'll
           // directly say unused by induction instead of checking the final
           // loads.
-          if (pair.second.stores.count(user)) {
-            for (LoadInst *L : pair.second.loads)
-              if (is_value_needed_in_reverse<VT>(gutils, L, mode, seen,
-                                                 oldUnreachable)) {
-                if (EnzymePrintDiffUse)
-                  llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                               << " in reverse as rematload " << *L << "\n";
-                return seen[idx] = true;
-              }
-            for (auto &pair : pair.second.loadLikeCalls)
-              if (is_use_directly_needed_in_reverse(
-                      gutils, pair.operand, mode, pair.loadCall, oldUnreachable,
-                      QueryType::Primal) ||
-                  is_value_needed_in_reverse<VT>(gutils, pair.loadCall, mode,
-                                                 seen, oldUnreachable)) {
-                if (EnzymePrintDiffUse)
-                  llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                               << " in reverse as rematloadcall "
-                               << *pair.loadCall << "\n";
-                return seen[idx] = true;
-              }
-
-            if (is_value_needed_in_reverse<VT>(gutils, pair.first, mode, seen,
+          for (LoadInst *L : pair.second.loads)
+            if (is_value_needed_in_reverse<VT>(gutils, L, mode, seen,
                                                oldUnreachable)) {
               if (EnzymePrintDiffUse)
-                llvm::errs()
-                    << " Need: " << to_string(VT) << " of " << *inst
-                    << " in reverse as rematalloc " << *pair.first << "\n";
+                llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                             << " in reverse as rematload " << *L << '\n';
               return seen[idx] = true;
             }
+          for (const auto &lpair : pair.second.loadLikeCalls)
+            if (is_use_directly_needed_in_reverse(
+                    gutils, lpair.operand, mode, lpair.loadCall, oldUnreachable,
+                    QueryType::Primal) ||
+                is_value_needed_in_reverse<VT>(gutils, lpair.loadCall, mode,
+                                               seen, oldUnreachable)) {
+              if (EnzymePrintDiffUse)
+                llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                             << " in reverse as rematloadcall "
+                             << *lpair.loadCall << '\n';
+              return seen[idx] = true;
+            }
+
+          if (is_value_needed_in_reverse<VT>(gutils, pair.first, mode, seen,
+                                             oldUnreachable)) {
+            if (EnzymePrintDiffUse)
+              llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                           << " in reverse as rematalloc " << *pair.first
+                           << '\n';
+            return seen[idx] = true;
           }
         }
       }

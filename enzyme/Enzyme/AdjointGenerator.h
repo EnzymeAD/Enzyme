@@ -265,7 +265,7 @@ public:
                            bool &forwardsShadow, bool &backwardsShadow) {
     backwardsShadow = false;
     forwardsShadow = true;
-    for (auto pair : gutils->backwardsOnlyShadows) {
+    for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&I)) {
         backwardsShadow = true;
         forwardsShadow = pair.second.primalInitialize;
