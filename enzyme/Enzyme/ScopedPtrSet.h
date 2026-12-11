@@ -124,6 +124,21 @@ public:
       }
     }
   }
+
+  /// Return true if any element locally present in this scope or an
+  /// intermediate ancestor (excluding the root scope) and currently in this set
+  /// satisfies Pred. Runs in O(depth * |Local|) and returns false immediately
+  /// on the root scope.
+  template <typename Pred> bool anyAddedSinceRoot(Pred &&P) const {
+    for (const ScopedPtrSet *Cur = this; Cur && Cur->Parent;
+         Cur = Cur->Parent) {
+      for (T Val : Cur->Local) {
+        if (count(Val) && P(Val))
+          return true;
+      }
+    }
+    return false;
+  }
 };
 
 #endif // ENZYME_SCOPED_PTR_SET_H

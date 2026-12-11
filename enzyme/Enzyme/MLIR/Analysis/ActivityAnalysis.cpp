@@ -3046,25 +3046,66 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     llvm::errs() << " <Value USESEARCH" << (int)directions << ">" << val
                  << " UA=" << (int)PUA << "\n";
 
+  bool isAlloca =
+      static_cast<bool>(val.getDefiningOp<enzyme::AllocaLikeInterface>());
+  bool trackWitness = (PUA == UseActivity::None && !FoundInst && !isAlloca);
+  if (trackWitness) {
+    auto it = Root->ActiveUserOrder.find(val);
+    if (it != Root->ActiveUserOrder.end() &&
+        isWitnessValidForOrder(it->second)) {
+      if (EnzymePrintActivity)
+        llvm::errs() << " </Value USESEARCH" << (int)directions
+                     << " const=0 (cached)>" << val << "\n";
+      return false;
+    }
+  }
+
   bool seenuse = false;
+  struct TrailEntry {
+    Operation *op;
+    Value parent;
+    int prevIdx;
+  };
   struct UserFrame {
     Value parent;
     UseActivity ua;
     Value::user_iterator next;
     Value::user_iterator end;
+    int prevTrailIdx;
+    bool pure;
   };
+  SmallVector<TrailEntry, 32> trail;
   std::deque<UserFrame> queue;
-  auto pushUsers = [&](Value v, UseActivity u) {
+  auto pushUsers = [&](Value v, UseActivity u, int prevTrailIdx = -1,
+                       bool pure = false) {
     if (!v.use_empty())
-      queue.push_back(UserFrame{v, u, v.user_begin(), v.user_end()});
+      queue.push_back(
+          UserFrame{v, u, v.user_begin(), v.user_end(), prevTrailIdx, pure});
   };
-  pushUsers(val, PUA);
-  llvm::DenseSet<std::tuple<Operation *, Value, UseActivity>> done;
+  pushUsers(val, PUA, /*prevTrailIdx=*/-1, trackWitness);
+  llvm::SmallDenseSet<std::tuple<Operation *, Value, UseActivity>, 16> done;
 
   llvm::SmallPtrSet<Value, 1> AllocaSet;
 
-  if (val.getDefiningOp<enzyme::AllocaLikeInterface>())
+  if (isAlloca)
     AllocaSet.insert(val);
+
+  auto recordWitness = [&](int tailIdx) {
+    if (!AllocaSet.empty())
+      return;
+    for (int cur = tailIdx; cur >= 0; cur = trail[cur].prevIdx) {
+      const auto &e = trail[cur];
+      if (Root->ActiveUserOrder.contains(e.parent))
+        break;
+      uint32_t ord = Root->NextActiveUserOrder++;
+      Root->ActiveUserOrder[e.parent] = ord;
+      if (e.op) {
+        auto &minOrd = Root->ActiveUserOpMinOrder[e.op];
+        if (minOrd == 0 || ord < minOrd)
+          minOrd = ord;
+      }
+    }
+  };
 
   // if (PUA == UseActivity::None && isAllocationCall(val, TLI))
   //   AllocaSet.insert(val);
@@ -3075,13 +3116,12 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
       queue.pop_front();
       continue;
     }
-    Operation *a;
-    Value parent;
-    UseActivity UA;
-    a = *frame.next;
+    Operation *a = *frame.next;
     ++frame.next;
-    parent = frame.parent;
-    UA = frame.ua;
+    Value parent = frame.parent;
+    UseActivity UA = frame.ua;
+    int prevIdx = frame.prevTrailIdx;
+    bool prevPure = frame.pure;
     if (!done.insert(std::make_tuple(a, parent, UA)).second)
       continue;
 
@@ -3335,8 +3375,27 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     // This use is only active if specified
     if (UA != UseActivity::AllStores) {
       if (auto termUsers = getPotentialTerminatorUsers(a, parent)) {
-        for (auto post : *termUsers)
-          pushUsers(post, UA);
+        bool stepPure =
+            prevPure && UA == UseActivity::None && AllocaSet.empty();
+        int curIdx = -1;
+        if (stepPure) {
+          curIdx = static_cast<int>(trail.size());
+          trail.push_back({/*op=*/nullptr, parent, prevIdx});
+        }
+        for (Value post : *termUsers) {
+          if (stepPure) {
+            auto it = Root->ActiveUserOrder.find(post);
+            if (it != Root->ActiveUserOrder.end() &&
+                isWitnessValidForOrder(it->second)) {
+              recordWitness(curIdx);
+              if (EnzymePrintActivity)
+                llvm::errs() << " </Value USESEARCH" << (int)directions
+                             << " const=0 (witness)>" << val << "\n";
+              return false;
+            }
+          }
+          pushUsers(post, UA, curIdx, stepPure);
+        }
         continue;
       }
       if (isFunctionReturn(a)) {
@@ -3354,6 +3413,14 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
         if (allConstant) {
           continue;
         } else {
+          if (prevPure && UA == UseActivity::None && AllocaSet.empty()) {
+            int curIdx = static_cast<int>(trail.size());
+            trail.push_back({/*op=*/nullptr, parent, prevIdx});
+            recordWitness(curIdx);
+          }
+          if (EnzymePrintActivity)
+            llvm::errs() << " </Value USESEARCH" << (int)directions
+                         << " const=0>" << val << "\n";
           return false;
         }
       }
@@ -3623,13 +3690,42 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           NU = UseActivity::None;
         }
 
-        for (Value result : I->getResults())
-          pushUsers(result, NU);
+        bool stepPure = prevPure && NU == UseActivity::None &&
+                        AllocaSet.empty() &&
+                        !isa<LLVM::StoreOp, LLVM::MemcpyOp, LLVM::MemmoveOp,
+                             CallOpInterface>(I);
+        int curIdx = -1;
+        if (stepPure) {
+          curIdx = static_cast<int>(trail.size());
+          trail.push_back({I, parent, prevIdx});
+        }
+        for (Value result : I->getResults()) {
+          if (stepPure) {
+            auto it = Root->ActiveUserOrder.find(result);
+            if (it != Root->ActiveUserOrder.end() &&
+                isWitnessValidForOrder(it->second)) {
+              recordWitness(curIdx);
+              if (EnzymePrintActivity)
+                llvm::errs() << " </Value USESEARCH" << (int)directions
+                             << " const=0 (witness)>" << val << "\n";
+              return false;
+            }
+          }
+          pushUsers(result, NU, curIdx, stepPure);
+        }
         continue;
       }
 
       if (FoundInst)
         *FoundInst = I;
+    }
+
+    if (prevPure && UA == UseActivity::None && AllocaSet.empty() &&
+        !isa<LLVM::StoreOp, LLVM::MemcpyOp, LLVM::MemmoveOp, CallOpInterface>(
+            a)) {
+      int curIdx = static_cast<int>(trail.size());
+      trail.push_back({a, parent, prevIdx});
+      recordWitness(curIdx);
     }
 
     if (EnzymePrintActivity)
@@ -3818,7 +3914,12 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
 
 void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
     MTypeResults const &TR, Operation *I) {
-  ConstantOperations.insert(I);
+  bool inserted = ConstantOperations.insert(I);
+  if (inserted && this == Root && ActiveUserOpMinOrder.contains(I)) {
+    ActiveUserOrder.clear();
+    ActiveUserOpMinOrder.clear();
+    NextActiveUserOrder = 1;
+  }
   auto found = ReEvaluateValueIfInactiveOp.find(I);
   if (found == ReEvaluateValueIfInactiveOp.end())
     return;
