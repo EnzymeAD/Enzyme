@@ -50,6 +50,8 @@
 #include "llvm/IR/Value.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/PointerIntPair.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -9378,6 +9380,7 @@ void GradientUtils::computeMinCache() {
 
             if (oneneed || shadowOneNeed) {
               knownRecomputeHeuristic[&I] = false;
+              verifiedNoCacheWholeAllocation.clear();
 
               CountTrackedPointers T(I.getType());
               assert(!T.derived);
@@ -9475,6 +9478,7 @@ void GradientUtils::computeMinCache() {
 
     for (auto V : Intermediates) {
       knownRecomputeHeuristic[V] = !MinReq.count(V);
+      verifiedNoCacheWholeAllocation.clear();
       if (!MinReq.count(V) && NeedGraph.count(V)) {
         if (auto CI = dyn_cast<CallInst>(V))
           if (getFuncNameFromCall(CI) == "julia.call")
@@ -10975,19 +10979,25 @@ bool GradientUtils::needsCacheWholeAllocation(
     return false;
   if (!found->second)
     return true;
+  auto verified = verifiedNoCacheWholeAllocation.find(origInst);
+  if (verified != verifiedNoCacheWholeAllocation.end() &&
+      verified->second == knownRecomputeHeuristic.size())
+    return false;
   // User, operand of input, whehter the input is the original allocation
-  SmallVector<std::tuple<const Instruction *, size_t, bool>, 1> todo;
+  SmallVector<std::tuple<const Instruction *, unsigned, bool>, 8> todo;
   for (auto &use : origInst->uses())
     todo.push_back(std::make_tuple(cast<Instruction>(use.getUser()),
                                    use.getOperandNo(), true));
-  SmallSet<std::tuple<const Instruction *, size_t, bool>, 1> seen;
+  DenseSet<std::pair<PointerIntPair<const Instruction *, 1, bool>, unsigned>>
+      seen;
   while (todo.size()) {
     auto pair = todo.back();
     auto [cur, idx, orig] = pair;
     todo.pop_back();
-    if (seen.count(pair))
+    if (!seen.insert(
+                 {PointerIntPair<const Instruction *, 1, bool>(cur, orig), idx})
+             .second)
       continue;
-    seen.insert(pair);
     // Loads are always fine
     if (isa<LoadInst>(cur) || isNVLoad(cur))
       continue;
@@ -11088,6 +11098,7 @@ bool GradientUtils::needsCacheWholeAllocation(
       }
     }
   }
+  verifiedNoCacheWholeAllocation[origInst] = knownRecomputeHeuristic.size();
   return false;
 }
 

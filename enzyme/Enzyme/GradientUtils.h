@@ -45,6 +45,7 @@
 #endif
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -378,6 +379,8 @@ public:
                       bool legalRecomputeCache = true) const;
 
   std::map<const llvm::Value *, bool> knownRecomputeHeuristic;
+  mutable llvm::DenseMap<const llvm::Value *, size_t>
+      verifiedNoCacheWholeAllocation;
   bool shouldRecompute(const llvm::Value *val,
                        const llvm::ValueToValueMapTy &available,
                        llvm::IRBuilder<> *BuilderM);
