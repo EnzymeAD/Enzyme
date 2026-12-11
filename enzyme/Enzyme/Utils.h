@@ -96,6 +96,25 @@ static inline void resetClonedGUID(llvm::Function *F) {
 #endif
 }
 
+/// Undo on a clone what PreserveNVVM's begin pass did to the function it was
+/// cloned from: restore its inlining attributes and drop the prev_* attributes,
+/// so that the end pass does not give the clone the original's linkage.
+static inline void dropPreservedLinkage(llvm::Function *F) {
+  if (!F->hasFnAttribute("prev_fixup"))
+    return;
+  F->removeFnAttr("prev_fixup");
+  if (F->hasFnAttribute("prev_always_inline")) {
+    F->addFnAttr(llvm::Attribute::AlwaysInline);
+    F->removeFnAttr("prev_always_inline");
+  }
+  if (F->hasFnAttribute("prev_no_inline"))
+    F->removeFnAttr("prev_no_inline");
+  else
+    F->removeFnAttr(llvm::Attribute::NoInline);
+  F->removeFnAttr("prev_linkage");
+  F->removeFnAttr("prev_compiler_used");
+}
+
 /// The condition of a branch isConditionalBranch says yes to.
 static inline llvm::Value *getBranchCondition(llvm::Value *V) {
 #if LLVM_VERSION_MAJOR >= 24
@@ -208,9 +227,11 @@ extern "C" {
 /// Print additional debug info relevant to performance
 extern llvm::cl::opt<bool> EnzymePrintPerf;
 extern llvm::cl::opt<bool> EnzymeNonPower2Cache;
+extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
+extern llvm::cl::opt<bool> EnzymeRuntimeError;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -245,6 +266,12 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
                                 bool ZeroMem = false);
 
 llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
+
+/// Whether a tape of type \p T has more scalar fields than
+/// -enzyme-max-tape-fields allows to be returned by value. Such a tape is kept
+/// in heap memory and passed around by pointer, since code generation cannot
+/// lower aggregates with very many fields. Disabled by default.
+bool isLargeTapeType(llvm::Type *T);
 
 class GradientUtils;
 extern llvm::StringMap<std::function<llvm::Value *(
@@ -409,8 +436,28 @@ llvm::Value *EmitNoDerivativeError(const std::string &message,
 bool EmitNoDerivativeError(const std::string &message, llvm::Value *todiff,
                            RequestContext &ctx);
 
+/// Report that a type needed to differentiate could not be deduced. val is
+/// the value whose type is unknown, which need not be an instruction (e.g. an
+/// argument), and Loc is where to report the error, in the function of val if
+/// it is an instruction and the one gutils is differentiating otherwise.
+void EmitNoTypeError(const std::string &, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &B);
+
+/// As above, reported at the location of inst.
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
+
+/// Report that a shadow value could not be found for val. val need not be an
+/// instruction (e.g. it may be an argument, global variable, or constant), and
+/// Loc is where to report the error, in the function of val if it is an
+/// instruction and the one gutils is differentiating otherwise. Returns the
+/// shadow value supplied by a custom error handler, or nullptr if none was
+/// supplied.
+llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
+                               const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                               llvm::IRBuilder<> &B,
+                               llvm::StringRef RemarkName = "NoShadow");
 
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();
@@ -876,21 +923,6 @@ static inline bool endsWith(llvm::StringRef string, llvm::StringRef suffix) {
 #endif // LLVM_VERSION_MAJOR
 }
 
-static inline bool isCertainPrint(const llvm::StringRef name) {
-  if (name == "printf" || name == "puts" || name == "fprintf" ||
-      name == "putchar" || name == "fputc" ||
-      startsWith(name,
-                 "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_") ||
-      startsWith(name, "_ZNSolsE") || startsWith(name, "_ZNSo9_M_insert") ||
-      startsWith(name, "_ZSt16__ostream_insert") ||
-      startsWith(name, "_ZNSo3put") || startsWith(name, "_ZSt4endl") ||
-      startsWith(name, "_ZN3std2io5stdio6_print") ||
-      startsWith(name, "_ZNSo5flushEv") || startsWith(name, "_ZN4core3fmt") ||
-      name == "vprintf")
-    return true;
-  return false;
-}
-
 struct BlasInfo {
   std::string floatType;
   std::string prefix;
@@ -971,6 +1003,16 @@ llvm::Function *getOrInsertMemcpyStrided(llvm::Module &M,
                                          llvm::Type *elementType,
                                          llvm::PointerType *T, llvm::Type *IT,
                                          unsigned dstalign, unsigned srcalign);
+
+/// Create function that copies `num` values of type `elementType`, which
+/// are `stride` bytes apart starting at `src`, to the consecutive elements
+/// of `dst`. The stride may be negative, and need not be a multiple of the
+/// size of the type.
+llvm::Function *
+getOrInsertMemcpyByteStrided(llvm::Module &M, llvm::Type *elementType,
+                             llvm::PointerType *DstT, llvm::PointerType *SrcT,
+                             llvm::IntegerType *IT, unsigned dstalign,
+                             unsigned srcalign);
 
 /// Turned out to be a faster alternatives to lapacks lacpy function
 llvm::Function *getOrInsertMemcpyMat(llvm::Module &M, llvm::Type *elementType,
@@ -1233,6 +1275,22 @@ static inline llvm::Loop *getAncestor(llvm::Loop *R1, llvm::Loop *R2) {
       }
     }
   return nullptr;
+}
+
+/// Whether BB executes on every iteration of L: it dominates every latch of L
+/// and every block that L exits into, other than those in Unreachable (the
+/// blocks which only lead to unreachable).
+static inline bool executesEveryIteration(
+    const llvm::BasicBlock *BB, const llvm::Loop *L,
+    const llvm::DominatorTree &DT,
+    const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &Unreachable) {
+  llvm::SmallVector<llvm::BasicBlock *, 4> Blocks;
+  L->getLoopLatches(Blocks);
+  L->getExitBlocks(Blocks);
+  for (llvm::BasicBlock *Block : Blocks)
+    if (!Unreachable.count(Block) && !DT.dominates(BB, Block))
+      return false;
+  return true;
 }
 
 // Add all of the stores which may execute after the instruction `inst`
@@ -2332,116 +2390,7 @@ static inline bool isNoAlias(const llvm::Value *val) {
 /// inquiries and comparison, and MOD/MODULO.
 bool isFlangRuntimeNoFree(llvm::StringRef name);
 
-static inline bool isNoEscapingAllocation(const llvm::Function *F) {
-  if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
-    return true;
-  if (F->getName() == "llvm.enzyme.lifetime_start" ||
-      F->getName() == "llvm.enzyme.lifetime_end") {
-    return true;
-  }
-  using namespace llvm;
-  switch (F->getIntrinsicID()) {
-  case Intrinsic::memset:
-  case Intrinsic::memcpy:
-  case Intrinsic::memmove:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::experimental_noalias_scope_decl:
-#endif
-  case Intrinsic::objectsize:
-  case Intrinsic::floor:
-  case Intrinsic::ceil:
-  case Intrinsic::trunc:
-  case Intrinsic::rint:
-  case Intrinsic::lrint:
-  case Intrinsic::llrint:
-  case Intrinsic::nearbyint:
-  case Intrinsic::round:
-  case Intrinsic::roundeven:
-  case Intrinsic::lround:
-  case Intrinsic::llround:
-#if LLVM_VERSION_MAJOR <= 20
-  case Intrinsic::nvvm_barrier0:
-#else
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
-#endif
-#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
-  case Intrinsic::nvvm_barrier0_popc:
-  case Intrinsic::nvvm_barrier0_and:
-  case Intrinsic::nvvm_barrier0_or:
-#else
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
-#endif
-  case Intrinsic::nvvm_membar_cta:
-  case Intrinsic::nvvm_membar_gl:
-  case Intrinsic::nvvm_membar_sys:
-  case Intrinsic::amdgcn_s_barrier:
-  case Intrinsic::assume:
-  case Intrinsic::lifetime_start:
-  case Intrinsic::lifetime_end:
-#if LLVM_VERSION_MAJOR <= 16
-  case Intrinsic::dbg_addr:
-#endif
-
-  case Intrinsic::dbg_declare:
-  case Intrinsic::dbg_value:
-  case Intrinsic::dbg_label:
-#if LLVM_VERSION_MAJOR >= 20
-  case Intrinsic::fake_use:
-#endif
-  case Intrinsic::invariant_start:
-  case Intrinsic::invariant_end:
-  case Intrinsic::var_annotation:
-  case Intrinsic::ptr_annotation:
-  case Intrinsic::annotation:
-  case Intrinsic::codeview_annotation:
-  case Intrinsic::expect:
-  case Intrinsic::type_test:
-  case Intrinsic::donothing:
-  case Intrinsic::prefetch:
-  case Intrinsic::trap:
-  case Intrinsic::is_constant:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::smax:
-  case Intrinsic::smin:
-  case Intrinsic::umax:
-  case Intrinsic::umin:
-#endif
-  case Intrinsic::ctlz:
-  case Intrinsic::cttz:
-  case Intrinsic::sadd_with_overflow:
-  case Intrinsic::uadd_with_overflow:
-  case Intrinsic::ssub_with_overflow:
-  case Intrinsic::usub_with_overflow:
-  case Intrinsic::smul_with_overflow:
-  case Intrinsic::umul_with_overflow:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::abs:
-#endif
-  case Intrinsic::sqrt:
-  case Intrinsic::exp:
-  case Intrinsic::cos:
-  case Intrinsic::sin:
-#if LLVM_VERSION_MAJOR >= 19
-  case Intrinsic::tanh:
-  case Intrinsic::cosh:
-  case Intrinsic::sinh:
-#endif
-  case Intrinsic::copysign:
-  case Intrinsic::fabs:
-    return true;
-  default:
-    break;
-  }
-  // if (F->empty())
-  //  llvm::errs() << "  may escape:" << F->getName() << "\n";
-  return false;
-}
+bool isNoEscapingAllocation(const llvm::Function *F);
 static inline bool isNoEscapingAllocation(const llvm::CallBase *call) {
   auto AttrList =
       call->getAttributes().getAttributes(llvm::AttributeList::FunctionIndex);
@@ -3231,5 +3180,12 @@ static bool hasTerminator(llvm::BasicBlock *BB) {
 const llvm::SCEV *evaluateAtIterationWithoutExt(const llvm::SCEVAddRecExpr *AR,
                                                 const llvm::SCEV *It,
                                                 llvm::ScalarEvolution &SE);
+
+/// The initializer of the shadow of \p GV when this module defines \p GV with
+/// external linkage and that shadow is not all zero: \p GV has a nonzero
+/// initializer whose every byte the `enzyme_type` metadata of \p GV types as
+/// non-pointer data. Floating-point bytes become zero and integer bytes keep
+/// their value. Returns nullptr otherwise.
+llvm::Constant *getInitializedGlobalShadowInit(llvm::GlobalVariable &GV);
 
 #endif // ENZYME_UTILS_H

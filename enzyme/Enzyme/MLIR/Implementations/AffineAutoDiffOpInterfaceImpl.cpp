@@ -686,7 +686,7 @@ struct AffineForOpInterfaceReverse
 
         for (auto &&[active, operand] :
              llvm::zip_equal(operandsActive, term->getOperands())) {
-          if (active) {
+          if (active && !gutils->isConstantValue(operand)) {
             // Zero the diffe at the start of each iteration because it should
             // not accumulate across iterations. The new gradient is passed as
             // an iter_arg in the reverse for.
@@ -700,7 +700,9 @@ struct AffineForOpInterfaceReverse
           if (active) {
             // If the same value is yielded multiple times in the original, the
             // gradients must be accumulated.
-            gutils->addToDiffe(operand, revBB.getArgument(argIdx), bodyBuilder);
+            if (!gutils->isConstantValue(operand))
+              gutils->addToDiffe(operand, revBB.getArgument(argIdx),
+                                 bodyBuilder);
             argIdx++;
           }
         }
@@ -1126,13 +1128,15 @@ struct AffineLoadOpInterfaceReverse
             setDerivativeFastMath(enzyme::AtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
-                memrefGradient, indices, alignAttr));
+                memrefGradient, indices, alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           } else {
             setDerivativeFastMath(enzyme::AffineAtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
                 memrefGradient, retrievedArguments, loadOp.getAffineMap(),
-                alignAttr));
+                alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           }
         }
       }

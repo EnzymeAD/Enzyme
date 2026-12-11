@@ -178,24 +178,49 @@ bool copyForwardedCalleeAttrs(Function &F) {
   return changed;
 }
 
-//! Returns whether changed.
-bool preserveLinkage(bool Begin, Function &F, bool Inlining = true) {
-  if (Begin && !F.hasFnAttribute("prev_fixup")) {
-    F.addFnAttr("prev_fixup");
-    if (F.hasFnAttribute(Attribute::AlwaysInline))
-      F.addFnAttr("prev_always_inline");
-    if (F.hasFnAttribute(Attribute::NoInline))
-      F.addFnAttr("prev_no_inline");
-    if (Inlining) {
-      F.removeFnAttr(Attribute::AlwaysInline);
-      F.addFnAttr(Attribute::NoInline);
-      copyForwardedCalleeAttrs(F);
+/// Preserve a function until differentiation has run, returning whether it
+/// changed.
+bool preserveLinkage(bool Begin, Function &F, bool Inlining = true,
+                     bool CopyCalleeAttrs = true,
+                     Function::LinkageTypes ReplacementLinkage =
+                         Function::LinkageTypes::ExternalLinkage) {
+  if (!Begin)
+    return false;
+  if (F.hasFnAttribute("prev_fixup")) {
+    if (ReplacementLinkage == Function::LinkageTypes::WeakAnyLinkage &&
+        F.getLinkage() != ReplacementLinkage) {
+      F.setLinkage(ReplacementLinkage);
+      return true;
     }
-    F.addFnAttr("prev_linkage", std::to_string(F.getLinkage()));
-    F.setLinkage(Function::LinkageTypes::ExternalLinkage);
-    return true;
+    return false;
   }
-  return false;
+  F.addFnAttr("prev_fixup");
+  if (F.hasFnAttribute(Attribute::AlwaysInline))
+    F.addFnAttr("prev_always_inline");
+  if (F.hasFnAttribute(Attribute::NoInline))
+    F.addFnAttr("prev_no_inline");
+  if (Inlining) {
+    F.removeFnAttr(Attribute::AlwaysInline);
+    F.addFnAttr(Attribute::NoInline);
+    if (CopyCalleeAttrs)
+      copyForwardedCalleeAttrs(F);
+  }
+  F.addFnAttr("prev_linkage", std::to_string(F.getLinkage()));
+  F.setLinkage(ReplacementLinkage);
+  return true;
+}
+
+/// Preserve a function whose derivative was registered through
+/// __enzyme_register_derivative and friends, and so comes from that rule rather
+/// than from its primal body. Give a defined target interposable weak linkage
+/// until differentiation completes so interprocedural passes cannot infer
+/// body-only attributes or fold call sites against the primal body.
+static bool preserveCustomRuleTarget(bool Begin, Function &F) {
+  if (F.empty())
+    return preserveLinkage(Begin, F);
+  return preserveLinkage(Begin, F, /*Inlining=*/true,
+                         /*CopyCalleeAttrs=*/false,
+                         Function::LinkageTypes::WeakAnyLinkage);
 }
 
 static void handleFunctionLike(bool Begin, Value *Target,
@@ -247,7 +272,8 @@ template <const char *handlername, DerivativeMode Mode, int numargs>
 static void
 handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
                        SmallVectorImpl<GlobalVariable *> &globalsToErase,
-                       bool PreserveCustomRuleLinkage) {
+                       bool Begin, bool PreserveCustomRuleLinkage) {
+  bool KeepRegistration = false;
   if (g.hasInitializer()) {
     if (auto CA = dyn_cast<ConstantAggregate>(g.getInitializer())) {
       if (CA->getNumOperands() < numargs) {
@@ -281,6 +307,11 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
             llvm_unreachable(handlername);
           }
         }
+
+        // Linking a declaration against its definition drops the metadata set
+        // below, so the registration itself has to reach the module that
+        // defines the function.
+        KeepRegistration = Begin && Fs[0]->isDeclaration();
 
         SmallSet<size_t, 1> byref;
 
@@ -478,11 +509,27 @@ handleCustomDerivative(llvm::Module &M, llvm::GlobalVariable &g,
                  << numargs << " " << g << "\n";
     llvm_unreachable(handlername);
   }
-  globalsToErase.push_back(&g);
+  if (!KeepRegistration)
+    globalsToErase.push_back(&g);
 }
 
-bool preserveNVVM(bool Begin, Module &M,
-                  bool PreserveCustomRuleLinkage = true) {
+/// Return the function a registration global names first, if any.
+static Function *getRegisteredFunction(GlobalVariable &G) {
+  if (!G.hasInitializer())
+    return nullptr;
+  Value *V = G.getInitializer();
+  while (true) {
+    if (auto *CE = dyn_cast<ConstantExpr>(V))
+      V = CE->getOperand(0);
+    else if (auto *CA = dyn_cast<ConstantAggregate>(V))
+      V = CA->getOperand(0);
+    else
+      break;
+  }
+  return dyn_cast<Function>(V);
+}
+
+bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
   bool changed = false;
   constexpr static const char gradient_handler_name[] =
       "__enzyme_register_gradient";
@@ -490,6 +537,26 @@ bool preserveNVVM(bool Begin, Module &M,
       "__enzyme_register_derivative";
   constexpr static const char splitderivative_handler_name[] =
       "__enzyme_register_splitderivative";
+  auto IsCustomRule = [](GlobalVariable &G) {
+    return G.getName().contains(gradient_handler_name) ||
+           G.getName().contains(derivative_handler_name) ||
+           G.getName().contains(splitderivative_handler_name);
+  };
+
+  // Preserve custom rule targets before anything else. A function may also be
+  // named by another registration (__enzyme_nofree, an annotation, ...), and
+  // whichever preserves it first decides its linkage and attributes.
+  if (Begin && PreserveCustomRuleLinkage) {
+    for (GlobalVariable &G : M.globals())
+      if (IsCustomRule(G))
+        if (Function *F = getRegisteredFunction(G))
+          changed |= preserveCustomRuleTarget(Begin, *F);
+    // The globals are erased once handled, leaving only metadata for a later
+    // run such as the post-link one of a deferred LTO pipeline.
+    for (Function &F : M)
+      if (hasCustomRuleMetadata(&F))
+        changed |= preserveCustomRuleTarget(Begin, F);
+  }
 
   // Flang cannot construct the constant function/string aggregate used by
   // __enzyme_function_like. The Fortran binding instead passes a function and
@@ -650,6 +717,17 @@ bool preserveNVVM(bool Begin, Module &M,
               continue;
             }
 
+            if (AS == "enzyme_no_escaping_allocation" && Func) {
+              Func->addAttribute(
+                  AttributeList::FunctionIndex,
+                  Attribute::get(Func->getContext(),
+                                 "enzyme_no_escaping_allocation"));
+              changed = true;
+              preserveLinkage(Begin, *Func);
+              replacements.push_back(Constant::getNullValue(CAOp->getType()));
+              continue;
+            }
+
             if (startsWith(AS, "enzyme_function_like") && Func) {
               auto val = AS.substr(1 + AS.find('='));
               handleFunctionLike(Begin, Func, val);
@@ -690,32 +768,17 @@ bool preserveNVVM(bool Begin, Module &M,
     }
 
   for (GlobalVariable &g : M.globals()) {
-    bool customRule = g.getName().contains(gradient_handler_name) ||
-                      g.getName().contains(derivative_handler_name) ||
-                      g.getName().contains(splitderivative_handler_name);
+    bool customRule = IsCustomRule(g);
     if (customRule && !PreserveCustomRuleLinkage)
       continue;
     if (customRule || g.getName().contains("__enzyme_nofree") ||
+        g.getName().contains("__enzyme_no_escaping_allocation") ||
         g.getName().contains("__enzyme_inactivefn") ||
         g.getName().contains("__enzyme_sparse_accumulate") ||
         g.getName().contains("__enzyme_function_like") ||
         g.getName().contains("__enzyme_allocation_like")) {
-      if (g.hasInitializer()) {
-        Value *V = g.getInitializer();
-        while (1) {
-          if (auto CE = dyn_cast<ConstantExpr>(V)) {
-            V = CE->getOperand(0);
-            continue;
-          }
-          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
-            V = CA->getOperand(0);
-            continue;
-          }
-          break;
-        }
-        if (auto F = dyn_cast<Function>(V))
-          changed |= preserveLinkage(Begin, *F);
-      }
+      if (Function *F = getRegisteredFunction(g))
+        changed |= preserveLinkage(Begin, *F);
     }
   }
   SmallVector<GlobalVariable *, 1> toErase;
@@ -723,17 +786,17 @@ bool preserveNVVM(bool Begin, Module &M,
     if (g.getName().contains(gradient_handler_name)) {
       handleCustomDerivative<gradient_handler_name,
                              DerivativeMode::ReverseModeGradient, 3>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     } else if (g.getName().contains(derivative_handler_name)) {
       handleCustomDerivative<derivative_handler_name,
                              DerivativeMode::ForwardMode, 2>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     } else if (g.getName().contains(splitderivative_handler_name)) {
       handleCustomDerivative<splitderivative_handler_name,
                              DerivativeMode::ForwardModeSplit, 3>(
-          M, g, toErase, PreserveCustomRuleLinkage);
+          M, g, toErase, Begin, PreserveCustomRuleLinkage);
       changed = true;
     }
     if (g.getName().contains("__enzyme_inactive_global")) {
@@ -817,6 +880,40 @@ bool preserveNVVM(bool Begin, Module &M,
                        << g << "\n"
                        << *V << "\n";
           llvm_unreachable("__enzyme_sparse_accumulate");
+        }
+      }
+    }
+    // A function none of whose allocations escape into its arguments or
+    // return value, e.g. an inactive routine that frees its own temporaries.
+    // Calls to it then need no augmented forward pass to free them in the
+    // reverse pass, which -enzyme-global-activity otherwise always creates
+    // for a function without a body.
+    if (g.getName().contains("__enzyme_no_escaping_allocation")) {
+      if (g.hasInitializer()) {
+        Value *V = g.getInitializer();
+        while (1) {
+          if (auto CE = dyn_cast<ConstantExpr>(V)) {
+            V = CE->getOperand(0);
+            continue;
+          }
+          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
+            V = CA->getOperand(0);
+            continue;
+          }
+          break;
+        }
+        if (auto F = dyn_cast<Function>(V)) {
+          F->addAttribute(
+              AttributeList::FunctionIndex,
+              Attribute::get(g.getContext(), "enzyme_no_escaping_allocation"));
+          toErase.push_back(&g);
+          changed = true;
+        } else {
+          llvm::errs() << "Param of __enzyme_no_escaping_allocation must be a "
+                          "constant function"
+                       << g << '\n'
+                       << *V << '\n';
+          llvm_unreachable("__enzyme_no_escaping_allocation");
         }
       }
     }
@@ -990,6 +1087,19 @@ bool preserveNVVM(bool Begin, Module &M,
     }
   }
 
+  // Like a custom rule, any other registration of a function or global that
+  // this module only declares has to reach the module that defines it, as
+  // linking the declaration against its definition drops what was lowered.
+  if (Begin)
+    llvm::erase_if(toErase, [](GlobalVariable *G) {
+      if (!G->hasInitializer())
+        return false;
+      Value *V = G->getInitializer();
+      while (isa<ConstantExpr, ConstantAggregate>(V))
+        V = cast<Constant>(V)->getOperand(0);
+      auto *Target = dyn_cast<GlobalValue>(V);
+      return Target && Target->isDeclaration();
+    });
   for (auto G : toErase) {
     for (auto name : {"llvm.used", "llvm.compiler.used"}) {
       if (auto V = M.getGlobalVariable(name)) {
@@ -1267,9 +1377,10 @@ bool preserveNVVM(bool Begin, Module &M,
 // function Begin made external goes back to its original linkage: otherwise
 // each object file would define a strong copy of the static and inline
 // functions a rule names, and linking two of them fails on duplicate symbols.
-// Those that could now be dropped as unused are kept alive through
-// llvm.compiler.used until the post-link end pass, which also restores the
-// inlining attributes left in place here.
+// Their definitions are kept alive through llvm.compiler.used, also the
+// external ones, which a later internalize may make droppable, until the
+// post-link end pass, which also restores the inlining attributes left in place
+// here.
 static bool preserveNVVMLTOPreLinkEnd(Module &M) {
   bool changed = false;
   SmallVector<GlobalValue *, 4> keep;
@@ -1282,8 +1393,7 @@ static bool preserveNVVMLTOPreLinkEnd(Module &M) {
     auto L = (Function::LinkageTypes)val;
     changed |= F.getLinkage() != L;
     F.setLinkage(L);
-    if (GlobalValue::isDiscardableIfUnused(L) &&
-        !GlobalValue::isAvailableExternallyLinkage(L)) {
+    if (!F.isDeclaration() && !GlobalValue::isAvailableExternallyLinkage(L)) {
       F.addFnAttr("prev_compiler_used");
       keep.push_back(&F);
     }

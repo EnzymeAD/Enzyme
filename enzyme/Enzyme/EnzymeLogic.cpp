@@ -1954,28 +1954,31 @@ void restoreCache(
   // behavior and unwrap behavior for all replacements.
   SmallVector<std::pair<Value *, Value *>, 4> newIToNextI;
 
-  for (const auto &m : mapping) {
-    if (m.first.second == CacheType::Self &&
-        gutils->knownRecomputeHeuristic.count(m.first.first)) {
-      assert(gutils->knownRecomputeHeuristic.count(m.first.first));
-      if (!isa<CallInst>(m.first.first)) {
-        auto newi = gutils->getNewFromOriginal(m.first.first);
+  // Restore cached values in program order; mapping is ordered by Instruction*
+  // address.
+  for (auto &BB : *gutils->oldFunc)
+    for (auto &I : BB) {
+      auto found = mapping.find(std::make_pair(&I, CacheType::Self));
+      if (found == mapping.end() || !gutils->knownRecomputeHeuristic.count(&I))
+        continue;
+      if (!isa<CallInst>(&I)) {
+        auto newi = gutils->getNewFromOriginal(&I);
         if (auto PN = dyn_cast<PHINode>(newi))
           if (gutils->fictiousPHIs.count(PN)) {
-            assert(gutils->fictiousPHIs[PN] == m.first.first);
+            assert(gutils->fictiousPHIs[PN] == &I &&
+                   "fictitious PHI must map back to its original instruction");
             gutils->fictiousPHIs.erase(PN);
           }
         IRBuilder<> BuilderZ(
             gutils->getFirstNonPHIOrPlaceholder(newi->getNextNode()));
-        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, m.second,
+        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, found->second,
                                                /*replace*/ false);
         newIToNextI.emplace_back(newi, nexti);
       } else {
-        auto newi = gutils->getNewFromOriginal((Value *)m.first.first);
+        auto newi = gutils->getNewFromOriginal(static_cast<Value *>(&I));
         newIToNextI.emplace_back(newi, newi);
       }
     }
-  }
 
   std::map<Value *, SmallVector<Instruction *, 4>> unwrapToOrig;
   for (auto pair : gutils->unwrappedLoads)
@@ -1993,10 +1996,21 @@ void restoreCache(
   // This most occur after all the replacements have been made
   // in the previous loop, lest a loop bound being unwrapped use
   // a value being replaced.
-  for (auto pair : newIToNextI) {
-    auto newi = pair.first;
-    auto nexti = pair.second;
-    for (auto V : unwrapToOrig[newi]) {
+  DenseMap<Instruction *, Value *> unwrappedToNext;
+  for (auto pair : newIToNextI)
+    for (auto V : unwrapToOrig[pair.first])
+      unwrappedToNext[V] = pair.second;
+
+  // Visit the unwrapped loads in program order. Values looked up while
+  // unwrapping are cached per block, so an earlier load must be replaced
+  // before a later one in the same block can reuse them.
+  for (auto &BB : *gutils->newFunc) {
+    for (auto &I : make_early_inc_range(BB)) {
+      auto found = unwrappedToNext.find(&I);
+      if (found == unwrappedToNext.end())
+        continue;
+      auto V = found->first;
+      auto nexti = found->second;
       ValueToValueMapTy available;
       if (auto MD = hasMetadata(V, "enzyme_available")) {
         for (auto &pair : MD->operands()) {
@@ -2891,9 +2905,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     }
   }
 
+  // A large tape is kept in heap memory like the tape of a recursive function,
+  // so that the augmented function returns only a pointer to it.
   bool recursive =
       AugmentedCachedFunctions.find(tup)->second.fn->getNumUses() > 0 ||
-      forceAnonymousTape;
+      forceAnonymousTape || (!omp && isLargeTapeType(tapeType));
   bool noTape = MallocTypes.size() == 0 && !forceAnonymousTape;
 
   StructType *sty = cast<StructType>(gutils->newFunc->getReturnType());
@@ -3045,6 +3061,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   IRBuilder<> ib(getFirstNonPHI(&NewF->getEntryBlock()));
 
@@ -3512,7 +3529,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
 
   // PHINodes to replace that will contain true iff the predecessor was given
   // basicblock
-  std::map<BasicBlock *, PHINode *> replacePHIs;
+  MapVector<BasicBlock *, PHINode *> replacePHIs;
   SmallVector<SelectInst *, 4> selects;
 
   IRBuilder<> phibuilder(BB2);
@@ -3798,7 +3815,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
         targetToPreds.begin()->first);
 
   } else {
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         phiTargetToPreds;
     for (auto pair : replacePHIs) {
       phiTargetToPreds[pair.first].emplace_back(pair.first, BB);
@@ -3814,7 +3831,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
     gutils->branchToCorrespondingTarget(BB, phibuilder, phiTargetToPreds,
                                         &replacePHIs);
 
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         targetToPreds;
     for (auto pred : predecessors(BB)) {
       targetToPreds[gutils->getReverseOrLatchMerge(pred, BB)].emplace_back(pred,
@@ -4760,9 +4777,33 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
   if (key.mode == DerivativeMode::ReverseModeCombined) {
+    // Only the shared-memory shadows this derivative can reach are zeroed:
+    // each one it stores to counts towards its kernel's static shared memory.
+    SmallPtrSet<const Value *, 16> reachable;
+    bool indirectCall = false;
+    SmallVector<const Value *, 16> todo;
+    if (isGPUArch(TT))
+      todo.push_back(gutils->newFunc);
+    while (!todo.empty()) {
+      const Value *cur = todo.pop_back_val();
+      if (!reachable.insert(cur).second)
+        continue;
+      if (auto *F = dyn_cast<Function>(cur))
+        for (const Instruction &I : instructions(F))
+          todo.push_back(&I);
+      if (auto *CB = dyn_cast<CallBase>(cur))
+        indirectCall |= !CB->isInlineAsm() && !getFunctionFromCall(CB);
+      if (auto *U = dyn_cast<User>(cur))
+        for (const Value *op : U->operand_values())
+          todo.push_back(op);
+    }
     BasicBlock *sharedBlock = nullptr;
     for (auto &g : gutils->newFunc->getParent()->globals()) {
       if (hasMetadata(&g, "enzyme_internalshadowglobal")) {
+        if (isGPUArch(TT) &&
+            g.getType()->getAddressSpace() == SharedAddrSpace &&
+            !indirectCall && !reachable.count(&g))
+          continue;
         IRBuilder<> entryBuilder(gutils->inversionAllocs,
                                  gutils->inversionAllocs->begin());
 
@@ -6023,6 +6064,7 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6134,6 +6176,7 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6925,7 +6968,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   // They are not marked nofree, since the I/O runtime frees its own I/O
   // statement state.
   if (isFlangRuntimeNoFree(F->getName()) ||
-      isRustInactiveRuntimeFunction(F->getName()))
+      isRustInactiveRuntimeFunction(F->getName()) ||
+      isRustPrintFunction(F->getName()))
     return F;
 
   switch (F->getIntrinsicID()) {
@@ -7005,6 +7049,7 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setVisibility(llvm::GlobalValue::DefaultVisibility);
   NewF->setLinkage(llvm::GlobalValue::InternalLinkage);

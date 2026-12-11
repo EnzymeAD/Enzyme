@@ -630,7 +630,7 @@ static const char *DemangledKnownInactiveFunctionsStartingWith[] = {
     }
   }
 
-  if (isRustInactiveRuntimeFunction(Name))
+  if (isRustInactiveRuntimeFunction(Name) || isRustPrintFunction(Name))
     return true;
 
   if (!EnzymeLoadInactiveFiles.empty()) {
@@ -1343,6 +1343,11 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
 
   // Token values are definitionally inactive
   if (Val->getType()->isTokenTy())
+    return true;
+
+  // Empty values (e.g., {} or [0 x T]) carry no data and are definitionally
+  // inactive
+  if (Val->getType()->isEmptyTy())
     return true;
 
   // All function pointers are considered active in case an augmented primal

@@ -222,6 +222,17 @@ public:
                              /*isVolatile=*/false);
       return success();
     }
+    // A heap allocation says how many bytes it is. Only host memory can be
+    // cleared with a memset; device memory has no such store.
+    if (auto allocOp = val.getDefiningOp<llvm_ext::AllocOp>()) {
+      if (allocOp.getMemorySpace() != 0)
+        return failure();
+      Value zero =
+          LLVM::ConstantOp::create(builder, loc, builder.getI8IntegerAttr(0));
+      LLVM::MemsetOp::create(builder, loc, val, zero, allocOp.getSize(),
+                             /*isVolatile=*/false);
+      return success();
+    }
     return failure();
   }
 
@@ -432,7 +443,10 @@ struct LoadOpInterfaceReverse
         } else {
           LLVM::AtomicRMWOp::create(builder, loadOp.getLoc(),
                                     LLVM::AtomicBinOp::fadd, addrGradient,
-                                    gradient, LLVM::AtomicOrdering::monotonic);
+                                    gradient, LLVM::AtomicOrdering::monotonic,
+                                    /*syncscope=*/StringRef(),
+                                    /*alignment=*/0, /*isVolatile=*/false,
+                                    /*ignoreDenormalMode=*/true);
         }
       }
     }

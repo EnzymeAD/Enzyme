@@ -13,6 +13,8 @@
 //     on a function argument: its `"enzyme_type"` attribute.
 //   - enzyme.arg_types on a call: the `"enzyme_type"` of each argument.
 //   - enzyme.ret_types on a function: the `"enzyme_type"` of its result.
+//   - enzyme.truetype on a load or store: `!enzyme_truetype` on the load or
+//     store it became, the frontend's type of the bytes it accesses.
 //
 //===----------------------------------------------------------------------===//
 
@@ -102,6 +104,34 @@ typeTreeToAttr(TypeTreeAttr tree, LLVM::ModuleTranslation &moduleTranslation) {
                               str);
 }
 
+/// Convert `tree`, the type of the bytes of an access, to `!enzyme_truetype`
+/// metadata, in the encoding of TypeTree::fromTrueTypeMD:
+/// !{!"<type>", i64 <first byte>, ...}, sorted by offset. A type at [-1]
+/// holds for all of the bytes, from byte 0. Returns nullptr if no offset of
+/// `tree` has a known type.
+static llvm::MDNode *trueTypeToMD(TypeTreeAttr tree,
+                                  LLVM::ModuleTranslation &moduleTranslation) {
+  llvm::LLVMContext &ctx = moduleTranslation.getLLVMContext();
+  SmallVector<llvm::Metadata *> ops;
+  for (auto [offset, subtree] :
+       llvm::zip(tree.getOffsets(), tree.getSubtrees())) {
+    if (subtree.getKind() == BaseType::Unknown)
+      continue;
+    SmallString<16> type;
+    llvm::raw_svector_ostream os(type);
+    printConcreteType(os, subtree, moduleTranslation);
+    ops.push_back(llvm::MDString::get(ctx, type));
+    ops.push_back(llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+        llvm::IntegerType::get(ctx, 64), offset < 0 ? 0 : offset)));
+    // A type for all bytes is the only entry.
+    if (offset < 0)
+      break;
+  }
+  if (ops.empty())
+    return nullptr;
+  return llvm::MDNode::get(ctx, ops);
+}
+
 namespace {
 /// Translates the type tree attributes, which EnzymeDialect verifies.
 struct EnzymeDialectLLVMIRTranslationInterface
@@ -136,6 +166,17 @@ struct EnzymeDialectLLVMIRTranslationInterface
       if (auto tree =
               trees.empty() ? TypeTreeAttr() : dyn_cast<TypeTreeAttr>(trees[0]))
         fn->addRetAttr(typeTreeToAttr(tree, moduleTranslation));
+      return success();
+    }
+    if (name == EnzymeDialect::getTrueTypeAttrName()) {
+      llvm::MDNode *md = trueTypeToMD(cast<TypeTreeAttr>(attribute.getValue()),
+                                      moduleTranslation);
+      if (!md)
+        return success();
+      // Only the loads and stores of the op access the bytes described.
+      for (llvm::Instruction *inst : instructions)
+        if (isa<llvm::LoadInst, llvm::StoreInst>(inst))
+          inst->setMetadata("enzyme_truetype", md);
       return success();
     }
     if (name != EnzymeDialect::getTypeTreeAttrName())

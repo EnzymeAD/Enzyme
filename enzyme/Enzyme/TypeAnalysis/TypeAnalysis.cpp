@@ -31,6 +31,7 @@
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/Demangle/ItaniumDemangle.h"
 
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstrTypes.h"
@@ -734,6 +735,31 @@ FnTypeInfo::knownIntegralValues(llvm::Value *val, const DominatorTree &DT,
   return intseen[val];
 }
 
+/// Return true when Range is a non-empty subset of [1, 4096] or [-4096, -2],
+/// matching the small-integer constant rule in getConstantAnalysis.
+static bool isSmallIntegerConstantRange(const ConstantRange &Range) {
+  if (Range.isEmptySet() || Range.isFullSet())
+    return false;
+  unsigned BW = Range.getBitWidth();
+  if (BW < 16)
+    return true;
+  ConstantRange PosRange(APInt(BW, 1), APInt(BW, 4097));
+  if (PosRange.contains(Range))
+    return true;
+  ConstantRange NegRange(APInt(BW, -4096, /*isSigned=*/true),
+                         APInt(BW, -1, /*isSigned=*/true));
+  return NegRange.contains(Range);
+}
+
+static bool hasSmallIntegerRange(Value *Val, ScalarEvolution &SE) {
+  auto *IT = dyn_cast<IntegerType>(Val->getType());
+  if (!IT || IT->getBitWidth() < 16 || !SE.isSCEVable(IT))
+    return false;
+  const SCEV *S = SE.getSCEV(Val);
+  return isSmallIntegerConstantRange(SE.getSignedRange(S)) ||
+         isSmallIntegerConstantRange(SE.getUnsignedRange(S));
+}
+
 /// Given a constant value, deduce any type information applicable
 void getConstantAnalysis(Constant *Val, TypeAnalyzer &TA,
                          std::map<llvm::Value *, TypeTree> &analysis) {
@@ -1183,15 +1209,6 @@ const TypeTree &TypeAnalyzer::getAnalysis(Value *Val) {
   // return TypeTree();
 }
 
-void TypeAnalyzer::updateAnalysis(Value *Val, ConcreteType Data,
-                                  Value *Origin) {
-  updateAnalysis(Val, TypeTree(Data), Origin);
-}
-
-void TypeAnalyzer::updateAnalysis(Value *Val, BaseType Data, Value *Origin) {
-  updateAnalysis(Val, TypeTree(ConcreteType(Data)), Origin);
-}
-
 void TypeAnalyzer::addToWorkList(Value *Val) {
   // Only consider instructions/arguments
   if (!isa<Instruction>(Val) && !isa<Argument>(Val) &&
@@ -1421,6 +1438,17 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
             if (isa<PHINode>(U2) && U2 != Origin) {
               addToWorkList(U2);
             }
+          }
+        }
+
+        // A constant GEP of the GEP U may be analyzed relative to Val, of
+        // which it is not a user.
+        if (auto GU = dyn_cast<GEPOperator>(U)) {
+          for (User *U2 : GU->users()) {
+            auto G2 = dyn_cast<GEPOperator>(U2);
+            if (G2 && G2 != Origin && G2->getPointerOperand() == GU &&
+                G2->hasAllConstantIndices())
+              addToWorkList(G2);
           }
         }
       }
@@ -2059,6 +2087,7 @@ void TypeAnalyzer::visitConstantExpr(ConstantExpr &CE) {
   if (workList.remove(I)) {
     workList.insert(&CE);
   }
+  SE.forgetValue(I);
   I->eraseFromParent();
 }
 
@@ -2211,6 +2240,33 @@ std::set<SmallVector<T, 4>> getSet(ArrayRef<std::set<T>> todo, size_t idx) {
   return out;
 }
 
+/// Return true when Ptr is guaranteed to point to a non-null allocated object
+/// (so it cannot be null or an integer offset cast via inttoptr).
+static bool isProvablyNonNullObject(const Value *Ptr, const Function *F) {
+  if (!Ptr->getType()->isPointerTy())
+    return false;
+  if (NullPointerIsDefined(F, Ptr->getType()->getPointerAddressSpace()))
+    return false;
+  const Value *Base = Ptr->stripInBoundsOffsets();
+  if (!Base->getType()->isPointerTy() ||
+      NullPointerIsDefined(F, Base->getType()->getPointerAddressSpace()))
+    return false;
+  if (isa<AllocaInst>(Base))
+    return true;
+  if (auto *GO = dyn_cast<GlobalObject>(Base))
+    return !GO->isAbsoluteSymbolRef() && !GO->hasExternalWeakLinkage();
+  if (auto *A = dyn_cast<Argument>(Base))
+    return A->getDereferenceableBytes() > 0 ||
+           A->getPointeeInMemoryValueType() != nullptr;
+  if (auto *CB = dyn_cast<CallBase>(Base))
+    return CB->getRetDereferenceableBytes() > 0;
+  if (auto *LI = dyn_cast<LoadInst>(Base))
+    if (MDNode *MD = LI->getMetadata(LLVMContext::MD_dereferenceable))
+      return mdconst::extract<ConstantInt>(MD->getOperand(0))
+                 ->getLimitedValue() > 0;
+  return false;
+}
+
 void TypeAnalyzer::visitGetElementPtrInst(GetElementPtrInst &gep) {
   visitGEPOperator(*cast<GEPOperator>(&gep));
 }
@@ -2266,6 +2322,8 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
 
   auto pointerAnalysis = getAnalysis(gep.getPointerOperand());
+  bool isNonNullObjectPtr =
+      isProvablyNonNullObject(gep.getPointerOperand(), fntypeinfo.Function);
 
   // If we know that the pointer operand is indeed a pointer, then the indicies
   // must be integers Note that we can't do this if we don't know the pointer
@@ -2288,7 +2346,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (has_non_const_idx &&
-        (gep.isInBounds() ||
+        (gep.isInBounds() || isNonNullObjectPtr ||
          (!EnzymeStrictAliasing &&
           pointerAnalysis.Inner0() == BaseType::Pointer &&
           getAnalysis(&gep).Inner0() == BaseType::Pointer))) {
@@ -2299,24 +2357,22 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
   }
 
-  // If one of these is known to be a pointer, propagate it if either in bounds
-  // or all operands are integral/unknown
-  bool pointerPropagate = gep.isInBounds();
-  if (!pointerPropagate) {
-    bool allIntegral = true;
-    for (auto I = gep.idx_begin(), E = gep.idx_end(); I != E; I++) {
-      auto ind = I->get();
-      auto CT = getAnalysis(ind).Inner0();
-      if (CT != BaseType::Integer && CT != BaseType::Anything) {
-        allIntegral = false;
-        break;
-      }
+  // If one of these is known to be a pointer, propagate it if either in bounds,
+  // the pointer is a provably non-null allocated object, or all operands are
+  // integral/unknown
+  auto canPropagatePointer = [&](GEPOperator &G) {
+    if (G.isInBounds() ||
+        isProvablyNonNullObject(G.getPointerOperand(), fntypeinfo.Function))
+      return true;
+    for (auto I = G.idx_begin(), E = G.idx_end(); I != E; I++) {
+      auto CT = getAnalysis(I->get()).Inner0();
+      if (CT != BaseType::Integer && CT != BaseType::Anything)
+        return false;
     }
-    if (allIntegral)
-      pointerPropagate = true;
-  }
+    return true;
+  };
 
-  if (!pointerPropagate)
+  if (!canPropagatePointer(gep))
     return;
 
   if (direction & DOWN) {
@@ -2349,11 +2405,6 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
 
   TypeTree gepData0;
   TypeTree pointerData0;
-  if (direction & UP)
-    gepData0 = getAnalysis(&gep).Data0();
-  if (direction & DOWN)
-    pointerData0 = pointerAnalysis.Data0();
-
   auto BitWidth = DL.getIndexSizeInBits(gep.getPointerAddressSpace());
 
   APInt constOffset(BitWidth, 0);
@@ -2368,11 +2419,33 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   (void)legalOffset;
   assert(legalOffset);
 
+  // A type tree has no negative offsets, so a GEP that only steps back by a
+  // constant, as for &a[i - 1] in
+  //   %hi = getelementptr [4 x i8], ptr %a, i64 %i
+  //   %e  = getelementptr i8, ptr %hi, i64 -4
+  // is related to the base of the GEP it steps back from.
+  Value *base = gep.getPointerOperand();
+  bool rebased = false;
+  if (VariableOffsets.empty() && constOffset.isNegative())
+    if (auto prev = dyn_cast<GEPOperator>(base))
+      if (prev->getNumIndices() != 0 &&
+          prev->getPointerAddressSpace() == gep.getPointerAddressSpace() &&
+          canPropagatePointer(*prev) &&
+          collectOffset(prev, DL, BitWidth, VariableOffsets, constOffset)) {
+        base = prev->getPointerOperand();
+        rebased = true;
+      }
+
+  if (direction & UP)
+    gepData0 = getAnalysis(&gep).Data0();
+  if (direction & DOWN)
+    pointerData0 = getAnalysis(base).Data0();
+
   SmallVector<std::set<int>, 4> idnext;
 
   SmallPtrSet<BasicBlock *, 1> previousLoopInductionHeaders;
   {
-    Value *ptr = gep.getPointerOperand();
+    Value *ptr = base;
     while (true) {
       if (auto gepop = dyn_cast<GEPOperator>(ptr)) {
         for (auto I = gepop->idx_begin(), E = gepop->idx_end(); I != E; I++) {
@@ -2421,11 +2494,11 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   }
 
   // Stores pair ([whether first offset is zero], offset)
-  std::vector<std::pair<bool, int>> offsets;
+  std::vector<std::pair<bool, int64_t>> offsets;
   Value *firstIdx = *gep.idx_begin();
   if (VariableOffsets.size() == 0) {
     bool firstIsZero = cast<ConstantInt>(firstIdx)->getLimitedValue() == 0;
-    offsets.emplace_back(firstIsZero, (int)constOffset.getLimitedValue());
+    offsets.emplace_back(firstIsZero, constOffset.getSExtValue());
   } else {
     bool firstIsZero = false;
     if (auto CI = dyn_cast<ConstantInt>(firstIdx))
@@ -2437,26 +2510,32 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         if (varpair.first == firstIdx)
           firstIsZero = const_value == 0;
       }
-      offsets.emplace_back(firstIsZero, (int)nextOffset.getLimitedValue());
+      offsets.emplace_back(firstIsZero, nextOffset.getSExtValue());
     }
   }
 
   bool seenIdx = false;
 
   for (auto [firstIsZero, off] : offsets) {
-    // TODO also allow negative offsets
-    if (off < 0)
+    // Type trees are indexed by int.
+    if (off > std::numeric_limits<int>::max() ||
+        off < -(int64_t)std::numeric_limits<int>::max())
       continue;
+    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
+    int baseStart = std::max<int64_t>(off, 0);
+    int gepStart = std::max<int64_t>(-off, 0);
 
     int maxSize = -1;
-    if (firstIsZero && gep.getNumIndices() > 1) {
+    if (firstIsZero && !rebased && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
+      if (off < 0)
+        maxSize = std::max<int64_t>(maxSize + off, 0);
     }
 
     if (direction & DOWN) {
-      auto shft =
-          pointerData0.ShiftIndices(DL, /*init offset*/ off,
-                                    /*max size*/ maxSize, /*newoffset*/ 0);
+      auto shft = pointerData0.ShiftIndices(DL, /*init offset*/ baseStart,
+                                            /*max size*/ maxSize,
+                                            /*newoffset*/ gepStart);
       if (seenIdx)
         downTree &= shft;
       else
@@ -2464,8 +2543,9 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (direction & UP) {
-      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                        /*new offset*/ off);
+      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ gepStart,
+                                        /*max size*/ -1,
+                                        /*new offset*/ baseStart);
       if (seenIdx)
         upTree |= shft;
       else
@@ -2476,7 +2556,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   if (direction & DOWN)
     updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
   if (direction & UP)
-    updateAnalysis(gep.getPointerOperand(), upTree.Only(-1, inst), &gep);
+    updateAnalysis(base, upTree.Only(-1, inst), &gep);
 }
 
 void TypeAnalyzer::visitPHINode(PHINode &phi) {
@@ -2711,9 +2791,11 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     }
 
     if (direction & DOWN) {
-      if (phi.getType()->isIntOrIntVectorTy() &&
-          PhiTypes.Inner0() == BaseType::Anything) {
-        if (mustRemainInteger(&phi)) {
+      if (phi.getType()->isIntOrIntVectorTy()) {
+        auto cur = PhiTypes.Inner0();
+        if ((cur == BaseType::Anything && mustRemainInteger(&phi)) ||
+            ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+             hasSmallIntegerRange(&phi, SE))) {
           PhiTypes = TypeTree(BaseType::Integer).Only(-1, &phi);
         }
       }
@@ -2938,12 +3020,34 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
     TypeTree any = getAnalysis(I.getTrueValue()).JustAnything();
     any &= getAnalysis(I.getFalseValue()).JustAnything();
     vd |= any;
+    if (I.getType()->isIntOrIntVectorTy()) {
+      auto getIntType = [&](Value *v) {
+        return I.getType()->isIntegerTy() ? getAnalysis(v).Inner0()
+                                          : getAnalysis(v)[{-1}];
+      };
+      auto cur = I.getType()->isIntegerTy() ? vd.Inner0() : vd[{-1}];
+      if (cur == BaseType::Unknown || cur == BaseType::Anything) {
+        if (hasSmallIntegerRange(&I, SE)) {
+          vd = TypeTree(BaseType::Integer).Only(-1, &I);
+        } else {
+          auto t = getIntType(I.getTrueValue());
+          auto f = getIntType(I.getFalseValue());
+          if ((t == BaseType::Integer || t == BaseType::Anything) &&
+              (f == BaseType::Integer || f == BaseType::Anything)) {
+            if (mustRemainInteger(&I)) {
+              vd = TypeTree(BaseType::Integer).Only(-1, &I);
+            }
+          }
+        }
+      }
+    }
     updateAnalysis(&I, vd, &I);
   }
 }
 
 void TypeAnalyzer::visitExtractElementInst(ExtractElementInst &I) {
-  updateAnalysis(I.getIndexOperand(), BaseType::Integer, &I);
+  updateAnalysis(I.getIndexOperand(), TypeTree(BaseType::Integer).Only(-1, &I),
+                 &I);
 
   auto &dl = fntypeinfo.Function->getParent()->getDataLayout();
   VectorType *vecType = cast<VectorType>(I.getVectorOperand()->getType());
@@ -2968,8 +3072,12 @@ void TypeAnalyzer::visitExtractElementInst(ExtractElementInst &I) {
     if (direction & DOWN) {
       const TypeTree &vecAnalysis = getAnalysis(I.getVectorOperand());
       // TODO merge of anythings (see selectinst)
-      TypeTree res = vecAnalysis.Lookup(size, dl);
-      updateAnalysis(&I, res.Only(-1, &I), &I);
+      TypeTree res = vecAnalysis.ShiftIndices(dl, 0, size, /*addOffset*/ 0);
+      for (size_t i = 1, e = vecType->getElementCount().getKnownMinValue();
+           i < e; ++i)
+        res &= vecAnalysis.ShiftIndices(dl, (i * bitsize) / 8, size,
+                                        /*addOffset*/ 0);
+      updateAnalysis(&I, res, &I);
     }
     if (direction & UP) {
       // propagated upward to unknown location, no analysis
@@ -3896,6 +4004,15 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   TypeTree Ret = getAnalysis(&I);
   TypeTree LHS = getAnalysis(I.getOperand(0));
   TypeTree RHS = getAnalysis(I.getOperand(1));
+  bool smallInt = false;
+  if ((direction & DOWN) && I.getType()->isIntegerTy()) {
+    auto cur = Ret[{-1}];
+    if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+        hasSmallIntegerRange(&I, SE)) {
+      smallInt = true;
+      Ret = TypeTree(BaseType::Integer).Only(-1, &I);
+    }
+  }
   auto &DL = I.getParent()->getParent()->getParent()->getDataLayout();
   visitBinaryOperation(DL, I.getType(), I.getOpcode(), Args, Ret, LHS, RHS, &I);
 
@@ -3905,8 +4022,12 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   }
 
   if (direction & DOWN) {
-    if (I.getType()->isIntOrIntVectorTy() && Ret[{-1}] == BaseType::Anything) {
-      if (mustRemainInteger(&I)) {
+    if (I.getType()->isIntOrIntVectorTy()) {
+      auto cur = Ret[{-1}];
+      if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+          (smallInt || hasSmallIntegerRange(&I, SE))) {
+        Ret = TypeTree(BaseType::Integer).Only(-1, &I);
+      } else if (cur == BaseType::Anything && mustRemainInteger(&I)) {
         Ret = TypeTree(BaseType::Integer).Only(-1, &I);
       }
     }
@@ -5268,8 +5389,7 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
     // All these are always valid => no direction check
     // CONSIDER(malloc)
     // TODO consider handling other allocation functions integer inputs
-    if (startsWith(funcName, "_ZN3std2io5stdio6_print") ||
-        startsWith(funcName, "_ZN4core3fmt")) {
+    if (isRustPrintFunction(funcName) || isRustFmtFunction(funcName)) {
       return;
     }
     /// GEMM
@@ -6936,8 +7056,20 @@ bool TypeAnalyzer::mustRemainInteger(Value *val, bool *returned) {
       }
       continue;
     }
+    if (auto SI = dyn_cast<SelectInst>(u)) {
+      if (SI->getTrueValue() != val && SI->getFalseValue() != val)
+        continue;
+      if (!mustRemainInteger(u, returned)) {
+        seen[val].first = false;
+        seen[val].second |= seen[u].second;
+      }
+      continue;
+    }
     if (auto gep = dyn_cast<GetElementPtrInst>(u)) {
-      if (gep->isInBounds() && gep->getPointerOperand() != val) {
+      if (gep->getPointerOperand() != val &&
+          (gep->isInBounds() ||
+           isProvablyNonNullObject(gep->getPointerOperand(),
+                                   gep->getFunction()))) {
         continue;
       }
     }

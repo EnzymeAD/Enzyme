@@ -665,6 +665,8 @@ Value *GradientUtils::getNewFromOriginal(const Value *originst) const {
     return const_cast<Value *>(originst);
   auto f = originalToNewFn.find(originst);
   if (f == originalToNewFn.end()) {
+    if (isa<GlobalValue>(originst))
+      return const_cast<Value *>(originst);
     errs() << *oldFunc << "\n";
     errs() << *newFunc << "\n";
     dumpMap(originalToNewFn, [&](const Value *const &v) -> bool {
@@ -849,9 +851,15 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     }
   }
 
+  // The augmented pass must answer AttemptFullUnwrap like the pass that reads
+  // its tape, since both lay out loop caches by the result. That pass only has
+  // a value chosen to be cached, not necessarily the operands it was computed
+  // from.
   if (this->mode == DerivativeMode::ReverseModeGradient ||
       this->mode == DerivativeMode::ForwardModeSplit ||
-      this->mode == DerivativeMode::ReverseModeCombined)
+      this->mode == DerivativeMode::ReverseModeCombined ||
+      (this->mode == DerivativeMode::ReverseModePrimal &&
+       unwrapMode == UnwrapMode::AttemptFullUnwrap))
     if (auto inst = dyn_cast<Instruction>(val)) {
       if (inst->getParent()->getParent() == newFunc) {
         if (unwrapMode == UnwrapMode::LegalFullUnwrap &&
@@ -1699,6 +1707,10 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     for (auto &val : phi->incoming_values()) {
       auto inst = dyn_cast<Instruction>(val);
       if (!inst)
+        continue;
+      // inversionAllocs is merged into the entry block, so its values are in
+      // no loop.
+      if (inversionAllocs && inst->getParent() == inversionAllocs)
         continue;
       auto origInstParent = isOriginal(inst->getParent());
       assert(origInstParent);
@@ -3880,7 +3892,7 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
       }
 
       llvm::SmallPtrSet<llvm::BasicBlock *, 8> origExitBlocks;
-      getExitBlocks(origLI, origExitBlocks);
+      getExitBlocks(origLI, origExitBlocks, notForAnalysis);
       // Remap a branch to the header to enter the incremented
       // reverse of that block.
       auto remap = [&](BasicBlock *rB) {
@@ -4815,6 +4827,110 @@ DIFFE_TYPE GradientUtils::getDiffeType(Value *v, bool foreignFunction) const {
   }
 }
 
+/// True if \p TT gives a type to every byte of an object of \p Size bytes.
+static bool allBytesKnown(const TypeTree &TT, size_t Size,
+                          const DataLayout &DL) {
+  if (TT[{-1}].isKnown())
+    return true;
+  for (size_t I = 0; I < Size;) {
+    ConcreteType CT = TT[{(int)I}];
+    if (!CT.isKnown())
+      return false;
+    if (CT == BaseType::Pointer)
+      I += DL.getPointerSize(0);
+    else if (Type *FT = CT.isFloat())
+      I += (DL.getTypeSizeInBits(FT) + 7) / 8;
+    else
+      ++I;
+  }
+  return true;
+}
+
+/// Create the shadow of a global \p GV visible to other object files as a
+/// zero-initialized common symbol named `<name>_shadow`. Every object file that
+/// differentiates through \p GV (or declares it) emits the same symbol and the
+/// linker merges them, taking the largest size and alignment, so a separately
+/// compiled (ThinLTO) program shares a single shadow without any registration.
+/// A program may also define `<name>_shadow` itself, e.g. to read or seed the
+/// derivative, and that strong definition wins over the common ones.
+///
+/// The shadow of a nonzero initializer, as computed by \p InvertInitializer,
+/// need not be zero (integers keep their value). The object file that defines
+/// \p GV then defines `<name>_shadow` with that initializer, which prevails
+/// over the common copies of the other object files. A module that defines
+/// \p GV but does not differentiate through it emits that definition at
+/// ThinLTO pre-link (see getInitializedGlobalShadowInit).
+///
+/// Returns nullptr when such a shadow is not valid, and the caller then keeps
+/// the per-module shadow: local globals, constant globals, thread-local or
+/// non-default address spaces, a nonzero initializer that is not fully typed by
+/// \p TT, and a nonzero shadow initializer of a global this module does not
+/// define with external linkage.
+static GlobalVariable *getOrCreateCommonGlobalShadow(
+    GlobalVariable *GV, const TypeTree &TT,
+    function_ref<Value *(Constant *)> InvertInitializer) {
+  if (GV->isConstant() || GV->isThreadLocal() || GV->getAddressSpace() != 0 ||
+      GV->hasSection())
+    return nullptr;
+  if (GV->hasLocalLinkage())
+    return nullptr;
+  Type *T = GV->getValueType();
+  if (!T->isSized())
+    return nullptr;
+  Module &M = *GV->getParent();
+  const DataLayout &DL = M.getDataLayout();
+  Constant *ShadowInit = nullptr;
+  if (GV->hasInitializer() && !GV->getInitializer()->isNullValue()) {
+    if (!allBytesKnown(TT, DL.getTypeAllocSize(T).getFixedValue(), DL))
+      return nullptr;
+    ShadowInit = dyn_cast<Constant>(InvertInitializer(GV->getInitializer()));
+    if (!ShadowInit)
+      return nullptr;
+    if (ShadowInit->isNullValue())
+      ShadowInit = nullptr;
+    else if (!GV->hasExternalLinkage() ||
+             ShadowInit->getType() != GV->getValueType())
+      return nullptr;
+  }
+  if (DL.getTypeAllocSize(T).isZero())
+    return nullptr;
+
+  std::string name = (GV->getName() + "_shadow").str();
+  Align align = std::max(GV->getAlign().valueOrOne(), DL.getPreferredAlign(GV));
+  GlobalVariable *shadow = M.getNamedGlobal(name);
+  if (shadow) {
+    // A shadow the program declares or defines, or one created earlier for
+    // another function. Reuse it if it is external and covers all of GV.
+    if (shadow->hasLocalLinkage() || shadow->isConstant() ||
+        shadow->isThreadLocal() ||
+        shadow->getAddressSpace() != GV->getAddressSpace())
+      return nullptr;
+    if (!shadow->isDeclaration()) {
+      Type *ST = shadow->getValueType();
+      if (!ST->isSized() || DL.getTypeAllocSize(ST).getFixedValue() <
+                                DL.getTypeAllocSize(T).getFixedValue())
+        return nullptr;
+      return shadow;
+    }
+    // Defining a declaration of the same type as common keeps a definition
+    // elsewhere in the program prevailing.
+    if (shadow->getValueType() != T)
+      return nullptr;
+  } else {
+    shadow = new GlobalVariable(
+        M, T, /*isConstant*/ false, GlobalValue::ExternalLinkage, nullptr, name,
+        GV, GlobalValue::NotThreadLocal, GV->getAddressSpace());
+  }
+  shadow->setLinkage(ShadowInit ? GlobalValue::ExternalLinkage
+                                : GlobalValue::CommonLinkage);
+  shadow->setInitializer(ShadowInit ? ShadowInit : Constant::getNullValue(T));
+  shadow->setAlignment(std::max(shadow->getAlign().valueOrOne(), align));
+  shadow->setVisibility(GV->getVisibility());
+  shadow->setDSOLocal(!GV->hasLocalLinkage() && GV->isDSOLocal());
+  shadow->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
+  return shadow;
+}
+
 Constant *GradientUtils::GetOrCreateShadowConstant(
     RequestContext context, EnzymeLogic &Logic, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, Constant *oval, DerivativeMode mode, bool runtimeActivity,
@@ -5736,6 +5852,96 @@ static void zeroNonIntegerBytes(APInt &bits, size_t byteSize,
   }
 }
 
+/// The shadow of the constant \p C of type \p TT, as invertPointerM computes
+/// it at width 1 for data: bytes that may hold floating-point data are zero,
+/// integer bytes keep their value. Returns nullptr for pointers and any
+/// constant other than plain data.
+static Constant *invertDataConstant(Constant *C, const TypeTree &TT,
+                                    const DataLayout &DL) {
+  if (isa<ConstantPointerNull>(C) || isa<UndefValue>(C) ||
+      isa<ConstantAggregateZero>(C))
+    return Constant::getNullValue(C->getType());
+  if (isa<ConstantInt>(C) || isa<ConstantFP>(C)) {
+    if (TT.allFloat(C, DL, /*anythingIsFloat*/ true))
+      return Constant::getNullValue(C->getType());
+    if (!TT.anyFloat(C, DL))
+      return C;
+    APInt Bits = isa<ConstantInt>(C)
+                     ? cast<ConstantInt>(C)->getValue()
+                     : cast<ConstantFP>(C)->getValueAPF().bitcastToAPInt();
+    zeroNonIntegerBytes(Bits, (DL.getTypeSizeInBits(C->getType()) + 7) / 8, TT,
+                        DL);
+    if (auto *CI = dyn_cast<ConstantInt>(C))
+      return ConstantInt::get(CI->getType(), Bits);
+    return ConstantFP::get(
+        C->getContext(),
+        APFloat(cast<ConstantFP>(C)->getValueAPF().getSemantics(), Bits));
+  }
+  Type *ElTy = nullptr;
+  if (auto *AT = dyn_cast<ArrayType>(C->getType()))
+    ElTy = AT->getElementType();
+  else if (auto *VT = dyn_cast<FixedVectorType>(C->getType()))
+    ElTy = VT->getElementType();
+  auto *ST = dyn_cast<StructType>(C->getType());
+  if (!ElTy && !ST)
+    return nullptr;
+  unsigned N = isa<ConstantDataSequential>(C)
+                   ? cast<ConstantDataSequential>(C)->getNumElements()
+                   : C->getNumOperands();
+  SmallVector<Constant *, 8> Vals;
+  for (unsigned I = 0; I < N; ++I) {
+    Constant *El =
+        isa<ConstantDataSequential>(C)
+            ? cast<ConstantDataSequential>(C)->getElementAsConstant(I)
+            : cast<Constant>(C->getOperand(I));
+    size_t Off, Size;
+    if (ST) {
+      Off = DL.getStructLayout(ST)->getElementOffset(I);
+      Size = (DL.getTypeSizeInBits(ST->getElementType(I)) + 7) / 8;
+    } else {
+      Size = (DL.getTypeSizeInBits(ElTy) + 7) / 8;
+      Off = I * DL.getTypeAllocSize(ElTy).getFixedValue();
+    }
+    Constant *Inv =
+        invertDataConstant(El, sliceSubTypeTree(TT, DL, Off, Size), DL);
+    if (!Inv)
+      return nullptr;
+    Vals.push_back(Inv);
+  }
+  if (ST)
+    return ConstantStruct::get(ST, Vals);
+  if (isa<ArrayType>(C->getType()))
+    return ConstantArray::get(cast<ArrayType>(C->getType()), Vals);
+  return ConstantVector::get(Vals);
+}
+
+Constant *getInitializedGlobalShadowInit(GlobalVariable &GV) {
+  if (GV.isDeclaration() || !GV.hasExternalLinkage() || GV.isConstant() ||
+      GV.isThreadLocal() || GV.getAddressSpace() != 0 || GV.hasSection() ||
+      GV.getInitializer()->isNullValue())
+    return nullptr;
+  MDNode *MD = GV.getMetadata("enzyme_type");
+  if (!MD)
+    return nullptr;
+  const DataLayout &DL = GV.getParent()->getDataLayout();
+  Type *T = GV.getValueType();
+  if (!T->isSized())
+    return nullptr;
+  size_t Size = DL.getTypeAllocSize(T).getFixedValue();
+  TypeTree TT = TypeTree::fromMD(MD).Lookup(Size, DL);
+  // A shadow pointer needs the shadow of its target, which only a module that
+  // differentiates can create.
+  if (!allBytesKnown(TT, Size, DL))
+    return nullptr;
+  for (const auto &E : TT.getMapping())
+    if (E.second == BaseType::Pointer || E.first.size() > 1)
+      return nullptr;
+  Constant *Init = invertDataConstant(GV.getInitializer(), TT, DL);
+  if (!Init || Init->isNullValue())
+    return nullptr;
+  return Init;
+}
+
 Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                                      TypeTree TT) {
   assert(oval && "expected non-null value to invert");
@@ -6124,6 +6330,23 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         return shadow;
       }
 
+      if (getWidth() == 1) {
+        auto TTG = TR.query(arg).Lookup(
+            DL.getTypeAllocSize(arg->getValueType()).getFixedValue(), DL);
+        if (auto shadow =
+                getOrCreateCommonGlobalShadow(arg, TTG, [&](Constant *C) {
+                  return invertPointerM(C, BuilderM, TTG);
+                })) {
+          arg->setMetadata("enzyme_shadow",
+                           MDTuple::get(shadow->getContext(),
+                                        {ConstantAsMetadata::get(shadow)}));
+          Logic.replaceLocalGlobalShadows(arg, {shadow});
+          invertedPointers.insert(std::make_pair(
+              (const Value *)oval, InvertedPointerVH(this, shadow)));
+          return shadow;
+        }
+      }
+
       // Create global variable locally if not externally visible
       //  If a variable is constant, for forward mode it will also
       //  only be read, so invert initializing is fine.
@@ -6185,40 +6408,24 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       ss << "cannot compute with global variable that doesn't have marked "
             "shadow global\n";
       ss << *arg << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res =
-            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                      ErrorType::NoShadow, this, nullptr, BR));
-        finishCallbackBuilder(BR, BuilderM);
+      if (Value *res = EmitNoShadowError(ss.str(), *arg,
+                                         BuilderM.getCurrentDebugLocation(),
+                                         this, BuilderM, "InvertGlobal"))
         return res;
-      } else {
-        EmitFailure("InvertGlobal", BuilderM.getCurrentDebugLocation(), oldFunc,
-                    ss.str());
-      }
       return UndefValue::get(getShadowType(arg->getType()));
     }
     auto md = arg->getMetadata("enzyme_shadow");
     if (!isa<MDTuple>(md)) {
-      llvm::errs() << *arg << "\n";
-      llvm::errs() << *md << "\n";
       std::string s;
       llvm::raw_string_ostream ss(s);
       ss << "cannot compute with global variable that doesn't have marked "
             "shadow global as mdtuple\n";
       ss << *arg << "\n";
       ss << " md: " << *md << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        Value *res =
-            unwrap(CustomErrorHandler(ss.str().c_str(), wrap(arg),
-                                      ErrorType::NoShadow, this, nullptr, BR));
-        finishCallbackBuilder(BR, BuilderM);
+      if (Value *res = EmitNoShadowError(ss.str(), *arg,
+                                         BuilderM.getCurrentDebugLocation(),
+                                         this, BuilderM, "InvertGlobal"))
         return res;
-      } else {
-        EmitFailure("InvertGlobal", BuilderM.getCurrentDebugLocation(), oldFunc,
-                    ss.str());
-      }
       return UndefValue::get(getShadowType(arg->getType()));
     }
     auto md2 = cast<MDTuple>(md);
@@ -7108,46 +7315,47 @@ end:;
     return Constant::getNullValue(getShadowType(oval->getType()));
   }
 
-  if (CustomErrorHandler) {
-    std::string str;
-    raw_string_ostream ss(str);
-    ss << "cannot find shadow for " << *oval;
-    LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-    auto iv = unwrap(CustomErrorHandler(
-        str.c_str(), wrap(oval), ErrorType::NoShadow, this, nullptr, BR));
-    finishCallbackBuilder(BR, BuilderM);
-    if (iv) {
-      invertedPointers.insert(
-          std::make_pair((const Value *)oval, InvertedPointerVH(this, iv)));
-      return iv;
-    }
+  std::string str;
+  raw_string_ostream ss(str);
+  ss << "cannot find shadow for " << *oval;
+  DebugLoc loc = BuilderM.getCurrentDebugLocation();
+  if (auto *inst = dyn_cast<Instruction>(oval))
+    if (inst->getDebugLoc())
+      loc = inst->getDebugLoc();
+  if (Value *iv = EmitNoShadowError(ss.str(), *oval, loc, this, BuilderM)) {
+    invertedPointers.insert(
+        std::make_pair((const Value *)oval, InvertedPointerVH(this, iv)));
+    return iv;
   }
 
-  llvm::errs() << *newFunc->getParent() << "\n";
-  llvm::errs() << "fn:" << *newFunc << "\noval=" << *oval
-               << " icv=" << isConstantValue(oval) << "\n";
-  for (auto z : invertedPointers) {
-    llvm::errs() << "available inversion for " << *z.first << " of "
-                 << *z.second << "\n";
-  }
-  assert(0 && "cannot find deal with ptr that isnt arg");
-  report_fatal_error("cannot find deal with ptr that isnt arg");
+  Type *shadowTy = getShadowType(oval->getType());
+  Value *fallback = shadowTy->isTokenTy()
+                        ? static_cast<Value *>(UndefValue::get(shadowTy))
+                        : Constant::getNullValue(shadowTy);
+  if (!EnzymeRuntimeError)
+    invertedPointers.insert(
+        std::make_pair((const Value *)oval, InvertedPointerVH(this, fallback)));
+  return fallback;
 }
 
-/// Two add recurrences with the same start, step and trip count take the same
-/// sequence of values, so an access indexed by one can stand in for an access
-/// indexed by the other at the same iteration -- provided the iterations are
-/// matched up. That holds for the same loop or for loops that do not contain
-/// one another. It does not for nested loops: in the inner loop, the outer
-/// recurrence stays fixed while the inner one moves (e.g. x[i] and x[j] in
-/// `for i, for j`).
+/// Whether an access through ar2 can stand in for an access through ar1 at the
+/// same iteration, for add recurrences with the same start, step and trip
+/// count. This holds within one loop. For two different loops it needs:
+/// - neither loop to contain the other: in the inner loop the outer recurrence
+///   stays fixed while the inner one moves (x[i] and x[j] in `for i, for j`);
+/// - every loop around ar2's loop to contain ar1's loop, so that the outer
+///   iterations at which ar2 was evaluated are the current ones at ar1.
+/// Matching the iterations of the two loops themselves is up to the caller.
 static bool addRecsCorrespond(const SCEVAddRecExpr *ar1,
                               const SCEVAddRecExpr *ar2) {
-  auto L1 = ar1->getLoop();
-  auto L2 = ar2->getLoop();
+  const Loop *L1 = ar1->getLoop();
+  const Loop *L2 = ar2->getLoop();
   if (L1 == L2)
     return true;
-  return !L1->contains(L2) && !L2->contains(L1);
+  if (L1->contains(L2) || L2->contains(L1))
+    return false;
+  const Loop *Parent2 = L2->getParentLoop();
+  return !Parent2 || Parent2->contains(L1);
 }
 
 Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
@@ -7477,6 +7685,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
     }
   }
 
+  // The block a cached load has one value for each execution of, if that is
+  // not the block of the load itself.
+  BasicBlock *loadScope = nullptr;
+
   if (auto li = dyn_cast<LoadInst>(inst))
     if (auto origInst = dyn_cast_or_null<LoadInst>(isOriginal(inst))) {
       auto liobj = getBaseObject(li->getPointerOperand());
@@ -7547,6 +7759,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       //    << " step2: " << *ar2->getStepRecurrence(SE) <<
                       //    "\n";
 
+                      // The cache of li2 is indexed by the induction variable
+                      // of li2's loop. If li is in another loop, read li2 at
+                      // the current iteration of li's loop.
+                      if (l1.var != l2.var) {
+                        Value *iteration = available.lookup(l1.var);
+                        if (!iteration)
+                          continue;
+                        available[l2.var] = iteration;
+                      }
                       inst = li2;
                       break;
                     }
@@ -7778,8 +7999,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
       // this is guarded because havent told cacheForReverse how to move
       if (mode == DerivativeMode::ReverseModeCombined)
         if (!li->isVolatile() && EnzymeLoopInvariantCache) {
-          if (auto AI = dyn_cast<AllocaInst>(liobj)) {
-            assert(isa<AllocaInst>(orig_liobj));
+          auto AI = dyn_cast<AllocaInst>(liobj);
+          if (AI && isa<AllocaInst>(orig_liobj)) {
             if (auto AT = dyn_cast<ArrayType>(AI->getAllocatedType()))
               if (auto GEP =
                       dyn_cast<GetElementPtrInst>(li->getPointerOperand())) {
@@ -7923,16 +8144,58 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               }
           }
 
+          // A cache hoisted by an earlier lookup is looked up below.
+          if (scopeMap.find(inst) != scopeMap.end())
+            goto noSpeedCache;
+
           auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
-          // Store in memcpy opt
+
+          // Whether no instruction that may execute between the end of BB and
+          // the load writes to the memory the load reads.
+          auto notWrittenSince = [&](BasicBlock *BB) {
+            bool written = false;
+            allInstructionsBetween(*OrigLI, BB->getTerminator(), origInst,
+                                   [&](Instruction *I) -> bool {
+                                     written = I->mayWriteToMemory() &&
+                                               writesToMemoryReadBy(
+                                                   &TR, *OrigAA, TLI,
+                                                   /*maybeReader*/ origInst,
+                                                   /*maybeWriter*/ I);
+                                     return /*earlyBreak*/ written;
+                                   });
+            return !written;
+          };
+
+          // The value read by a load does not depend on the iteration of a
+          // loop around it when neither its address nor the memory at that
+          // address change in that loop, so its cache does not need a
+          // dimension for that loop: one value per execution of the preheader
+          // is enough.
+          for (Loop *L = OrigLI->getLoopFor(origInst->getParent());
+               L && OrigSE->isLoopInvariant(scev1, L) &&
+               notWrittenSince(L->getLoopPreheader());
+               L = L->getParentLoop())
+            loadScope = getNewFromOriginal(L->getLoopPreheader());
+
+          // If the loads of a loop read addresses a fixed stride apart, the
+          // cache can be filled by one copy ahead of the loop: a memcpy if
+          // they read consecutive memory, and a strided copy otherwise.
           Value *lim = nullptr;
           BasicBlock *ctx = nullptr;
           Value *start = nullptr;
-          Value *offset = nullptr;
+          // The stride in bytes, unless the copy is a memcpy.
+          Value *stride = nullptr;
+          const SCEV *strideSCEV = nullptr;
+          Value *loopVar = nullptr;
           if (auto ar1 = dyn_cast<SCEVAddRecExpr>(scev1)) {
-            if (auto step =
-                    dyn_cast<SCEVConstant>(ar1->getStepRecurrence(*OrigSE))) {
-              if (step->getAPInt() != loadSize)
+            if (ar1->isAffine()) {
+              strideSCEV = ar1->getStepRecurrence(*OrigSE);
+              if (auto step = dyn_cast<SCEVConstant>(strideSCEV))
+                if (step->getAPInt() == loadSize)
+                  strideSCEV = nullptr;
+              // A strided copy would not pack the bits of the cache.
+              if (strideSCEV && li->getType()->isIntegerTy(1) &&
+                  EfficientBoolCache)
                 goto noSpeedCache;
 
               LoopContext l1;
@@ -7941,16 +8204,19 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (l1.dynamic)
                 goto noSpeedCache;
 
-              offset = available[l1.var];
+              loopVar = l1.var;
               ctx = l1.preheader;
 
               IRBuilder<> v(ctx->getTerminator());
 
               auto origPH = cast_or_null<BasicBlock>(isOriginal(ctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+
+              // The memcpy reads the memory of every iteration ahead of the
+              // loop, so the loop has to read it on every iteration as well.
+              if (!executesEveryIteration(origInst->getParent(), ar1->getLoop(),
+                                          *OrigDT, notForAnalysis))
                 goto noSpeedCache;
-              }
 
               lim = unwrapM(l1.trueLimit, v,
                             /*available*/ ValueToValueMapTy(),
@@ -7964,6 +8230,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               {
 #if LLVM_VERSION_MAJOR >= 12
                 Value *start0;
+                Value *stride0 = nullptr;
                 SmallVector<Instruction *, 32> InsertedInstructions;
                 {
 #if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
@@ -7975,11 +8242,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       "enzyme", /*PreserveLCSSA = */ false);
 #endif
 
-                  OrigExp.setInsertPoint(
-                      isOriginal(l1.header)->getTerminator());
+                  // Expand at the memcpy, which is in the preheader: the
+                  // expander may reuse an existing value, which then has to
+                  // dominate the memcpy.
+                  OrigExp.setInsertPoint(origPH->getTerminator());
 
                   start0 = OrigExp.expandCodeFor(
                       ar1->getStart(), li->getPointerOperand()->getType());
+                  if (strideSCEV)
+                    stride0 = OrigExp.expandCodeFor(strideSCEV);
                   InsertedInstructions = OrigExp.getAllInsertedInstructions();
                 }
 
@@ -7995,25 +8266,14 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                   [this](Instruction *A, Instruction *B) {
                                     return OrigDT->dominates(A, B);
                                   });
+                bool needsPHI = false;
                 for (auto a : InsertedInstructions) {
+                  // If the expander inserted a phi, the start is only
+                  // available at the memcpy through a new induction variable
+                  // of a loop around it. Do without the memcpy then.
                   if (isa<PHINode>(a)) {
-                    std::string str;
-                    raw_string_ostream ss(str);
-                    ss << "oldFunc: " << *oldFunc << "\n";
-                    ss << "newFunc: " << *newFunc << "\n";
-                    ss << "li: " << *li << "\n";
-                    ss << "start0: " << *start0 << "\n";
-                    ss << "Inserted a phi node (" << *a
-                       << ") during unwrap of SCEV: " << *ar1->getStart()
-                       << "\n";
-                    if (CustomErrorHandler) {
-                      CustomErrorHandler(str.c_str(), wrap(li),
-                                         ErrorType::InternalError, nullptr,
-                                         nullptr, nullptr);
-                    } else {
-                      EmitFailure("InsertedPHISCEV", li->getDebugLoc(), li,
-                                  ss.str());
-                    }
+                    needsPHI = true;
+                    break;
                   }
                   auto uwV =
                       unwrapM(a, v, available, UnwrapMode::AttemptSingleUnwrap,
@@ -8037,19 +8297,31 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                     unwrappedLoads.erase(uw);
                 }
 
-                start =
-                    isa<Constant>(start0) ? start0 : (Value *)available[start0];
-                if (!start) {
+                if (!needsPHI) {
+                  start = isa<Constant>(start0) ? start0
+                                                : (Value *)available[start0];
+                  if (stride0)
+                    stride = isa<Constant>(stride0)
+                                 ? stride0
+                                 : (Value *)available[stride0];
+                  assert((!stride0 || stride) && "could not unwrap the stride");
+                }
+                if (!start && !needsPHI) {
                   llvm::errs() << "old: " << *oldFunc << "\n";
                   llvm::errs() << "new: " << *newFunc << "\n";
                   llvm::errs() << "start0: " << *start0 << "\n";
                 }
-                assert(start);
+                assert((start || needsPHI) && "could not unwrap the start");
 
                 available.clear();
-                for (auto I : llvm::reverse(InsertedInstructions)) {
-                  assert(I->getNumUses() == 0);
+                // The phi of a new induction variable and its increment use
+                // one another.
+                for (auto I : InsertedInstructions) {
                   OrigSE->forgetValue(I);
+                  I->dropAllReferences();
+                }
+                for (auto I : InsertedInstructions) {
+                  assert(I->use_empty() && "expanded instruction is in use");
                   I->eraseFromParent();
                 }
 #endif
@@ -8058,50 +8330,36 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               if (!start)
                 goto noSpeedCache;
 
-              Instruction *origTerm = origPH->getTerminator();
+              // The strided copy computes its offsets in the type of the
+              // number of iterations.
+              if (stride && stride->getType()->getIntegerBitWidth() >
+                                lim->getType()->getIntegerBitWidth())
+                goto noSpeedCache;
 
-              bool failed = false;
-              allInstructionsBetween(
-                  *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
-                    if (I->mayWriteToMemory() &&
-                        writesToMemoryReadBy(&TR, *OrigAA, TLI,
-                                             /*maybeReader*/ origInst,
-                                             /*maybeWriter*/ I)) {
-                      failed = true;
-                      return /*earlyBreak*/ true;
-                    }
-                    return /*earlyBreak*/ false;
-                  });
-              if (failed)
+              if (!notWrittenSince(origPH))
                 goto noSpeedCache;
             }
           }
 
-          if (ctx && lim && start && offset) {
+          if (ctx && lim && start) {
             Value *firstLim = lim;
             Value *firstStart = start;
+            Value *firstStride = stride;
             while (Loop *L = LI.getLoopFor(ctx)) {
               BasicBlock *nctx = L->getLoopPreheader();
               assert(nctx);
-              bool failed = false;
               auto origPH = cast_or_null<BasicBlock>(isOriginal(nctx));
               assert(origPH);
-              if (OrigPDT->dominates(origPH, origInst->getParent())) {
+              // Likewise, to hoist the memcpy out of a loop further out.
+              if (!executesEveryIteration(origInst->getParent(),
+                                          OrigLI->getLoopFor(isOriginal(ctx)),
+                                          *OrigDT, notForAnalysis))
                 break;
-              }
-              Instruction *origTerm = origPH->getTerminator();
-              allInstructionsBetween(
-                  *OrigLI, &*origTerm, origInst, [&](Instruction *I) -> bool {
-                    if (I->mayWriteToMemory() &&
-                        writesToMemoryReadBy(&TR, *OrigAA, TLI,
-                                             /*maybeReader*/ origInst,
-                                             /*maybeWriter*/ I)) {
-                      failed = true;
-                      return /*earlyBreak*/ true;
-                    }
-                    return /*earlyBreak*/ false;
-                  });
-              if (failed)
+              if (!notWrittenSince(origPH))
+                break;
+              if (strideSCEV &&
+                  !OrigSE->isLoopInvariant(strideSCEV,
+                                           OrigLI->getLoopFor(isOriginal(ctx))))
                 break;
               IRBuilder<> nv(nctx->getTerminator());
               Value *nlim = unwrapM(firstLim, nv,
@@ -8114,15 +8372,20 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                       UnwrapMode::AttemptFullUnwrapWithLookup);
               if (!nstart)
                 break;
+              Value *nstride = nullptr;
+              if (firstStride) {
+                nstride = unwrapM(firstStride, nv,
+                                  /*available*/ ValueToValueMapTy(),
+                                  UnwrapMode::AttemptFullUnwrapWithLookup);
+                if (!nstride)
+                  break;
+              }
               lim = nlim;
               start = nstart;
+              stride = nstride;
               ctx = nctx;
             }
             IRBuilder<> v(ctx->getTerminator());
-            bool isi1 = val->getType()->isIntegerTy() &&
-                        cast<IntegerType>(li->getType())->getBitWidth() == 1;
-
-            AllocaInst *cache = nullptr;
 
             LoopContext tmp;
             bool forceSingleIter = false;
@@ -8137,27 +8400,45 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
             LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, ctx,
                               forceSingleIter);
 
-            if (auto found = findInMap(scopeMap, (Value *)inst)) {
-              cache = found->first;
+            // if freeing reverseblocks must exist
+            assert(reverseBlocks.size() &&
+                   "freeing the cache needs a reverse pass");
+            AllocaInst *cache = createCacheForScope(
+                lctx, li->getType(), li->getName(), /*shouldFree*/ true,
+                /*allocate*/ true, /*extraSize*/ lim);
+            assert(cache && "no cache was created");
+            scopeMap.insert(std::make_pair(inst, std::make_pair(cache, lctx)));
+            hoistedLoadCaches[cache] =
+                std::make_pair(WeakTrackingVH(lim), WeakTrackingVH(loopVar));
+
+            v.setFastMathFlags(getFast());
+            assert(isOriginalBlock(*v.GetInsertBlock()) &&
+                   "the cache is filled in the forward pass");
+            Value *outer =
+                getCachePointer(li->getType(),
+                                /*inForwardPass*/ true, v, lctx, cache,
+                                /*storeinstorecache*/ true,
+                                /*available*/ ValueToValueMapTy(),
+                                /*extraSize*/ lim);
+
+            if (stride) {
+              auto IT = cast<IntegerType>(lim->getType());
+              auto bsize =
+                  newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
+                      li->getType()) /
+                  8;
+              auto copy = getOrInsertMemcpyByteStrided(
+                  *newFunc->getParent(), li->getType(),
+                  cast<PointerType>(outer->getType()),
+                  cast<PointerType>(start->getType()), IT,
+                  getCacheAlignment((unsigned)bsize), li->getAlign().value());
+              Value *stride_arg = v.CreateSExt(stride, IT);
+              if (auto I = dyn_cast<Instruction>(stride_arg))
+                if (I != stride)
+                  scopeInstructions[cache].push_back(I);
+              Value *nargs[] = {outer, start, lim, stride_arg};
+              scopeInstructions[cache].push_back(v.CreateCall(copy, nargs));
             } else {
-              // if freeing reverseblocks must exist
-              assert(reverseBlocks.size());
-              cache = createCacheForScope(lctx, li->getType(), li->getName(),
-                                          /*shouldFree*/ true,
-                                          /*allocate*/ true, /*extraSize*/ lim);
-              assert(cache);
-              scopeMap.insert(
-                  std::make_pair(inst, std::make_pair(cache, lctx)));
-
-              v.setFastMathFlags(getFast());
-              assert(isOriginalBlock(*v.GetInsertBlock()));
-              Value *outer =
-                  getCachePointer(li->getType(),
-                                  /*inForwardPass*/ true, v, lctx, cache,
-                                  /*storeinstorecache*/ true,
-                                  /*available*/ ValueToValueMapTy(),
-                                  /*extraSize*/ lim);
-
               auto dst_arg = v.CreateBitCast(
                   outer,
                   getInt8PtrTy(
@@ -8202,18 +8483,9 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               scopeInstructions[cache].push_back(mem);
             }
 
-            assert(!isOriginalBlock(*BuilderM.GetInsertBlock()));
-            Value *result = lookupValueFromCache(
-                inst->getType(),
-                /*isForwardPass*/ false, BuilderM, lctx, cache, isi1, available,
-                /*extraSize*/ lim, offset);
-            assert(result->getType() == inst->getType());
-            lookup_cache[BuilderM.GetInsertBlock()][val] = result;
-
             EmitWarning("Uncacheable", *inst, "Caching instruction ", *inst,
                         " legalRecompute: ", lrc, " shouldRecompute: ", src,
                         " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
-            return result;
           }
         }
     noSpeedCache:;
@@ -8225,7 +8497,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                 " tryLegalRecomputeCheck: ", tryLegalRecomputeCheck);
   }
 
-  BasicBlock *scopeI = inst->getParent();
+  BasicBlock *scopeI = loadScope ? loadScope : inst->getParent();
   if (auto origInst = isOriginal(inst)) {
     auto found = rematerializableAllocations.find(origInst);
     if (found != rematerializableAllocations.end())
@@ -8271,9 +8543,22 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
               cast<IntegerType>(inst->getType())->getBitWidth() == 1;
   assert(!isOriginalBlock(*BuilderM.GetInsertBlock()));
   auto found = findInMap(scopeMap, (Value *)inst);
-  Value *result =
-      lookupValueFromCache(inst->getType(), /*isForwardPass*/ false, BuilderM,
-                           found->second, found->first, isi1, available);
+  // The cache of a hoisted load is indexed by the induction variable of the
+  // loop its address is a recurrence of.
+  Value *extraSize = nullptr;
+  Value *extraOffset = nullptr;
+  auto hoisted = hoistedLoadCaches.find(found->first);
+  if (hoisted != hoistedLoadCaches.end()) {
+    extraSize = hoisted->second.first;
+    Value *loopVar = hoisted->second.second;
+    extraOffset = available.count(loopVar)
+                      ? (Value *)available[loopVar]
+                      : lookupM(loopVar, BuilderM, available,
+                                tryLegalRecomputeCheck, scope);
+  }
+  Value *result = lookupValueFromCache(inst->getType(), /*isForwardPass*/ false,
+                                       BuilderM, found->second, found->first,
+                                       isi1, available, extraSize, extraOffset);
   if (auto *resultInst = dyn_cast<Instruction>(result)) {
     auto *origInst = isOriginal(inst);
     if (!origInst)
@@ -8330,11 +8615,11 @@ BasicBlock *GradientUtils::originalForReverseBlock(BasicBlock &BB2) const {
 //   particular target
 void GradientUtils::branchToCorrespondingTarget(
     BasicBlock *ctx, IRBuilder<> &BuilderM,
-    const std::map<BasicBlock *,
-                   std::vector<std::pair</*pred*/ BasicBlock *,
-                                         /*successor*/ BasicBlock *>>>
+    const MapVector<BasicBlock *,
+                    std::vector<std::pair</*pred*/ BasicBlock *,
+                                          /*successor*/ BasicBlock *>>>
         &targetToPreds,
-    const std::map<BasicBlock *, PHINode *> *replacePHIs) {
+    const MapVector<BasicBlock *, PHINode *> *replacePHIs) {
   assert(targetToPreds.size() > 0);
   if (replacePHIs) {
     if (replacePHIs->size() == 0)
@@ -8372,6 +8657,7 @@ void GradientUtils::branchToCorrespondingTarget(
   std::map<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
            std::set<BasicBlock *>>
       done;
+  SmallSetVector<BasicBlock *, 8> blocks;
   {
     std::deque<
         std::tuple<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
@@ -8398,6 +8684,7 @@ void GradientUtils::branchToCorrespondingTarget(
       if (done[edge].count(target))
         continue;
       done[edge].insert(target);
+      blocks.insert(block);
 
       // If this block dominates the context, don't go back up as any
       // predecessors won't contain the conditions.
@@ -8429,20 +8716,6 @@ void GradientUtils::branchToCorrespondingTarget(
     T = Type::getInt32Ty(BuilderM.getContext());
 
   Instruction *equivalentTerminator = nullptr;
-
-  std::set<BasicBlock *> blocks;
-
-  // llvm::errs() << "\n\n<DONE = " << ctx->getName() << ">\n";
-  for (auto pair : done) {
-    const auto &edge = pair.first;
-    blocks.insert(edge.first);
-    // llvm::errs() << " edge  (" << edge.first->getName() << ", "
-    //             << edge.second->getName() << ") : [";
-    // for (auto s : pair.second)
-    //  llvm::errs() << s->getName() << ",";
-    // llvm::errs() << "]\n";
-  }
-  // llvm::errs() << "</DONE>\n";
 
   if (targetToPreds.size() == 3) {
     // Try `block` as a potential first split point.
@@ -8823,9 +9096,10 @@ nofast:;
   SmallVector<BasicBlock *, 4> targets;
   {
     size_t idx = 0;
-    std::map<BasicBlock * /*storingblock*/,
-             std::map<ConstantInt * /*target*/,
-                      std::vector<BasicBlock *> /*predecessors*/>>
+    // Preserve insertion order so cache stores are emitted deterministically.
+    MapVector<BasicBlock * /*storingblock*/,
+              std::map<ConstantInt * /*target*/,
+                       std::vector<BasicBlock *> /*predecessors*/>>
         storing;
     for (const auto &pair : targetToPreds) {
       for (auto pred : pair.second) {
@@ -9470,27 +9744,27 @@ void GradientUtils::forceAugmentedReturns() {
         continue;
       }
 
-      if (!isa<CallInst>(inst)) {
-        continue;
-      }
+      if (auto *op = dyn_cast<CallInst>(inst)) {
+        Function *called = op->getCalledFunction();
 
-      CallInst *op = cast<CallInst>(inst);
-      Function *called = op->getCalledFunction();
+        if ((mode == DerivativeMode::ReverseModeGradient ||
+             mode == DerivativeMode::ReverseModeCombined) &&
+            called && called->getName() == "llvm.julia.gc_preserve_begin") {
+          IRBuilder<> BuilderZ(inst);
+          getForwardBuilder(BuilderZ);
+          auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
+                                          op->getName() + "'ip");
+          anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
+          invertedPointers.insert(std::make_pair(
+              (const Value *)inst, InvertedPointerVH(this, anti)));
+          continue;
+        }
 
-      if ((mode == DerivativeMode::ReverseModeGradient ||
-           mode == DerivativeMode::ReverseModeCombined) &&
-          called && called->getName() == "llvm.julia.gc_preserve_begin") {
-        IRBuilder<> BuilderZ(inst);
-        getForwardBuilder(BuilderZ);
-        auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
-                                        op->getName() + "'ip");
-        anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
-        invertedPointers.insert(
-            std::make_pair((const Value *)inst, InvertedPointerVH(this, anti)));
-        continue;
-      }
-
-      if (isa<IntrinsicInst>(inst)) {
+        if (isa<IntrinsicInst>(inst)) {
+          continue;
+        }
+      } else if (!isa<AtomicCmpXchgInst, AtomicRMWInst, VAArgInst,
+                      LandingPadInst>(inst)) {
         continue;
       }
 
@@ -9529,17 +9803,18 @@ void GradientUtils::forceAugmentedReturns() {
       }
       Type *antiTy = getShadowType(inst->getType());
 
-      PHINode *anti = BuilderZ.CreatePHI(antiTy, 1, op->getName() + "'ip_phi");
+      PHINode *anti =
+          BuilderZ.CreatePHI(antiTy, 1, inst->getName() + "'ip_phi");
       if (hasNoCache(inst)) {
         anti->setMetadata("enzyme_nocache",
                           MDNode::get(inst->getContext(), {}));
       }
-      anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
+      anti->setDebugLoc(getNewFromOriginal(inst->getDebugLoc()));
       invertedPointers.insert(
           std::make_pair((const Value *)inst, InvertedPointerVH(this, anti)));
 
       if (isAllocationCall(inst, TLI)) {
-        anti->setName(op->getName() + "'mi");
+        anti->setName(inst->getName() + "'mi");
       }
     }
   }
@@ -9891,6 +10166,19 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     } else if (auto CI = dyn_cast<CallInst>(cur)) {
       StringRef funcName = getFuncNameFromCall(CI);
       if (isDeallocationFunction(funcName, TLI)) {
+        // A free that may also release another allocation, e.g. through a
+        // phi, cannot stay in the forward pass: the reverse pass frees that
+        // other allocation as well.
+        SmallVector<const Value *, 2> objects;
+        getUnderlyingObjects(CI->getArgOperand(0), objects);
+        for (auto obj : objects) {
+          if (obj == V || isa<ConstantPointerNull>(obj))
+            continue;
+          promotable = false;
+          EmitWarning("NotPromotable", *cur, " Could not promote allocation ",
+                      *V, " due to free of a merged pointer ", *cur);
+          break;
+        }
         frees.insert(CI);
         continue;
       }
@@ -10008,14 +10296,51 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     }
   }
 
-  // Find the outermost loop of all stores, and the allocation/lifetime
-  Loop *outer = OrigLI->getLoopFor(V->getParent());
+  // Find the outermost loop of the allocation/lifetime and of all accesses.
+  Loop *AllocationLoop = OrigLI->getLoopFor(V->getParent());
+  Loop *outer = AllocationLoop;
   if (LifetimeStarts.size() == 1) {
     outer = OrigLI->getLoopFor((*LifetimeStarts.begin())->getParent());
   }
 
-  for (auto S : stores) {
+  for (auto S : stores)
     outer = getAncestor(outer, OrigLI->getLoopFor(S->getParent()));
+  for (auto S : storingOps)
+    outer = getAncestor(outer, OrigLI->getLoopFor(S->getParent()));
+  for (auto LI : loads)
+    outer = getAncestor(outer, OrigLI->getLoopFor(LI->getParent()));
+  for (auto &LI : loadLikeCalls)
+    outer = getAncestor(outer, OrigLI->getLoopFor(LI.loadCall->getParent()));
+
+  // An allocation in a loop is recreated in every iteration of the reverse
+  // loop, along with its shadow, so it can only be rematerialized at the scope
+  // of that loop.
+  if (AllocationLoop && outer != AllocationLoop) {
+    EmitWarning("NotPromotable", *V, " Could not promote allocation ", *V,
+                " due to use outside of its allocation loop");
+    return;
+  }
+
+  // Likewise, a pointer that reaches a phi in the header of a loop around that
+  // scope from within the loop is carried into a later iteration, where it may
+  // be used after the allocation and shadow of its own iteration are gone.
+  if (outer) {
+    for (auto &[cur, prev] : seen) {
+      auto PN = dyn_cast<PHINode>(cur);
+      if (!PN || notForAnalysis.count(PN->getParent()))
+        continue;
+      Loop *PL = OrigLI->getLoopFor(PN->getParent());
+      if (!PL || PL->getHeader() != PN->getParent() || !PL->contains(outer))
+        continue;
+      for (unsigned i = 0; i < PN->getNumIncomingValues(); i++) {
+        if (PN->getIncomingValue(i) != prev ||
+            !PL->contains(PN->getIncomingBlock(i)))
+          continue;
+        EmitWarning("NotPromotable", *V, " Could not promote allocation ", *V,
+                    " due to use in a later iteration via ", *PN);
+        return;
+      }
+    }
   }
 
   // May now read pointers for storing into other pointers. Therefore we
