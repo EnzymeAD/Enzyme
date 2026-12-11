@@ -26,6 +26,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <optional>
@@ -2565,6 +2566,219 @@ endCheck:
   return nullptr;
 }
 
+void GradientUtils::computeShiftedLoads() {
+  shiftedLoadsComputed = true;
+  if (!can_modref_map || omp)
+    return;
+
+  struct Candidates {
+    const Loop *InnerLoop;
+    Type *LoadType;
+    const SCEV *Address;
+    // Loads and the distance in bytes of their address from Address.
+    SmallVector<std::pair<LoadInst *, int64_t>> Loads;
+  };
+  SmallVector<Candidates> candidates;
+
+  for (BasicBlock &BB : *oldFunc) {
+    Loop *InnerLoop = OrigLI->getLoopFor(&BB);
+    if (!InnerLoop)
+      continue;
+    for (Instruction &I : BB) {
+      LoadInst *Load = dyn_cast<LoadInst>(&I);
+      if (!Load || !Load->isSimple())
+        continue;
+      auto modref = can_modref_map->find(Load);
+      if (modref == can_modref_map->end() || !modref->second)
+        continue;
+      Type *LoadType = Load->getType();
+      if (!LoadType->isFPOrFPVectorTy() &&
+          !(LoadType->isIntOrIntVectorTy() &&
+            LoadType->getScalarSizeInBits() >= 8))
+        continue;
+      const SCEV *Address = OrigSE->getSCEV(Load->getPointerOperand());
+      if (!isa<SCEVAddRecExpr>(Address))
+        continue;
+      bool placed = false;
+      for (Candidates &C : candidates) {
+        if (C.InnerLoop != InnerLoop || C.LoadType != LoadType)
+          continue;
+        auto *Distance =
+            dyn_cast<SCEVConstant>(OrigSE->getMinusSCEV(Address, C.Address));
+        if (!Distance || Distance->getAPInt().getSignificantBits() > 32)
+          continue;
+        C.Loads.emplace_back(Load, Distance->getAPInt().getSExtValue());
+        placed = true;
+        break;
+      }
+      if (!placed)
+        candidates.push_back({InnerLoop, LoadType, Address, {{Load, 0}}});
+    }
+  }
+
+  // Largest number of iterations of one loop a load may be shifted by.
+  const int64_t MaxShift = 4;
+
+  for (Candidates &C : candidates) {
+    if (C.Loads.size() < 2)
+      continue;
+
+    // Loops the address moves through by a constant step, largest step first.
+    SmallVector<std::pair<const Loop *, int64_t>> steps;
+    bool affine = true;
+    for (const SCEV *Current = C.Address;;) {
+      auto *Recurrence = dyn_cast<SCEVAddRecExpr>(Current);
+      if (!Recurrence)
+        break;
+      if (!Recurrence->isAffine() ||
+          !Recurrence->getLoop()->contains(C.InnerLoop)) {
+        affine = false;
+        break;
+      }
+      if (auto *Step =
+              dyn_cast<SCEVConstant>(Recurrence->getStepRecurrence(*OrigSE)))
+        if (!Step->isZero() && Step->getAPInt().getSignificantBits() <= 32)
+          steps.emplace_back(Recurrence->getLoop(),
+                             Step->getAPInt().getSExtValue());
+      Current = Recurrence->getStart();
+    }
+    if (!affine)
+      continue;
+    llvm::stable_sort(steps, [](const auto &A, const auto &B) {
+      return std::abs(A.second) > std::abs(B.second);
+    });
+
+    // Write each distance as a number of iterations of the loops.
+    SmallVector<LoadInst *> members;
+    SmallVector<SmallVector<int64_t>> shifts;
+    for (auto &[Load, distance] : C.Loads) {
+      SmallVector<int64_t> shift;
+      int64_t remainder = distance;
+      bool legal = true;
+      for (auto &[StepLoop, step] : steps) {
+        int64_t iterations =
+            (int64_t)std::round((double)remainder / (double)step);
+        if (std::abs(iterations) > MaxShift)
+          legal = false;
+        remainder -= iterations * step;
+        shift.push_back(iterations);
+      }
+      if (!legal || remainder != 0)
+        continue;
+      members.push_back(Load);
+      shifts.push_back(shift);
+    }
+    if (members.size() < 2)
+      continue;
+
+    ShiftedLoadGroup group;
+    group.Members = members;
+    group.OuterLoop = C.InnerLoop;
+    SmallVector<int64_t> lowest(steps.size(), 0), padding(steps.size(), 0);
+    for (auto &shift : shifts)
+      for (size_t i = 0; i < steps.size(); ++i)
+        lowest[i] = std::min(lowest[i], shift[i]);
+    for (auto &shift : shifts)
+      for (size_t i = 0; i < steps.size(); ++i)
+        padding[i] = std::max(padding[i], shift[i] - lowest[i]);
+    for (size_t i = 0; i < steps.size(); ++i)
+      if (padding[i] && steps[i].first->contains(group.OuterLoop))
+        group.OuterLoop = steps[i].first;
+
+    for (size_t m = 0; m < members.size(); ++m) {
+      auto layout = std::make_shared<CacheShift>();
+      for (size_t i = 0; i < steps.size(); ++i)
+        if (padding[i])
+          layout->Loops[cast<BasicBlock>(
+              getNewFromOriginal(steps[i].first->getHeader()))] = {
+              (uint64_t)(shifts[m][i] - lowest[i]), (uint64_t)padding[i]};
+      shiftedLoads[members[m]] = {(unsigned)shiftedLoadGroups.size(), layout};
+    }
+    shiftedLoadGroups.push_back(std::move(group));
+  }
+}
+
+const std::pair<unsigned, std::shared_ptr<const CacheUtility::CacheShift>> *
+GradientUtils::getShiftedLoad(Value *val) {
+  Instruction *inst = dyn_cast<Instruction>(val);
+  if (!inst)
+    return nullptr;
+  LoadInst *orig = dyn_cast_or_null<LoadInst>(isOriginal(inst));
+  if (!orig)
+    return nullptr;
+  if (!shiftedLoadsComputed)
+    computeShiftedLoads();
+  auto found = shiftedLoads.find(orig);
+  if (found == shiftedLoads.end())
+    return nullptr;
+
+  ShiftedLoadGroup &group = shiftedLoadGroups[found->second.first];
+  auto &loops = found->second.second->Loops;
+  if (!group.ValidIgnoringLayout) {
+    bool valid = true;
+
+    // The cache index of a padded loop must not select an allocation, and the
+    // number of slots must be known when allocating.
+    for (auto &pair : loops) {
+      LoopContext lc;
+      if (!getContext(pair.first, lc) || lc.dynamic || !lc.maxLimit ||
+          lc.offset || lc.allocLimit)
+        valid = false;
+    }
+
+    // Members store to the same slot at different times, which needs the
+    // memory to keep its value in between.
+    if (valid)
+      for (BasicBlock *BB : group.OuterLoop->blocks()) {
+        for (Instruction &I : *BB) {
+          if (!I.mayWriteToMemory())
+            continue;
+          for (LoadInst *Member : group.Members)
+            if (writesToMemoryReadBy(&TR, *OrigAA, TLI, Member, &I)) {
+              valid = false;
+              break;
+            }
+          if (!valid)
+            break;
+        }
+        if (!valid)
+          break;
+      }
+    group.ValidIgnoringLayout = valid;
+  }
+  if (!*group.ValidIgnoringLayout)
+    return nullptr;
+
+  // Every padded loop must be in the innermost chunk of the cache. Which loops
+  // that chunk holds depends, in the augmented pass of split mode, on what is
+  // cached (see reusableInEveryPass). While computeMinCache still decides
+  // that, the layout is not final: asking for it now would both give an
+  // answer the reverse pass does not get, and record own cache chunks
+  // (noteOwnCacheChunk) that the caches created later do not have. So until
+  // then assume the layout permits the sharing. This only steers what
+  // computeMinCache caches; a load cached for a sharing that turns out not to
+  // be legal gets a cache of its own.
+  if (recomputeHeuristicPending)
+    return &found->second;
+
+  if (!group.Valid) {
+    group.Valid = true;
+    if (!loops.empty()) {
+      auto sublimits =
+          getSubLimits(/*inForwardPass*/ true, nullptr,
+                       LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0,
+                                    inst->getParent()));
+      size_t inner = 0;
+      if (sublimits.size())
+        for (auto &loop : sublimits[0].second)
+          inner += loops.count(loop.first.header);
+      if (inner != loops.size())
+        group.Valid = false;
+    }
+  }
+  return *group.Valid ? &found->second : nullptr;
+}
+
 void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
                                        BasicBlock *scope, MDNode *TBAA) {
   assert(inst);
@@ -2578,8 +2792,24 @@ void GradientUtils::ensureLookupCached(Instruction *inst, bool shouldFree,
 
   LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0, scope);
 
-  AllocaInst *cache =
-      createCacheForScope(lctx, inst->getType(), inst->getName(), shouldFree);
+  AllocaInst *cache = nullptr;
+  if (scope == inst->getParent())
+    if (auto shifted = getShiftedLoad(inst)) {
+      lctx.Shift = shifted->second;
+      // With a tape the allocation is made by the augmented forward pass, and
+      // this cache is replaced by it in cacheForReverse.
+      if (!tape && mode != DerivativeMode::ReverseModeGradient &&
+          mode != DerivativeMode::ForwardModeSplit) {
+        auto &shared = shiftedLoadGroups[shifted->first].Cache;
+        if (!shared)
+          shared = createCacheForScope(lctx, inst->getType(), inst->getName(),
+                                       shouldFree);
+        cache = cast<AllocaInst>(shared);
+      }
+    }
+  if (!cache)
+    cache =
+        createCacheForScope(lctx, inst->getType(), inst->getName(), shouldFree);
   assert(cache);
   Value *Val = inst;
   insert_or_assign(
@@ -2944,7 +3174,14 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
     if (auto inst = dyn_cast<Instruction>(malloc))
       ctx = LimitContext(/*ReverseLimit*/ reverseBlocks.size() > 0,
                          inst->getParent());
+    int shiftedGroup = -1;
+    if (auto shifted = getShiftedLoad(malloc)) {
+      ctx.Shift = shifted->second;
+      shiftedGroup = shifted->first;
+    }
     if (auto found = findInMap(scopeMap, malloc)) {
+      assert((!ctx.Shift || found->second.Shift == ctx.Shift) &&
+             "cache was created with a different shift");
       ctx = found->second;
     }
     assert(isOriginalBlock(*ctx.Block));
@@ -3058,9 +3295,17 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
 
       LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
                         BuilderQ.GetInsertBlock());
-      AllocaInst *cache =
-          createCacheForScope(lctx, innerType, "mdyncache_fromtape",
-                              ((DiffeGradientUtils *)this)->FreeMemory, false);
+      lctx.Shift = ctx.Shift;
+      bool shouldFree = ((DiffeGradientUtils *)this)->FreeMemory;
+      if (shiftedGroup >= 0 && ctx.Shift) {
+        // The members read the same allocation from the tape.
+        auto &freed = shiftedLoadGroups[shiftedGroup].Freed;
+        if (freed)
+          shouldFree = false;
+        freed = true;
+      }
+      AllocaInst *cache = createCacheForScope(
+          lctx, innerType, "mdyncache_fromtape", shouldFree, false);
       assert(malloc);
       bool isi1 = malloc->getType()->isIntegerTy() &&
                   cast<IntegerType>(malloc->getType())->getBitWidth() == 1;
@@ -9389,6 +9634,32 @@ void GradientUtils::computeMinCache() {
       }
     }
 
+    // From here until knownRecomputeHeuristic is complete, the cache layout is
+    // not final (see recomputeHeuristicPending).
+    recomputeHeuristicPending = true;
+
+    // A load that shares its cache with a load which is cached in any case
+    // costs no memory, so cache it too.
+    {
+      SmallSet<unsigned, 4> cached;
+      for (auto &pair : knownRecomputeHeuristic)
+        if (!pair.second)
+          if (auto *Load = dyn_cast<LoadInst>(pair.first))
+            if (auto shifted = getShiftedLoad(
+                    getNewFromOriginal(const_cast<LoadInst *>(Load))))
+              cached.insert(shifted->first);
+      SmallVector<Value *> free;
+      for (Value *V : Recomputes)
+        if (auto *Load = dyn_cast<LoadInst>(V))
+          if (auto shifted = getShiftedLoad(getNewFromOriginal(Load)))
+            if (cached.count(shifted->first))
+              free.push_back(V);
+      for (Value *V : free) {
+        Recomputes.remove(V);
+        knownRecomputeHeuristic[cast<Instruction>(V)] = false;
+      }
+    }
+
     SetVector<Value *> Intermediates;
     SetVector<Value *> Required;
     std::deque<Value *> todo(Recomputes.begin(), Recomputes.end());
@@ -9431,10 +9702,30 @@ void GradientUtils::computeMinCache() {
       }
     }
 
+    // Loads that share a cache cost the memory of one. Let the first of them
+    // stand for all in the cut.
+    SetVector<Value *> CutSources;
+    SmallVector<std::pair<Value *, Value *>> SharedCache;
+    {
+      SmallDenseMap<unsigned, Value *> first;
+      for (Value *V : Recomputes) {
+        if (Intermediates.count(V))
+          if (auto *Load = dyn_cast<LoadInst>(V))
+            if (auto shifted = getShiftedLoad(getNewFromOriginal(Load))) {
+              auto inserted = first.try_emplace(shifted->first, V);
+              if (!inserted.second) {
+                SharedCache.emplace_back(inserted.first->second, V);
+                continue;
+              }
+            }
+        CutSources.insert(V);
+      }
+    }
+
     SetVector<Value *> MinReq;
     DifferentialUseAnalysis::minCut(oldFunc->getParent()->getDataLayout(),
-                                    *OrigLI, Recomputes, Intermediates,
-                                    Required, MinReq, this, TLI);
+                                    *OrigLI, CutSources, Intermediates,
+                                    Required, MinReq, this, TLI, SharedCache);
     SmallPtrSet<Value *, 5> NeedGraph;
 
     for (Value *V : MinReq) {
@@ -9472,6 +9763,15 @@ void GradientUtils::computeMinCache() {
         }
       }
     }
+
+    // A needed load that is not behind a cut of its own is behind the cut at
+    // the load it shares a cache with.
+    for (auto &[A, B] : SharedCache)
+      if (NeedGraph.count(B) && !MinReq.count(B)) {
+        assert(MinReq.count(A) &&
+               "the load standing for a group must be in the cut");
+        MinReq.insert(B);
+      }
 
     for (auto V : Intermediates) {
       knownRecomputeHeuristic[V] = !MinReq.count(V);
@@ -9515,6 +9815,7 @@ void GradientUtils::computeMinCache() {
       }
     }
   }
+  recomputeHeuristicPending = false;
   if (rematerializableAllocations.size()) {
 
     // We iterate through the instructions here to ensure a consistent order for

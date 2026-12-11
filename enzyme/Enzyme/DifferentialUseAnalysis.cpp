@@ -875,14 +875,21 @@ int DifferentialUseAnalysis::cmpLoopNest(Loop *prev, Loop *next) {
   return -1;
 }
 
-void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
-                                     const SetVector<Value *> &Recomputes,
-                                     const SetVector<Value *> &Intermediates,
-                                     SetVector<Value *> &Required,
-                                     SetVector<Value *> &MinReq,
-                                     const GradientUtils *gutils,
-                                     llvm::TargetLibraryInfo &TLI) {
+void DifferentialUseAnalysis::minCut(
+    const DataLayout &DL, LoopInfo &OrigLI,
+    const SetVector<Value *> &Recomputes,
+    const SetVector<Value *> &Intermediates, SetVector<Value *> &Required,
+    SetVector<Value *> &MinReq, const GradientUtils *gutils,
+    llvm::TargetLibraryInfo &TLI,
+    ArrayRef<std::pair<Value *, Value *>> SharedCache) {
   Graph G;
+  for (auto &[A, B] : SharedCache) {
+    assert(Intermediates.count(A) && Intermediates.count(B) &&
+           "values sharing a cache must be intermediates");
+    assert(!Recomputes.count(B) &&
+           "a value cached through another must not be a source");
+    G[Node(A, true)].insert(Node(B, false));
+  }
   for (auto V : Intermediates) {
     G[Node(V, false)].insert(Node(V, true));
     forEachDifferentialUser(
