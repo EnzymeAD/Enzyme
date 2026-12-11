@@ -285,36 +285,6 @@ struct StoreOpInterfaceReverse
   }
 };
 
-struct SubViewOpInterfaceReverse
-    : public ReverseAutoDiffOpInterface::ExternalModel<
-          SubViewOpInterfaceReverse, memref::SubViewOp> {
-  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
-                                         MGradientUtilsReverse *gutils,
-                                         SmallVector<Value> caches) const {
-    return success();
-  }
-
-  SmallVector<Value> cacheValues(Operation *op,
-                                 MGradientUtilsReverse *gutils) const {
-    return SmallVector<Value>();
-  }
-
-  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
-                                   MGradientUtilsReverse *gutils) const {
-    auto subviewOp = cast<memref::SubViewOp>(op);
-    auto newSubviewOp = cast<memref::SubViewOp>(gutils->getNewFromOriginal(op));
-    if (!gutils->isConstantValue(subviewOp.getSource())) {
-      Value shadow = memref::SubViewOp::create(
-          builder, op->getLoc(), newSubviewOp.getType(),
-          gutils->invertPointerM(subviewOp.getSource(), builder),
-          newSubviewOp.getMixedOffsets(), newSubviewOp.getMixedSizes(),
-          newSubviewOp.getMixedStrides());
-      gutils->setInvertedPointer(subviewOp, shadow);
-    }
-    return success();
-  }
-};
-
 class MemRefClonableTypeInterface
     : public ClonableTypeInterface::ExternalModel<MemRefClonableTypeInterface,
                                                   MemRefType> {
@@ -513,7 +483,6 @@ void mlir::enzyme::registerMemRefDialectAutoDiffInterface(
     memref::AllocaOp::attachInterface<MemRefAllocaLike>(*context);
     memref::AllocOp::attachInterface<MemRefMallocLike>(*context);
     memref::StoreOp::attachInterface<StoreOpInterfaceReverse>(*context);
-    memref::SubViewOp::attachInterface<SubViewOpInterfaceReverse>(*context);
     memref::AllocOp::attachInterface<MemRefAllocOpInterface>(*context);
 
     memref::CastOp::attachInterface<OffsetViewInterface::Model<memref::CastOp>>(
