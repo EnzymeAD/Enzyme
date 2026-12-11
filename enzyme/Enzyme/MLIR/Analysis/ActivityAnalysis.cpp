@@ -1533,12 +1533,12 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     return true;
 
   /// If we've already shown this value to be inactive
-  if (ConstantValues.find(Val) != ConstantValues.end()) {
+  if (ConstantValues.count(Val)) {
     return true;
   }
 
   /// If we've already shown this value to be active
-  if (ActiveValues.find(Val) != ActiveValues.end()) {
+  if (ActiveValues.count(Val)) {
     return false;
   }
 

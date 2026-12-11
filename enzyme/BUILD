@@ -1008,6 +1008,7 @@ cc_library(
         "Enzyme/MLIR/Target/*.h",
         "Enzyme/EnzymeCallMarkers.h",
         "Enzyme/PassUtils.h",
+        "Enzyme/ScopedPtrSet.h",
         "Enzyme/Utils.h",
         "Enzyme/TypeAnalysis/*.h",
     ]),
