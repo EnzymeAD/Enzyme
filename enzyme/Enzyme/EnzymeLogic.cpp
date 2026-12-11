@@ -1603,8 +1603,8 @@ bool legalCombinedForwardReverse(
       }
     }
 
-    if (isAllocationCall(I, gutils->TLI) ||
-        isDeallocationCall(I, gutils->TLI)) {
+    if (I != origop && (isAllocationCall(I, gutils->TLI) ||
+                        isDeallocationCall(I, gutils->TLI))) {
       return;
     }
 
@@ -1690,31 +1690,25 @@ bool legalCombinedForwardReverse(
     for (auto use : I->users()) {
       todo.push_back(cast<Instruction>(use));
     }
-  };
-
-  while (!todo.empty()) {
-    auto inst = todo.front();
-    todo.pop_front();
-
-    if (inst->mayWriteToMemory()) {
+    if (I->mayWriteToMemory()) {
       auto consider = [&](Instruction *user) {
         if (!user->mayReadFromMemory())
           return false;
         if (writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                  /*maybeReader*/ user,
-                                 /*maybeWriter*/ inst)) {
-
-          propagate(user);
-          // Fast return if not legal
-          if (!legal)
-            return true;
+                                 /*maybeWriter*/ I)) {
+          if (!usetree.count(user))
+            todo.push_back(user);
         }
         return false;
       };
-      allFollowersOf(inst, consider);
-      if (!legal)
-        return false;
+      allFollowersOf(I, consider);
     }
+  };
+
+  while (!todo.empty()) {
+    auto inst = todo.front();
+    todo.pop_front();
 
     propagate(inst);
     if (!legal)
