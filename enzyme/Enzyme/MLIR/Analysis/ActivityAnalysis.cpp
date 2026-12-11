@@ -3047,11 +3047,18 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                  << " UA=" << (int)PUA << "\n";
 
   bool seenuse = false;
-  // user, predecessor
-  std::deque<std::tuple<Operation *, Value, UseActivity>> todo;
-  for (Operation *a : val.getUsers()) {
-    todo.push_back(std::make_tuple(a, val, PUA));
-  }
+  struct UserFrame {
+    Value parent;
+    UseActivity ua;
+    Value::user_iterator next;
+    Value::user_iterator end;
+  };
+  std::deque<UserFrame> queue;
+  auto pushUsers = [&](Value v, UseActivity u) {
+    if (!v.use_empty())
+      queue.push_back(UserFrame{v, u, v.user_begin(), v.user_end()});
+  };
+  pushUsers(val, PUA);
   llvm::DenseSet<std::tuple<Operation *, Value, UseActivity>> done;
 
   llvm::SmallPtrSet<Value, 1> AllocaSet;
@@ -3062,15 +3069,21 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
   // if (PUA == UseActivity::None && isAllocationCall(val, TLI))
   //   AllocaSet.insert(val);
 
-  while (todo.size()) {
+  while (!queue.empty()) {
+    UserFrame &frame = queue.front();
+    if (frame.next == frame.end) {
+      queue.pop_front();
+      continue;
+    }
     Operation *a;
     Value parent;
     UseActivity UA;
-    auto tuple = todo.front();
-    todo.pop_front();
-    if (!done.insert(tuple).second)
+    a = *frame.next;
+    ++frame.next;
+    parent = frame.parent;
+    UA = frame.ua;
+    if (!done.insert(std::make_tuple(a, parent, UA)).second)
       continue;
-    std::tie(a, parent, UA) = tuple;
 
     if (auto LI = dyn_cast<enzyme::LoadLikeInterface>(a)) {
       if (UA == UseActivity::OnlyStores)
@@ -3189,12 +3202,10 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                            << " into:\n";
             done.insert(std::make_tuple(SI.getOperation(), SI.getValue(), UA));
             for (Value TmpOrig : newAllocaSet) {
-
-              for (Operation *a : TmpOrig.getUsers()) {
-                todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                if (EnzymePrintActivity)
-                  llvm::errs() << "         ** " << *a << "\n";
-              }
+              pushUsers(TmpOrig, UA);
+              if (EnzymePrintActivity)
+                for (Operation *u : TmpOrig.getUsers())
+                  llvm::errs() << "         ** " << *u << '\n';
               AllocaSet.insert(TmpOrig);
               shouldContinue = true;
             }
@@ -3214,9 +3225,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           }
           if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
             done.insert(std::make_tuple(SI.getOperation(), SI.getAddr(), UA));
-            for (const auto a : TmpOrig.getUsers()) {
-              todo.push_back(std::make_tuple(a, TmpOrig, UA));
-            }
+            pushUsers(TmpOrig, UA);
             AllocaSet.insert(TmpOrig);
             shouldContinue = true;
             break;
@@ -3326,11 +3335,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     // This use is only active if specified
     if (UA != UseActivity::AllStores) {
       if (auto termUsers = getPotentialTerminatorUsers(a, parent)) {
-        for (auto post : *termUsers) {
-          for (Operation *postUser : post.getUsers()) {
-            todo.push_back(std::make_tuple(postUser, post, UA));
-          }
-        }
+        for (auto post : *termUsers)
+          pushUsers(post, UA);
         continue;
       }
       if (isFunctionReturn(a)) {
@@ -3403,9 +3409,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
               }
               if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
                 done.insert(std::make_tuple(a, a->getOperand(arg), UA));
-                for (Operation *a : TmpOrig.getUsers()) {
-                  todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                }
+                pushUsers(TmpOrig, UA);
                 AllocaSet.insert(TmpOrig);
                 shouldContinue = true;
                 break;
@@ -3602,11 +3606,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           }
         }
 
-        for (Value result : I->getResults()) {
-          for (Operation *u : result.getUsers()) {
-            todo.push_back(std::make_tuple(u, result, NU));
-          }
-        }
+        for (Value result : I->getResults())
+          pushUsers(result, NU);
         continue;
       }
 
@@ -3622,11 +3623,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           NU = UseActivity::None;
         }
 
-        for (Value result : I->getResults()) {
-          for (Operation *u : result.getUsers()) {
-            todo.push_back(std::make_tuple(u, result, NU));
-          }
-        }
+        for (Value result : I->getResults())
+          pushUsers(result, NU);
         continue;
       }
 
