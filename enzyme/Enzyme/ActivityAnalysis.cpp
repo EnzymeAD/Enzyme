@@ -248,6 +248,8 @@ static const StringSet<> KnownInactiveFunctions = {
     // LLVM flang runtime: inquiries, character operations and termination
     "_FortranASize",
     "_FortranASizeDim",
+    "_FortranAShape",
+    "_FortranAAny",
     "_FortranAIsContiguous",
     "_FortranAPointerIsAssociated",
     "_FortranAPointerIsAssociatedWith",

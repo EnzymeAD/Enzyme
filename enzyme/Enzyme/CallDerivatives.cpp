@@ -48,6 +48,177 @@ static bool hasSingleGCPreserveEnd(CallInst *Begin, GradientUtils *gutils) {
   return Ends == 1;
 }
 
+namespace {
+
+/// Emits calls to the LLVM flang runtime and reads the leading members of a
+/// CFI_cdesc_t: base_addr, elem_len, version (int), rank and type (one byte
+/// each). Descriptors are passed as i8 pointers.
+struct FlangRuntimeCalls {
+  Module &M;
+  /// The block for allocas.
+  BasicBlock *Allocas;
+  LLVMContext &C;
+  PointerType *PtrTy;
+  IntegerType *I32;
+  IntegerType *I64;
+  IntegerType *IndexTy;
+  uint64_t PointerBytes;
+  Constant *Null;
+  Constant *NoLine;
+
+  FlangRuntimeCalls(Module &M, BasicBlock *Allocas)
+      : M(M), Allocas(Allocas), C(M.getContext()), PtrTy(getInt8PtrTy(C)),
+        I32(Type::getInt32Ty(C)), I64(Type::getInt64Ty(C)),
+        IndexTy(M.getDataLayout().getIntPtrType(C)),
+        PointerBytes(M.getDataLayout().getPointerSize()),
+        Null(ConstantPointerNull::get(PtrTy)),
+        NoLine(ConstantInt::get(I32, 0)) {}
+
+  /// The size of a descriptor of the maximal rank, without addendum.
+  uint64_t descriptorBytes() const {
+    uint64_t IndexBytes = M.getDataLayout().getTypeStoreSize(IndexTy);
+    return 2 * PointerBytes + 8 + FlangMaxRank * 3 * IndexBytes;
+  }
+
+  Value *load(IRBuilder<> &B, Type *T, Value *Descriptor,
+              uint64_t Offset) const {
+    Value *Address =
+        B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Descriptor, Offset);
+    return B.CreateLoad(T, B.CreatePointerCast(Address, getUnqual(T)));
+  }
+  Value *base(IRBuilder<> &B, Value *Descriptor) const {
+    return load(B, PtrTy, Descriptor, 0);
+  }
+  void setBase(IRBuilder<> &B, Value *Descriptor, Value *Base) const {
+    B.CreateStore(Base, B.CreatePointerCast(Descriptor, getUnqual(PtrTy)));
+  }
+  Value *elemLen(IRBuilder<> &B, Value *Descriptor) const {
+    return B.CreateZExtOrTrunc(load(B, IndexTy, Descriptor, PointerBytes), I64);
+  }
+  Value *rank(IRBuilder<> &B, Value *Descriptor) const {
+    return B.CreateZExt(
+        load(B, B.getInt8Ty(), Descriptor, 2 * PointerBytes + 4), I32);
+  }
+  /// The CFI type code, which is signed (CFI_type_other is -1).
+  Value *type(IRBuilder<> &B, Value *Descriptor) const {
+    return B.CreateSExt(
+        load(B, B.getInt8Ty(), Descriptor, 2 * PointerBytes + 5), I32);
+  }
+
+  /// Whether the elements are REAL or COMPLEX.
+  Value *isDifferentiable(IRBuilder<> &B, Value *Descriptor) const {
+    Value *Type = type(B, Descriptor);
+    Value *AtLeast = B.CreateICmpSGE(Type, B.getInt32(FlangTypeHalfFloat));
+    Value *AtMost = B.CreateICmpSLE(Type, B.getInt32(FlangTypeFloat128Complex));
+    return B.CreateAnd(AtLeast, AtMost);
+  }
+
+  CallInst *call(IRBuilder<> &B, StringRef Name, Type *Ret,
+                 ArrayRef<Value *> Args) const {
+    SmallVector<Type *, 8> Types;
+    for (Value *Arg : Args)
+      Types.push_back(Arg->getType());
+    return B.CreateCall(
+        M.getOrInsertFunction(Name, FunctionType::get(Ret, Types, false)),
+        Args);
+  }
+  CallInst *callVoid(IRBuilder<> &B, StringRef Name,
+                     ArrayRef<Value *> Args) const {
+    return call(B, Name, Type::getVoidTy(C), Args);
+  }
+
+  Value *malloc(IRBuilder<> &B, uint64_t Bytes) const {
+    return call(B, "malloc", PtrTy, {ConstantInt::get(IndexTy, Bytes)});
+  }
+  void free(IRBuilder<> &B, Value *Pointer) const {
+    callVoid(B, "free", {Pointer});
+  }
+
+  /// \p Bytes of stack storage, zeroed at \p B.
+  Value *createZeroed(IRBuilder<> &B, uint64_t Bytes) const {
+    IRBuilder<> AB(Allocas);
+    Type *StorageTy = ArrayType::get(I64, (Bytes + 7) / 8);
+    Value *Storage = AB.CreatePointerCast(AB.CreateAlloca(StorageTy), PtrTy);
+    B.CreateMemSet(Storage, B.getInt8(0), Bytes, MaybeAlign());
+    return Storage;
+  }
+  /// Stack storage for a descriptor that the runtime establishes.
+  Value *createTemporary(IRBuilder<> &B) const {
+    return createZeroed(B, descriptorBytes());
+  }
+
+  /// SIZE(array).
+  Value *size(IRBuilder<> &B, Value *Descriptor) const {
+    return call(B, "_FortranASize", I64, {Descriptor, Null, NoLine});
+  }
+  /// SHAPE(array), in a zeroed buffer of the maximal rank.
+  Value *shape(IRBuilder<> &B, Value *Descriptor) const {
+    Value *Shape = createZeroed(B, shapeBytes());
+    callVoid(B, "_FortranAShape",
+             {Shape, Descriptor, B.getInt32(8), Null, NoLine});
+    return Shape;
+  }
+  uint64_t shapeBytes() const { return 8 * FlangMaxRank; }
+  /// The number of bytes of the elements of a contiguous array.
+  Value *dataBytes(IRBuilder<> &B, Value *Descriptor) const {
+    Value *Elements = size(B, Descriptor);
+    return B.CreateMul(Elements, elemLen(B, Descriptor));
+  }
+  /// A malloc'ed descriptor of the shadow of the array of \p Descriptor: it
+  /// is pointer associated with \p Descriptor, and has the base address of
+  /// \p Shadow. The integer members of a shadow descriptor need not mirror
+  /// the primal.
+  Value *saveShadow(IRBuilder<> &B, Value *Descriptor, Value *Shadow,
+                    uint64_t ExtraBytes = 0) const {
+    Value *Saved = malloc(B, descriptorBytes() + ExtraBytes);
+    callVoid(B, "_FortranAPointerAssociate", {Saved, Descriptor});
+    setBase(B, Saved, base(B, Shadow));
+    return Saved;
+  }
+  /// Establishes \p Temporary as a contiguous copy of \p Var.
+  void copyIn(IRBuilder<> &B, Value *Temporary, Value *Var) const {
+    callVoid(B, "_FortranACopyInAssign", {Temporary, Var, Null, NoLine});
+  }
+  /// Copies \p Temporary to \p Var and deallocates it.
+  void copyOut(IRBuilder<> &B, Value *Var, Value *Temporary) const {
+    callVoid(B, "_FortranACopyOutAssign", {Var, Temporary, Null, NoLine});
+  }
+  /// DEALLOCATE(allocatable).
+  void deallocate(IRBuilder<> &B, Value *Allocatable) const {
+    CallInst *CI = call(B, "_FortranAAllocatableDeallocate", I32,
+                        {Allocatable, B.getFalse(), Null, Null, NoLine});
+    CI->addParamAttr(1, Attribute::ZExt);
+  }
+  /// ALLOCATE(allocatable, MOLD=mold), if it is not allocated.
+  void allocateIfUnallocated(IRBuilder<> &B, Value *Allocatable,
+                             Value *Mold) const {
+    Value *Rank = rank(B, Mold);
+    callVoid(B, "_FortranAAllocatableApplyMold", {Allocatable, Mold, Rank});
+#if LLVM_VERSION_MAJOR >= 22
+    CallInst *CI =
+        call(B, "_FortranAAllocatableAllocate", I32,
+             {Allocatable, Null, B.getTrue(), Null, Null, NoLine, Null});
+    CI->addParamAttr(2, Attribute::ZExt);
+#elif LLVM_VERSION_MAJOR >= 21
+    CallInst *CI = call(B, "_FortranAAllocatableAllocate", I32,
+                        {Allocatable, Null, B.getTrue(), Null, Null, NoLine});
+    CI->addParamAttr(2, Attribute::ZExt);
+#else
+    CallInst *CI = call(B, "_FortranAAllocatableAllocate", I32,
+                        {Allocatable, B.getTrue(), Null, Null, NoLine});
+    CI->addParamAttr(1, Attribute::ZExt);
+#endif
+  }
+  /// MOVE_ALLOC(from, to).
+  void moveAlloc(IRBuilder<> &B, Value *To, Value *From) const {
+    CallInst *CI = call(B, "_FortranAMoveAlloc", I32,
+                        {To, From, Null, B.getFalse(), Null, Null, NoLine});
+    CI->addParamAttr(3, Attribute::ZExt);
+  }
+};
+
+} // namespace
+
 /// Forward mode of an MPI call whose derivative is the same call with the
 /// buffers \p ShadowArgs replaced by their shadows (for the reductions, of a
 /// sum). At vector width > 1 the call is replayed once per lane. All other
@@ -2887,9 +3058,12 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
     // void _FortranAAssign(Descriptor &to, const Descriptor &from,
     //                      const char *sourceFile, int sourceLine)
-    // is LLVM flang's assignment between descriptors; its derivative is the
-    // same assignment applied to the shadow descriptors.
-    if (funcName == "_FortranAAssign" && call.arg_size() == 4) {
+    // is LLVM flang's assignment between descriptors, and AssignSimple its
+    // variant for intrinsic types. The forward-mode derivative is the same
+    // assignment applied to the shadow descriptors.
+    if ((funcName == "_FortranAAssign" ||
+         funcName == "_FortranAAssignSimple") &&
+        call.arg_size() == 4) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError) {
         if (!gutils->isConstantInstruction(&call)) {
@@ -2903,10 +3077,31 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           Value *shadowFrom =
               gutils->invertPointerM(call.getArgOperand(1), Builder2);
 
+          // The assignment of an inactive `from` gives the shadow of `to`
+          // its shape; its REAL and COMPLEX elements are then zeroed.
+#if LLVM_VERSION_MAJOR >= 19
+          bool fromActive = !gutils->isConstantValue(call.getArgOperand(1));
+#else
+          bool fromActive = true;
+#endif
+          FlangRuntimeCalls RT(*gutils->newFunc->getParent(),
+                               gutils->inversionAllocs);
           auto rule = [&](Value *sTo, Value *sFrom) {
             auto dcall = Builder2.CreateCall(called->getFunctionType(), called,
                                              {sTo, sFrom, file, line});
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+            if (fromActive)
+              return;
+            Value *shadow = Builder2.CreatePointerCast(sTo, RT.PtrTy);
+            Value *zero = RT.createTemporary(Builder2);
+            RT.copyIn(Builder2, zero, shadow);
+            Value *bytes = RT.dataBytes(Builder2, zero);
+            Value *differentiable = RT.isDifferentiable(Builder2, zero);
+            bytes = Builder2.CreateSelect(
+                differentiable, bytes, ConstantInt::get(bytes->getType(), 0));
+            Builder2.CreateMemSet(RT.base(Builder2, zero), Builder2.getInt8(0),
+                                  bytes, MaybeAlign());
+            RT.copyOut(Builder2, shadow, zero);
           };
           applyChainRule(Builder2, rule, shadowTo, shadowFrom);
 
@@ -2914,6 +3109,420 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           return true;
         }
       }
+
+      // The reverse pass adds the adjoint of `to` to that of `from` and
+      // zeroes it. The runtime calls it makes exist since flang 19.
+#if LLVM_VERSION_MAJOR >= 19
+      if (Mode == DerivativeMode::ReverseModePrimal ||
+          Mode == DerivativeMode::ReverseModeGradient ||
+          Mode == DerivativeMode::ReverseModeCombined) {
+        Value *origTo = call.getArgOperand(0);
+        Value *origFrom = call.getArgOperand(1);
+        // Nothing flows from an inactive `to`.
+        if (gutils->isConstantValue(origTo)) {
+          if (Mode == DerivativeMode::ReverseModeGradient)
+            eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+          return true;
+        }
+        bool fromActive = !gutils->isConstantValue(origFrom);
+        FlangRuntimeCalls RT(*gutils->newFunc->getParent(),
+                             gutils->inversionAllocs);
+        Type *I8PtrTy = RT.PtrTy;
+        unsigned width = gutils->getWidth();
+        // Per lane: the shadow descriptor of `to`, saved descriptors of the
+        // shadows of `to` and `from` (or null), and the shadow allocation of
+        // `to` from before a reallocation (or null). The descriptors may be
+        // temporaries or change by the reverse pass.
+        Type *TapeTy = ArrayType::get(I8PtrTy, 4 * width);
+        IRBuilder<> BuilderA(newCall->getNextNode());
+        Value *tape;
+        if (Mode == DerivativeMode::ReverseModeGradient) {
+          tape = BuilderA.CreatePHI(TapeTy, 0);
+        } else {
+          // The assignment (re)allocated `to` if its data moved or its
+          // shape changed.
+          Value *to = BuilderZ.CreatePointerCast(
+              gutils->getNewFromOriginal(origTo), I8PtrTy);
+          Value *shapeBefore = RT.shape(BuilderZ, to);
+          Value *baseBefore = RT.base(BuilderZ, to);
+          Value *shapeAfter = RT.shape(BuilderA, to);
+          Value *compared =
+              RT.call(BuilderA, "memcmp", RT.I32,
+                      {shapeBefore, shapeAfter,
+                       ConstantInt::get(RT.IndexTy, RT.shapeBytes())});
+          Value *changed =
+              BuilderA.CreateICmpNE(compared, BuilderA.getInt32(0));
+          Value *moved =
+              BuilderA.CreateICmpNE(RT.base(BuilderA, to), baseBefore);
+          changed = BuilderA.CreateOr(changed, moved);
+          Value *bytes = RT.dataBytes(BuilderA, to);
+
+          Value *from = BuilderA.CreatePointerCast(
+              gutils->getNewFromOriginal(origFrom), I8PtrTy);
+          Value *shadowTo = gutils->invertPointerM(origTo, BuilderA);
+          Value *shadowFrom =
+              fromActive ? gutils->invertPointerM(origFrom, BuilderA) : nullptr;
+          auto lane = [&](Value *v, unsigned w) {
+            if (width > 1)
+              v = gutils->extractMeta(BuilderA, v, w);
+            return BuilderA.CreatePointerCast(v, I8PtrTy);
+          };
+          tape = UndefValue::get(TapeTy);
+          for (unsigned w = 0; w < width; ++w) {
+            Value *sTo = lane(shadowTo, w);
+            Value *unallocated = BuilderA.CreateIsNull(RT.base(BuilderA, sTo));
+            Value *needed = BuilderA.CreateOr(changed, unallocated);
+            // A reallocation moves the old shadow allocation aside, behind
+            // the saved descriptor: the reverse pass of earlier code needs
+            // it. MOVE_ALLOC from an unallocated descriptor does nothing.
+            Value *dTo = RT.malloc(BuilderA, 2 * RT.descriptorBytes());
+            Value *old = BuilderA.CreateConstInBoundsGEP1_64(
+                BuilderA.getInt8Ty(), dTo, RT.descriptorBytes());
+            BuilderA.CreateMemSet(old, BuilderA.getInt8(0),
+                                  RT.descriptorBytes(), MaybeAlign());
+            RT.moveAlloc(BuilderA, old,
+                         BuilderA.CreateSelect(needed, sTo, old));
+            RT.allocateIfUnallocated(BuilderA, sTo, to);
+            Value *zeroed = BuilderA.CreateSelect(
+                needed, bytes, ConstantInt::get(bytes->getType(), 0));
+            BuilderA.CreateMemSet(RT.base(BuilderA, sTo), BuilderA.getInt8(0),
+                                  zeroed, MaybeAlign());
+            RT.callVoid(BuilderA, "_FortranAPointerAssociate", {dTo, to});
+            RT.setBase(BuilderA, dTo, RT.base(BuilderA, sTo));
+            Value *dFrom = RT.Null;
+            if (fromActive)
+              dFrom = RT.saveShadow(BuilderA, from, lane(shadowFrom, w));
+            old = BuilderA.CreateSelect(needed, old, RT.Null);
+            tape = BuilderA.CreateInsertValue(tape, sTo, 4 * w);
+            tape = BuilderA.CreateInsertValue(tape, dTo, 4 * w + 1);
+            tape = BuilderA.CreateInsertValue(tape, dFrom, 4 * w + 2);
+            tape = BuilderA.CreateInsertValue(tape, old, 4 * w + 3);
+          }
+          if (auto I = dyn_cast<Instruction>(tape))
+            gutils->TapesToPreventRecomputation.insert(I);
+        }
+        tape = gutils->cacheForReverse(
+            BuilderA, tape, getIndex(&call, CacheType::Tape, BuilderA));
+
+        if (Mode == DerivativeMode::ReverseModeGradient ||
+            Mode == DerivativeMode::ReverseModeCombined) {
+          IRBuilder<> Builder2(&call);
+          getReverseBuilder(Builder2);
+          tape = lookup(tape, Builder2);
+          Value *file = Builder2.CreatePointerCast(
+              lookup(gutils->getNewFromOriginal(call.getArgOperand(2)),
+                     Builder2),
+              I8PtrTy);
+          Value *line = lookup(
+              gutils->getNewFromOriginal(call.getArgOperand(3)), Builder2);
+          for (unsigned w = 0; w < width; ++w) {
+            Value *sTo = Builder2.CreateExtractValue(tape, 4 * w);
+            Value *dTo = Builder2.CreateExtractValue(tape, 4 * w + 1);
+            Value *dFrom = Builder2.CreateExtractValue(tape, 4 * w + 2);
+            Value *old = Builder2.CreateExtractValue(tape, 4 * w + 3);
+
+            // Only REAL and COMPLEX elements have an adjoint to move, and a
+            // derived type is not supported.
+            BasicBlock *Adjoint = gutils->addReverseBlock(
+                Builder2.GetInsertBlock(), "flang.assign.adjoint");
+            BasicBlock *Other =
+                gutils->addReverseBlock(Adjoint, "flang.assign.other");
+            BasicBlock *Error =
+                gutils->addReverseBlock(Other, "flang.assign.error");
+            BasicBlock *Restore =
+                gutils->addReverseBlock(Error, "flang.assign.restore");
+            Value *type = RT.type(Builder2, dTo);
+            Value *active = RT.isDifferentiable(Builder2, dTo);
+            Builder2.CreateCondBr(active, Adjoint, Other);
+
+            Builder2.SetInsertPoint(Other);
+            Value *derived =
+                Builder2.CreateICmpEQ(type, Builder2.getInt32(FlangTypeStruct));
+            derived = Builder2.CreateOr(
+                derived, Builder2.CreateICmpSLT(type, Builder2.getInt32(0)));
+            Builder2.CreateCondBr(derived, Error, Restore);
+
+            Builder2.SetInsertPoint(Error);
+            Value *message = Builder2.CreatePointerCast(
+                Builder2.CreateGlobalString(
+                    "Enzyme: the derivative of a Fortran assignment does not "
+                    "support derived types"),
+                I8PtrTy);
+            RT.callVoid(Builder2, "_FortranAReportFatalUserError",
+                        {message, file, line});
+            Builder2.CreateUnreachable();
+
+            // Take the adjoint of `to` and zero it, before reading the
+            // adjoint of `from`: the two may overlap.
+            Builder2.SetInsertPoint(Adjoint);
+            Value *taken = RT.createTemporary(Builder2);
+            RT.copyIn(Builder2, taken, dTo);
+            Value *zero = RT.createTemporary(Builder2);
+            RT.copyIn(Builder2, zero, dTo);
+            Value *bytes = RT.dataBytes(Builder2, taken);
+            Builder2.CreateMemSet(RT.base(Builder2, zero), Builder2.getInt8(0),
+                                  bytes, MaybeAlign());
+            RT.copyOut(Builder2, dTo, zero);
+            if (fromActive) {
+              // dfrom = SUM(SPREAD(dfrom, rank + 1, copies), rank + 1), where
+              // the taken adjoint replaces all copies but the first. There
+              // are two copies, or one more than `to` has elements if `from`
+              // is a scalar.
+              Value *fromSize = RT.size(Builder2, dFrom);
+              Value *empty =
+                  Builder2.CreateICmpEQ(fromSize, Builder2.getInt64(0));
+              Value *divisor =
+                  Builder2.CreateSelect(empty, Builder2.getInt64(1), fromSize);
+              Value *copies =
+                  Builder2.CreateUDiv(RT.size(Builder2, taken), divisor);
+              copies = Builder2.CreateAdd(copies, Builder2.getInt64(1));
+              Value *dim = Builder2.CreateAdd(RT.rank(Builder2, dFrom),
+                                              Builder2.getInt32(1));
+              Value *stacked = RT.createTemporary(Builder2);
+              RT.callVoid(Builder2, "_FortranASpread",
+                          {stacked, dFrom, dim, copies, RT.Null, RT.NoLine});
+              Value *first =
+                  Builder2.CreateMul(fromSize, RT.elemLen(Builder2, stacked));
+              Value *rest = Builder2.CreateInBoundsGEP(
+                  Builder2.getInt8Ty(), RT.base(Builder2, stacked), first);
+              Builder2.CreateMemCpy(rest, MaybeAlign(),
+                                    RT.base(Builder2, taken), MaybeAlign(),
+                                    bytes);
+              Value *sum = RT.createTemporary(Builder2);
+              RT.callVoid(Builder2, "_FortranASumDim",
+                          {sum, stacked, dim, RT.Null, RT.NoLine, RT.Null});
+              RT.copyOut(Builder2, dFrom, sum);
+              RT.deallocate(Builder2, stacked);
+            }
+            RT.deallocate(Builder2, taken);
+            Builder2.CreateBr(Restore);
+
+            // If the augmented forward pass allocated the shadow of `to`
+            // anew, free it and move the old allocation back. MOVE_ALLOC
+            // between unallocated descriptors does nothing.
+            Builder2.SetInsertPoint(Restore);
+            Value *unused = RT.createTemporary(Builder2);
+            Value *reallocated = Builder2.CreateIsNotNull(old);
+            Value *data = RT.base(Builder2, dTo);
+            RT.free(Builder2,
+                    Builder2.CreateSelect(reallocated, data, RT.Null));
+            Value *target = Builder2.CreateSelect(reallocated, sTo, unused);
+            RT.setBase(Builder2, target, RT.Null);
+            RT.moveAlloc(Builder2, target,
+                         Builder2.CreateSelect(reallocated, old, unused));
+            RT.free(Builder2, dTo);
+            if (fromActive)
+              RT.free(Builder2, dFrom);
+          }
+        }
+        if (Mode == DerivativeMode::ReverseModeGradient)
+          eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+        return true;
+      }
+#endif
+    }
+
+    // float _FortranASumReal4(const Descriptor &x, const char *source,
+    //                         int line, int dim, const Descriptor *mask)
+    // (and SumReal8, returning double) is LLVM flang's SUM of all elements
+    // of a REAL array where `mask` (if not null) is true. Its derivative is
+    // the SUM of the shadow, and its adjoint is added to every element of
+    // the shadow that the mask selects.
+    if ((funcName == "_FortranASumReal4" || funcName == "_FortranASumReal8") &&
+        call.arg_size() == 5 &&
+        !gutils->isConstantValue(call.getArgOperand(0))) {
+      Value *origX = call.getArgOperand(0);
+      if (Mode == DerivativeMode::ForwardMode ||
+          Mode == DerivativeMode::ForwardModeError) {
+        if (gutils->isConstantValue(&call)) {
+          eraseIfUnused(call);
+          return true;
+        }
+        IRBuilder<> Builder2(&call);
+        getForwardBuilder(Builder2);
+        SmallVector<Value *, 5> args;
+        for (auto &arg : call.args())
+          args.push_back(gutils->getNewFromOriginal(arg));
+        Value *shadowX = gutils->invertPointerM(origX, Builder2);
+        auto rule = [&](Value *sX) {
+          args[0] = sX;
+          auto dcall =
+              Builder2.CreateCall(called->getFunctionType(), called, args);
+          dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+          return dcall;
+        };
+        setDiffe(&call, applyChainRule(call.getType(), Builder2, rule, shadowX),
+                 Builder2);
+        eraseIfUnused(call);
+        return true;
+      }
+
+#if LLVM_VERSION_MAJOR >= 19
+      if (Mode == DerivativeMode::ReverseModePrimal ||
+          Mode == DerivativeMode::ReverseModeGradient ||
+          Mode == DerivativeMode::ReverseModeCombined) {
+        // An inactive result has no adjoint to give to x.
+        if (gutils->isConstantValue(&call)) {
+          if (Mode == DerivativeMode::ReverseModeGradient)
+            eraseIfUnused(call);
+          return true;
+        }
+        FlangRuntimeCalls RT(*gutils->newFunc->getParent(),
+                             gutils->inversionAllocs);
+        Type *I8PtrTy = RT.PtrTy;
+        Type *FPTy = call.getType();
+        unsigned width = gutils->getWidth();
+        bool hasMask = !isa<ConstantPointerNull>(call.getArgOperand(4));
+        // Per lane a saved descriptor of the shadow of x. With a mask
+        // argument, also a saved copy of the mask (or of x, if the mask is
+        // absent), and that copy again or null if the mask is absent. The
+        // descriptors and the mask may be temporaries that are gone by the
+        // reverse pass.
+        Type *TapeTy = ArrayType::get(I8PtrTy, width + (hasMask ? 2 : 0));
+        Value *tape;
+        if (Mode == DerivativeMode::ReverseModeGradient) {
+          tape = BuilderZ.CreatePHI(TapeTy, 0);
+        } else {
+          Value *x = BuilderZ.CreatePointerCast(
+              gutils->getNewFromOriginal(origX), I8PtrTy);
+          Value *shadowX = gutils->invertPointerM(origX, BuilderZ);
+          tape = UndefValue::get(TapeTy);
+          for (unsigned w = 0; w < width; ++w) {
+            Value *sX =
+                width > 1 ? gutils->extractMeta(BuilderZ, shadowX, w) : shadowX;
+            Value *sXPtr = BuilderZ.CreatePointerCast(sX, I8PtrTy);
+            Value *saved = RT.saveShadow(BuilderZ, x, sXPtr);
+            tape = BuilderZ.CreateInsertValue(tape, saved, w);
+          }
+          if (hasMask) {
+            Value *mask = BuilderZ.CreatePointerCast(
+                gutils->getNewFromOriginal(call.getArgOperand(4)), I8PtrTy);
+            Value *absent = BuilderZ.CreateIsNull(mask);
+            Value *saved = RT.malloc(BuilderZ, RT.descriptorBytes());
+            RT.copyIn(BuilderZ, saved, BuilderZ.CreateSelect(absent, x, mask));
+            tape = BuilderZ.CreateInsertValue(tape, saved, width);
+            tape = BuilderZ.CreateInsertValue(
+                tape, BuilderZ.CreateSelect(absent, RT.Null, saved), width + 1);
+          }
+          if (auto I = dyn_cast<Instruction>(tape))
+            gutils->TapesToPreventRecomputation.insert(I);
+        }
+        tape = gutils->cacheForReverse(
+            BuilderZ, tape, getIndex(&call, CacheType::Tape, BuilderZ));
+
+        if (Mode == DerivativeMode::ReverseModeGradient ||
+            Mode == DerivativeMode::ReverseModeCombined) {
+          IRBuilder<> Builder2(&call);
+          getReverseBuilder(Builder2);
+          tape = lookup(tape, Builder2);
+          Value *dret = diffe(&call, Builder2);
+          Value *mask =
+              hasMask ? Builder2.CreateExtractValue(tape, width + 1) : nullptr;
+          for (unsigned w = 0; w < width; ++w) {
+            Value *dX = Builder2.CreateExtractValue(tape, w);
+            Value *d =
+                width > 1 ? gutils->extractMeta(Builder2, dret, w) : dret;
+            // The last block continues the reverse pass.
+            BasicBlock *Last = Builder2.GetInsertBlock();
+            auto block = [&](const Twine &Name) {
+              Last = gutils->addReverseBlock(Last, Name);
+              return Last;
+            };
+            // Adds the adjoint of the result to the elements of a
+            // contiguous array.
+            auto add = [&](Value *selected, BasicBlock *Loop,
+                           BasicBlock *Next) {
+              Value *n = RT.size(Builder2, selected);
+              Value *elements = Builder2.CreatePointerCast(
+                  RT.base(Builder2, selected), getUnqual(FPTy));
+              BasicBlock *Pre = Builder2.GetInsertBlock();
+              Builder2.CreateCondBr(
+                  Builder2.CreateICmpSGT(n, Builder2.getInt64(0)), Loop, Next);
+              Builder2.SetInsertPoint(Loop);
+              PHINode *i = Builder2.CreatePHI(RT.I64, 2);
+              i->addIncoming(Builder2.getInt64(0), Pre);
+              Value *element = Builder2.CreateInBoundsGEP(FPTy, elements, i);
+              Value *sum =
+                  Builder2.CreateFAdd(Builder2.CreateLoad(FPTy, element), d);
+              Builder2.CreateStore(sum, element);
+              Value *inc = Builder2.CreateAdd(i, Builder2.getInt64(1), "",
+                                              /*HasNUW*/ true, /*HasNSW*/ true);
+              i->addIncoming(inc, Loop);
+              Builder2.CreateCondBr(Builder2.CreateICmpSLT(inc, n), Loop, Next);
+              Builder2.SetInsertPoint(Next);
+            };
+            // dx = dx + dret
+            auto addAll = [&](BasicBlock *Loop, BasicBlock *Next) {
+              Value *copy = RT.createTemporary(Builder2);
+              RT.copyIn(Builder2, copy, dX);
+              add(copy, Loop, Next);
+              RT.copyOut(Builder2, dX, copy);
+            };
+            if (!hasMask) {
+              BasicBlock *Loop = block("flang.sum.add");
+              BasicBlock *Next = block("flang.sum.added");
+              addAll(Loop, Next);
+            } else {
+              BasicBlock *Present = block("flang.sum.mask");
+              BasicBlock *Scalar = block("flang.sum.scalar");
+              BasicBlock *All = block("flang.sum.all");
+              BasicBlock *AllLoop = block("flang.sum.all.add");
+              BasicBlock *AllNext = block("flang.sum.all.added");
+              BasicBlock *Masked = block("flang.sum.masked");
+              BasicBlock *MaskedLoop = block("flang.sum.masked.add");
+              BasicBlock *MaskedNext = block("flang.sum.masked.added");
+              BasicBlock *Done = block("flang.sum.done");
+              Builder2.CreateCondBr(Builder2.CreateIsNull(mask), All, Present);
+
+              Builder2.SetInsertPoint(Present);
+              Value *rank = RT.rank(Builder2, mask);
+              Builder2.CreateCondBr(
+                  Builder2.CreateICmpEQ(rank, Builder2.getInt32(0)), Scalar,
+                  Masked);
+
+              // A scalar mask selects all elements or none.
+              Builder2.SetInsertPoint(Scalar);
+              Value *any =
+                  RT.call(Builder2, "_FortranAAny", Builder2.getInt1Ty(),
+                          {mask, RT.Null, RT.NoLine, Builder2.getInt32(0)});
+              Builder2.CreateCondBr(any, All, Done);
+
+              Builder2.SetInsertPoint(All);
+              addAll(AllLoop, AllNext);
+              Builder2.CreateBr(Done);
+
+              // dx = UNPACK(PACK(dx, mask) + dret, mask, dx)
+              Builder2.SetInsertPoint(Masked);
+              Value *packed = RT.createTemporary(Builder2);
+              RT.callVoid(Builder2, "_FortranAPack",
+                          {packed, dX, mask, RT.Null, RT.Null, RT.NoLine});
+              add(packed, MaskedLoop, MaskedNext);
+              Value *unpacked = RT.createTemporary(Builder2);
+              RT.callVoid(Builder2, "_FortranAUnpack",
+                          {unpacked, packed, mask, dX, RT.Null, RT.NoLine});
+              RT.copyOut(Builder2, dX, unpacked);
+              RT.deallocate(Builder2, packed);
+              Builder2.CreateBr(Done);
+
+              Builder2.SetInsertPoint(Done);
+            }
+            RT.free(Builder2, dX);
+          }
+          setDiffe(
+              &call,
+              Constant::getNullValue(gutils->getShadowType(call.getType())),
+              Builder2);
+          if (hasMask) {
+            Value *saved = Builder2.CreateExtractValue(tape, width);
+            RT.deallocate(Builder2, saved);
+            RT.free(Builder2, saved);
+          }
+        }
+        if (Mode == DerivativeMode::ReverseModeGradient)
+          eraseIfUnused(call);
+        return true;
+      }
+#endif
     }
 
     // void _FortranAEtime(const Descriptor *values, const Descriptor *time,
@@ -3036,14 +3645,15 @@ bool AdjointGenerator::handleKnownCallDerivatives(
            Mode == DerivativeMode::ForwardModeError) &&
           !gutils->isConstantInstruction(&call)) {
         SmallVector<int, 2> shadowed;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size() &&
-              !gutils->isConstantValue(call.getArgOperand(i)))
-            shadowed.push_back(i);
         unsigned expected = 0;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size())
-            expected++;
+        for (int i : replay->shadowArgs) {
+          if (i < 0 || (unsigned)i >= call.arg_size() ||
+              isa<ConstantPointerNull>(call.getArgOperand(i)))
+            continue;
+          expected++;
+          if (!gutils->isConstantValue(call.getArgOperand(i)))
+            shadowed.push_back(i);
+        }
         // All descriptors inactive: nothing to replay, the primal call is all
         // there is (e.g. allocating an inactive variable next to an active
         // one in the same statement).

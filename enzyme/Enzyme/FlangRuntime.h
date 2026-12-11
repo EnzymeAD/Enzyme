@@ -31,14 +31,22 @@
 
 #include <array>
 
+// Constants of LLVM flang's ISO_Fortran_binding.h.
+enum : int {
+  FlangMaxRank = 15,
+  FlangTypeHalfFloat = 25,
+  FlangTypeFloat128Complex = 38,
+  FlangTypeStruct = 42,
+};
+
 /// A flang runtime function whose derivative replays it on shadows.
 struct FlangShadowReplay {
   const char *name;
   /// Arguments that are replaced by their shadows (descriptors, or the data
-  /// address of PointerAssociateScalar); -1 marks an unused slot. All other
-  /// arguments (bounds, type info, stat, errmsg, source location, molds) are
-  /// passed unchanged.
-  std::array<int, 2> shadowArgs;
+  /// address of PointerAssociateScalar); -1 marks an unused slot, and a null
+  /// argument is absent. All other arguments (bounds, type info, stat, errmsg,
+  /// source location, molds) are passed unchanged.
+  std::array<int, 3> shadowArgs;
   /// Whether the call allocates the data of argument 0: the new shadow memory
   /// is then zeroed, as the tangent of freshly allocated memory is zero.
   bool allocates;
@@ -46,48 +54,54 @@ struct FlangShadowReplay {
 
 static const FlangShadowReplay FlangShadowReplays[] = {
     // allocatable.h
-    {"_FortranAAllocatableInitIntrinsic", {0, -1}, false},
-    {"_FortranAAllocatableInitCharacter", {0, -1}, false},
-    {"_FortranAAllocatableInitDerived", {0, -1}, false},
-    {"_FortranAAllocatableInitIntrinsicForAllocate", {0, -1}, false},
-    {"_FortranAAllocatableInitCharacterForAllocate", {0, -1}, false},
-    {"_FortranAAllocatableInitDerivedForAllocate", {0, -1}, false},
-    {"_FortranAAllocatableApplyMold", {0, -1}, false},
-    {"_FortranAAllocatableSetBounds", {0, -1}, false},
-    {"_FortranAAllocatableSetDerivedLength", {0, -1}, false},
-    {"_FortranAAllocatableAllocate", {0, -1}, true},
-    {"_FortranAAllocatableAllocateSource", {0, 1}, false},
-    {"_FortranAMoveAlloc", {0, 1}, false},
-    {"_FortranAAllocatableDeallocate", {0, -1}, false},
-    {"_FortranAAllocatableDeallocatePolymorphic", {0, -1}, false},
-    {"_FortranAAllocatableDeallocateNoFinal", {0, -1}, false},
+    {"_FortranAAllocatableInitIntrinsic", {0, -1, -1}, false},
+    {"_FortranAAllocatableInitCharacter", {0, -1, -1}, false},
+    {"_FortranAAllocatableInitDerived", {0, -1, -1}, false},
+    {"_FortranAAllocatableInitIntrinsicForAllocate", {0, -1, -1}, false},
+    {"_FortranAAllocatableInitCharacterForAllocate", {0, -1, -1}, false},
+    {"_FortranAAllocatableInitDerivedForAllocate", {0, -1, -1}, false},
+    {"_FortranAAllocatableApplyMold", {0, -1, -1}, false},
+    {"_FortranAAllocatableSetBounds", {0, -1, -1}, false},
+    {"_FortranAAllocatableSetDerivedLength", {0, -1, -1}, false},
+    {"_FortranAAllocatableAllocate", {0, -1, -1}, true},
+    {"_FortranAAllocatableAllocateSource", {0, 1, -1}, false},
+    {"_FortranAMoveAlloc", {0, 1, -1}, false},
+    {"_FortranAAllocatableDeallocate", {0, -1, -1}, false},
+    {"_FortranAAllocatableDeallocatePolymorphic", {0, -1, -1}, false},
+    {"_FortranAAllocatableDeallocateNoFinal", {0, -1, -1}, false},
     // pointer.h
-    {"_FortranAPointerNullifyIntrinsic", {0, -1}, false},
-    {"_FortranAPointerNullifyCharacter", {0, -1}, false},
-    {"_FortranAPointerNullifyDerived", {0, -1}, false},
-    {"_FortranAPointerSetBounds", {0, -1}, false},
-    {"_FortranAPointerSetDerivedLength", {0, -1}, false},
-    {"_FortranAPointerApplyMold", {0, -1}, false},
-    {"_FortranAPointerAssociateScalar", {0, 1}, false},
-    {"_FortranAPointerAssociate", {0, 1}, false},
-    {"_FortranAPointerAssociateLowerBounds", {0, 1}, false},
-    {"_FortranAPointerAssociateRemapping", {0, 1}, false},
-    {"_FortranAPointerAssociateRemappingMonomorphic", {0, 1}, false},
-    {"_FortranAPointerAllocate", {0, -1}, true},
-    {"_FortranAPointerAllocateSource", {0, 1}, false},
-    {"_FortranAPointerDeallocate", {0, -1}, false},
-    {"_FortranAPointerDeallocatePolymorphic", {0, -1}, false},
+    {"_FortranAPointerNullifyIntrinsic", {0, -1, -1}, false},
+    {"_FortranAPointerNullifyCharacter", {0, -1, -1}, false},
+    {"_FortranAPointerNullifyDerived", {0, -1, -1}, false},
+    {"_FortranAPointerSetBounds", {0, -1, -1}, false},
+    {"_FortranAPointerSetDerivedLength", {0, -1, -1}, false},
+    {"_FortranAPointerApplyMold", {0, -1, -1}, false},
+    {"_FortranAPointerAssociateScalar", {0, 1, -1}, false},
+    {"_FortranAPointerAssociate", {0, 1, -1}, false},
+    {"_FortranAPointerAssociateLowerBounds", {0, 1, -1}, false},
+    {"_FortranAPointerAssociateRemapping", {0, 1, -1}, false},
+    {"_FortranAPointerAssociateRemappingMonomorphic", {0, 1, -1}, false},
+    {"_FortranAPointerAllocate", {0, -1, -1}, true},
+    {"_FortranAPointerAllocateSource", {0, 1, -1}, false},
+    {"_FortranAPointerDeallocate", {0, -1, -1}, false},
+    {"_FortranAPointerDeallocatePolymorphic", {0, -1, -1}, false},
     // derived-api.h
-    {"_FortranAInitialize", {0, -1}, false},
-    {"_FortranAInitializeClone", {0, 1}, false},
-    {"_FortranADestroy", {0, -1}, false},
-    {"_FortranADestroyWithoutFinalization", {0, -1}, false},
+    {"_FortranAInitialize", {0, -1, -1}, false},
+    {"_FortranAInitializeClone", {0, 1, -1}, false},
+    {"_FortranADestroy", {0, -1, -1}, false},
+    {"_FortranADestroyWithoutFinalization", {0, -1, -1}, false},
     // assign.h (_FortranAAssign itself is handled on its own)
-    {"_FortranAAssignTemporary", {0, 1}, false},
-    {"_FortranACopyInAssign", {0, 1}, false},
-    {"_FortranACopyOutAssignDirect", {0, 1}, false},
+    {"_FortranAAssignTemporary", {0, 1, -1}, false},
+    {"_FortranACopyInAssign", {0, 1, -1}, false},
+    {"_FortranACopyOutAssignDirect", {0, 1, -1}, false},
+    {"_FortranACopyOutAssign", {0, 1, -1}, false},
     // transformational.h
-    {"_FortranAShallowCopyDirect", {0, 1}, false},
+    {"_FortranAShallowCopyDirect", {0, 1, -1}, false},
+    {"_FortranAPack", {0, 1, 3}, false},
+    {"_FortranASpread", {0, 1, -1}, false},
+    {"_FortranAUnpack", {0, 1, 3}, false},
+    // reduction.h
+    {"_FortranASumDim", {0, 1, -1}, false},
 };
 
 /// The replay rule of a flang runtime function, or null.
