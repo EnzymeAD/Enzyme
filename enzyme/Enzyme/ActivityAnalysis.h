@@ -27,6 +27,7 @@
 #ifndef ENZYME_ACTIVE_VAR_H
 #define ENZYME_ACTIVE_VAR_H 1
 
+#include <cassert>
 #include <cstdint>
 #include <deque>
 
@@ -43,6 +44,8 @@
 
 #include "llvm/Support/CommandLine.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/IR/InstVisitor.h"
 
@@ -62,6 +65,106 @@ class PreProcessCache;
 // A map of MPI comm allocators (otherwise inactive) to the
 // argument of the Comm* they allocate into.
 extern const llvm::StringMap<size_t> MPIInactiveCommAllocators;
+
+/// A scoped pointer set supporting O(1) child snapshots and O(delta) merges
+/// back into a parent or sibling set without copying the underlying sets.
+template <typename T, unsigned SmallSize> class ScopedPtrSet {
+  ScopedPtrSet *Parent = nullptr;
+  llvm::SmallVector<ScopedPtrSet *, 2> Children;
+  llvm::SmallPtrSet<T, SmallSize> Local;
+  llvm::SmallPtrSet<T, 2> Erased;
+
+public:
+  ScopedPtrSet() = default;
+
+  template <typename Iter>
+  ScopedPtrSet(Iter Begin, Iter End) : Local(Begin, End) {}
+
+  explicit ScopedPtrSet(ScopedPtrSet &P) : Parent(&P) {
+    P.Children.push_back(this);
+  }
+
+  ScopedPtrSet(const ScopedPtrSet &) = delete;
+  ScopedPtrSet &operator=(const ScopedPtrSet &) = delete;
+
+  ~ScopedPtrSet() {
+    assert(Children.empty() && "Child ScopedPtrSet outlived parent");
+    if (Parent) {
+      auto &Siblings = Parent->Children;
+      for (size_t i = 0; i < Siblings.size(); ++i) {
+        if (Siblings[i] == this) {
+          Siblings[i] = Siblings.back();
+          Siblings.pop_back();
+          break;
+        }
+      }
+    }
+  }
+
+  bool count(T Val) const {
+    for (const ScopedPtrSet *Cur = this; Cur; Cur = Cur->Parent) {
+      if (Cur->Local.count(Val))
+        return true;
+      if (Cur->Erased.count(Val))
+        return false;
+    }
+    return false;
+  }
+
+  bool insert(T Val) {
+    if (count(Val))
+      return false;
+    for (ScopedPtrSet *C : Children) {
+      if (!C->Local.count(Val))
+        C->Erased.insert(Val);
+    }
+    Erased.erase(Val);
+    if (!Parent || !Parent->count(Val))
+      Local.insert(Val);
+    return true;
+  }
+
+  bool erase(T Val) {
+    if (!count(Val))
+      return false;
+    for (ScopedPtrSet *C : Children) {
+      if (!C->Erased.count(Val) && !C->Local.count(Val))
+        C->Local.insert(Val);
+    }
+    Local.erase(Val);
+    if (Parent && Parent->count(Val))
+      Erased.insert(Val);
+    return true;
+  }
+
+  void collectDiffFrom(const ScopedPtrSet &Src,
+                       llvm::SmallPtrSetImpl<T> &Out) const {
+    if (&Src == this)
+      return;
+    if (Src.Parent == this) {
+      for (T Val : Src.Local)
+        if (!count(Val))
+          Out.insert(Val);
+      return;
+    }
+    if (Src.Parent && Src.Parent == Parent) {
+      for (T Val : Src.Local)
+        if (!count(Val))
+          Out.insert(Val);
+      for (T Val : Erased)
+        if (Src.count(Val))
+          Out.insert(Val);
+      return;
+    }
+    for (const ScopedPtrSet *Cur = &Src; Cur && Cur != this;
+         Cur = Cur->Parent) {
+      for (T Val : Cur->Local) {
+        if (Src.count(Val) && !count(Val))
+          Out.insert(Val);
+      }
+    }
+  }
+};
 
 /// Helper class to analyze the differential activity
 class ActivityAnalyzer {
@@ -91,17 +194,17 @@ private:
   /// Instructions that don't propagate adjoints
   /// These instructions could return an active pointer, but
   /// do not propagate adjoints themselves
-  llvm::SmallPtrSet<llvm::Instruction *, 4> ConstantInstructions;
+  ScopedPtrSet<llvm::Instruction *, 4> ConstantInstructions;
 
   /// Instructions that could propagate adjoints
-  llvm::SmallPtrSet<llvm::Instruction *, 20> ActiveInstructions;
+  ScopedPtrSet<llvm::Instruction *, 20> ActiveInstructions;
 
   /// Values that do not contain derivative information, either
   /// directly or as a pointer to
-  llvm::SmallPtrSet<llvm::Value *, 4> ConstantValues;
+  ScopedPtrSet<llvm::Value *, 4> ConstantValues;
 
   /// Values that may contain derivative information
-  llvm::SmallPtrSet<llvm::Value *, 2> ActiveValues;
+  ScopedPtrSet<llvm::Value *, 2> ActiveValues;
 
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
@@ -168,10 +271,15 @@ private:
   /// Import known constants from an existing analyzer
   void insertConstantsFrom(TypeResults const &TR,
                            ActivityAnalyzer &Hypothesis) {
-    for (auto I : Hypothesis.ConstantInstructions) {
+    llvm::SmallPtrSet<llvm::Instruction *, 8> NewConstInsts;
+    ConstantInstructions.collectDiffFrom(Hypothesis.ConstantInstructions,
+                                         NewConstInsts);
+    for (auto *I : NewConstInsts) {
       InsertConstantInstruction(TR, I);
     }
-    for (auto V : Hypothesis.ConstantValues) {
+    llvm::SmallPtrSet<llvm::Value *, 8> NewConstVals;
+    ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, NewConstVals);
+    for (auto *V : NewConstVals) {
       InsertConstantValue(TR, V);
     }
   }
@@ -180,16 +288,21 @@ private:
   void insertAllFrom(TypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      llvm::Value *Orig, llvm::Value *Orig2 = nullptr) {
     insertConstantsFrom(TR, Hypothesis);
-    for (auto I : Hypothesis.ActiveInstructions) {
-      bool inserted = ActiveInstructions.insert(I).second;
+    llvm::SmallPtrSet<llvm::Instruction *, 8> NewActiveInsts;
+    ActiveInstructions.collectDiffFrom(Hypothesis.ActiveInstructions,
+                                       NewActiveInsts);
+    for (auto *I : NewActiveInsts) {
+      bool inserted = ActiveInstructions.insert(I);
       if (inserted && directions == 3 && EnzymeEnableRecursiveHypotheses) {
         ReEvaluateInstIfInactiveValue[Orig].insert(I);
         if (Orig2 && Orig2 != Orig)
           ReEvaluateInstIfInactiveValue[Orig2].insert(I);
       }
     }
-    for (auto V : Hypothesis.ActiveValues) {
-      bool inserted = ActiveValues.insert(V).second;
+    llvm::SmallPtrSet<llvm::Value *, 8> NewActiveVals;
+    ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, NewActiveVals);
+    for (auto *V : NewActiveVals) {
+      bool inserted = ActiveValues.insert(V);
       if (inserted && directions == 3 && EnzymeEnableRecursiveHypotheses) {
         ReEvaluateValueIfInactiveValue[Orig].insert(V);
         if (Orig2 && Orig2 != Orig)

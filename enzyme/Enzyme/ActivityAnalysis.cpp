@@ -978,12 +978,12 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
 
   // Branch, unreachable, and previously computed constants are inactive
   if (isa<UnreachableInst>(I) || isAnyBranch(I) ||
-      (ConstantInstructions.find(I) != ConstantInstructions.end())) {
+      ConstantInstructions.count(I)) {
     return true;
   }
 
   /// Previously computed inactives remain inactive
-  if ((ActiveInstructions.find(I) != ActiveInstructions.end())) {
+  if (ActiveInstructions.count(I)) {
     return false;
   }
 
@@ -1182,7 +1182,7 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
               continue;
             }
             Value *obj = getBaseObject(CB->getArgOperand(i));
-            if (ConstantValues.find(obj) != ConstantValues.end()) {
+            if (ConstantValues.count(obj)) {
               continue;
             }
             // Memory that is not local to this function (an sret-like
@@ -1219,8 +1219,7 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
             }
           }
 
-          if (legal && (I->getType()->isVoidTy() ||
-                        ConstantValues.find(I) != ConstantValues.end() ||
+          if (legal && (I->getType()->isVoidTy() || ConstantValues.count(I) ||
                         DownHypothesis->isValueInactiveFromUsers(
                             TR, I, UseActivity::None))) {
             if (EnzymePrintActivity)
@@ -1357,12 +1356,12 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
   }
 
   /// If we've already shown this value to be inactive
-  if (ConstantValues.find(Val) != ConstantValues.end()) {
+  if (ConstantValues.count(Val)) {
     return true;
   }
 
   /// If we've already shown this value to be active
-  if (ActiveValues.find(Val) != ActiveValues.end()) {
+  if (ActiveValues.count(Val)) {
     return false;
   }
 
