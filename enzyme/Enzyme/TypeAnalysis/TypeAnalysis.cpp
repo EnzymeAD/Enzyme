@@ -7396,6 +7396,18 @@ const TypeTree &TypeResults::query(Value *val) const {
   return analyzer->getAnalysis(val);
 }
 
+TypeTree TypeResults::queryOrTrueType(Value *val, size_t size) const {
+  if (auto *I = dyn_cast<Instruction>(val)) {
+    if (auto MD = hasMetadata(I, "enzyme_truetype")) {
+      auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+      if (size == 0 && val->getType()->isSized())
+        size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+      return TypeTree::fromTrueTypeMD(MD, size, DL);
+    }
+  }
+  return query(val);
+}
+
 // Returns last non-padding/alignment location of the corresponding subtype T.
 size_t skippedBytes(SmallSet<size_t, 8> &offs, Type *T, const DataLayout &DL,
                     size_t offset = 0) {
