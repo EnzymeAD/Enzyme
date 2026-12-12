@@ -1289,19 +1289,41 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(
 
   assert(prediff);
 
+  const DataLayout &DL = oldFunc->getParent()->getDataLayout();
   BasicBlock *merge = nullptr;
 
   while (1) {
     unsigned nextStart = size;
 
-    auto dt = vd[{-1}];
-    for (size_t i = start; i < size; ++i) {
+    ConcreteType dt = vd[{-1}];
+    for (size_t i = start; i < size;) {
+      ConcreteType next = vd[{(int)i}];
+      if (i == start && next == BaseType::Anything) {
+        dt = next;
+        ++i;
+        continue;
+      }
       bool Legal = true;
-      dt.checkedOrIn(vd[{(int)i}], /*PointerIntSame*/ true, Legal);
+      ConcreteType tmp = dt;
+      tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
+      // Prevent fusion of {Anything, non-Anything} so Anything does not
+      // overwrite a known Float type in checkedOrIn.
+      if ((dt == BaseType::Anything &&
+           (next != BaseType::Anything && next.isKnown())) ||
+          (next == BaseType::Anything &&
+           (dt != BaseType::Anything && dt.isKnown())))
+        Legal = false;
       if (!Legal) {
         nextStart = i;
         break;
       }
+      dt = tmp;
+      if (Type *flt = next.isFloat())
+        i += DL.getTypeSizeInBits(flt) / 8;
+      else if (next == BaseType::Pointer)
+        i += DL.getPointerSizeInBits() / 8;
+      else
+        ++i;
     }
     if (!dt.isKnown()) {
       TR.dump();
