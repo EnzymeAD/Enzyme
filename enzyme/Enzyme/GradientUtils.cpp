@@ -5942,6 +5942,43 @@ Constant *getInitializedGlobalShadowInit(GlobalVariable &GV) {
   return Init;
 }
 
+/// If byte offset `Off` of LLVM type `Ty` is the start of a `PointerType`
+/// element, return that pointer's byte size; otherwise return 0.
+static size_t pointerSizeAtOffset(Type *Ty, size_t Off, const DataLayout &DL) {
+  while (true) {
+    if (auto *PT = dyn_cast<PointerType>(Ty))
+      return Off == 0 ? DL.getPointerSize(PT->getAddressSpace()) : 0;
+    if (auto *ST = dyn_cast<StructType>(Ty)) {
+      const StructLayout *SL = DL.getStructLayout(ST);
+      if (Off >= SL->getSizeInBytes())
+        return 0;
+      unsigned Idx = SL->getElementContainingOffset(Off);
+      Off -= SL->getElementOffset(Idx);
+      Ty = ST->getElementType(Idx);
+      continue;
+    }
+    if (auto *AT = dyn_cast<ArrayType>(Ty)) {
+      Type *ElTy = AT->getElementType();
+      size_t ElSize = DL.getTypeAllocSize(ElTy).getFixedValue();
+      if (ElSize == 0 || Off >= AT->getNumElements() * ElSize)
+        return 0;
+      Off %= ElSize;
+      Ty = ElTy;
+      continue;
+    }
+    if (auto *VT = dyn_cast<FixedVectorType>(Ty)) {
+      Type *ElTy = VT->getElementType();
+      size_t ElSize = (DL.getTypeSizeInBits(ElTy) + 7) / 8;
+      if (ElSize == 0 || Off >= VT->getNumElements() * ElSize)
+        return 0;
+      Off %= ElSize;
+      Ty = ElTy;
+      continue;
+    }
+    return 0;
+  }
+}
+
 Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                                      TypeTree TT) {
   assert(oval && "expected non-null value to invert");
@@ -6126,6 +6163,14 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
             bb.CreateStore(Constant::getNullValue(flt), ptr);
             size_t chunk = DL.getTypeSizeInBits(flt) / 8;
             i += chunk;
+          } else if (!CT2.isKnown()) {
+            if (size_t ptrSize = pointerSizeAtOffset(oval->getType(), i, DL)) {
+              i += ptrSize;
+              continue;
+            }
+            auto ptr = bb.CreateConstInBoundsGEP2_32(AT, cur, 0, i);
+            bb.CreateStore(Constant::getNullValue(bb.getInt8Ty()), ptr);
+            i++;
           } else if (CT2 != BaseType::Integer) {
             auto ptr = bb.CreateConstInBoundsGEP2_32(AT, cur, 0, i);
             bb.CreateStore(Constant::getNullValue(bb.getInt8Ty()), ptr);
