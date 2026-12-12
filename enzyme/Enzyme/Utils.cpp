@@ -3427,12 +3427,9 @@ void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
       // if store doesn't come before, exit.
 
       if (store != inst) {
-        BasicBlock::const_iterator It = storeBlk->begin();
-        for (; &*It != store && &*It != inst; ++It)
-          /*empty*/;
         // if inst comes first (e.g. before store) in the
         // block, return true
-        if (&*It == inst) {
+        if (inst->comesBefore(store)) {
           results.push_back(store);
         }
       }
