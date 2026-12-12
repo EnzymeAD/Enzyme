@@ -146,7 +146,8 @@ bool isFlangRuntimeNoFree(llvm::StringRef name) {
 
 bool attributeKnownFunctions(llvm::Function &F) {
   bool changed = false;
-  if (F.getName() == "fprintf") {
+  auto name = getFuncName(&F);
+  if (name == "fprintf") {
     for (auto &arg : F.args()) {
       if (arg.getType()->isPointerTy()) {
         addFunctionNoCapture(&F, arg.getArgNo());
@@ -179,13 +180,20 @@ bool attributeKnownFunctions(llvm::Function &F) {
       }
     }
   }
-  if (F.getName() == "memcmp") {
+  if (name == "memcmp" || name == "bcmp" || name == "strcmp" ||
+      name == "strncmp" || name == "strspn" || name == "strcspn") {
+    auto *FT = F.getFunctionType();
+    bool allPtrArgs = FT->getNumParams() >= 2 &&
+                      FT->getParamType(0)->isPointerTy() &&
+                      FT->getParamType(1)->isPointerTy();
     changed = true;
 #if LLVM_VERSION_MAJOR >= 16
-    F.setOnlyAccessesArgMemory();
+    if (allPtrArgs)
+      F.setOnlyAccessesArgMemory();
     F.setOnlyReadsMemory();
 #else
-    F.addFnAttr(Attribute::ArgMemOnly);
+    if (allPtrArgs)
+      F.addFnAttr(Attribute::ArgMemOnly);
     F.addFnAttr(Attribute::ReadOnly);
 #endif
     F.addFnAttr(Attribute::NoUnwind);
@@ -193,8 +201,92 @@ bool attributeKnownFunctions(llvm::Function &F) {
     F.addFnAttr(Attribute::WillReturn);
     F.addFnAttr(Attribute::NoFree);
     F.addFnAttr(Attribute::NoSync);
-    for (int i = 0; i < 2; i++)
-      if (F.getFunctionType()->getParamType(i)->isPointerTy()) {
+    F.addAttribute(
+        AttributeList::FunctionIndex,
+        Attribute::get(F.getContext(), "enzyme_no_escaping_allocation"));
+    for (unsigned i = 0; i < 2 && i < FT->getNumParams(); i++)
+      if (FT->getParamType(i)->isPointerTy()) {
+        addFunctionNoCapture(&F, i);
+        F.addParamAttr(i, Attribute::ReadOnly);
+      }
+  }
+  if (name == "strlen" || name == "strnlen" || name == "wcslen") {
+    auto *FT = F.getFunctionType();
+    bool ptrArg = FT->getNumParams() >= 1 && FT->getParamType(0)->isPointerTy();
+    changed = true;
+#if LLVM_VERSION_MAJOR >= 16
+    if (ptrArg)
+      F.setOnlyAccessesArgMemory();
+    F.setOnlyReadsMemory();
+#else
+    if (ptrArg)
+      F.addFnAttr(Attribute::ArgMemOnly);
+    F.addFnAttr(Attribute::ReadOnly);
+#endif
+    F.addFnAttr(Attribute::NoUnwind);
+    F.addFnAttr(Attribute::NoRecurse);
+    F.addFnAttr(Attribute::WillReturn);
+    F.addFnAttr(Attribute::NoFree);
+    F.addFnAttr(Attribute::NoSync);
+    F.addAttribute(
+        AttributeList::FunctionIndex,
+        Attribute::get(F.getContext(), "enzyme_no_escaping_allocation"));
+    if (ptrArg) {
+      addFunctionNoCapture(&F, 0);
+      F.addParamAttr(0, Attribute::ReadOnly);
+    }
+  }
+  if (name == "memchr" || name == "memrchr" || name == "strchr" ||
+      name == "strrchr" || name == "strstr" || name == "strpbrk") {
+    auto *FT = F.getFunctionType();
+    bool twoPtrs = name == "strstr" || name == "strpbrk";
+    bool allPtrArgs =
+        FT->getNumParams() >= 1 && FT->getParamType(0)->isPointerTy() &&
+        (!twoPtrs ||
+         (FT->getNumParams() >= 2 && FT->getParamType(1)->isPointerTy()));
+    changed = true;
+#if LLVM_VERSION_MAJOR >= 16
+    if (allPtrArgs)
+      F.setOnlyAccessesArgMemory();
+    F.setOnlyReadsMemory();
+#else
+    if (allPtrArgs)
+      F.addFnAttr(Attribute::ArgMemOnly);
+    F.addFnAttr(Attribute::ReadOnly);
+#endif
+    F.addFnAttr(Attribute::NoUnwind);
+    F.addFnAttr(Attribute::NoRecurse);
+    F.addFnAttr(Attribute::WillReturn);
+    F.addFnAttr(Attribute::NoFree);
+    F.addFnAttr(Attribute::NoSync);
+    F.addAttribute(
+        AttributeList::FunctionIndex,
+        Attribute::get(F.getContext(), "enzyme_no_escaping_allocation"));
+    if (FT->getNumParams() >= 1 && FT->getParamType(0)->isPointerTy())
+      F.addParamAttr(0, Attribute::ReadOnly);
+    if (twoPtrs && FT->getNumParams() >= 2 &&
+        FT->getParamType(1)->isPointerTy()) {
+      addFunctionNoCapture(&F, 1);
+      F.addParamAttr(1, Attribute::ReadOnly);
+    }
+  }
+  if (name == "strcoll" || name == "strcasecmp" || name == "strncasecmp") {
+    auto *FT = F.getFunctionType();
+    changed = true;
+#if LLVM_VERSION_MAJOR >= 16
+    F.setOnlyReadsMemory();
+#else
+    F.addFnAttr(Attribute::ReadOnly);
+#endif
+    F.addFnAttr(Attribute::NoUnwind);
+    F.addFnAttr(Attribute::NoRecurse);
+    F.addFnAttr(Attribute::WillReturn);
+    F.addFnAttr(Attribute::NoFree);
+    F.addAttribute(
+        AttributeList::FunctionIndex,
+        Attribute::get(F.getContext(), "enzyme_no_escaping_allocation"));
+    for (unsigned i = 0; i < 2 && i < FT->getNumParams(); i++)
+      if (FT->getParamType(i)->isPointerTy()) {
         addFunctionNoCapture(&F, i);
         F.addParamAttr(i, Attribute::ReadOnly);
       }
@@ -241,7 +333,6 @@ bool attributeKnownFunctions(llvm::Function &F) {
 #endif
     }
   }
-  auto name = getFuncName(&F);
   if (canonMPIName == "MPI_Isend") {
     auto FT = F.getFunctionType();
     bool PointerABI = true;

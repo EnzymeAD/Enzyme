@@ -6691,7 +6691,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
 
   TargetLibraryInfo &TLI = PPC.FAM.getResult<TargetLibraryAnalysis>(*F);
 
-  if (isAllocationFunction(F->getName(), TLI))
+  StringRef funcName = getFuncName(F);
+  if (isAllocationFunction(funcName, TLI))
     return F;
 
   // clang-format off
@@ -6913,8 +6914,24 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
                         "fprintf",
                         "fputc",
                          "memchr",
+                         "memrchr",
+                         "memcmp",
+                         "bcmp",
+                         "strcmp",
+                         "strncmp",
+                         "strcoll",
+                         "strcasecmp",
+                         "strncasecmp",
+                         "strspn",
+                         "strcspn",
+                         "strchr",
+                         "strrchr",
+                         "strstr",
+                         "strpbrk",
                          "time",
                          "strlen",
+                         "strnlen",
+                         "wcslen",
                          "__cxa_begin_catch",
                          "__cxa_guard_acquire",
                          "__cxa_guard_release",
@@ -6948,7 +6965,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   };
   // clang-format on
 
-  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()))
+  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()) ||
+      NoFrees.count(funcName))
     return F;
 
   std::string demangledName = llvm::demangle(F->getName().str());
@@ -6967,9 +6985,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   // These LLVM flang runtime functions do not free memory of the program.
   // They are not marked nofree, since the I/O runtime frees its own I/O
   // statement state.
-  if (isFlangRuntimeNoFree(F->getName()) ||
-      isRustInactiveRuntimeFunction(F->getName()) ||
-      isRustPrintFunction(F->getName()))
+  if (isFlangRuntimeNoFree(funcName) ||
+      isRustInactiveRuntimeFunction(funcName) || isRustPrintFunction(funcName))
     return F;
 
   switch (F->getIntrinsicID()) {
@@ -7075,7 +7092,12 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
       }
       if (isDeallocationFunction(funcName, TLI))
         toErase.push_back(&I);
-      else {
+      else if (startsWith(funcName, "julia.atomicmodify.")) {
+        if (auto CI = dyn_cast<CallBase>(&I)) {
+          if (CI->arg_size() >= 2)
+            CI->setArgOperand(1, CreateNoFree(context, CI->getArgOperand(1)));
+        }
+      } else {
         if (auto CI = dyn_cast<CallInst>(&I)) {
           auto callval = CI->getCalledOperand();
           CI->setCalledOperand(CreateNoFree(context, callval));
