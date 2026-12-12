@@ -2464,7 +2464,7 @@ public:
               8;
 
         unsigned start = 0;
-        const auto &vd = TR.query(&EVI);
+        auto vd = TR.queryOrTrueType(&EVI);
 
         while (1) {
           unsigned nextStart = storeSize;
