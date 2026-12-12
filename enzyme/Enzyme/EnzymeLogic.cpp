@@ -2144,8 +2144,6 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
 
   TimeTraceScope timeScope("CreateAugmentedPrimal", todiff->getName());
 
-  assert(nowrite_shadows.size() == todiff->arg_size());
-
   if (returnUsed)
     assert(!todiff->getReturnType()->isEmptyTy() &&
            !todiff->getReturnType()->isVoidTy());
@@ -2170,10 +2168,12 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                            runtimeActivity,
                            strongZero};
 
-  if (_overwritten_args.size() != todiff->arg_size()) {
+  if (_overwritten_args.size() != todiff->arg_size() ||
+      nowrite_shadows.size() != todiff->arg_size()) {
     std::string s;
     llvm::raw_string_ostream ss(s);
     ss << " overwritten_args.size() [" << _overwritten_args.size()
+       << "] / nowrite_shadows.size() [" << nowrite_shadows.size()
        << "] != todiff->arg_size()\n";
     ss << "todiff: " << *todiff << "\n";
     if (context.req) {
@@ -2198,6 +2198,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   }
 
   assert(_overwritten_args.size() == todiff->arg_size());
+  assert(nowrite_shadows.size() == todiff->arg_size() &&
+         "nowrite_shadows size must match todiff argument count");
   assert(constant_args.size() == todiff->getFunctionType()->getNumParams());
 
   auto found = AugmentedCachedFunctions.find(tup);

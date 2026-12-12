@@ -5848,6 +5848,71 @@ public:
     CallInst *newCall = cast<CallInst>(gutils->getNewFromOriginal(&call));
     Module &M = *call.getParent()->getParent()->getParent();
 
+    FunctionType *calledFT =
+        called ? called->getFunctionType() : call.getFunctionType();
+    unsigned numParams = calledFT->getNumParams();
+
+    auto emitCallArgError = [&](const std::string &msg) {
+      EmitNoDerivativeError(msg, call, gutils, BuilderZ);
+      if (!gutils->isConstantValue(&call) && !call.getType()->isVoidTy() &&
+          !call.getType()->isTokenTy()) {
+        Value *zeroShadow =
+            Constant::getNullValue(gutils->getShadowType(call.getType()));
+        auto ifound = gutils->invertedPointers.find(&call);
+        if (ifound != gutils->invertedPointers.end()) {
+          if (auto *placeholder = dyn_cast<PHINode>(&*ifound->second);
+              placeholder && placeholder->getNumIncomingValues() == 0)
+            resolveShadowPlaceholder(call, zeroShadow);
+        } else {
+          gutils->invertedPointers.insert(std::make_pair(
+              (const Value *)&call, InvertedPointerVH(gutils, zeroShadow)));
+        }
+      }
+      if (Mode == DerivativeMode::ReverseModeGradient ||
+          Mode == DerivativeMode::ForwardModeSplit) {
+        if (!call.getType()->isVoidTy()) {
+          for (auto &U : make_early_inc_range(newCall->uses())) {
+            U.set(UndefValue::get(call.getType()));
+          }
+        }
+        eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+      }
+    };
+
+    if (called && (calledFT->isVarArg() ? call.arg_size() < numParams
+                                        : call.arg_size() != numParams)) {
+      std::string s;
+      llvm::raw_string_ostream ss(s);
+      ss << "Number of arg operands != function parameters\n" << call;
+      emitCallArgError(ss.str());
+      return;
+    }
+
+    if (calledFT->isVarArg()) {
+      for (unsigned i = numParams; i < call.arg_size(); ++i) {
+        if (!gutils->isConstantValue(call.getArgOperand(i))) {
+          std::string s;
+          llvm::raw_string_ostream ss(s);
+          ss << "Cannot differentiate variadic call with active or duplicated "
+                "variadic argument "
+             << i << " (" << *call.getArgOperand(i) << ")\n"
+             << call;
+          emitCallArgError(ss.str());
+          return;
+        }
+      }
+    }
+
+    bool sub_subsequent_calls_may_write = subsequent_calls_may_write;
+    std::vector<bool> sub_overwritten_args = overwritten_args;
+    if (called && sub_overwritten_args.size() > numParams) {
+      for (unsigned i = numParams; i < sub_overwritten_args.size(); ++i) {
+        if (sub_overwritten_args[i])
+          sub_subsequent_calls_may_write = true;
+      }
+      sub_overwritten_args.resize(numParams);
+    }
+
     bool foreignFunction = called == nullptr;
 
     FnTypeInfo nextTypeInfo(called);
@@ -5879,7 +5944,7 @@ public:
       std::map<int, Type *> gradByVal;
       std::map<int, std::vector<Attribute>> structAttrs;
 
-      for (unsigned i = 0; i < call.arg_size(); ++i) {
+      for (unsigned i = 0; i < numParams; ++i) {
 
         if (call.paramHasAttr(i, Attribute::StructRet)) {
           structAttrs[args.size()].push_back(Attribute::get(
@@ -6027,6 +6092,30 @@ public:
         args.push_back(tape);
       }
 
+      for (unsigned i = numParams; i < call.arg_size(); ++i) {
+        if (call.paramHasAttr(i, Attribute::StructRet)) {
+          structAttrs[args.size()].push_back(Attribute::get(
+              call.getContext(), "enzyme_sret",
+              convertSRetTypeToString(call.getParamAttr(i, Attribute::StructRet)
+                                          .getValueAsType())));
+        }
+        for (auto attr : {"enzymejl_returnRoots", "enzymejl_parmtype",
+                          "enzymejl_parmtype_ref", "enzyme_type",
+                          "enzymejl_sret_union_bytes", "enzymejl_rooted_typ"})
+          if (call.getAttributes().hasParamAttr(i, attr)) {
+            structAttrs[args.size()].push_back(call.getParamAttr(i, attr));
+          }
+        for (auto ty : PrimalParamAttrsToPreserve)
+          if (call.getAttributes().hasParamAttr(i, ty)) {
+            auto attr = call.getAttributes().getParamAttr(i, ty);
+            structAttrs[args.size()].push_back(attr);
+          }
+        if (call.isByValArgument(i)) {
+          gradByVal[args.size()] = call.getParamByValType(i);
+        }
+        args.push_back(gutils->getNewFromOriginal(call.getArgOperand(i)));
+      }
+
       Value *newcalled = nullptr;
       FunctionType *FT = nullptr;
 
@@ -6038,7 +6127,7 @@ public:
             ((DiffeGradientUtils *)gutils)->FreeMemory, gutils->runtimeActivity,
             gutils->strongZero, gutils->getWidth(),
             tape ? tape->getType() : nullptr, nextTypeInfo,
-            subsequent_calls_may_write, overwritten_args,
+            sub_subsequent_calls_may_write, sub_overwritten_args,
             /*augmented*/ subdata);
         FT = cast<Function>(newcalled)->getFunctionType();
       } else {
@@ -6076,6 +6165,8 @@ public:
           BundleTypes.push_back(ValueType::Primal);
         else
           BundleTypes.push_back(ValueType::Both);
+      for (unsigned i = numParams; i < call.arg_size(); ++i)
+        BundleTypes.push_back(ValueType::Primal);
 
       auto Defs = gutils->getInvertedBundles(&call, BundleTypes, Builder2,
                                              /*lookup*/ false);
@@ -6169,8 +6260,12 @@ public:
     SmallVector<ValueType, 2> PreBundleTypes;
     SmallVector<ValueType, 2> BundleTypes;
     std::vector<bool> nowrite_shadows;
+    SmallVector<Value *, 4> revVarargs;
+    std::map<int, std::vector<Attribute>> preVarargAttrs;
+    std::map<int, Type *> revVarargByVal;
+    std::map<int, std::vector<Attribute>> revVarargAttrs;
 
-    for (unsigned i = 0; i < call.arg_size(); ++i) {
+    for (unsigned i = 0; i < numParams; ++i) {
 
       auto argi = gutils->getNewFromOriginal(call.getArgOperand(i));
 
@@ -6394,15 +6489,41 @@ public:
       PreBundleTypes.push_back(preType);
       BundleTypes.push_back(revType);
     }
-    if (called) {
-      if (call.arg_size() !=
-          cast<Function>(called)->getFunctionType()->getNumParams()) {
-        llvm::errs() << *gutils->oldFunc->getParent() << "\n";
-        llvm::errs() << *gutils->oldFunc << "\n";
-        llvm::errs() << call << "\n";
-        llvm::errs() << " number of arg operands != function parameters\n";
-        EmitFailure("MismatchArgs", call.getDebugLoc(), &call,
-                    "Number of arg operands != function parameters\n", call);
+
+    for (unsigned i = numParams; i < call.arg_size(); ++i) {
+      auto argi = gutils->getNewFromOriginal(call.getArgOperand(i));
+      unsigned varargIdx = i - numParams;
+      if (call.isByValArgument(i)) {
+        preByVal[pre_args.size()] = call.getParamByValType(i);
+        revVarargByVal[varargIdx] = call.getParamByValType(i);
+      }
+      auto collectAttrs = [&](std::vector<Attribute> &dst) {
+        for (auto attr : {"enzymejl_returnRoots", "enzymejl_parmtype",
+                          "enzymejl_parmtype_ref", "enzyme_type",
+                          "enzymejl_sret_union_bytes", "enzymejl_rooted_typ"})
+          if (call.getAttributes().hasParamAttr(i, attr)) {
+            dst.push_back(call.getParamAttr(i, attr));
+          }
+        if (call.paramHasAttr(i, Attribute::StructRet)) {
+          dst.push_back(Attribute::get(
+              call.getContext(), "enzyme_sret",
+              convertSRetTypeToString(call.getParamAttr(i, Attribute::StructRet)
+                                          .getValueAsType())));
+        }
+        for (auto ty : PrimalParamAttrsToPreserve)
+          if (call.getAttributes().hasParamAttr(i, ty)) {
+            dst.push_back(call.getAttributes().getParamAttr(i, ty));
+          }
+      };
+      collectAttrs(preVarargAttrs[pre_args.size()]);
+      pre_args.push_back(argi);
+      PreBundleTypes.push_back(ValueType::Primal);
+      if (Mode != DerivativeMode::ReverseModePrimal) {
+        IRBuilder<> Builder2(&call);
+        getReverseBuilder(Builder2);
+        collectAttrs(revVarargAttrs[varargIdx]);
+        revVarargs.push_back(lookup(argi, Builder2));
+        BundleTypes.push_back(ValueType::Primal);
       }
     }
 
@@ -6485,9 +6606,9 @@ public:
               RequestContext(&call, &BuilderZ), cast<Function>(called),
               subretType, argsInverted, TR.analyzer->interprocedural,
               /*return is used*/ subretused, shadowReturnUsed, nextTypeInfo,
-              subsequent_calls_may_write, overwritten_args, nowrite_shadows,
-              false, gutils->runtimeActivity, gutils->strongZero,
-              gutils->getWidth(), gutils->AtomicAdd);
+              sub_subsequent_calls_may_write, sub_overwritten_args,
+              nowrite_shadows, false, gutils->runtimeActivity,
+              gutils->strongZero, gutils->getWidth(), gutils->AtomicAdd);
           if (Mode == DerivativeMode::ReverseModePrimal) {
             assert(augmentedReturn);
             auto subaugmentations =
@@ -6560,17 +6681,20 @@ public:
           for (unsigned i = 0; i < pre_args.size(); ++i) {
             assert(pre_args[i]);
             assert(pre_args[i]->getType());
-            llvm::errs() << "args[" << i << "] = " << *pre_args[i]
-                         << " FT:" << *FT->getParamType(i) << "\n";
+            llvm::errs() << "args[" << i << "] = " << *pre_args[i];
+            if (i < FT->getNumParams())
+              llvm::errs() << " FT:" << *FT->getParamType(i);
+            llvm::errs() << "\n";
           }
           assert(0 && "calling with wrong number of arguments");
           exit(1);
         }
 
-        if (pre_args.size() != FT->getNumParams())
+        if (FT->isVarArg() ? pre_args.size() < FT->getNumParams()
+                           : pre_args.size() != FT->getNumParams())
           goto badaugmentedfn;
 
-        for (unsigned i = 0; i < pre_args.size(); ++i) {
+        for (unsigned i = 0; i < FT->getNumParams(); ++i) {
           if (pre_args[i]->getType() == FT->getParamType(i))
             continue;
           else if (!call.getCalledFunction())
@@ -6595,6 +6719,10 @@ public:
         }
 
         for (auto &pair : structAttrs) {
+          for (auto val : pair.second)
+            augmentcall->addParamAttr(pair.first, val);
+        }
+        for (auto &pair : preVarargAttrs) {
           for (auto val : pair.second)
             augmentcall->addParamAttr(pair.first, val);
         }
@@ -6945,8 +7073,8 @@ public:
               .todiff = cast<Function>(called),
               .retType = subretType,
               .constant_args = argsInverted,
-              .subsequent_calls_may_write = subsequent_calls_may_write,
-              .overwritten_args = overwritten_args,
+              .subsequent_calls_may_write = sub_subsequent_calls_may_write,
+              .overwritten_args = sub_overwritten_args,
               .returnUsed = replaceFunction && subretused,
               .shadowReturnUsed = shadowReturnUsed && replaceFunction,
               .mode = subMode,
@@ -7011,6 +7139,14 @@ public:
       args.push_back(ntape);
     }
 
+    unsigned revVarargOffset = args.size();
+    for (auto &pair : revVarargByVal) {
+      gradByVal[revVarargOffset + pair.first] = pair.second;
+    }
+    for (Value *va : revVarargs) {
+      args.push_back(va);
+    }
+
     assert(newcalled);
     assert(FT);
 
@@ -7028,17 +7164,20 @@ public:
       for (unsigned i = 0; i < args.size(); ++i) {
         assert(args[i]);
         assert(args[i]->getType());
-        llvm::errs() << "args[" << i << "] = " << *args[i]
-                     << " FT:" << *FT->getParamType(i) << "\n";
+        llvm::errs() << "args[" << i << "] = " << *args[i];
+        if (i < FT->getNumParams())
+          llvm::errs() << " FT:" << *FT->getParamType(i);
+        llvm::errs() << "\n";
       }
       assert(0 && "calling with wrong number of arguments");
       exit(1);
     }
 
-    if (args.size() != FT->getNumParams())
+    if (FT->isVarArg() ? args.size() < FT->getNumParams()
+                       : args.size() != FT->getNumParams())
       goto badfn;
 
-    for (unsigned i = 0; i < args.size(); ++i) {
+    for (unsigned i = 0; i < FT->getNumParams(); ++i) {
       if (args[i]->getType() == FT->getParamType(i))
         continue;
       else if (!call.getCalledFunction())
@@ -7063,6 +7202,10 @@ public:
       for (auto val : pair.second)
         diffes->addParamAttr(pair.first, val);
     }
+    for (auto &pair : revVarargAttrs) {
+      for (auto val : pair.second)
+        diffes->addParamAttr(revVarargOffset + pair.first, val);
+    }
 
     unsigned structidx = 0;
     if (replaceFunction) {
@@ -7072,7 +7215,7 @@ public:
         structidx++;
     }
 
-    for (unsigned i = 0; i < call.arg_size(); ++i) {
+    for (unsigned i = 0; i < argsInverted.size(); ++i) {
       if (argsInverted[i] == DIFFE_TYPE::OUT_DIFF) {
         Value *diffeadd = Builder2.CreateExtractValue(diffes, {structidx});
         ++structidx;
