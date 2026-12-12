@@ -30,6 +30,7 @@
 
 #include <llvm/Config/llvm-config.h>
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 
@@ -265,6 +266,9 @@ private:
 
   std::map<llvm::Value *, std::pair<bool, bool>> mriseen;
   bool mustRemainInteger(llvm::Value *val, bool *returned = nullptr);
+
+  llvm::DenseMap<llvm::Value *, bool> fbcseen;
+  bool flowsToFloatBitCast(llvm::Value *val);
 
 public:
   /// Calling context

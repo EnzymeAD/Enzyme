@@ -2577,11 +2577,16 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     }
 
     if (EnzymeStrictAliasing || seen) {
+      bool skipIntToFloat = phi.getType()->isIntOrIntVectorTy() &&
+                            upVal.Inner0().isFloat() &&
+                            flowsToFloatBitCast(&phi);
       auto L = LI.getLoopFor(phi.getParent());
       bool isHeader = L && L->getHeader() == phi.getParent();
       for (size_t i = 0, end = phi.getNumIncomingValues(); i < end; ++i) {
         if (!isHeader || !L->contains(phi.getIncomingBlock(i))) {
-          updateAnalysis(phi.getIncomingValue(i), upVal, &phi);
+          if (!skipIntToFloat ||
+              getAnalysis(phi.getIncomingValue(i))[{-1}] != BaseType::Integer)
+            updateAnalysis(phi.getIncomingValue(i), upVal, &phi);
         }
       }
     } else {
@@ -2793,9 +2798,12 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     if (direction & DOWN) {
       if (phi.getType()->isIntOrIntVectorTy()) {
         auto cur = PhiTypes.Inner0();
-        if ((cur == BaseType::Anything && mustRemainInteger(&phi)) ||
-            ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
-             hasSmallIntegerRange(&phi, SE))) {
+        if (flowsToFloatBitCast(&phi)) {
+          if (cur == BaseType::Integer)
+            PhiTypes = TypeTree(BaseType::Anything).Only(-1, &phi);
+        } else if ((cur == BaseType::Anything && mustRemainInteger(&phi)) ||
+                   ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+                    hasSmallIntegerRange(&phi, SE))) {
           PhiTypes = TypeTree(BaseType::Integer).Only(-1, &phi);
         }
       }
@@ -2834,25 +2842,31 @@ void TypeAnalyzer::visitZExtInst(ZExtInst &I) {
       Result = getAnalysis(I.getOperand(0));
     }
 
-    if (I.getType()->isIntOrIntVectorTy() &&
-        Result.Inner0() == BaseType::Anything) {
-      if (mustRemainInteger(&I)) {
-        Result = TypeTree(BaseType::Integer).Only(-1, &I);
+    if (I.getType()->isIntOrIntVectorTy()) {
+      if (Result.Inner0() == BaseType::Anything) {
+        if (mustRemainInteger(&I)) {
+          Result = TypeTree(BaseType::Integer).Only(-1, &I);
+        }
+      } else if (Result.Inner0() == BaseType::Integer &&
+                 flowsToFloatBitCast(&I)) {
+        Result = TypeTree(BaseType::Anything).Only(-1, &I);
       }
     }
     updateAnalysis(&I, Result, &I);
   }
-  // The Anything of an extended i1 is a statement about the result alone, so
-  // it must not replace what is known of the operand (e.g. a compare).
+  // The Anything of an extended i1 (or a zext flowing into a float bitcast) is
+  // a statement about the result alone, so it must not replace what is known of
+  // the operand (e.g. a compare or integer argument).
   if ((direction & UP) && !I.getOperand(0)->getType()->isIntOrIntVectorTy(1)) {
     // The result is wider than the operand, and only its low bytes are the
     // operand's.
     auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
     size_t inSize = (DL.getTypeSizeInBits(I.getOperand(0)->getType()) + 7) / 8;
-    updateAnalysis(
-        I.getOperand(0),
-        getAnalysis(&I).ShiftIndices(DL, /*off*/ 0, inSize, /*addOffset*/ 0),
-        &I);
+    TypeTree up = getAnalysis(&I);
+    if (I.getType()->isIntOrIntVectorTy() && flowsToFloatBitCast(&I))
+      up = up.PurgeAnything();
+    updateAnalysis(I.getOperand(0),
+                   up.ShiftIndices(DL, /*off*/ 0, inSize, /*addOffset*/ 0), &I);
   }
 }
 
@@ -2860,7 +2874,11 @@ void TypeAnalyzer::visitSExtInst(SExtInst &I) {
   // This is only legal on integer types [not pointers per sign]
   // nor floatings points. Likewise, there's no direction check
   // necessary since this is always valid.
-  updateAnalysis(&I, TypeTree(BaseType::Integer).Only(-1, &I), &I);
+  if (I.getType()->isIntOrIntVectorTy() && flowsToFloatBitCast(&I)) {
+    updateAnalysis(&I, TypeTree(BaseType::Anything).Only(-1, &I), &I);
+  } else {
+    updateAnalysis(&I, TypeTree(BaseType::Integer).Only(-1, &I), &I);
+  }
   updateAnalysis(I.getOperand(0), TypeTree(BaseType::Integer).Only(-1, &I), &I);
 }
 
@@ -2960,6 +2978,26 @@ void TypeAnalyzer::visitFreezeInst(FreezeInst &I) {
 }
 
 void TypeAnalyzer::visitBitCastInst(BitCastInst &I) {
+  if (I.getType()->isFPOrFPVectorTy() &&
+      I.getOperand(0)->getType()->isIntOrIntVectorTy()) {
+    auto opAnalysis = getAnalysis(I.getOperand(0));
+    if (direction & DOWN) {
+      if (opAnalysis[{-1}] == BaseType::Integer) {
+        updateAnalysis(
+            &I,
+            TypeTree(ConcreteType(I.getType()->getScalarType())).Only(-1, &I),
+            &I);
+      } else {
+        updateAnalysis(&I, opAnalysis, &I);
+      }
+    }
+    if (direction & UP) {
+      if (opAnalysis[{-1}] != BaseType::Integer) {
+        updateAnalysis(I.getOperand(0), getAnalysis(&I), &I);
+      }
+    }
+    return;
+  }
   if (direction & DOWN)
     updateAnalysis(&I, getAnalysis(I.getOperand(0)), &I);
   if (direction & UP)
@@ -2970,8 +3008,14 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
   if (direction & UP) {
     auto Data = getAnalysis(&I).PurgeAnything();
     if (EnzymeStrictAliasing || (I.getTrueValue() == I.getFalseValue())) {
-      updateAnalysis(I.getTrueValue(), Data, &I);
-      updateAnalysis(I.getFalseValue(), Data, &I);
+      bool skipIntToFloat = I.getType()->isIntOrIntVectorTy() &&
+                            Data.Inner0().isFloat() && flowsToFloatBitCast(&I);
+      if (!skipIntToFloat ||
+          getAnalysis(I.getTrueValue())[{-1}] != BaseType::Integer)
+        updateAnalysis(I.getTrueValue(), Data, &I);
+      if (!skipIntToFloat ||
+          getAnalysis(I.getFalseValue())[{-1}] != BaseType::Integer)
+        updateAnalysis(I.getFalseValue(), Data, &I);
     } else {
       if (EnzymePrintType) {
         llvm::errs() << " skipping update into ";
@@ -3000,6 +3044,9 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
           auto vd = getAnalysis(I.getTrueValue()).Inner0();
           vd &= getAnalysis(I.getFalseValue()).Inner0();
           if (vd.isKnown()) {
+            if (I.getType()->isIntOrIntVectorTy() && vd == BaseType::Integer &&
+                flowsToFloatBitCast(&I))
+              vd = BaseType::Anything;
             updateAnalysis(&I, TypeTree(vd).Only(-1, &I), &I);
             return;
           }
@@ -3026,7 +3073,10 @@ void TypeAnalyzer::visitSelectInst(SelectInst &I) {
                                           : getAnalysis(v)[{-1}];
       };
       auto cur = I.getType()->isIntegerTy() ? vd.Inner0() : vd[{-1}];
-      if (cur == BaseType::Unknown || cur == BaseType::Anything) {
+      if (flowsToFloatBitCast(&I)) {
+        if (cur == BaseType::Integer)
+          vd = TypeTree(BaseType::Anything).Only(-1, &I);
+      } else if (cur == BaseType::Unknown || cur == BaseType::Anything) {
         if (hasSmallIntegerRange(&I, SE)) {
           vd = TypeTree(BaseType::Integer).Only(-1, &I);
         } else {
@@ -3592,10 +3642,13 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
           // If ^ against 0b10000000000, the result is a float
           bool validXor = containsOnlyAtMostTopBit(Args[i], FT, dl);
           if (validXor) {
+            TypeTree &Other = (i == 0) ? RHS : LHS;
+            if (Other[{-1}] == BaseType::Integer && origin &&
+                flowsToFloatBitCast(origin))
+              continue;
             bool Legal = true;
-            ((i == 0) ? RHS : LHS)
-                .checkedOrIn(TypeTree(FT).Only(-1, nullptr),
-                             /*pointerintsame*/ false, Legal);
+            Other.checkedOrIn(TypeTree(FT).Only(-1, nullptr),
+                              /*pointerintsame*/ false, Legal);
 
             if (!Legal) {
               std::string str;
@@ -3622,136 +3675,143 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
         }
       break;
     case BinaryOperator::Or:
-      for (int i = 0; i < 2; ++i) {
-        Type *FT = nullptr;
-        if (!(FT = Ret.allFloat(origin, dl)))
-          continue;
-        // If | against a number only or'ing the exponent, the result is a float
-        bool validXor = false;
-        if (auto CIT = dyn_cast_or_null<ConstantInt>(Args[i])) {
-          if (dl.getTypeSizeInBits(FT) != dl.getTypeSizeInBits(CIT->getType()))
+      if (direction & UP)
+        for (int i = 0; i < 2; ++i) {
+          Type *FT = nullptr;
+          if (!(FT = Ret.allFloat(origin, dl)))
             continue;
-          auto CI = CIT->getValue();
+          // If | against a number only or'ing the exponent, the result is a
+          // float
+          bool validXor = false;
+          if (auto CIT = dyn_cast_or_null<ConstantInt>(Args[i])) {
+            if (dl.getTypeSizeInBits(FT) !=
+                dl.getTypeSizeInBits(CIT->getType()))
+              continue;
+            auto CI = CIT->getValue();
 #if LLVM_VERSION_MAJOR > 16
-          if (CI.isZero())
+            if (CI.isZero())
 #else
-          if (CI.isNullValue())
+            if (CI.isNullValue())
 #endif
-          {
-            validXor = true;
-          } else if (
-              !CI.isNegative() &&
-              ((FT->isFloatTy()
+            {
+              validXor = true;
+            } else if (
+                !CI.isNegative() &&
+                ((FT->isFloatTy()
 #if LLVM_VERSION_MAJOR > 16
-                && (CI & ~0b01111111100000000000000000000000ULL).isZero()
+                  && (CI & ~0b01111111100000000000000000000000ULL).isZero()
 #else
-                && (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
+                  && (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
 #endif
-                    ) ||
-               (FT->isDoubleTy()
+                      ) ||
+                 (FT->isDoubleTy()
 #if LLVM_VERSION_MAJOR > 16
-                &&
-                (CI &
-                 ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                    .isZero()
+                  &&
+                  (CI &
+                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                      .isZero()
 #else
-                &&
-                (CI &
-                 ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                    .isNullValue()
+                  &&
+                  (CI &
+                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                      .isNullValue()
 #endif
-                    ))) {
-            validXor = true;
-          }
-        } else if (auto CV = dyn_cast_or_null<ConstantVector>(Args[i])) {
-          validXor = true;
-          if (dl.getTypeSizeInBits(FT) !=
-              dl.getTypeSizeInBits(CV->getType()->getElementType()))
-            continue;
-          for (size_t laneIndex = 0, end = CV->getNumOperands();
-               laneIndex < end; ++laneIndex) {
-            auto *laneConstant =
-                dyn_cast<ConstantInt>(CV->getOperand(laneIndex));
-            if (!laneConstant) {
-              validXor = false;
-              break;
+                      ))) {
+              validXor = true;
             }
-            auto CI = laneConstant->getValue();
+          } else if (auto CV = dyn_cast_or_null<ConstantVector>(Args[i])) {
+            validXor = true;
+            if (dl.getTypeSizeInBits(FT) !=
+                dl.getTypeSizeInBits(CV->getType()->getElementType()))
+              continue;
+            for (size_t laneIndex = 0, end = CV->getNumOperands();
+                 laneIndex < end; ++laneIndex) {
+              auto *laneConstant =
+                  dyn_cast<ConstantInt>(CV->getOperand(laneIndex));
+              if (!laneConstant) {
+                validXor = false;
+                break;
+              }
+              auto CI = laneConstant->getValue();
 
 #if LLVM_VERSION_MAJOR > 16
-            if (CI.isZero())
+              if (CI.isZero())
 #else
-            if (CI.isNullValue())
+              if (CI.isNullValue())
 #endif
-            {
-            } else if (
-                !CI.isNegative() &&
-                ((FT->isFloatTy()
+              {
+              } else if (
+                  !CI.isNegative() &&
+                  ((FT->isFloatTy()
 #if LLVM_VERSION_MAJOR > 16
-                  && (CI & ~0b01111111100000000000000000000000ULL).isZero()
+                    && (CI & ~0b01111111100000000000000000000000ULL).isZero()
 #else
-                  && (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
+                    &&
+                    (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
 #endif
-                      ) ||
-                 (FT->isDoubleTy()
+                        ) ||
+                   (FT->isDoubleTy()
 #if LLVM_VERSION_MAJOR > 16
-                  &&
-                  (CI &
-                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                      .isZero()
+                    &&
+                    (CI &
+                     ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                        .isZero()
 #else
-                  &&
-                  (CI &
-                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                      .isNullValue()
+                    &&
+                    (CI &
+                     ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                        .isNullValue()
 #endif
-                      ))) {
-            } else
-              validXor = false;
+                        ))) {
+              } else
+                validXor = false;
+            }
+          } else if (auto CV = dyn_cast_or_null<ConstantDataVector>(Args[i])) {
+            validXor = true;
+            if (dl.getTypeSizeInBits(FT) !=
+                dl.getTypeSizeInBits(CV->getElementType()))
+              continue;
+            for (size_t i = 0, end = CV->getNumElements(); i < end; ++i) {
+              auto CI = CV->getElementAsAPInt(i);
+#if LLVM_VERSION_MAJOR > 16
+              if (CI.isZero())
+#else
+              if (CI.isNullValue())
+#endif
+              {
+              } else if (
+                  !CI.isNegative() &&
+                  ((FT->isFloatTy()
+#if LLVM_VERSION_MAJOR > 16
+                    && (CI & ~0b01111111100000000000000000000000ULL).isZero()
+#else
+                    &&
+                    (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
+#endif
+                        ) ||
+                   (FT->isDoubleTy()
+#if LLVM_VERSION_MAJOR > 16
+                    &&
+                    (CI &
+                     ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                        .isZero()
+#else
+                    &&
+                    (CI &
+                     ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
+                        .isNullValue()
+#endif
+                        ))) {
+              } else
+                validXor = false;
+            }
           }
-        } else if (auto CV = dyn_cast_or_null<ConstantDataVector>(Args[i])) {
-          validXor = true;
-          if (dl.getTypeSizeInBits(FT) !=
-              dl.getTypeSizeInBits(CV->getElementType()))
-            continue;
-          for (size_t i = 0, end = CV->getNumElements(); i < end; ++i) {
-            auto CI = CV->getElementAsAPInt(i);
-#if LLVM_VERSION_MAJOR > 16
-            if (CI.isZero())
-#else
-            if (CI.isNullValue())
-#endif
-            {
-            } else if (
-                !CI.isNegative() &&
-                ((FT->isFloatTy()
-#if LLVM_VERSION_MAJOR > 16
-                  && (CI & ~0b01111111100000000000000000000000ULL).isZero()
-#else
-                  && (CI & ~0b01111111100000000000000000000000ULL).isNullValue()
-#endif
-                      ) ||
-                 (FT->isDoubleTy()
-#if LLVM_VERSION_MAJOR > 16
-                  &&
-                  (CI &
-                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                      .isZero()
-#else
-                  &&
-                  (CI &
-                   ~0b0111111111110000000000000000000000000000000000000000000000000000ULL)
-                      .isNullValue()
-#endif
-                      ))) {
-            } else
-              validXor = false;
+          if (validXor) {
+            TypeTree &Other = (i == 0) ? RHS : LHS;
+            if (Other[{-1}] != BaseType::Integer)
+              Other |= TypeTree(FT).Only(-1, nullptr);
           }
         }
-        if (validXor) {
-          ((i == 0) ? RHS : LHS) |= TypeTree(FT).Only(-1, nullptr);
-        }
-      }
       break;
     default:
       break;
@@ -4005,7 +4065,8 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   TypeTree LHS = getAnalysis(I.getOperand(0));
   TypeTree RHS = getAnalysis(I.getOperand(1));
   bool smallInt = false;
-  if ((direction & DOWN) && I.getType()->isIntegerTy()) {
+  bool toFloatBC = I.getType()->isIntOrIntVectorTy() && flowsToFloatBitCast(&I);
+  if ((direction & DOWN) && I.getType()->isIntegerTy() && !toFloatBC) {
     auto cur = Ret[{-1}];
     if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
         hasSmallIntegerRange(&I, SE)) {
@@ -4024,8 +4085,11 @@ void TypeAnalyzer::visitBinaryOperator(BinaryOperator &I) {
   if (direction & DOWN) {
     if (I.getType()->isIntOrIntVectorTy()) {
       auto cur = Ret[{-1}];
-      if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
-          (smallInt || hasSmallIntegerRange(&I, SE))) {
+      if (toFloatBC) {
+        if (cur == BaseType::Integer)
+          Ret = TypeTree(BaseType::Anything).Only(-1, &I);
+      } else if ((cur == BaseType::Unknown || cur == BaseType::Anything) &&
+                 (smallInt || hasSmallIntegerRange(&I, SE))) {
         Ret = TypeTree(BaseType::Integer).Only(-1, &I);
       } else if (cur == BaseType::Anything && mustRemainInteger(&I)) {
         Ret = TypeTree(BaseType::Integer).Only(-1, &I);
@@ -7109,6 +7173,91 @@ bool TypeAnalyzer::mustRemainInteger(Value *val, bool *returned) {
   if (returned && seen[val].second)
     *returned = true;
   return seen[val].first;
+}
+
+/// Helper function that calculates whether the bits of an integer value can
+/// flow into a bitcast to a floating-point (or FP vector) type.
+bool TypeAnalyzer::flowsToFloatBitCast(Value *val) {
+  auto it = fbcseen.find(val);
+  if (it != fbcseen.end())
+    return it->second;
+
+  SmallVector<Value *, 16> worklist;
+  SmallPtrSet<Value *, 16> visited;
+  worklist.push_back(val);
+  visited.insert(val);
+
+  bool result = false;
+  while (!worklist.empty()) {
+    Value *cur = worklist.pop_back_val();
+    for (Use &U : cur->uses()) {
+      User *u = U.getUser();
+      if (auto *BC = dyn_cast<BitCastInst>(u)) {
+        if (BC->getType()->isFPOrFPVectorTy()) {
+          result = true;
+          break;
+        }
+        if (BC->getType()->isIntOrIntVectorTy() && visited.insert(BC).second)
+          worklist.push_back(BC);
+        continue;
+      }
+      if (auto *SI = dyn_cast<SelectInst>(u)) {
+        if (U.getOperandNo() != 0 && visited.insert(SI).second)
+          worklist.push_back(SI);
+        continue;
+      }
+      if (auto *PHI = dyn_cast<PHINode>(u)) {
+        if (visited.insert(PHI).second)
+          worklist.push_back(PHI);
+        continue;
+      }
+      if (auto *FI = dyn_cast<FreezeInst>(u)) {
+        if (visited.insert(FI).second)
+          worklist.push_back(FI);
+        continue;
+      }
+      if (auto *IE = dyn_cast<InsertElementInst>(u)) {
+        if (U.getOperandNo() != 2 && visited.insert(IE).second)
+          worklist.push_back(IE);
+        continue;
+      }
+      if (auto *SV = dyn_cast<ShuffleVectorInst>(u)) {
+        if (visited.insert(SV).second)
+          worklist.push_back(SV);
+        continue;
+      }
+      if (auto *EE = dyn_cast<ExtractElementInst>(u)) {
+        if (U.getOperandNo() == 0 && visited.insert(EE).second)
+          worklist.push_back(EE);
+        continue;
+      }
+      if (auto *BO = dyn_cast<BinaryOperator>(u)) {
+        switch (BO->getOpcode()) {
+        case BinaryOperator::Add:
+        case BinaryOperator::Sub:
+        case BinaryOperator::And:
+        case BinaryOperator::Or:
+        case BinaryOperator::Xor:
+          if (visited.insert(BO).second)
+            worklist.push_back(BO);
+          break;
+        default:
+          break;
+        }
+        continue;
+      }
+      if (auto *TI = dyn_cast<TruncInst>(u)) {
+        if (visited.insert(TI).second)
+          worklist.push_back(TI);
+        continue;
+      }
+    }
+    if (result)
+      break;
+  }
+
+  fbcseen[val] = result;
+  return result;
 }
 
 FnTypeInfo TypeAnalyzer::getCallInfo(CallBase &call, Function &fn) {
