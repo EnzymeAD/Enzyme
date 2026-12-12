@@ -46,10 +46,13 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/MDBuilder.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -10045,6 +10048,331 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+namespace {
+
+struct ByteRange {
+  int64_t Begin;
+  int64_t End;
+};
+
+} // namespace
+
+// Return the exact half-open byte range [Begin, End) relative to BaseV accessed
+// by a simple load, store, or constant-length memset, when the pointer resolves
+// strictly through bitcasts and constant-offset GEPs in BaseV's address space
+// without wraparound. Returns std::nullopt otherwise.
+static std::optional<ByteRange> getConstantAccessRange(const DataLayout &DL,
+                                                       const Value *BaseV,
+                                                       Instruction *I) {
+  if (!BaseV)
+    return std::nullopt;
+
+  Value *Ptr = nullptr;
+  uint64_t Size = 0;
+  if (auto *LI = dyn_cast<LoadInst>(I)) {
+    if (!LI->isSimple())
+      return std::nullopt;
+    Ptr = LI->getPointerOperand();
+    auto TS = DL.getTypeStoreSize(LI->getType());
+    if (TS.isScalable())
+      return std::nullopt;
+#if LLVM_VERSION_MAJOR >= 16
+    Size = TS.getFixedValue();
+#else
+    Size = TS.getFixedSize();
+#endif
+  } else if (auto *SI = dyn_cast<StoreInst>(I)) {
+    if (!SI->isSimple())
+      return std::nullopt;
+    Ptr = SI->getPointerOperand();
+    auto TS = DL.getTypeStoreSize(SI->getValueOperand()->getType());
+    if (TS.isScalable())
+      return std::nullopt;
+#if LLVM_VERSION_MAJOR >= 16
+    Size = TS.getFixedValue();
+#else
+    Size = TS.getFixedSize();
+#endif
+  } else if (auto *MS = dyn_cast<MemSetInst>(I)) {
+    if (MS->isVolatile())
+      return std::nullopt;
+    Ptr = MS->getArgOperand(0);
+    auto *Len = dyn_cast<ConstantInt>(MS->getArgOperand(2));
+    if (!Len || !Len->getValue().isIntN(62))
+      return std::nullopt;
+    Size = Len->getZExtValue();
+  } else {
+    return std::nullopt;
+  }
+
+  if (Size == 0 || !Ptr->getType()->isPointerTy() ||
+      !BaseV->getType()->isPointerTy())
+    return std::nullopt;
+
+  unsigned AS = BaseV->getType()->getPointerAddressSpace();
+  if (Ptr->getType()->getPointerAddressSpace() != AS)
+    return std::nullopt;
+
+  unsigned BitWidth = DL.getIndexTypeSizeInBits(Ptr->getType());
+  if (BitWidth < 2)
+    return std::nullopt;
+
+  APInt Offset(BitWidth, 0);
+  const Value *Cur = Ptr;
+  SmallPtrSet<const Value *, 4> Visited;
+  while (Cur != BaseV && Visited.insert(Cur).second) {
+    if (auto *GEP = dyn_cast<GEPOperator>(Cur)) {
+      APInt GEPOffset(BitWidth, 0);
+      if (!GEP->accumulateConstantOffset(DL, GEPOffset))
+        return std::nullopt;
+      Offset += GEPOffset;
+      Cur = GEP->getPointerOperand();
+    } else if (Operator::getOpcode(Cur) == Instruction::BitCast) {
+      const Value *Src = cast<Operator>(Cur)->getOperand(0);
+      if (!Src->getType()->isPointerTy() ||
+          Src->getType()->getPointerAddressSpace() != AS)
+        return std::nullopt;
+      Cur = Src;
+    } else {
+      return std::nullopt;
+    }
+  }
+  if (Cur != BaseV)
+    return std::nullopt;
+
+  // Keep [Begin, End) within [0, 2^(W-1)) (and non-negative int64_t) so
+  // disjoint integer intervals cannot alias modulo 2^W.
+  if (Offset.isNegative())
+    return std::nullopt;
+  unsigned SafeBits = std::min(BitWidth - 1, 62U);
+  if (Offset.getActiveBits() > SafeBits)
+    return std::nullopt;
+  uint64_t Begin = Offset.getZExtValue();
+  uint64_t Limit = uint64_t(1) << SafeBits;
+  if (Size > Limit || Begin > Limit - Size)
+    return std::nullopt;
+
+  return ByteRange{static_cast<int64_t>(Begin),
+                   static_cast<int64_t>(Begin + Size)};
+}
+
+namespace {
+
+// Static interval tree over constant-range stores in a single BasicBlock.
+// Each node tracks the maximum End offset and the latest instruction (by
+// comesBefore) in its range, allowing O(log S) pruning of both non-overlapping
+// ranges and stores that precede a query instruction.
+struct FixedStoreIntervalTree {
+  struct Entry {
+    int64_t Begin;
+    int64_t End;
+    Instruction *Inst;
+  };
+  struct Node {
+    int64_t MaxEnd;
+    Instruction *LastInst;
+  };
+
+  SmallVector<Entry, 4> Entries;
+  SmallVector<Node, 0> Nodes;
+
+  void build(size_t Idx, size_t Lo, size_t Hi) {
+    if (Lo == Hi) {
+      Nodes[Idx] = {Entries[Lo].End, Entries[Lo].Inst};
+      return;
+    }
+    size_t Mid = Lo + (Hi - Lo) / 2;
+    build(2 * Idx, Lo, Mid);
+    build(2 * Idx + 1, Mid + 1, Hi);
+    const Node &L = Nodes[2 * Idx];
+    const Node &R = Nodes[2 * Idx + 1];
+    Nodes[Idx].MaxEnd = std::max(L.MaxEnd, R.MaxEnd);
+    Nodes[Idx].LastInst =
+        L.LastInst->comesBefore(R.LastInst) ? R.LastInst : L.LastInst;
+  }
+
+  void finalize() {
+    if (Entries.empty())
+      return;
+    llvm::sort(Entries, [](const Entry &A, const Entry &B) {
+      if (A.Begin != B.Begin)
+        return A.Begin < B.Begin;
+      if (A.End != B.End)
+        return A.End < B.End;
+      return A.Inst->comesBefore(B.Inst);
+    });
+    Nodes.resize(4 * Entries.size());
+    build(1, 0, Entries.size() - 1);
+  }
+
+  template <typename Fn>
+  bool queryImpl(size_t Idx, size_t Lo, size_t Hi, int64_t LBegin, int64_t LEnd,
+                 Instruction *AfterInst, Fn &&Callback) const {
+    if (Nodes[Idx].MaxEnd <= LBegin)
+      return false;
+    if (Entries[Lo].Begin >= LEnd)
+      return false;
+    if (AfterInst && !AfterInst->comesBefore(Nodes[Idx].LastInst))
+      return false;
+    if (Lo == Hi)
+      return Callback(Entries[Lo].Inst);
+    size_t Mid = Lo + (Hi - Lo) / 2;
+    if (queryImpl(2 * Idx, Lo, Mid, LBegin, LEnd, AfterInst, Callback))
+      return true;
+    return queryImpl(2 * Idx + 1, Mid + 1, Hi, LBegin, LEnd, AfterInst,
+                     Callback);
+  }
+
+  template <typename Fn>
+  bool query(int64_t LBegin, int64_t LEnd, Instruction *AfterInst,
+             Fn &&Callback) const {
+    if (Entries.empty())
+      return false;
+    return queryImpl(1, 0, Entries.size() - 1, LBegin, LEnd, AfterInst,
+                     Callback);
+  }
+};
+
+// Precomputed index over a fixed set of operations and loop scope for fast
+// repeated mayExecuteAfter + byte-range overlap queries within
+// computeForwardingProperties.
+class ForwardingStoreIndex {
+  struct BlockStores {
+    SmallVector<Instruction *, 4> AllStores;
+    SmallVector<Instruction *, 2> UnknownStores;
+    FixedStoreIntervalTree FixedTree;
+  };
+  struct Reachability {
+    bool SelfReachable = false;
+    SmallVector<BasicBlock *, 4> OtherStoreBlocks;
+  };
+
+  const DataLayout &DL;
+  const Value *BaseV;
+  const Loop *Region;
+  DenseMap<BasicBlock *, BlockStores> PerBlock;
+  DenseMap<BasicBlock *, Reachability> ReachCache;
+
+  const Reachability &getReachability(BasicBlock *StartBB) {
+    auto Found = ReachCache.find(StartBB);
+    if (Found != ReachCache.end())
+      return Found->second;
+
+    Reachability Info;
+    SmallVector<BasicBlock *, 8> Todo;
+    for (auto *B : successors(StartBB)) {
+      if (Region && Region->getHeader() == B)
+        continue;
+      Todo.push_back(B);
+    }
+
+    SmallPtrSet<BasicBlock *, 8> Seen;
+    while (!Todo.empty()) {
+      BasicBlock *Cur = Todo.pop_back_val();
+      if (!Seen.insert(Cur).second)
+        continue;
+      if (Cur == StartBB) {
+        Info.SelfReachable = true;
+      } else if (PerBlock.count(Cur)) {
+        Info.OtherStoreBlocks.push_back(Cur);
+      }
+      for (auto *B : successors(Cur)) {
+        if (Region && Region->getHeader() == B)
+          continue;
+        Todo.push_back(B);
+      }
+    }
+
+    return ReachCache.try_emplace(StartBB, std::move(Info)).first->second;
+  }
+
+public:
+  ForwardingStoreIndex(const DataLayout &DL, const Value *BaseV,
+                       const SetVector<Instruction *> &Ops, const Loop *Region)
+      : DL(DL), BaseV(BaseV), Region(Region) {
+    for (auto *Op : Ops) {
+      auto &BS = PerBlock[Op->getParent()];
+      BS.AllStores.push_back(Op);
+      if (auto Range = getConstantAccessRange(DL, BaseV, Op))
+        BS.FixedTree.Entries.push_back({Range->Begin, Range->End, Op});
+      else
+        BS.UnknownStores.push_back(Op);
+    }
+    auto ByOrder = [](Instruction *A, Instruction *B) {
+      return A->comesBefore(B);
+    };
+    for (auto &KV : PerBlock) {
+      auto &BS = KV.second;
+      llvm::sort(BS.AllStores, ByOrder);
+      llvm::sort(BS.UnknownStores, ByOrder);
+      BS.FixedTree.finalize();
+    }
+  }
+
+  template <typename Fn>
+  Instruction *findFirstAfter(Instruction *Reader, Fn &&Predicate) {
+    if (PerBlock.empty())
+      return nullptr;
+
+    BasicBlock *ReaderBB = Reader->getParent();
+    const Reachability &Reach = getReachability(ReaderBB);
+    Instruction *Found = nullptr;
+    auto Check = [&](Instruction *Op) -> bool {
+      if (Predicate(Op)) {
+        Found = Op;
+        return true;
+      }
+      return false;
+    };
+    auto CheckList = [&](ArrayRef<Instruction *> List,
+                         bool FilterAfter) -> bool {
+      auto Begin = List.begin();
+      if (FilterAfter) {
+        Begin = std::upper_bound(List.begin(), List.end(), Reader,
+                                 [](Instruction *Val, Instruction *Elem) {
+                                   return Val->comesBefore(Elem);
+                                 });
+      }
+      for (auto It = Begin, End = List.end(); It != End; ++It) {
+        if (Check(*It))
+          return true;
+      }
+      return false;
+    };
+
+    if (auto Range = getConstantAccessRange(DL, BaseV, Reader)) {
+      if (auto It = PerBlock.find(ReaderBB); It != PerBlock.end()) {
+        Instruction *After = Reach.SelfReachable ? nullptr : Reader;
+        if (It->second.FixedTree.query(Range->Begin, Range->End, After, Check))
+          return Found;
+        if (CheckList(It->second.UnknownStores, !Reach.SelfReachable))
+          return Found;
+      }
+      for (BasicBlock *B : Reach.OtherStoreBlocks) {
+        const BlockStores &BS = PerBlock.find(B)->second;
+        if (BS.FixedTree.query(Range->Begin, Range->End, nullptr, Check))
+          return Found;
+        if (CheckList(BS.UnknownStores, /*FilterAfter=*/false))
+          return Found;
+      }
+      return nullptr;
+    }
+
+    if (auto It = PerBlock.find(ReaderBB); It != PerBlock.end()) {
+      if (CheckList(It->second.AllStores, !Reach.SelfReachable))
+        return Found;
+    }
+    for (BasicBlock *B : Reach.OtherStoreBlocks) {
+      const BlockStores &BS = PerBlock.find(B)->second;
+      if (CheckList(BS.AllStores, /*FilterAfter=*/false))
+        return Found;
+    }
+    return nullptr;
+  }
+};
+
+} // namespace
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10347,15 +10675,25 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   // need to pre initialize the shadow.
   bool primalInitializationOfShadow = shadowPointerLoads.size() > 0;
 
+  const DataLayout &DL = oldFunc->getParent()->getDataLayout();
+  std::optional<ForwardingStoreIndex> storeIndex;
+  auto getStoreIndex = [&]() -> ForwardingStoreIndex & {
+    if (!storeIndex)
+      storeIndex.emplace(DL, V, storingOps, outer);
+    return *storeIndex;
+  };
+
   if (shadowpromotable && !isConstantValue(V)) {
-    for (auto LI : shadowPointerLoads) {
-      // Is there a store which could occur after the load.
-      // This subsequent store would invalidate any loads being re-performed.
-      SmallVector<Instruction *, 2> results;
-      mayExecuteAfter(results, LI, storingOps, outer);
-      for (auto res : results) {
-        if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI,
-                                     *OrigDT, LI, res, outer)) {
+    if (!storingOps.empty()) {
+      for (auto LI : shadowPointerLoads) {
+        // Is there a store which could occur after the load.
+        // This subsequent store would invalidate any loads being re-performed.
+        if (Instruction *res =
+                getStoreIndex().findFirstAfter(LI, [&](Instruction *S) {
+                  return overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE,
+                                                  *OrigLI, *OrigDT, LI, S,
+                                                  outer);
+                })) {
           EmitWarning("NotPromotable", *LI,
                       " Could not promote shadow allocation ", *V,
                       " due to pointer load ", *LI,
@@ -10369,20 +10707,23 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     // of a write in a call), and this store is necessary to a pointer load of
     // the shadow, this is not materializable since the load will not return
     // the same value.
-    {
-      SmallVector<Instruction *, 2> nonReproducedStores;
+    if (!shadowPointerLoads.empty()) {
+      std::optional<ForwardingStoreIndex> shadowLoadIndex;
       for (auto S : storingOps)
         if (!stores.count(S)) {
-          SmallVector<Instruction *, 2> results;
-          SetVector<Instruction *> shadowPtrLoadSet;
-          shadowPtrLoadSet.insert(shadowPointerLoads.begin(),
-                                  shadowPointerLoads.end());
-          mayExecuteAfter(results, S, shadowPtrLoadSet, outer);
-          if (results.size()) {
-            EmitWarning("NotPromotable", *results[0],
+          if (!shadowLoadIndex) {
+            SetVector<Instruction *> shadowPtrLoadSet;
+            shadowPtrLoadSet.insert(shadowPointerLoads.begin(),
+                                    shadowPointerLoads.end());
+            shadowLoadIndex.emplace(DL, /*BaseV=*/nullptr, shadowPtrLoadSet,
+                                    outer);
+          }
+          if (Instruction *impacted = shadowLoadIndex->findFirstAfter(
+                  S, [](Instruction *) { return true; })) {
+            EmitWarning("NotPromotable", *impacted,
                         " Could not promote shadow allocation ", *V,
                         " due to non-reproduced store ", *S,
-                        " which may impact pointer load ", *results[0]);
+                        " which may impact pointer load ", *impacted);
             shadowpromotable = false;
             goto exitL;
           }
@@ -10398,36 +10739,34 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!promotable)
     return;
 
-  SmallPtrSet<LoadInst *, 1> rematerializable;
-
   // We currently require a rematerializable allocation to have
   // all of its loads be able to be performed again. Thus if
   // there is an overwriting store after a load in context,
   // it may no longer be rematerializable.
-  for (auto LI : loads) {
-    // Is there a store which could occur after the load.
-    // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI, res, outer)) {
+  if (!storingOps.empty()) {
+    for (auto LI : loads) {
+      // Is there a store which could occur after the load.
+      // In other words
+      if (Instruction *res =
+              getStoreIndex().findFirstAfter(LI, [&](Instruction *S) {
+                return overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE,
+                                                *OrigLI, *OrigDT, LI, S, outer);
+              })) {
         EmitWarning("NotPromotable", *LI, " Could not promote allocation ", *V,
                     " due to load ", *LI,
                     " which does not postdominates store ", *res);
         return;
       }
     }
-    rematerializable.insert(LI);
-  }
-  for (auto LI : loadLikeCalls) {
-    // Is there a store which could occur after the load.
-    // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI.loadCall, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI.loadCall, res, outer)) {
+    for (auto LI : loadLikeCalls) {
+      // Is there a store which could occur after the load.
+      // In other words
+      if (Instruction *res =
+              getStoreIndex().findFirstAfter(LI.loadCall, [&](Instruction *S) {
+                return overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE,
+                                                *OrigLI, *OrigDT, LI.loadCall,
+                                                S, outer);
+              })) {
         EmitWarning("NotPromotable", *LI.loadCall,
                     " Could not promote allocation ", *V,
                     " due to load-like call ", *LI.loadCall,
