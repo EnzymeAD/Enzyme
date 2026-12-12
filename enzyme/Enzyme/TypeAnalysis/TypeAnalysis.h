@@ -214,7 +214,7 @@ public:
 
   /// Return the TypeTree from `enzyme_truetype` / `enzyme_arg_truetype`
   /// metadata on `val` if present, otherwise fall back to `query(val)`.
-  TypeTree queryOrTrueType(llvm::Value *val, size_t size = 0) const;
+  TypeTree queryOrTrueType(llvm::Value *val) const;
 
   /// Whether any part of the top level register can contain a float
   ///   e.g. { i64, float } can contain a  float, but { i64, i8* } would not.

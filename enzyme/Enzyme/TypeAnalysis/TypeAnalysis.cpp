@@ -7422,11 +7422,10 @@ const TypeTree &TypeResults::query(Value *val) const {
   return analyzer->getAnalysis(val);
 }
 
-TypeTree TypeResults::queryOrTrueType(Value *val, size_t size) const {
+TypeTree TypeResults::queryOrTrueType(Value *val) const {
   if (auto MD = getTrueTypeMD(val)) {
     auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
-    if (size == 0 && val->getType()->isSized())
-      size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+    size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
     return TypeTree::fromTrueTypeMD(MD, size, DL);
   }
   return query(val);

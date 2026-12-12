@@ -1563,7 +1563,7 @@ public:
         // Bytes of the destination that nothing else types (e.g. the zero
         // lanes of a constant vector, which type analysis leaves as Anything
         // and does not propagate to memory) take the stored value's own type.
-        TypeTree valTT = TR.queryOrTrueType(orig_val, storeSize);
+        TypeTree valTT = TR.queryOrTrueType(orig_val);
         for (size_t i = 0; i < storeSize;) {
           ConcreteType ct = vd[{(int)i}];
           if (!ct.isKnown())
