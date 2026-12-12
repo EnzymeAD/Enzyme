@@ -2584,9 +2584,18 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     if (EnzymeStrictAliasing || seen) {
       auto L = LI.getLoopFor(phi.getParent());
       bool isHeader = L && L->getHeader() == phi.getParent();
+      TypeTree flatUp;
+      if (isHeader) {
+        for (const auto &pair : upVal.getMapping()) {
+          if (pair.first.size() == 1)
+            flatUp.insert(pair.first, pair.second);
+        }
+      }
       for (size_t i = 0, end = phi.getNumIncomingValues(); i < end; ++i) {
         if (!isHeader || !L->contains(phi.getIncomingBlock(i))) {
           updateAnalysis(phi.getIncomingValue(i), upVal, &phi);
+        } else {
+          updateAnalysis(phi.getIncomingValue(i), flatUp, &phi);
         }
       }
     } else {
