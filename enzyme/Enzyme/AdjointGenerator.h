@@ -2462,7 +2462,7 @@ public:
               8;
 
         unsigned start = 0;
-        auto vd = TR.queryOrTrueType(&EVI, storeSize);
+        auto vd = TR.queryOrTrueType(&EVI);
 
         while (1) {
           unsigned nextStart = storeSize;
