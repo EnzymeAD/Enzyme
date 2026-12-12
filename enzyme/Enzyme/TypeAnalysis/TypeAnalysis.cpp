@@ -1522,9 +1522,7 @@ void TypeAnalyzer::considerTBAA() {
       continue;
     if (auto MD = getTrueTypeMD(&A)) {
       size_t Size = (DL.getTypeSizeInBits(A.getType()) + 7) / 8;
-      TypeTree TT = TypeTree::fromTrueTypeMD(MD, Size, DL);
-      if (TT.isKnown())
-        updateAnalysis(&A, TT, &A);
+      updateAnalysis(&A, TypeTree::fromTrueTypeMD(MD, Size, DL), &A);
     }
   }
 
@@ -3259,18 +3257,17 @@ void TypeAnalyzer::visitExtractValueInst(ExtractValueInst &I) {
   int size = dl.getTypeSizeInBits(I.getType()) / 8;
 
   if (direction & DOWN) {
-    TypeTree shifted = getAnalysis(I.getOperand(0))
-                           .ShiftIndices(dl, (int)off, size, /*addOffset*/ 0);
+    TypeTree shifted;
+    bool usedTrueType = false;
     size_t trueSize = (dl.getTypeSizeInBits(I.getType()) + 7) / 8;
     if (trueSize > 0) {
       size_t totalOff = off;
       Value *agg = I.getOperand(0);
       while (true) {
         if (auto MD = getTrueTypeMD(agg)) {
-          TypeTree TT = TypeTree::fromTrueTypeMD(MD, trueSize, dl, totalOff,
-                                                 /*Slice*/ true);
-          if (TT.isKnown())
-            shifted |= TT;
+          shifted = TypeTree::fromTrueTypeMD(MD, trueSize, dl, totalOff,
+                                             /*Slice*/ true);
+          usedTrueType = true;
           break;
         }
         auto *PEVI = dyn_cast<ExtractValueInst>(agg);
@@ -3281,6 +3278,9 @@ void TypeAnalyzer::visitExtractValueInst(ExtractValueInst &I) {
         agg = PEVI->getOperand(0);
       }
     }
+    if (!usedTrueType)
+      shifted = getAnalysis(I.getOperand(0))
+                    .ShiftIndices(dl, (int)off, size, /*addOffset*/ 0);
     updateAnalysis(&I, shifted, &I);
   }
 

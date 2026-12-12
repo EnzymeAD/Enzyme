@@ -1525,18 +1525,15 @@ public:
     // {void*, void*} or <2 x i64> ]
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
-    auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
-    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
-      auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-      if (TT.isKnown())
-        vd = TT;
-    } else if (!valType->isPointerTy()) {
-      if (auto MD = getTrueTypeMD(orig_val)) {
-        auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-        if (TT.isKnown())
-          vd = TT;
+    auto vd = [&]() {
+      if (auto MD = hasMetadata(&I, "enzyme_truetype"))
+        return TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+      if (!valType->isPointerTy()) {
+        if (auto MD = getTrueTypeMD(orig_val))
+          return TypeTree::fromTrueTypeMD(MD, storeSize, DL);
       }
-    }
+      return TR.query(orig_ptr).Lookup(storeSize, DL);
+    }();
 
     if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {
@@ -1567,12 +1564,11 @@ public:
         // Bytes of the destination that nothing else types (e.g. the zero
         // lanes of a constant vector, which type analysis leaves as Anything
         // and does not propagate to memory) take the stored value's own type.
-        TypeTree valTT = TR.query(orig_val);
-        if (auto MD = getTrueTypeMD(orig_val)) {
-          auto TrueTT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-          if (TrueTT.isKnown())
-            valTT = TrueTT;
-        }
+        TypeTree valTT = [&]() {
+          if (auto MD = getTrueTypeMD(orig_val))
+            return TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+          return TR.query(orig_val);
+        }();
         for (size_t i = 0; i < storeSize;) {
           ConcreteType ct = vd[{(int)i}];
           if (!ct.isKnown())
