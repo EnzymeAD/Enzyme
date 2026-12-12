@@ -730,12 +730,7 @@ public:
     auto noscope = MDNode::get(I.getContext(), MDs);
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
-    auto vd = TR.query(&I);
-    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
-      auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
-      if (TT.isKnown())
-        vd = TT;
-    }
+    auto vd = TR.queryOrTrueType(&I);
 
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
@@ -2630,7 +2625,7 @@ public:
             8;
 
       if (!gutils->isConstantValue(orig_inserted)) {
-        const auto &TT = TR.query(orig_inserted);
+        auto TT = TR.queryOrTrueType(orig_inserted);
 
         unsigned start = 0;
         Value *dindex = nullptr;
@@ -2718,7 +2713,7 @@ public:
         if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
           TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
         else
-          TT = TR.query(orig_agg);
+          TT = TR.queryOrTrueType(orig_agg);
 
         unsigned start = 0;
 
