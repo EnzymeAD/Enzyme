@@ -6091,8 +6091,14 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
   // could contain a float (e.g. should not be applied to pointers).
   if (shouldNullShadow) {
     size_t size = (DL.getTypeSizeInBits(oval->getType()) + 7) / 8;
-    if (TT.anyFloat(oval, DL)) {
-      if (TT.allFloat(oval, DL, /*anythingIsFloat*/ true))
+    TypeTree NullTT = TT;
+    if (auto MD = getTrueTypeMD(oval)) {
+      auto TrueTT = TypeTree::fromTrueTypeMD(MD, size, DL);
+      if (TrueTT.isKnown())
+        NullTT = TrueTT;
+    }
+    if (NullTT.anyFloat(oval, DL)) {
+      if (NullTT.allFloat(oval, DL, /*anythingIsFloat*/ true))
         return Constant::getNullValue(getShadowType(oval->getType()));
       else {
         IRBuilder<> bb(inversionAllocs);
@@ -6116,7 +6122,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         size_t i = 0;
         assert(size > 0);
         for (; i < size;) {
-          auto CT2 = TT[{(int)i}];
+          auto CT2 = NullTT[{(int)i}];
           if (CT2 == BaseType::Pointer) {
             i += DL.getPointerSize(0);
             continue;

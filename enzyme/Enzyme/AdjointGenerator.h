@@ -1530,6 +1530,12 @@ public:
       auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
       if (TT.isKnown())
         vd = TT;
+    } else if (!valType->isPointerTy()) {
+      if (auto MD = getTrueTypeMD(orig_val)) {
+        auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+        if (TT.isKnown())
+          vd = TT;
+      }
     }
 
     if (!vd.isKnown()) {
@@ -1562,6 +1568,11 @@ public:
         // lanes of a constant vector, which type analysis leaves as Anything
         // and does not propagate to memory) take the stored value's own type.
         TypeTree valTT = TR.query(orig_val);
+        if (auto MD = getTrueTypeMD(orig_val)) {
+          auto TrueTT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+          if (TrueTT.isKnown())
+            valTT = TrueTT;
+        }
         for (size_t i = 0; i < storeSize;) {
           ConcreteType ct = vd[{(int)i}];
           if (!ct.isKnown())

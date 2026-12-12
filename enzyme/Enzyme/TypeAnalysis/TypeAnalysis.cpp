@@ -1517,6 +1517,17 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
 void TypeAnalyzer::considerTBAA() {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
 
+  for (Argument &A : fntypeinfo.Function->args()) {
+    if (!A.getType()->isSized())
+      continue;
+    if (auto MD = getTrueTypeMD(&A)) {
+      size_t Size = (DL.getTypeSizeInBits(A.getType()) + 7) / 8;
+      TypeTree TT = TypeTree::fromTrueTypeMD(MD, Size, DL);
+      if (TT.isKnown())
+        updateAnalysis(&A, TT, &A);
+    }
+  }
+
   for (BasicBlock &BB : *fntypeinfo.Function) {
     if (notForAnalysis.count(&BB))
       continue;
@@ -3243,19 +3254,39 @@ void TypeAnalyzer::visitShuffleVectorInst(ShuffleVectorInst &I) {
 void TypeAnalyzer::visitExtractValueInst(ExtractValueInst &I) {
   auto &dl = fntypeinfo.Function->getParent()->getDataLayout();
 
-  int off = (int)getAggregateElementOffset(dl, I.getOperand(0)->getType(),
-                                           I.getIndices());
+  size_t off =
+      getAggregateElementOffset(dl, I.getOperand(0)->getType(), I.getIndices());
   int size = dl.getTypeSizeInBits(I.getType()) / 8;
 
-  if (direction & DOWN)
-    updateAnalysis(&I,
-                   getAnalysis(I.getOperand(0))
-                       .ShiftIndices(dl, off, size, /*addOffset*/ 0),
-                   &I);
+  if (direction & DOWN) {
+    TypeTree shifted = getAnalysis(I.getOperand(0))
+                           .ShiftIndices(dl, (int)off, size, /*addOffset*/ 0);
+    size_t trueSize = (dl.getTypeSizeInBits(I.getType()) + 7) / 8;
+    if (trueSize > 0) {
+      size_t totalOff = off;
+      Value *agg = I.getOperand(0);
+      while (true) {
+        if (auto MD = getTrueTypeMD(agg)) {
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, trueSize, dl, totalOff,
+                                                 /*Slice*/ true);
+          if (TT.isKnown())
+            shifted |= TT;
+          break;
+        }
+        auto *PEVI = dyn_cast<ExtractValueInst>(agg);
+        if (!PEVI)
+          break;
+        totalOff += getAggregateElementOffset(
+            dl, PEVI->getOperand(0)->getType(), PEVI->getIndices());
+        agg = PEVI->getOperand(0);
+      }
+    }
+    updateAnalysis(&I, shifted, &I);
+  }
 
   if (direction & UP)
     updateAnalysis(I.getOperand(0),
-                   getAnalysis(&I).ShiftIndices(dl, 0, size, off), &I);
+                   getAnalysis(&I).ShiftIndices(dl, 0, size, (int)off), &I);
 }
 
 void TypeAnalyzer::visitAtomicCmpXchgInst(llvm::AtomicCmpXchgInst &I) {

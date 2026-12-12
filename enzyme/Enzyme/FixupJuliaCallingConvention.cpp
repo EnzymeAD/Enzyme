@@ -979,6 +979,7 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
   SmallVector<ReturnInst *, 8> Returns; // Ignore returns cloned.
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
+  remapArgTrueType(NewF, F, VMap);
   resetClonedGUID(NewF);
 
   SmallVector<CallInst *, 1> callers;
@@ -1549,6 +1550,7 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
   SmallVector<ReturnInst *, 8> Returns; // Ignore returns cloned.
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
+  remapArgTrueType(NewF, F, VMap);
   resetClonedGUID(NewF);
 
   {

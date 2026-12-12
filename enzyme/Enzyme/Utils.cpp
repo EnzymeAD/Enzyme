@@ -5559,6 +5559,57 @@ llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
   }
 }
 
+llvm::MDNode *getTrueTypeMD(const llvm::Value *V) {
+  if (auto *I = llvm::dyn_cast<llvm::Instruction>(V))
+    return hasMetadata(I, "enzyme_truetype");
+  if (auto *A = llvm::dyn_cast<llvm::Argument>(V)) {
+    const llvm::Function *F = A->getParent();
+    if (!F)
+      return nullptr;
+    auto *FnMD = F->getMetadata("enzyme_arg_truetype");
+    if (!FnMD || FnMD->getNumOperands() != F->arg_size())
+      return nullptr;
+    auto *ArgMD =
+        llvm::dyn_cast_or_null<llvm::MDNode>(FnMD->getOperand(A->getArgNo()));
+    if (ArgMD && ArgMD->getNumOperands() > 0)
+      return ArgMD;
+  }
+  return nullptr;
+}
+
+void remapArgTrueType(llvm::Function *NewF, const llvm::Function *OldF,
+                      const llvm::ValueToValueMapTy &VMap,
+                      const llvm::ValueToValueMapTy *shadowMap) {
+  auto *OldMD = OldF->getMetadata("enzyme_arg_truetype");
+  if (!OldMD || OldMD->getNumOperands() != OldF->arg_size()) {
+    NewF->setMetadata("enzyme_arg_truetype", nullptr);
+    return;
+  }
+  auto &Ctx = NewF->getContext();
+  auto *Empty = llvm::MDNode::get(Ctx, {});
+  llvm::SmallVector<llvm::Metadata *, 8> NewOps(NewF->arg_size(), Empty);
+  bool Any = false;
+  auto assign = [&](const llvm::Value *Mapped, llvm::Type *OrigTy,
+                    llvm::MDNode *ArgMD) {
+    auto *NewArg = llvm::dyn_cast_or_null<llvm::Argument>(Mapped);
+    if (!NewArg || NewArg->getParent() != NewF || NewArg->getType() != OrigTy)
+      return;
+    NewOps[NewArg->getArgNo()] = ArgMD;
+    Any = true;
+  };
+  for (const llvm::Argument &Arg : OldF->args()) {
+    auto *ArgMD =
+        llvm::dyn_cast_or_null<llvm::MDNode>(OldMD->getOperand(Arg.getArgNo()));
+    if (!ArgMD || ArgMD->getNumOperands() == 0)
+      continue;
+    assign(VMap.lookup(&Arg), Arg.getType(), ArgMD);
+    if (shadowMap)
+      assign(shadowMap->lookup(&Arg), Arg.getType(), ArgMD);
+  }
+  NewF->setMetadata("enzyme_arg_truetype",
+                    Any ? llvm::MDNode::get(Ctx, NewOps) : nullptr);
+}
+
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length) {
   // Each (type, offset) entry describes the bytes from its offset up to the

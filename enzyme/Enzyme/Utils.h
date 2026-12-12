@@ -45,6 +45,7 @@
 #include "llvm/IR/ValueMap.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include "llvm/Support/CommandLine.h"
 
@@ -945,6 +946,20 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in);
 /// Returns nullptr if no type information covers the range.
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length);
+
+/// Return the `enzyme_truetype` MDNode for a Value: `!enzyme_truetype` on an
+/// Instruction, or the corresponding non-empty operand of
+/// `!enzyme_arg_truetype` on the parent Function for an Argument. Returns
+/// nullptr if none is present.
+llvm::MDNode *getTrueTypeMD(const llvm::Value *V);
+
+/// Remap `!enzyme_arg_truetype` metadata from `OldF` onto `NewF` using `VMap`
+/// (mapping old Argument* to new Argument*, or non-Argument for removed args).
+/// If `shadowMap` is non-null, shadow arguments receive their primal argument's
+/// truetype when their type matches.
+void remapArgTrueType(llvm::Function *NewF, const llvm::Function *OldF,
+                      const llvm::ValueToValueMapTy &VMap,
+                      const llvm::ValueToValueMapTy *shadowMap = nullptr);
 
 bool isAtomic(llvm::Value *origptr, bool AtomicAdd, llvm::Function *newFunc);
 

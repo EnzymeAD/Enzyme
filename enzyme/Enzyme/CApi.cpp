@@ -1356,6 +1356,7 @@ LLVMValueRef EnzymeCloneFunctionWithoutReturnOrArgs(LLVMValueRef FC,
   for (auto pair : MD)
     if (pair.first != LLVMContext::MD_dbg)
       NewF->addMetadata(pair.first, *pair.second);
+  remapArgTrueType(NewF, F, VMap);
   NewF->takeName(F);
   NewF->setCallingConv(F->getCallingConv());
   if (!keepReturn)

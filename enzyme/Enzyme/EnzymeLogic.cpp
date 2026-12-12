@@ -3060,6 +3060,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   SmallVector<ReturnInst *, 4> Returns;
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
+  remapArgTrueType(NewF, nf, VMap);
   resetClonedGUID(NewF);
   dropPreservedLinkage(NewF);
 
@@ -6063,6 +6064,7 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
   CloneFunctionInto(NewF, totrunc, originalToNewFn,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
+  remapArgTrueType(NewF, totrunc, originalToNewFn);
   resetClonedGUID(NewF);
   dropPreservedLinkage(NewF);
 
@@ -6175,6 +6177,7 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
   CloneFunctionInto(NewF, tobatch, vmap,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
+  remapArgTrueType(NewF, tobatch, vmap);
   resetClonedGUID(NewF);
   dropPreservedLinkage(NewF);
 

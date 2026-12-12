@@ -4742,6 +4742,8 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     ++ii;
   }
 
+  remapArgTrueType(NewF, F, VMap, width == 1 ? &ptrInputs : nullptr);
+
   if (hasPtrInput && (mode == DerivativeMode::ReverseModeCombined ||
                       mode == DerivativeMode::ReverseModeGradient)) {
     if (NewF->hasFnAttribute(Attribute::ReadOnly)) {
