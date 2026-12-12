@@ -9389,6 +9389,7 @@ void GradientUtils::computeMinCache() {
 
             if (oneneed || shadowOneNeed) {
               knownRecomputeHeuristic[&I] = false;
+              verifiedNoCacheWholeAllocation.clear();
 
               CountTrackedPointers T(I.getType());
               assert(!T.derived);
@@ -9486,6 +9487,7 @@ void GradientUtils::computeMinCache() {
 
     for (auto V : Intermediates) {
       knownRecomputeHeuristic[V] = !MinReq.count(V);
+      verifiedNoCacheWholeAllocation.clear();
       if (!MinReq.count(V) && NeedGraph.count(V)) {
         if (auto CI = dyn_cast<CallInst>(V))
           if (getFuncNameFromCall(CI) == "julia.call")
@@ -10986,6 +10988,10 @@ bool GradientUtils::needsCacheWholeAllocation(
     return false;
   if (!found->second)
     return true;
+  // The rest only checks that the heuristic is consistent for this allocation,
+  // which need not be repeated until the heuristic changes.
+  if (!verifiedNoCacheWholeAllocation.insert(origInst).second)
+    return false;
   // User, operand of input, whehter the input is the original allocation
   SmallVector<std::tuple<const Instruction *, size_t, bool>, 1> todo;
   for (auto &use : origInst->uses())
