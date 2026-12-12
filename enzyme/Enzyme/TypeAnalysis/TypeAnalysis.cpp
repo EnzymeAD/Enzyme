@@ -1549,6 +1549,11 @@ void TypeAnalyzer::considerTBAA() {
             updateAnalysis(Val, TT, &I);
           }
         }
+      } else if (isa<ExtractValueInst>(I)) {
+        if (auto MD = I.getMetadata("enzyme_truetype")) {
+          size_t Size = (DL.getTypeSizeInBits(I.getType()) + 7) / 8;
+          updateAnalysis(&I, TypeTree::fromTrueTypeMD(MD, Size, DL), &I);
+        }
       }
 
       if (CallBase *call = dyn_cast<CallBase>(&I)) {
@@ -7389,6 +7394,17 @@ const TypeTree &TypeResults::query(Value *val) const {
   }
 #endif
   return analyzer->getAnalysis(val);
+}
+
+TypeTree TypeResults::queryOrTrueType(Value *val) const {
+  if (auto *I = dyn_cast<Instruction>(val)) {
+    if (auto MD = hasMetadata(I, "enzyme_truetype")) {
+      auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+      size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+      return TypeTree::fromTrueTypeMD(MD, size, DL);
+    }
+  }
+  return query(val);
 }
 
 // Returns last non-padding/alignment location of the corresponding subtype T.
