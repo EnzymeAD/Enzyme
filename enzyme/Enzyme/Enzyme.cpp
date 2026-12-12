@@ -2244,8 +2244,10 @@ public:
 #endif
         }
         if (getFuncName(Fn) == "strcmp") {
-          Fn->addParamAttr(0, Attribute::ReadOnly);
-          Fn->addParamAttr(1, Attribute::ReadOnly);
+          auto *FT = Fn->getFunctionType();
+          for (unsigned i = 0; i < 2 && i < FT->getNumParams(); ++i)
+            if (FT->getParamType(i)->isPointerTy())
+              Fn->addParamAttr(i, Attribute::ReadOnly);
 #if LLVM_VERSION_MAJOR >= 16
           Fn->setOnlyReadsMemory();
           CI->setOnlyReadsMemory();
@@ -2253,6 +2255,8 @@ public:
           Fn->addFnAttr(Attribute::ReadOnly);
           CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadOnly);
 #endif
+          Fn->addFnAttr(Attribute::NoFree);
+          CI->addAttribute(AttributeList::FunctionIndex, Attribute::NoFree);
         }
         if (Fn->getName() == "f90io_fmtw_end" ||
             Fn->getName() == "f90io_unf_end") {
