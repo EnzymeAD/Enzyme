@@ -9828,6 +9828,26 @@ void InvertedPointerVH::deleted() {
   assert(0 && "erasing something in invertedPointers map");
 }
 
+TypeTree memTransferTypeTree(TypeResults &TR, CallInst &MTI, Value *OrigDst,
+                             Value *OrigSrc, size_t Size) {
+  auto &DL = MTI.getModule()->getDataLayout();
+  if (auto MD = hasMetadata(&MTI, "enzyme_truetype"))
+    return TypeTree::fromTrueTypeMD(MD, Size, DL);
+
+  TypeTree VD = TR.query(OrigDst).Data0().ShiftIndices(DL, 0, Size, 0);
+  VD |= TR.query(OrigSrc).Data0().PurgeAnything().ShiftIndices(DL, 0, Size, 0);
+  for (size_t I = 0; I < MTI.getNumOperands(); I++) {
+    if (MTI.getOperand(I) != OrigDst ||
+        !MTI.getAttributes().hasParamAttr(I, "enzyme_type"))
+      continue;
+    auto Attr = MTI.getAttributes().getParamAttr(I, "enzyme_type");
+    auto TT = TypeTree::parse(Attr.getValueAsString(), MTI.getContext());
+    VD |= TT.Data0().ShiftIndices(DL, 0, Size, 0);
+    break;
+  }
+  return VD;
+}
+
 void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
                        Type *secretty, Intrinsic::ID intrinsic,
                        unsigned dstalign, unsigned srcalign, unsigned offset,
@@ -10045,6 +10065,286 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+static constexpr uint64_t MaxShadowZeroCheckBytes = 4096;
+
+/// Whether every byte in [0, Size) of VD is strictly known to be Integer or
+/// Pointer (or Float when AllowFloat is true), never Anything or Unknown.
+static bool allBytesKnownType(const TypeTree &VD, size_t Size,
+                              const DataLayout &DL, bool AllowFloat) {
+  auto Allowed = [AllowFloat](ConcreteType CT) {
+    return CT == BaseType::Integer || CT == BaseType::Pointer ||
+           (AllowFloat && CT.isFloat());
+  };
+  ConcreteType All = VD[{-1}];
+  if (Allowed(All))
+    return true;
+  if (All != BaseType::Unknown && All != BaseType::Anything)
+    return false;
+  if (Size > MaxShadowZeroCheckBytes)
+    return false;
+  for (const auto &Pair : VD.getMapping()) {
+    if (Pair.first.size() == 1 && Pair.first[0] >= 0 &&
+        static_cast<size_t>(Pair.first[0]) < Size && !Allowed(Pair.second))
+      return false;
+  }
+  size_t PtrSize = DL.getPointerSize(0);
+  for (size_t I = 0; I < Size;) {
+    ConcreteType DT = VD[{static_cast<int>(I)}];
+    if (DT == BaseType::Integer) {
+      I++;
+    } else if (DT == BaseType::Pointer) {
+      I += PtrSize;
+    } else if (Type *FT = AllowFloat ? DT.isFloat() : nullptr) {
+      I += (DL.getTypeSizeInBits(FT) + 7) / 8;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether type analysis proves that every byte of allocation V is Integer or
+/// Pointer (no Float, Anything, or Unknown bytes).
+static bool isKnownNonFloatAlloc(Instruction *V, TypeResults &TR,
+                                 const TargetLibraryInfo &TLI,
+                                 const DataLayout &DL) {
+  TypeTree AllocTT = TR.query(V);
+  ConcreteType All = AllocTT[{-1, -1}];
+  if (All == BaseType::Integer || All == BaseType::Pointer)
+    return true;
+  if (AllocTT[{-1}] != BaseType::Pointer && AllocTT[{-1}] != BaseType::Anything)
+    return false;
+  auto *AllocCI = dyn_cast<CallInst>(V);
+  if (!AllocCI)
+    return false;
+  StringRef AllocName = getFuncNameFromCall(AllocCI);
+  if (!isAllocationFunction(AllocName, TLI))
+    return false;
+  if (AllocName == "enzyme_allocator" && !getAllocationIndexFromCall(AllocCI))
+    return false;
+  uint64_t AllocSize = 1;
+  for (unsigned Idx : getAllocationSizeArgIndices(AllocName, TLI, AllocCI)) {
+    if (Idx >= AllocCI->arg_size())
+      return false;
+    auto *CI = dyn_cast<ConstantInt>(AllocCI->getArgOperand(Idx));
+    if (!CI || CI->getBitWidth() > 64)
+      return false;
+    uint64_t Val = CI->getZExtValue();
+    if (Val == 0) {
+      AllocSize = 0;
+      break;
+    }
+    if (Val > MaxShadowZeroCheckBytes / AllocSize)
+      return false;
+    AllocSize *= Val;
+  }
+  TypeTree VD = AllocTT.Lookup(AllocSize, DL);
+  return allBytesKnownType(VD, AllocSize, DL, /*AllowFloat=*/false);
+}
+
+/// Determine whether the shadow of a backwards-only allocation V must be
+/// zeroed on allocation. NeedsZero covers reverse and split-forward passes
+/// (any direct access that may read or accumulate floating-point shadow bytes).
+/// PrimalNeedsZero covers the augmented forward pass's own copy of a
+/// primal-initialized shadow, which is not handed to the reverse pass and only
+/// needs zeroing when un-mirrored float bytes could be read (e.g. via an
+/// Anything/Unknown/mixed load or a non-writeonly subcall).
+static void
+computeShadowZeroNeeds(Instruction *V, TypeResults &TR,
+                       const TargetLibraryInfo &TLI, const DataLayout &DL,
+                       const SmallPtrSetImpl<BasicBlock *> &NotForAnalysis,
+                       const SmallPtrSetImpl<Instruction *> &FloatTransfers,
+                       bool &NeedsZero, bool &PrimalNeedsZero) {
+  NeedsZero = false;
+  PrimalNeedsZero = false;
+  int8_t KnownNonFloat = -1;
+  auto CheckNonFloatAlloc = [&]() {
+    if (KnownNonFloat < 0)
+      KnownNonFloat = isKnownNonFloatAlloc(V, TR, TLI, DL) ? 1 : 0;
+    return KnownNonFloat == 1;
+  };
+
+  // Only follow direct pointer derivations of V, not loads through an
+  // addrspace(13) pointer (which access the pointee buffer, not V itself).
+  SmallPtrSet<Value *, 8> DirectPtrs;
+  SmallVector<Value *, 8> Worklist;
+  DirectPtrs.insert(V);
+  Worklist.push_back(V);
+  while (!Worklist.empty() && !(NeedsZero && PrimalNeedsZero)) {
+    Value *Prev = Worklist.pop_back_val();
+    for (User *U : Prev->users()) {
+      auto *Cur = dyn_cast<Instruction>(U);
+      if (!Cur || NotForAnalysis.count(Cur->getParent()))
+        continue;
+      if (isPointerArithmeticInst(Cur)) {
+        if (DirectPtrs.insert(Cur).second)
+          Worklist.push_back(Cur);
+      } else if (auto *Load = dyn_cast<LoadInst>(Cur)) {
+        Type *LoadTy = Load->getType();
+        if (isa<ScalableVectorType>(LoadTy)) {
+          NeedsZero = true;
+          PrimalNeedsZero = true;
+          break;
+        }
+        size_t LoadSize = (DL.getTypeSizeInBits(LoadTy) + 7) / 8;
+        TypeTree VD = TR.query(Load);
+        if (auto *MD = hasMetadata(Load, "enzyme_truetype")) {
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
+          if (TT.isKnown()) {
+            VD = TT;
+          } else {
+            NeedsZero = true;
+            PrimalNeedsZero = true;
+            break;
+          }
+        }
+        if (!allBytesKnownType(VD, LoadSize, DL, /*AllowFloat=*/false)) {
+          NeedsZero = true;
+          if (!VD[{-1}].isFloat())
+            PrimalNeedsZero = true;
+        }
+      } else if (auto *Store = dyn_cast<StoreInst>(Cur)) {
+        if (Store->getValueOperand() == Prev) {
+          NeedsZero = true;
+          PrimalNeedsZero = true;
+          break;
+        }
+        // visitCommonStore omits mirroring stores of ompi_request_null.
+        if (auto *C = dyn_cast<Constant>(Store->getValueOperand())) {
+          while (auto *CE = dyn_cast<ConstantExpr>(C))
+            C = CE->getOperand(0);
+          if (auto *GV = dyn_cast<GlobalVariable>(C)) {
+            if (GV->getName() == "ompi_request_null") {
+              NeedsZero = true;
+              PrimalNeedsZero = true;
+              break;
+            }
+          }
+        }
+        Type *ValTy = Store->getValueOperand()->getType();
+        if (isa<ScalableVectorType>(ValTy)) {
+          NeedsZero = true;
+          PrimalNeedsZero = true;
+          break;
+        }
+        size_t StoreSize = (DL.getTypeSizeInBits(ValTy) + 7) / 8;
+        TypeTree PtrTT = TR.query(Store->getPointerOperand());
+        if (PtrTT[{-1}] != BaseType::Pointer &&
+            PtrTT[{-1}] != BaseType::Anything) {
+          NeedsZero = true;
+          PrimalNeedsZero = true;
+          break;
+        }
+        TypeTree VD = PtrTT.Lookup(StoreSize, DL);
+        bool HasTrueType = false;
+        if (auto *MD = hasMetadata(Store, "enzyme_truetype")) {
+          HasTrueType = true;
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, StoreSize, DL);
+          if (TT.isKnown()) {
+            VD = TT;
+          } else {
+            NeedsZero = true;
+            PrimalNeedsZero = true;
+            break;
+          }
+        }
+        if (!allBytesKnownType(VD, StoreSize, DL, /*AllowFloat=*/false)) {
+          NeedsZero = true;
+          if (HasTrueType ||
+              !allBytesKnownType(VD, StoreSize, DL, /*AllowFloat=*/true))
+            PrimalNeedsZero = true;
+        }
+      } else if (auto *II = dyn_cast<IntrinsicInst>(Cur)) {
+        StringRef Name = getFuncNameFromCall(II);
+        if (Name == "llvm.enzyme.lifetime_start" ||
+            Name == "llvm.enzyme.lifetime_end")
+          continue;
+        switch (II->getIntrinsicID()) {
+        case Intrinsic::lifetime_start:
+        case Intrinsic::lifetime_end:
+        case Intrinsic::dbg_declare:
+        case Intrinsic::dbg_value:
+        case Intrinsic::dbg_label:
+#if LLVM_VERSION_MAJOR >= 20
+        case Intrinsic::fake_use:
+#endif
+#if LLVM_VERSION_MAJOR <= 16
+        case Intrinsic::dbg_addr:
+#endif
+          break;
+        case Intrinsic::memset:
+          if (hasMetadata(II, "enzyme_truetype") ||
+              !isa<ConstantInt>(II->getArgOperand(2))) {
+            NeedsZero = true;
+            PrimalNeedsZero = true;
+          }
+          break;
+        case Intrinsic::memcpy:
+        case Intrinsic::memmove:
+          NeedsZero = true;
+          if (!FloatTransfers.count(II))
+            PrimalNeedsZero = true;
+          break;
+        default:
+          NeedsZero = true;
+          PrimalNeedsZero = true;
+          break;
+        }
+      } else if (auto *CI = dyn_cast<CallInst>(Cur)) {
+        StringRef FuncName = getFuncNameFromCall(CI);
+        if (isDeallocationFunction(FuncName, TLI) ||
+            isJuliaWriteBarrier(FuncName) || FuncName == "enzyme_zerotype")
+          continue;
+        if (!CheckNonFloatAlloc()) {
+          NeedsZero = true;
+          bool MatchedArg = false;
+          bool AllWriteOnly = true;
+          for (size_t Idx = 0; Idx < CI->arg_size(); Idx++) {
+            if (CI->getArgOperand(Idx) != Prev)
+              continue;
+            MatchedArg = true;
+            if (!isWriteOnly(CI, Idx)) {
+              AllWriteOnly = false;
+              break;
+            }
+          }
+          if (!MatchedArg || !AllWriteOnly)
+            PrimalNeedsZero = true;
+        }
+      } else if (auto *Cmp = dyn_cast<ICmpInst>(Cur);
+                 Cmp && isa<ConstantPointerNull>(Cmp->getOperand(
+                            Cmp->getOperand(0) == Prev ? 1 : 0))) {
+        // Null check does not access shadow memory.
+      } else {
+        NeedsZero = true;
+        PrimalNeedsZero = true;
+        break;
+      }
+    }
+  }
+}
+
+/// Whether the derivative of the memory transfer MTI treats every byte it
+/// copies as floating point data.
+static bool isFloatMemTransfer(TypeResults &TR, IntrinsicInst &MTI) {
+  // The derivative gives a transfer of unknown length the type of its first
+  // byte.
+  size_t Size = 1;
+  if (auto *CI = dyn_cast<ConstantInt>(MTI.getArgOperand(2)))
+    Size = CI->getLimitedValue();
+  TypeTree VD = memTransferTypeTree(TR, MTI, MTI.getArgOperand(0),
+                                    MTI.getArgOperand(1), Size);
+  if (!VD.isKnownPastPointer())
+    return false;
+  // The entry with the empty key describes the pointer, not the bytes. The
+  // derivative only reads keys of one index; treat deeper keys as non-float.
+  return llvm::all_of(VD.getMapping(), [](const auto &Pair) {
+    if (Pair.first.empty())
+      return true;
+    return Pair.first.size() == 1 && Pair.second.isFloat();
+  });
+}
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10073,6 +10373,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   SetVector<Instruction *> storingOps;
   SmallPtrSet<Instruction *, 1> frees;
   SmallPtrSet<IntrinsicInst *, 1> LifetimeStarts;
+  SmallPtrSet<Instruction *, 1> floatTransfers;
   bool promotable = true;
   bool shadowpromotable = true;
 
@@ -10152,9 +10453,27 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
           storingOps.insert(II);
           break;
         }
-        // TODO memtransfer(cpy/move)
         case Intrinsic::memcpy:
-        case Intrinsic::memmove:
+        case Intrinsic::memmove: {
+          // TODO rematerialize the primal across a memtransfer.
+          promotable = false;
+          EmitWarning("NotPromotable", *cur, " Could not promote allocation ",
+                      *V, " due to memory transfer ", *cur);
+          // The derivative of a transfer of floating point data only touches
+          // the shadows in the reverse pass. Any other data has its shadow
+          // copied in the forward pass, which needs the shadow of V there.
+          if (!isFloatMemTransfer(TR, *II)) {
+            shadowpromotable = false;
+            EmitWarning("NotPromotable", *cur,
+                        " Could not promote shadow allocation ", *V,
+                        " due to transfer of non-floating-point data ", *cur);
+            break;
+          }
+          floatTransfers.insert(II);
+          if (II->getArgOperand(0) == prev)
+            storingOps.insert(II);
+          break;
+        }
         default:
           promotable = false;
           shadowpromotable = false;
@@ -10311,6 +10630,8 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     outer = getAncestor(outer, OrigLI->getLoopFor(LI->getParent()));
   for (auto &LI : loadLikeCalls)
     outer = getAncestor(outer, OrigLI->getLoopFor(LI.loadCall->getParent()));
+  for (auto T : floatTransfers)
+    outer = getAncestor(outer, OrigLI->getLoopFor(T->getParent()));
 
   // An allocation in a loop is recreated in every iteration of the reverse
   // loop, along with its shadow, so it can only be rematerialized at the scope
@@ -10390,8 +10711,17 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     }
   exitL:;
     if (shadowpromotable) {
+      bool needsZero = true;
+      bool primalNeedsZero = true;
+      if (primalInitializationOfShadow && outer &&
+          outer->contains(V->getParent())) {
+        computeShadowZeroNeeds(
+            V, TR, TLI, newFunc->getParent()->getDataLayout(), notForAnalysis,
+            floatTransfers, needsZero, primalNeedsZero);
+      }
       backwardsOnlyShadows[V] = ShadowRematerializer(
-          stores, frees, primalInitializationOfShadow, outer);
+          stores, frees, floatTransfers, primalInitializationOfShadow,
+          needsZero, primalNeedsZero, outer);
     }
   }
 

@@ -299,21 +299,41 @@ public:
     /// Operations which deallocate the value.
     llvm::SmallPtrSet<llvm::Instruction *, 1> frees;
 
+    /// Memory transfers of floating point data to or from the value. Their
+    /// derivative only touches the shadows in the reverse pass, so unlike the
+    /// stores nothing is rerun for them. The derivative of the transfer checks
+    /// that it indeed treats all of the data as floating point.
+    llvm::SmallPtrSet<llvm::Instruction *, 1> floatTransfers;
+
     /// Whether the shadow must be initialized in the primal.
     bool primalInitialize;
+
+    /// Whether the shadow must be zeroed for reverse or split-forward
+    /// derivative computation (i.e. it may hold floating-point data).
+    bool needsZero;
+
+    /// Whether the augmented forward pass's own copy of a primal-initialized
+    /// shadow must be zeroed (e.g. when un-mirrored float bytes could be read
+    /// by a subcall or a mixed/untyped load).
+    bool primalNeedsZero;
 
     /// Loop scope (null if not loop scoped).
     llvm::Loop *LI;
 
     ShadowRematerializer()
-        : stores(), frees(), primalInitialize(), LI(nullptr) {}
+        : stores(), frees(), primalInitialize(), needsZero(true),
+          primalNeedsZero(true), LI(nullptr) {}
     ShadowRematerializer(
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &stores,
         const llvm::SmallPtrSetImpl<llvm::Instruction *> &frees,
-        bool primalInitialize, llvm::Loop *LI)
+        const llvm::SmallPtrSetImpl<llvm::Instruction *> &floatTransfers,
+        bool primalInitialize, bool needsZero, bool primalNeedsZero,
+        llvm::Loop *LI)
         : stores(stores.begin(), stores.end()),
-          frees(frees.begin(), frees.end()), primalInitialize(primalInitialize),
-          LI(LI) {}
+          frees(frees.begin(), frees.end()),
+          floatTransfers(floatTransfers.begin(), floatTransfers.end()),
+          primalInitialize(primalInitialize), needsZero(needsZero),
+          primalNeedsZero(primalNeedsZero), LI(LI) {}
   };
 
   llvm::ValueMap<llvm::Value *, Rematerializer> rematerializableAllocations;
@@ -759,6 +779,12 @@ public:
   void cacheWholeAllocationInLoop(llvm::Instruction *orig, llvm::Loop *L,
                                   int idx);
 };
+
+/// The types of the Size bytes that the memory transfer MTI copies from
+/// OrigSrc to OrigDst, keyed by byte offset.
+TypeTree memTransferTypeTree(TypeResults &TR, llvm::CallInst &MTI,
+                             llvm::Value *OrigDst, llvm::Value *OrigSrc,
+                             size_t Size);
 
 void SubTransferHelper(GradientUtils *gutils, DerivativeMode Mode,
                        llvm::Type *secretty, llvm::Intrinsic::ID intrinsic,
