@@ -2272,6 +2272,91 @@ static bool isProvablyNonNullObject(const Value *Ptr, const Function *F) {
   return false;
 }
 
+static ConstantRange getIndexRangeAt(
+    llvm::Value *val, llvm::BasicBlock *bb, const llvm::DominatorTree &DT,
+    llvm::SmallPtrSetImpl<llvm::PHINode *> &seen,
+    const llvm::BasicBlockEdge *edge = nullptr, unsigned depth = 0) {
+  auto *IT = dyn_cast<IntegerType>(val->getType());
+  if (!IT || IT->getBitWidth() > 64)
+    return ConstantRange::getFull(1);
+  unsigned W = IT->getBitWidth();
+  ConstantRange CR = ConstantRange::getFull(W);
+  if (auto *CI = dyn_cast<ConstantInt>(val))
+    return ConstantRange(CI->getValue());
+  if (depth > 4)
+    return CR;
+  if (auto *zext = dyn_cast<ZExtInst>(val)) {
+    CR = getIndexRangeAt(zext->getOperand(0), bb, DT, seen, edge, depth + 1)
+             .zeroExtend(W);
+  } else if (auto *sext = dyn_cast<SExtInst>(val)) {
+    CR = getIndexRangeAt(sext->getOperand(0), bb, DT, seen, edge, depth + 1)
+             .signExtend(W);
+  } else if (auto *phi = dyn_cast<PHINode>(val)) {
+    if (seen.insert(phi).second) {
+      ConstantRange U = ConstantRange::getEmpty(W);
+      for (unsigned i = 0, e = phi->getNumIncomingValues(); i < e; ++i) {
+        BasicBlock *inBB = phi->getIncomingBlock(i);
+        BasicBlockEdge inEdge(inBB, phi->getParent());
+        U = U.unionWith(getIndexRangeAt(phi->getIncomingValue(i), inBB, DT,
+                                        seen, &inEdge, depth + 1));
+        if (U.isFullSet())
+          break;
+      }
+      seen.erase(phi);
+      CR = U;
+    }
+  } else if (auto *I = dyn_cast<Instruction>(val)) {
+    if (auto *MD = I->getMetadata(LLVMContext::MD_range))
+      CR = getConstantRangeFromMetadata(*MD);
+#if LLVM_VERSION_MAJOR >= 19
+    if (auto *CB = dyn_cast<CallBase>(I)) {
+      if (auto R = CB->getRange())
+        CR = CR.intersectWith(*R);
+    }
+#endif
+  }
+  auto refineFromBr = [&](BasicBlock *pred, bool isTrue) {
+    auto *br = dyn_cast<BranchInst>(pred->getTerminator());
+    if (!br || !br->isConditional())
+      return;
+    auto *cmp = dyn_cast<ICmpInst>(br->getCondition());
+    if (!cmp)
+      return;
+    Value *lhs = cmp->getOperand(0), *rhs = cmp->getOperand(1);
+    auto predOp = cmp->getPredicate();
+    if (isa<ConstantInt>(lhs) && !isa<ConstantInt>(rhs)) {
+      std::swap(lhs, rhs);
+      predOp = ICmpInst::getSwappedPredicate(predOp);
+    }
+    if (lhs == val)
+      if (auto *CI = dyn_cast<ConstantInt>(rhs)) {
+        if (!isTrue)
+          predOp = ICmpInst::getInversePredicate(predOp);
+        CR = CR.intersectWith(
+            ConstantRange::makeAllowedICmpRegion(predOp, CI->getValue()));
+      }
+  };
+  if (edge) {
+    if (auto *br = dyn_cast<BranchInst>(edge->getStart()->getTerminator()))
+      if (br->isConditional() && br->getSuccessor(0) != br->getSuccessor(1))
+        refineFromBr(const_cast<BasicBlock *>(edge->getStart()),
+                     edge->getEnd() == br->getSuccessor(0));
+  }
+  for (auto *Node = DT.getNode(bb); Node && Node->getIDom();
+       Node = Node->getIDom()) {
+    BasicBlock *pred = Node->getIDom()->getBlock();
+    auto *br = dyn_cast<BranchInst>(pred->getTerminator());
+    if (!br || !br->isConditional() ||
+        br->getSuccessor(0) == br->getSuccessor(1))
+      continue;
+    if (DT.dominates(BasicBlockEdge(pred, br->getSuccessor(0)), bb))
+      refineFromBr(pred, true);
+    else if (DT.dominates(BasicBlockEdge(pred, br->getSuccessor(1)), bb))
+      refineFromBr(pred, false);
+  }
+  return CR;
+}
+
 void TypeAnalyzer::visitGetElementPtrInst(GetElementPtrInst &gep) {
   visitGEPOperator(*cast<GEPOperator>(&gep));
 }
@@ -2470,6 +2555,8 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
   }
 
+  bool fromRangeBound = false;
+  uint64_t rangeComboCount = 1;
   for (auto &pair : VariableOffsets) {
     auto a = pair.first;
     auto iset = fntypeinfo.knownIntegralValues(a, DT, intseen, SE);
@@ -2479,6 +2566,87 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
       if (i < 0)
         continue;
       vset.insert(i);
+    }
+    if (vset.size() == 0 && (direction & DOWN) && inst && MaxIntOffset >= 0) {
+      // Fall back to a dominating range bound (e.g. !range metadata / icmp ult)
+      // for DOWN intersection only; never propagate UP across a range bound.
+      Value *idxVal = a;
+      uint64_t extraScale = 1;
+      uint64_t extraBias = 0;
+      unsigned minWidth = 64;
+      if (auto *IT = dyn_cast<IntegerType>(a->getType()))
+        minWidth = IT->getBitWidth();
+      for (unsigned step = 0; step < 4; ++step) {
+        auto *BO = dyn_cast<BinaryOperator>(idxVal);
+        if (!BO)
+          break;
+        auto *C = dyn_cast<ConstantInt>(BO->getOperand(1));
+        Value *other = BO->getOperand(0);
+        if (!C && BO->isCommutative()) {
+          C = dyn_cast<ConstantInt>(BO->getOperand(0));
+          other = BO->getOperand(1);
+        }
+        if (!C || C->getBitWidth() > 64)
+          break;
+        auto *otherIT = dyn_cast<IntegerType>(other->getType());
+        if (!otherIT)
+          break;
+        if (BO->getOpcode() == Instruction::Add) {
+          if (C->isNegative())
+            break;
+          uint64_t c = C->getZExtValue();
+          if (c > (uint64_t)MaxTypeOffset ||
+              extraScale > (uint64_t)MaxTypeOffset ||
+              c > ((uint64_t)MaxTypeOffset - extraBias) / extraScale)
+            break;
+          extraBias += c * extraScale;
+          minWidth = std::min(minWidth, otherIT->getBitWidth());
+          idxVal = other;
+        } else if (BO->getOpcode() == Instruction::Shl &&
+                   C == BO->getOperand(1)) {
+          uint64_t sh = C->getZExtValue();
+          if (sh >= 30 || extraScale > ((uint64_t)MaxTypeOffset >> sh))
+            break;
+          extraScale <<= sh;
+          minWidth = std::min(minWidth, otherIT->getBitWidth());
+          idxVal = other;
+        } else if (BO->getOpcode() == Instruction::Mul) {
+          if (C->isNegative() || C->isZero())
+            break;
+          uint64_t c = C->getZExtValue();
+          if (c > (uint64_t)MaxTypeOffset ||
+              extraScale > (uint64_t)MaxTypeOffset / c)
+            break;
+          extraScale *= c;
+          minWidth = std::min(minWidth, otherIT->getBitWidth());
+          idxVal = other;
+        } else {
+          break;
+        }
+      }
+      SmallPtrSet<PHINode *, 4> seenPhi;
+      auto CR = getIndexRangeAt(idxVal, inst->getParent(), DT, seenPhi);
+      if (!CR.isEmptySet() && !CR.isFullSet() && !CR.isWrappedSet() &&
+          CR.getUnsignedMax().ule((uint64_t)MaxIntOffset)) {
+        uint64_t lo = CR.getUnsignedMin().getZExtValue();
+        uint64_t hi = CR.getUnsignedMax().getZExtValue();
+        uint64_t count = hi - lo + 1;
+        bool fitsWidth = true;
+        if (extraScale != 1 || extraBias != 0) {
+          if (hi > ((uint64_t)MaxTypeOffset - extraBias) / extraScale)
+            fitsWidth = false;
+          else if (minWidth < 64 &&
+                   extraBias + hi * extraScale >= (1ULL << minWidth))
+            fitsWidth = false;
+        }
+        if (fitsWidth && count <= (uint64_t)MaxIntOffset + 1 &&
+            rangeComboCount <= ((uint64_t)MaxIntOffset + 1) / count) {
+          for (uint64_t v = lo; v <= hi; ++v)
+            vset.insert((int)(extraBias + v * extraScale));
+          rangeComboCount *= count;
+          fromRangeBound = true;
+        }
+      }
     }
     if (vset.size() == 0)
       return;
@@ -2524,8 +2692,11 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   for (auto [firstIsZero, off] : offsets) {
     // Type trees are indexed by int.
     if (off > std::numeric_limits<int>::max() ||
-        off < -(int64_t)std::numeric_limits<int>::max())
+        off < -(int64_t)std::numeric_limits<int>::max()) {
+      if (fromRangeBound)
+        return;
       continue;
+    }
     // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
     int baseStart = std::max<int64_t>(off, 0);
     int gepStart = std::max<int64_t>(-off, 0);
@@ -2547,7 +2718,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         downTree = shft;
     }
 
-    if (direction & UP) {
+    if ((direction & UP) && !fromRangeBound) {
       auto shft = gepData0.ShiftIndices(DL, /*init offset*/ gepStart,
                                         /*max size*/ -1,
                                         /*new offset*/ baseStart);
@@ -2560,7 +2731,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   }
   if (direction & DOWN)
     updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
-  if (direction & UP)
+  if ((direction & UP) && !fromRangeBound)
     updateAnalysis(base, upTree.Only(-1, inst), &gep);
 }
 
