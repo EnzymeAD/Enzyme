@@ -6095,6 +6095,10 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       if (TT.allFloat(oval, DL, /*anythingIsFloat*/ true))
         return Constant::getNullValue(getShadowType(oval->getType()));
       else {
+        if (auto ifound = invertedPointers.find(oval);
+            ifound != invertedPointers.end()) {
+          return &*ifound->second;
+        }
         IRBuilder<> bb(inversionAllocs);
         // The scratch slot lives with the other allocas, so a value defined in
         // a loop does not grow the stack on every iteration.
@@ -6136,7 +6140,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         }
         auto res = bb.CreateLoad(oval->getType(), alloc);
         auto rule = [&res]() { return res; };
-        auto res2 = applyChainRule(oval->getType(), BuilderM, rule);
+        auto res2 = applyChainRule(oval->getType(), bb, rule);
         invertedPointers.insert(
             std::make_pair((const Value *)oval, InvertedPointerVH(this, res2)));
         return res2;
