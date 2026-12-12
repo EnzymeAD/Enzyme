@@ -1297,7 +1297,7 @@ static inline bool executesEveryIteration(
 // into the resutls vector.
 void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
                      llvm::Instruction *inst,
-                     const llvm::SetVector<llvm::Instruction *> &stores,
+                     llvm::ArrayRef<llvm::Instruction *> stores,
                      const llvm::Loop *region);
 
 /// Return whether maybeWriter can write to memory at maybeReader

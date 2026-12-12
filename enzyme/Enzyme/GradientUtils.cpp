@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -10045,6 +10046,113 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+namespace {
+/// The bytes [begin, end) of an allocation, as offsets from its start.
+struct ByteRange {
+  uint64_t begin;
+  uint64_t end;
+};
+
+/// The stores which write a constant range of the bytes of an allocation,
+/// indexed so that those overlapping a given range can be found without
+/// visiting every store.
+class StoresByByteRange {
+  struct Entry {
+    ByteRange range;
+    Instruction *store;
+    /// The largest `range.end` in the subtree rooted at this entry.
+    uint64_t maxEnd;
+  };
+
+  /// Sorted by `range.begin`. Each subrange [first, last) of the entries is a
+  /// balanced binary search tree rooted at its midpoint.
+  SmallVector<Entry> entries;
+
+  uint64_t computeMaxEnd(size_t first, size_t last) {
+    if (first == last)
+      return 0;
+    size_t mid = first + (last - first) / 2;
+    Entry &root = entries[mid];
+    root.maxEnd = std::max({root.range.end, computeMaxEnd(first, mid),
+                            computeMaxEnd(mid + 1, last)});
+    return root.maxEnd;
+  }
+
+  void appendOverlapping(size_t first, size_t last, ByteRange range,
+                         SmallVectorImpl<Instruction *> &stores) const {
+    if (first == last)
+      return;
+    size_t mid = first + (last - first) / 2;
+    const Entry &root = entries[mid];
+    // Every entry in this subtree ends before `range` begins.
+    if (root.maxEnd <= range.begin)
+      return;
+    appendOverlapping(first, mid, range, stores);
+    // The root, and so all of its right subtree, begins after `range` ends.
+    if (root.range.begin >= range.end)
+      return;
+    if (root.range.end > range.begin)
+      stores.push_back(root.store);
+    appendOverlapping(mid + 1, last, range, stores);
+  }
+
+public:
+  explicit StoresByByteRange(
+      ArrayRef<std::pair<ByteRange, Instruction *>> stores) {
+    for (const auto &[range, store] : stores)
+      entries.push_back({range, store, 0});
+    llvm::stable_sort(entries, [](const Entry &lhs, const Entry &rhs) {
+      return lhs.range.begin < rhs.range.begin;
+    });
+    computeMaxEnd(0, entries.size());
+  }
+
+  /// Appends to `stores` each store whose range shares a byte with `range`.
+  void appendOverlapping(ByteRange range,
+                         SmallVectorImpl<Instruction *> &stores) const {
+    appendOverlapping(0, entries.size(), range, stores);
+  }
+};
+} // namespace
+
+/// Returns the bytes of the allocation `base` that `access` reads or writes, if
+/// `access` is a simple load or store, or a non-volatile memset of a constant
+/// size, at a constant non-negative offset from `base`.
+static std::optional<ByteRange>
+getConstantByteRange(const Value *base, const Instruction *access) {
+  MemoryLocation location;
+  if (auto *load = dyn_cast<LoadInst>(access); load && load->isSimple())
+    location = MemoryLocation::get(load);
+  else if (auto *store = dyn_cast<StoreInst>(access);
+           store && store->isSimple())
+    location = MemoryLocation::get(store);
+  else if (auto *memSet = dyn_cast<MemSetInst>(access);
+           memSet && !memSet->isVolatile())
+    location = MemoryLocation::getForDest(memSet);
+  else
+    return std::nullopt;
+
+  if (!location.Size.isPrecise())
+    return std::nullopt;
+#if LLVM_VERSION_MAJOR >= 18
+  if (location.Size.isScalable())
+    return std::nullopt;
+  uint64_t size = location.Size.getValue().getFixedValue();
+#else
+  uint64_t size = location.Size.getValue();
+#endif
+
+  int64_t offset;
+  const DataLayout &DL = access->getModule()->getDataLayout();
+  if (GetPointerBaseWithConstantOffset(location.Ptr, offset, DL) != base)
+    return std::nullopt;
+  // Offsets are compared as unsigned integers, so the range must not wrap.
+  uint64_t begin = static_cast<uint64_t>(offset);
+  if (offset < 0 || size > std::numeric_limits<int64_t>::max() - begin)
+    return std::nullopt;
+  return ByteRange{begin, begin + size};
+}
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10347,22 +10455,51 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   // need to pre initialize the shadow.
   bool primalInitializationOfShadow = shadowPointerLoads.size() > 0;
 
+  // A store to bytes of V disjoint from those a load reads cannot overwrite
+  // what was loaded. Checking each load against only the stores that overlap
+  // it, where the bytes are known, keeps this from being quadratic when V has
+  // many loads and stores of different bytes.
+  SmallVector<std::pair<ByteRange, Instruction *>> storesOfKnownBytes;
+  SmallVector<Instruction *> storesOfUnknownBytes;
+  for (Instruction *store : storingOps) {
+    if (std::optional<ByteRange> range = getConstantByteRange(V, store))
+      storesOfKnownBytes.emplace_back(*range, store);
+    else
+      storesOfUnknownBytes.push_back(store);
+  }
+  StoresByByteRange storesByByteRange(storesOfKnownBytes);
+
+  // Returns a store which may execute after `reader` and overwrite the memory
+  // it reads, or nullptr if there is none.
+  auto findOverwritingStore = [&](Instruction *reader) -> Instruction * {
+    ArrayRef<Instruction *> candidates = storingOps.getArrayRef();
+    SmallVector<Instruction *> mayOverlap;
+    if (std::optional<ByteRange> range = getConstantByteRange(V, reader)) {
+      mayOverlap = storesOfUnknownBytes;
+      storesByByteRange.appendOverlapping(*range, mayOverlap);
+      candidates = mayOverlap;
+    }
+
+    SmallVector<Instruction *, 2> results;
+    mayExecuteAfter(results, reader, candidates, outer);
+    for (Instruction *store : results)
+      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
+                                   reader, store, outer))
+        return store;
+    return nullptr;
+  };
+
   if (shadowpromotable && !isConstantValue(V)) {
     for (auto LI : shadowPointerLoads) {
       // Is there a store which could occur after the load.
       // This subsequent store would invalidate any loads being re-performed.
-      SmallVector<Instruction *, 2> results;
-      mayExecuteAfter(results, LI, storingOps, outer);
-      for (auto res : results) {
-        if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI,
-                                     *OrigDT, LI, res, outer)) {
-          EmitWarning("NotPromotable", *LI,
-                      " Could not promote shadow allocation ", *V,
-                      " due to pointer load ", *LI,
-                      " which does not postdominates store ", *res);
-          shadowpromotable = false;
-          goto exitL;
-        }
+      if (Instruction *res = findOverwritingStore(LI)) {
+        EmitWarning("NotPromotable", *LI,
+                    " Could not promote shadow allocation ", *V,
+                    " due to pointer load ", *LI,
+                    " which does not postdominates store ", *res);
+        shadowpromotable = false;
+        goto exitL;
       }
     }
     // If there is a store not reproduced in the reverse pass (e.g. as part
@@ -10374,10 +10511,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       for (auto S : storingOps)
         if (!stores.count(S)) {
           SmallVector<Instruction *, 2> results;
-          SetVector<Instruction *> shadowPtrLoadSet;
-          shadowPtrLoadSet.insert(shadowPointerLoads.begin(),
-                                  shadowPointerLoads.end());
-          mayExecuteAfter(results, S, shadowPtrLoadSet, outer);
+          mayExecuteAfter(results, S, shadowPointerLoads, outer);
           if (results.size()) {
             EmitWarning("NotPromotable", *results[0],
                         " Could not promote shadow allocation ", *V,
@@ -10407,33 +10541,23 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   for (auto LI : loads) {
     // Is there a store which could occur after the load.
     // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI, res, outer)) {
-        EmitWarning("NotPromotable", *LI, " Could not promote allocation ", *V,
-                    " due to load ", *LI,
-                    " which does not postdominates store ", *res);
-        return;
-      }
+    if (Instruction *res = findOverwritingStore(LI)) {
+      EmitWarning("NotPromotable", *LI, " Could not promote allocation ", *V,
+                  " due to load ", *LI, " which does not postdominates store ",
+                  *res);
+      return;
     }
     rematerializable.insert(LI);
   }
   for (auto LI : loadLikeCalls) {
     // Is there a store which could occur after the load.
     // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI.loadCall, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI.loadCall, res, outer)) {
-        EmitWarning("NotPromotable", *LI.loadCall,
-                    " Could not promote allocation ", *V,
-                    " due to load-like call ", *LI.loadCall,
-                    " which does not postdominates store ", *res);
-        return;
-      }
+    if (Instruction *res = findOverwritingStore(LI.loadCall)) {
+      EmitWarning("NotPromotable", *LI.loadCall,
+                  " Could not promote allocation ", *V,
+                  " due to load-like call ", *LI.loadCall,
+                  " which does not postdominates store ", *res);
+      return;
     }
   }
   rematerializableAllocations[V] = Rematerializer(
