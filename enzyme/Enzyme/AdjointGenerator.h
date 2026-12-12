@@ -3009,6 +3009,56 @@ public:
     }
   }
 
+  /// For `BO = and Val, Mask`, where the integer `Val` holds one or more
+  /// floats: return the float type if `Mask` keeps or clears each float of
+  /// `Val` as a whole. Return nullptr if no float is known in `Val` or in
+  /// `BO`, or if the mask changes part of a float.
+  llvm::Type *floatFieldMaskType(llvm::BinaryOperator &BO,
+                                 llvm::ConstantInt *Mask, llvm::Value *Val,
+                                 const llvm::DataLayout &dl) {
+    using namespace llvm;
+    if (!dl.isLittleEndian())
+      return nullptr;
+    size_t bits = dl.getTypeSizeInBits(BO.getType());
+    if (bits % 8 != 0)
+      return nullptr;
+    size_t size = bits / 8;
+    const APInt &M = Mask->getValue();
+    // Type analysis can know the layout of the operand, of the result, or
+    // of the two.
+    auto q = TR.query(Val);
+    auto qres = TR.query(&BO);
+    // A type at offset -1 is the type of all bytes. The rules for an
+    // integer that is one float handle that case.
+    if (q[{-1}].isKnown() || qres[{-1}].isKnown())
+      return nullptr;
+    Type *flt = nullptr;
+    for (size_t b = 0; b < size;) {
+      Type *ft = q[{(int)b}].isFloat();
+      if (!ft)
+        ft = qres[{(int)b}].isFloat();
+      if (!ft) {
+        ++b;
+        continue;
+      }
+      if (flt && flt != ft)
+        return nullptr;
+      flt = ft;
+      size_t fsize = (dl.getTypeSizeInBits(ft) + 7) / 8;
+      if (b + fsize > size)
+        return nullptr;
+      APInt field = M.extractBits(fsize * 8, b * 8);
+#if LLVM_VERSION_MAJOR > 16
+      if (!field.isZero() && !field.isAllOnes())
+#else
+      if (!field.isNullValue() && !field.isAllOnesValue())
+#endif
+        return nullptr;
+      b += fsize;
+    }
+    return flt;
+  }
+
   void createBinaryOperatorAdjoint(llvm::BinaryOperator &BO) {
     if (gutils->isConstantInstruction(&BO)) {
       return;
@@ -3075,6 +3125,30 @@ public:
     case Instruction::And: {
       // If & against 0b10000000000 and a float the result is 0
       auto &dl = gutils->oldFunc->getParent()->getDataLayout();
+
+      // Masking of bit fields, e.g. an integer that holds a float and a
+      // bool, where the mask clears the bool. Each float field is kept or
+      // cleared as a whole, thus the operand receives the masked derivative.
+      for (int i = 0; i < 2; ++i) {
+        auto CI = dyn_cast<ConstantInt>(BO.getOperand(i));
+        if (!CI)
+          continue;
+        Type *flt = floatFieldMaskType(BO, CI, BO.getOperand(1 - i), dl);
+        if (!flt)
+          continue;
+        if (!gutils->isConstantValue(BO.getOperand(1 - i))) {
+          auto rule = [&](Value *idiff) {
+            return Builder2.CreateAnd(idiff, CI);
+          };
+          Value *d = applyChainRule(BO.getType(), Builder2, rule, idiff);
+          if (i == 1)
+            dif0 = d;
+          else
+            dif1 = d;
+        }
+        addingType = flt;
+        goto done;
+      }
 
       auto FT = TR.query(&BO).allFloat(&BO, dl);
       auto eFT = FT;
@@ -3373,6 +3447,25 @@ public:
       // If & against 0b10000000000 and a float the result is 0
       auto &dl = gutils->oldFunc->getParent()->getDataLayout();
       Type *diffTy = gutils->getShadowType(BO.getType());
+
+      // Masking of bit fields: the shadow is masked the same way.
+      for (int i = 0; i < 2; ++i) {
+        auto CI = dyn_cast<ConstantInt>(BO.getOperand(i));
+        if (!CI)
+          continue;
+        if (!floatFieldMaskType(BO, CI, BO.getOperand(1 - i), dl))
+          continue;
+        if (gutils->isConstantValue(BO.getOperand(1 - i))) {
+          setDiffe(&BO, Constant::getNullValue(diffTy), Builder2);
+          return;
+        }
+        auto rule = [&](Value *d) { return Builder2.CreateAnd(d, CI); };
+        setDiffe(&BO,
+                 applyChainRule(BO.getType(), Builder2, rule,
+                                diffe(BO.getOperand(1 - i), Builder2)),
+                 Builder2);
+        return;
+      }
 
       auto FT = TR.query(&BO).allFloat(&BO, dl);
       auto eFT = FT;
