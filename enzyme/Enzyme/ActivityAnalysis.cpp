@@ -1705,22 +1705,39 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
       }
     }
     if (auto BO = dyn_cast<BinaryOperator>(Val)) {
-      // x & 0b100000 is definitionally inactive
-      //  + if floating point, this returns either +/- 0
-      //  if int/pointer, this contains no info
+      // Masking a float to keep only sign and/or exponent bits (zeroing all
+      // mantissa bits, e.g. x & 0x8000... or x & 0x7ff0...) yields a
+      // piecewise-constant value (0, +/-2^e, +/-Inf, NaN) and is inactive.
       if (BO->getOpcode() == Instruction::And) {
         auto &DL = BO->getParent()->getParent()->getParent()->getDataLayout();
         for (int i = 0; i < 2; ++i) {
           auto FT = TR.query(BO->getOperand(1 - i))
                         .allFloat(BO->getOperand(1 - i), DL);
-          // If ^ against 0b10000000000 and a float the result is a float
           if (FT)
-            if (containsOnlyAtMostTopBit(BO->getOperand(i), FT, DL)) {
+            if (containsOnlySignAndExponentBits(BO->getOperand(i), FT, DL)) {
               if (EnzymePrintActivity)
                 llvm::errs() << " inactive bithack " << *Val << "\n";
               InsertConstantValue(TR, Val);
               return true;
             }
+        }
+      }
+      // Right-shifting a float's raw bits by at least its mantissa width shifts
+      // out all mantissa bits, leaving only sign/exponent bits, which is
+      // piecewise-constant and inactive.
+      if (BO->getOpcode() == Instruction::LShr ||
+          BO->getOpcode() == Instruction::AShr) {
+        auto &DL = BO->getParent()->getParent()->getParent()->getDataLayout();
+        auto FT = TR.query(BO->getOperand(0)).allFloat(BO->getOperand(0), DL);
+        if (unsigned mantissaBits = getIEEEMantissaBits(FT)) {
+          if (DL.getTypeSizeInBits(FT) ==
+                  DL.getTypeSizeInBits(BO->getType()->getScalarType()) &&
+              shiftAmountAtLeast(BO->getOperand(1), mantissaBits)) {
+            if (EnzymePrintActivity)
+              llvm::errs() << " inactive float shift bithack " << *Val << "\n";
+            InsertConstantValue(TR, Val);
+            return true;
+          }
         }
       }
     }

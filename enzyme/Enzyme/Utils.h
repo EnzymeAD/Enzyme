@@ -2491,6 +2491,22 @@ static inline bool isStructurallyDisjointOr(const llvm::Value *V0,
   return (m0 | m1).isAllOnes();
 }
 
+static inline unsigned getIEEEMantissaBits(llvm::Type *FT) {
+  if (!FT)
+    return 0;
+  if (FT->isHalfTy())
+    return 10;
+  if (FT->isBFloatTy())
+    return 7;
+  if (FT->isFloatTy())
+    return 23;
+  if (FT->isDoubleTy())
+    return 52;
+  if (FT->isFP128Ty())
+    return 112;
+  return 0;
+}
+
 static inline bool containsOnlyAtMostTopBit(const llvm::Value *V,
                                             llvm::Type *FT,
                                             const llvm::DataLayout &dl,
@@ -2565,6 +2581,96 @@ static inline bool containsOnlyAtMostTopBit(const llvm::Value *V,
       }
       return false;
     }
+  }
+  return false;
+}
+
+/// Whether V (an integer or integer vector bitmask) has no bits set in the
+/// explicit mantissa (trailing significand) of IEEE-754 floating-point type FT,
+/// i.e. masking a float of type FT with V leaves only sign and/or exponent bits
+/// and therefore yields a piecewise-constant value with zero derivative.
+static inline bool containsOnlySignAndExponentBits(const llvm::Value *V,
+                                                   llvm::Type *FT,
+                                                   const llvm::DataLayout &dl) {
+  using namespace llvm;
+  if (!V || !FT)
+    return false;
+  unsigned mantissaBits = getIEEEMantissaBits(FT);
+  if (mantissaBits == 0)
+    return containsOnlyAtMostTopBit(V, FT, dl);
+  unsigned fpBits = dl.getTypeSizeInBits(FT);
+  auto maskHasNoMantissa = [&](const APInt &CI) {
+    if (CI.getBitWidth() != fpBits)
+      return false;
+    APInt masked = CI & APInt::getLowBitsSet(fpBits, mantissaBits);
+#if LLVM_VERSION_MAJOR > 16
+    return masked.isZero();
+#else
+    return masked.isNullValue();
+#endif
+  };
+  if (isa<ConstantAggregateZero>(V))
+    return true;
+  if (auto CI = dyn_cast<ConstantInt>(V)) {
+    if (CI->isZero())
+      return true;
+    return maskHasNoMantissa(CI->getValue());
+  }
+  if (auto CV = dyn_cast<ConstantVector>(V)) {
+    for (size_t i = 0, end = CV->getNumOperands(); i < end; ++i) {
+      if (!containsOnlySignAndExponentBits(CV->getOperand(i), FT, dl))
+        return false;
+    }
+    return true;
+  }
+  if (auto CV = dyn_cast<ConstantDataVector>(V)) {
+    for (size_t i = 0, end = CV->getNumElements(); i < end; ++i) {
+      auto CI = CV->getElementAsAPInt(i);
+#if LLVM_VERSION_MAJOR > 16
+      if (CI.isZero())
+        continue;
+#else
+      if (CI.isNullValue())
+        continue;
+#endif
+      if (!maskHasNoMantissa(CI))
+        return false;
+    }
+    return true;
+  }
+  if (auto BO = dyn_cast<BinaryOperator>(V)) {
+    if (BO->getOpcode() == Instruction::And) {
+      for (size_t i = 0; i < 2; i++) {
+        if (containsOnlySignAndExponentBits(BO->getOperand(i), FT, dl))
+          return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+/// Whether V (an integer or integer vector shift count) is at least minShift in
+/// every lane.
+static inline bool shiftAmountAtLeast(const llvm::Value *V, unsigned minShift) {
+  using namespace llvm;
+  if (!V)
+    return false;
+  if (auto CI = dyn_cast<ConstantInt>(V))
+    return CI->getValue().uge(minShift);
+  if (auto CV = dyn_cast<ConstantVector>(V)) {
+    for (size_t i = 0, end = CV->getNumOperands(); i < end; ++i) {
+      if (!shiftAmountAtLeast(CV->getOperand(i), minShift))
+        return false;
+    }
+    return true;
+  }
+  if (auto CV = dyn_cast<ConstantDataVector>(V)) {
+    for (size_t i = 0, end = CV->getNumElements(); i < end; ++i) {
+      if (!CV->getElementAsAPInt(i).uge(minShift))
+        return false;
+    }
+    return true;
   }
   return false;
 }
