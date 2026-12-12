@@ -2462,7 +2462,12 @@ public:
               8;
 
         unsigned start = 0;
-        const auto &vd = TR.query(&EVI);
+        auto &DL = gutils->newFunc->getParent()->getDataLayout();
+        auto vd = [&]() {
+          if (auto MD = hasMetadata(&EVI, "enzyme_truetype"))
+            return TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+          return TR.query(&EVI);
+        }();
 
         while (1) {
           unsigned nextStart = storeSize;

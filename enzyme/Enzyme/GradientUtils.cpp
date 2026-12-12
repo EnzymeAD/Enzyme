@@ -6091,8 +6091,15 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
   // could contain a float (e.g. should not be applied to pointers).
   if (shouldNullShadow) {
     size_t size = (DL.getTypeSizeInBits(oval->getType()) + 7) / 8;
-    if (TT.anyFloat(oval, DL)) {
-      if (TT.allFloat(oval, DL, /*anythingIsFloat*/ true))
+    TypeTree NullTT = [&]() {
+      if (auto *OI = dyn_cast<Instruction>(oval)) {
+        if (auto MD = hasMetadata(OI, "enzyme_truetype"))
+          return TypeTree::fromTrueTypeMD(MD, size, DL);
+      }
+      return TT;
+    }();
+    if (NullTT.anyFloat(oval, DL)) {
+      if (NullTT.allFloat(oval, DL, /*anythingIsFloat*/ true))
         return Constant::getNullValue(getShadowType(oval->getType()));
       else {
         IRBuilder<> bb(inversionAllocs);
@@ -6116,7 +6123,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         size_t i = 0;
         assert(size > 0);
         for (; i < size;) {
-          auto CT2 = TT[{(int)i}];
+          auto CT2 = NullTT[{(int)i}];
           if (CT2 == BaseType::Pointer) {
             i += DL.getPointerSize(0);
             continue;
@@ -6603,6 +6610,9 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         (unsigned)getAggregateElementOffset(DL, AggTy, arg->getIndices());
     auto ObjSize = (DL.getTypeSizeInBits(arg->getType()) + 7) / 8;
     auto AggSize = (DL.getTypeSizeInBits(AggTy) + 7) / 8;
+
+    if (auto MD = hasMetadata(arg, "enzyme_truetype"))
+      TT = TypeTree::fromTrueTypeMD(MD, ObjSize, DL);
 
     TypeTree agg_look = TR.query(arg->getAggregateOperand());
     if (TT.isKnown()) {
