@@ -79,6 +79,10 @@ def VectorSize : Operation</*primal*/0, /*shadow*/0> {
 
 def CheckedMul : Inst<"CheckedMul">;
 def CheckedDiv : Inst<"CheckedDiv">;
+def CFCheckedMul : Inst<"CFCheckedMul">;
+def CFCheckedConjMul : Inst<"CFCheckedConjMul">;
+def CFCheckedScale : Inst<"CFCheckedScale">;
+def CFCheckedDot : Inst<"CFCheckedDot">;
 def InsertElement : Inst<"InsertElement">;
 def ShuffleVector : Inst<"ShuffleVector">;
 def VectorSplat : Inst<"VectorSplat">;
@@ -99,6 +103,7 @@ def ICmpEQ : Inst<"ICmpEQ">;
 def FCmpUEQ : Inst<"FCmpUEQ">;
 def FCmpOEQ : Inst<"FCmpOEQ">;
 def FCmpOLT : Inst<"FCmpOLT">;
+def FCmpOGE : Inst<"FCmpOGE">;
 
 class Call<dag mnemonic, list<Attribute> _fnattrs=[]> : Inst<"Call"> {
   dag func = mnemonic;
@@ -205,6 +210,60 @@ def CFExp : SubRoutine<(Op (Op $re, $im):$z),
       (FMul $exp, (FSin $im))
     )>;
 
+def CFScale : SubRoutine<(Op $s, (Op $re, $im):$z),
+    (ArrayRet
+      (FMul $s, $re),
+      (FMul $s, $im)
+    )>;
+
+def CFMulI : SubRoutine<(Op (Op $re, $im):$z),
+    (ArrayRet
+      (FNeg $im),
+      $re
+    )>;
+
+def CFOneMinus : SubRoutine<(Op (Op $x, $y):$z),
+    (ArrayRet
+      (FSub (ConstantFP<"1"> $x), $x),
+      (FNeg $y)
+    )>;
+
+def CFOnePlus : SubRoutine<(Op (Op $x, $y):$z),
+    (ArrayRet
+      (FAdd (ConstantFP<"1"> $x), $x),
+      $y
+    )>;
+
+def CFMinusOne : SubRoutine<(Op (Op $x, $y):$z),
+    (ArrayRet
+      (FSub $x, (ConstantFP<"1"> $x)),
+      $y
+    )>;
+
+def CFOneMinusI : SubRoutine<(Op (Op $x, $y):$z),
+    (ArrayRet
+      (FAdd (ConstantFP<"1"> $y), $y),
+      (FNeg $x)
+    )>;
+
+def CFOnePlusI : SubRoutine<(Op (Op $x, $y):$z),
+    (ArrayRet
+      (FSub (ConstantFP<"1"> $y), $y),
+      $x
+    )>;
+
+def CFSincospiRev : SubRoutine<(Op (Op $ds, $dc):$dret, (Op $s, $c):$sc, $pi),
+    (CFAdd
+      (CFCheckedConjMul $ds, (CFScale $pi, $c)),
+      (CFCheckedConjMul $dc, (CFNeg (CFScale $pi, $s)))
+    )>;
+
+def CFSincospiFwd : SubRoutine<(Op $dz, (Op $s, $c):$sc, $pi),
+    (RetMultiReturnRet
+      (CFCheckedMul $dz, (CFScale $pi, $c)),
+      (CFCheckedMul $dz, (CFNeg (CFScale $pi, $s)))
+    )>;
+
 
 // Same function as the one being called
 def SameFunc {
@@ -227,6 +286,18 @@ class PrependArgTypesFunc<string name_, list<string> pretys_> {
 // Set return to arg[0]
 // Same argument types
 class ArgAsRetTypesFunc<string name_> {
+  string name = name_;
+}
+
+// Same types / attributes / callingconv as original, preserving trailing 'f'
+// precision suffix from the matched function name.
+class SameTypesSuffixedFunc<string name_> {
+  string name = name_;
+}
+
+// Unary function taking and returning the original call's return type,
+// preserving trailing 'f' precision suffix from the matched function name.
+class UnaryRetTypeSuffixedFunc<string name_> {
   string name = name_;
 }
 
@@ -835,7 +906,7 @@ def : CallPattern<(Op $n, $x),
                   >;
 
 def : CallPattern<(Op $n, $z),
-                  ["cmplx_in"],
+                  ["cmplx_in", "cmplx_inf"],
                   [
                     (AssertingInactiveArg),
 					// Reverse mode needs to return the conjugate
@@ -846,7 +917,7 @@ def : CallPattern<(Op $n, $z),
                   >;
 
 def : CallPattern<(Op $n, $z),
-                  ["cmplx_jn","cmplx_yn"],
+                  ["cmplx_jn","cmplx_yn","cmplx_jnf","cmplx_ynf"],
                   [
                     (AssertingInactiveArg),
 					// Reverse mode needs to return the conjugate
@@ -1101,12 +1172,315 @@ def : CallPattern<(Op (Op $x, $y):$z),
                   >;
 
 def : CallPattern<(Op (Op $x, $y):$z),
-                  ["cmplx_inv"],
+                  ["cmplx_inv", "cmplx_invf"],
                   [
 					// Reverse mode needs to return the conjugate
                     (Conj (CFDiv (CFNeg (Conj (DiffeRet))), (CFMul $z, $z))),
                   ],
                   (CFDiv (CFNeg (Shadow $z)), (CFMul $z, $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_exp", "cmplx_expf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameFunc), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameFunc), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_exp2", "cmplx_exp2f"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFScale (ConstantFP<"0.693147180559945309417232121458176568"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFScale (ConstantFP<"0.693147180559945309417232121458176568"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_exp10", "cmplx_exp10f"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFScale (ConstantFP<"2.302585092994045684017991454684364208"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFScale (ConstantFP<"2.302585092994045684017991454684364208"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_cis", "cmplx_cisf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMulI (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMulI (Call<(SameFunc), [ReadNone,NoUnwind]> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_cispi", "cmplx_cispif"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFScale (Pi $x), (CFMulI (Call<(SameFunc), [ReadNone,NoUnwind]> $z)))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFScale (Pi $x), (CFMulI (Call<(SameFunc), [ReadNone,NoUnwind]> $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_sincospi", "cmplx_sincospif"],
+                  [
+                    (CFSincospiRev (DiffeRet), (Call<(SameFunc), [ReadNone,NoUnwind]> $z), (Pi $x)),
+                  ],
+                  (CFSincospiFwd (Shadow $z), (Call<(SameFunc), [ReadNone,NoUnwind]> $z), (Pi $x)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_expm1", "cmplx_expm1f"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_exp">), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_exp">), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_sin", "cmplx_sinf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_cos">), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_cos">), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_cos", "cmplx_cosf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFNeg (Call<(SameTypesSuffixedFunc<"cmplx_sin">), [ReadNone,NoUnwind]> $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFNeg (Call<(SameTypesSuffixedFunc<"cmplx_sin">), [ReadNone,NoUnwind]> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_sinh", "cmplx_sinhf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_cosh">), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_cosh">), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_cosh", "cmplx_coshf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_sinh">), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_sinh">), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_tan", "cmplx_tanf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_cos">), [ReadNone,NoUnwind]> $z)):$s, $s)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_cos">), [ReadNone,NoUnwind]> $z)):$s, $s)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_tanh", "cmplx_tanhf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_cosh">), [ReadNone,NoUnwind]> $z)):$s, $s)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_cosh">), [ReadNone,NoUnwind]> $z)):$s, $s)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_sinpi", "cmplx_sinpif"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFScale (Pi $x), (Call<(SameTypesSuffixedFunc<"cmplx_cospi">), [ReadNone,NoUnwind]> $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFScale (Pi $x), (Call<(SameTypesSuffixedFunc<"cmplx_cospi">), [ReadNone,NoUnwind]> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_cospi", "cmplx_cospif"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFNeg (CFScale (Pi $x), (Call<(SameTypesSuffixedFunc<"cmplx_sinpi">), [ReadNone,NoUnwind]> $z)))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFNeg (CFScale (Pi $x), (Call<(SameTypesSuffixedFunc<"cmplx_sinpi">), [ReadNone,NoUnwind]> $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_log", "cmplx_logf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> $z)),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> $z)),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_log1p", "cmplx_log1pf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlus $z))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlus $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_asin", "cmplx_asinf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinus $z))),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z))))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinus $z))),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z))))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_acos", "cmplx_acosf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFNeg (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinus $z))),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z)))))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFNeg (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinus $z))),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z)))))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_asinh", "cmplx_asinhf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinusI $z))),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlusI $z))))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOneMinusI $z))),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlusI $z))))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_acosh", "cmplx_acoshf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFMinusOne $z))),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z))))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFMinusOne $z))),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (Call<(SameTypesSuffixedFunc<"cmplx_sqrt">), [ReadNone,NoUnwind]> (CFOnePlus $z))))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_atan", "cmplx_atanf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOneMinusI $z)),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlusI $z)))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOneMinusI $z)),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlusI $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z),
+                  ["cmplx_atanh", "cmplx_atanhf"],
+                  [
+                    (CFCheckedConjMul (DiffeRet), (CFMul
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOneMinus $z)),
+                      (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlus $z)))),
+                  ],
+                  (CFCheckedMul (Shadow $z), (CFMul
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOneMinus $z)),
+                    (Call<(SameTypesSuffixedFunc<"cmplx_inv">), [ReadNone,NoUnwind]> (CFOnePlus $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z, (Op $pr, $pi):$p),
+                  ["cmplx_pow", "cmplx_powf"],
+                  [
+                    (Select (And (FCmpOEQ $pr, (ConstantFP<"0"> $pr)), (FCmpOEQ $pi, (ConstantFP<"0"> $pi))),
+                      (ConstantCFP<"0", "0"> $z),
+                      (CFCheckedConjMul (DiffeRet), (CFMul $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $z, (CFMinusOne $p))))),
+                    (Select (And (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOEQ $y, (ConstantFP<"0"> $y))), (FCmpOGE $pr, (ConstantFP<"0"> $pr))),
+                      (ConstantCFP<"0", "0"> $p),
+                      (CFCheckedConjMul (DiffeRet), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $z, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> $z))))
+                  ],
+                  (CFAdd
+                    (SelectIfActive $z,
+                      (Select (And (FCmpOEQ $pr, (ConstantFP<"0"> $pr)), (FCmpOEQ $pi, (ConstantFP<"0"> $pi))),
+                        (ConstantCFP<"0", "0"> $z),
+                        (CFCheckedMul (Shadow $z), (CFMul $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $z, (CFMinusOne $p))))),
+                      (ConstantCFP<"0", "0"> $z)),
+                    (SelectIfActive $p,
+                      (Select (And (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOEQ $y, (ConstantFP<"0"> $y))), (FCmpOGE $pr, (ConstantFP<"0"> $pr))),
+                        (ConstantCFP<"0", "0"> $p),
+                        (CFCheckedMul (Shadow $p), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $z, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> $z)))),
+                      (ConstantCFP<"0", "0"> $p))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op (Op $x, $y):$z, $p),
+                  ["cmplx_pow_cr", "cmplx_pow_crf"],
+                  [
+                    (Select (FCmpOEQ $p, (ConstantFP<"0"> $p)),
+                      (ConstantCFP<"0", "0"> $z),
+                      (CFCheckedConjMul (DiffeRet), (CFScale $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $z, (FSub $p, (ConstantFP<"1"> $p)))))),
+                    (Select (And (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOEQ $y, (ConstantFP<"0"> $y))), (FCmpOGE $p, (ConstantFP<"0"> $p))),
+                      (ConstantFP<"0"> $p),
+                      (CFCheckedDot (DiffeRet), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $z, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> $z))))
+                  ],
+                  (CFAdd
+                    (SelectIfActive $z,
+                      (Select (FCmpOEQ $p, (ConstantFP<"0"> $p)),
+                        (ConstantCFP<"0", "0"> $z),
+                        (CFCheckedMul (Shadow $z), (CFScale $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $z, (FSub $p, (ConstantFP<"1"> $p)))))),
+                      (ConstantCFP<"0", "0"> $z)),
+                    (SelectIfActive $p,
+                      (Select (And (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOEQ $y, (ConstantFP<"0"> $y))), (FCmpOGE $p, (ConstantFP<"0"> $p))),
+                        (ConstantCFP<"0", "0"> $z),
+                        (CFCheckedScale (Shadow $p), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $z, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> $z)))),
+                      (ConstantCFP<"0", "0"> $z))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, (Op $pr, $pi):$p),
+                  ["cmplx_pow_rc", "cmplx_pow_rcf"],
+                  [
+                    (Select (And (FCmpOEQ $pr, (ConstantFP<"0"> $pr)), (FCmpOEQ $pi, (ConstantFP<"0"> $pi))),
+                      (ConstantFP<"0"> $x),
+                      (CFCheckedDot (DiffeRet), (CFMul $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, (CFMinusOne $p))))),
+                    (Select (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOGE $pr, (ConstantFP<"0"> $pr))),
+                      (ConstantCFP<"0", "0"> $p),
+                      (CFCheckedConjMul (DiffeRet), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> (Complex $x)))))
+                  ],
+                  (CFAdd
+                    (SelectIfActive $x,
+                      (Select (And (FCmpOEQ $pr, (ConstantFP<"0"> $pr)), (FCmpOEQ $pi, (ConstantFP<"0"> $pi))),
+                        (ConstantCFP<"0", "0"> $p),
+                        (CFCheckedScale (Shadow $x), (CFMul $p, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, (CFMinusOne $p))))),
+                      (ConstantCFP<"0", "0"> $p)),
+                    (SelectIfActive $p,
+                      (Select (And (FCmpOEQ $x, (ConstantFP<"0"> $x)), (FCmpOGE $pr, (ConstantFP<"0"> $pr))),
+                        (ConstantCFP<"0", "0"> $p),
+                        (CFCheckedMul (Shadow $p), (CFMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $p), (Call<(UnaryRetTypeSuffixedFunc<"cmplx_log">), [ReadNone,NoUnwind]> (Complex $x))))),
+                      (ConstantCFP<"0", "0"> $p))),
                   [ReadNone, NoUnwind]
                   >;
 
@@ -1253,7 +1627,7 @@ def : IntrPattern<(Op $x),
 
 
 def : CallPattern<(Op (Op $x, $y):$z),
-                  ["cmplx_sqrt"],
+                  ["cmplx_sqrt", "cmplx_sqrtf"],
                   [(Select (And (FCmpUEQ $x, (ConstantFP<"0"> $x)), (FCmpUEQ $y, (ConstantFP<"0"> $y))), (ConstantCFP<"0", "0"> $z), (Conj (CFDiv (Conj (DiffeRet)), (CFMul (ConstantCFP<"2", "0"> $z), (Call<(SameFunc), [ReadNone,NoUnwind]> $z)))))],
                   (Select (And (FCmpUEQ $x, (ConstantFP<"0"> $x)), (FCmpUEQ $y, (ConstantFP<"0"> $y))), (ConstantCFP<"0", "0"> $z), (CFDiv (Shadow $z), (CFMul (ConstantCFP<"2", "0"> $z), (Call<(SameFunc), [ReadNone,NoUnwind]> $z))))
                  >;

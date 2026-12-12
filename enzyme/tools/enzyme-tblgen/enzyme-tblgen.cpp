@@ -156,6 +156,44 @@ void getFunction(const Twine &curIndent, raw_ostream &os, StringRef callval,
          << ")->getCallingConv();\n";
       return;
     }
+    if (opName == "SameTypesSuffixedFunc" ||
+        Def->isSubClassOf("SameTypesSuffixedFunc")) {
+      auto baseName = Def->getValueAsString("name");
+      os << curIndent << "auto " << FT << " = cast<CallInst>(&" << origName
+         << ")->getFunctionType();\n";
+      os << curIndent << "auto " << callval
+         << " = gutils->oldFunc->getParent()->getOrInsertFunction("
+         << "(endsWith(funcName, \"f\") ? \"" << baseName << "f\" : \""
+         << baseName << "\"), " << FT
+         << ", called->getAttributes().removeFnAttribute(called->getContext(), "
+            "\"enzymejl_needs_restoration\").removeFnAttribute("
+            "called->getContext(), \"enzyme_math\")).getCallee();\n";
+      os << curIndent << "auto " << cconv << " = cast<CallInst>(&" << origName
+         << ")->getCallingConv();\n";
+      return;
+    }
+    if (opName == "UnaryRetTypeSuffixedFunc" ||
+        Def->isSubClassOf("UnaryRetTypeSuffixedFunc")) {
+      auto baseName = Def->getValueAsString("name");
+      os << curIndent << "auto " << FT << "_old = cast<CallInst>(&" << origName
+         << ")->getFunctionType();\n";
+      os << curIndent << "auto " << FT << " = FunctionType::get(" << FT
+         << "_old->getReturnType(), {" << FT
+         << "_old->getReturnType()}, false);\n";
+      os << curIndent << "auto " << callval
+         << " = gutils->oldFunc->getParent()->getOrInsertFunction("
+         << "(endsWith(funcName, \"f\") ? \"" << baseName << "f\" : \""
+         << baseName << "\"), " << FT
+         << ", AttributeList::get(called->getContext(), "
+            "AttributeList::FunctionIndex, "
+            "called->getAttributes().getFnAttrs())"
+            ".removeFnAttribute(called->getContext(), "
+            "\"enzymejl_needs_restoration\").removeFnAttribute("
+            "called->getContext(), \"enzyme_math\")).getCallee();\n";
+      os << curIndent << "auto " << cconv << " = cast<CallInst>(&" << origName
+         << ")->getCallingConv();\n";
+      return;
+    }
   }
   assert(0 && "Unhandled function");
 }
@@ -1141,6 +1179,14 @@ bool handle(const Twine &curIndent, const Twine &argPattern, raw_ostream &os,
         os << "checkedMul(gutils->strongZero, " << builder << ", ";
       } else if (opName == "CheckedDiv") {
         os << "checkedDiv(gutils->strongZero, " << builder << ", ";
+      } else if (opName == "CFCheckedMul") {
+        os << "checkedComplexMul(gutils->strongZero, " << builder << ", ";
+      } else if (opName == "CFCheckedConjMul") {
+        os << "checkedComplexMul(gutils->strongZero, " << builder << ", ";
+      } else if (opName == "CFCheckedScale") {
+        os << "checkedComplexScale(gutils->strongZero, " << builder << ", ";
+      } else if (opName == "CFCheckedDot") {
+        os << "checkedComplexDot(gutils->strongZero, " << builder << ", ";
       } else if (intrinsic == MLIRDerivatives) {
         // Derivative expressions are built with fast-math, as they are on the
         // LLVM side; ops that carry no such flags are unaffected.
@@ -1162,6 +1208,9 @@ bool handle(const Twine &curIndent, const Twine &argPattern, raw_ostream &os,
           os << argPattern << "_" << i << "_bc";
         else
           os << argPattern << "_" << i << "";
+      }
+      if (opName == "CFCheckedConjMul") {
+        os << ", /*conjP=*/true";
       }
       if (opName == "ExtractValue" || opName == "InsertValue") {
         os << ", ArrayRef<unsigned>({";
