@@ -2017,6 +2017,13 @@ static void emitReverseCommon(raw_ostream &os, const Record *pattern,
     os << curIndent << "}\n";
   }
 }
+bool isInLLVMVersionRange(const Record *Pattern) {
+  int64_t MinVer = Pattern->getValueAsInt("minVer");
+  int64_t MaxVer = Pattern->getValueAsInt("maxVer");
+  return (MinVer == 0 || LLVM_VERSION_MAJOR >= MinVer) &&
+         (MaxVer == 0 || LLVM_VERSION_MAJOR <= MaxVer);
+}
+
 static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
                             ActionType intrinsic) {
   emitSourceFileHeader("Rewriters", os);
@@ -2084,6 +2091,8 @@ static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
       break;
     }
     case CallDerivatives: {
+      if (!isInLLVMVersionRange(pattern))
+        continue;
       os << "  if ((";
       bool prev = false;
       for (auto *nameI :
@@ -3072,6 +3081,8 @@ void emitDiffUse(const RecordKeeper &recordKeeper, raw_ostream &os,
     case GenHeaderVariables:
       llvm_unreachable("Cannot use blas updaters inside emitDerivatives");
     case CallDerivatives: {
+      if (!isInLLVMVersionRange(pattern))
+        continue;
       os << "  if ((";
       bool prev = false;
       for (auto *nameI :
