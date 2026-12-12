@@ -30,8 +30,7 @@ entry:
 ; CHECK: define internal void @fwddiffef(
 ; CHECK:   %agg = load [7 x i8], ptr %src
 ; CHECK:   %e = extractvalue [7 x i8] %agg, 0
-; CHECK:   %"e'ipev" = extractvalue [7 x i8] %{{.*}}, 0
-; CHECK:   store i8 %"e'ipev", ptr %"dst'"
+; CHECK:   store i8 0, ptr %"dst'"
 ; CHECK:   store i8 %e, ptr %dst
 ; CHECK:   store double %"x'", ptr %"fdst'"
 ; CHECK:   store double %x, ptr %fdst

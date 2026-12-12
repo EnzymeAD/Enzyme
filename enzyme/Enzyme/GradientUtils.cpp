@@ -6072,8 +6072,21 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
 
   bool shouldNullShadow = isConstantValue(oval);
   if (shouldNullShadow) {
-    if (isa<InsertValueInst>(oval) || isa<ExtractValueInst>(oval) ||
-        isa<InsertElementInst>(oval) || isa<ExtractElementInst>(oval)) {
+    if (auto *EVI = dyn_cast<ExtractValueInst>(oval)) {
+      Value *root = EVI->getOperand(0);
+      while (auto *PEVI = dyn_cast<ExtractValueInst>(root))
+        root = PEVI->getOperand(0);
+      if (!isConstantValue(root) || isa<InsertValueInst>(root) ||
+          isa<InsertElementInst>(root) || isa<ExtractElementInst>(root)) {
+        shouldNullShadow = false;
+        if (knownRecomputeHeuristic.count(EVI)) {
+          if (!knownRecomputeHeuristic[EVI]) {
+            shouldNullShadow = true;
+          }
+        }
+      }
+    } else if (isa<InsertValueInst>(oval) || isa<InsertElementInst>(oval) ||
+               isa<ExtractElementInst>(oval)) {
       shouldNullShadow = false;
       auto orig = cast<Instruction>(oval);
       if (knownRecomputeHeuristic.count(orig)) {

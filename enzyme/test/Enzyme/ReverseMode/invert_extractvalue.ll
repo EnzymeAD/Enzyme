@@ -58,45 +58,19 @@ entry:
 ; CHECK-NEXT:   %0 = alloca { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, align 8
 ; CHECK-NEXT:   %1 = getelementptr inbounds { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, i32 0, i32 0
 ; CHECK-NEXT:   store i8* null, i8** %1, align 8
-; CHECK-NEXT:   %2 = alloca { i32, {} addrspace(10)* }, align 8
-; CHECK-NEXT:   store { i32, {} addrspace(10)* } %a1, { i32, {} addrspace(10)* }* %2, align 8
-; CHECK-NEXT:   %3 = bitcast { i32, {} addrspace(10)* }* %2 to [16 x i8]*
-; CHECK-NEXT:   %4 = getelementptr inbounds [16 x i8], [16 x i8]* %3, i32 0, i32 4
-; CHECK-NEXT:   store i8 0, i8* %4, align 1
-; CHECK-NEXT:   %5 = getelementptr inbounds [16 x i8], [16 x i8]* %3, i32 0, i32 5
-; CHECK-NEXT:   store i8 0, i8* %5, align 1
-; CHECK-NEXT:   %6 = getelementptr inbounds [16 x i8], [16 x i8]* %3, i32 0, i32 6
-; CHECK-NEXT:   store i8 0, i8* %6, align 1
-; CHECK-NEXT:   %7 = getelementptr inbounds [16 x i8], [16 x i8]* %3, i32 0, i32 7
-; CHECK-NEXT:   store i8 0, i8* %7, align 1
-; CHECK-NEXT:   %8 = load { i32, {} addrspace(10)* }, { i32, {} addrspace(10)* }* %2, align 8
-; CHECK-NEXT:   %9 = alloca { i32, {} addrspace(10)* }, align 8
-; CHECK-NEXT:   store { i32, {} addrspace(10)* } %a1, { i32, {} addrspace(10)* }* %9, align 8
-; CHECK-NEXT:   %10 = bitcast { i32, {} addrspace(10)* }* %9 to [16 x i8]*
-; CHECK-NEXT:   %11 = getelementptr inbounds [16 x i8], [16 x i8]* %10, i32 0, i32 4
-; CHECK-NEXT:   store i8 0, i8* %11, align 1
-; CHECK-NEXT:   %12 = getelementptr inbounds [16 x i8], [16 x i8]* %10, i32 0, i32 5
-; CHECK-NEXT:   store i8 0, i8* %12, align 1
-; CHECK-NEXT:   %13 = getelementptr inbounds [16 x i8], [16 x i8]* %10, i32 0, i32 6
-; CHECK-NEXT:   store i8 0, i8* %13, align 1
-; CHECK-NEXT:   %14 = getelementptr inbounds [16 x i8], [16 x i8]* %10, i32 0, i32 7
-; CHECK-NEXT:   store i8 0, i8* %14, align 1
-; CHECK-NEXT:   %15 = load { i32, {} addrspace(10)* }, { i32, {} addrspace(10)* }* %9, align 8
 ; CHECK-NEXT:   %a4 = extractvalue { i32, {} addrspace(10)* } %a1, 1, !dbg !4, !enzyme_type !11, !enzymejl_source_type_Any !7, !enzymejl_byref_MUT_REF !7
-; CHECK-NEXT:   %"a4'ipev" = extractvalue { i32, {} addrspace(10)* } %15, 1, !dbg !4
 ; CHECK-NEXT:   %.fca.1.0.extract = extractvalue { i32, {} addrspace(10)* } %a1, 0, !dbg !4, !enzyme_type !13, !enzyme_inactive !7, !enzymejl_source_type_Char !7, !enzymejl_byref_BITS_VALUE !7
-; CHECK-NEXT:   %".fca.1.0.extract'ipev" = extractvalue { i32, {} addrspace(10)* } %8, 0, !dbg !9
 ; CHECK-NEXT:   %".fca.0.insert3'ipiv" = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } zeroinitializer, {} addrspace(10)* %"a0'", 0, !dbg !9
 ; CHECK-NEXT:   %.fca.0.insert3 = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } poison, {} addrspace(10)* %a0, 0, !dbg !9
-; CHECK-NEXT:   %".fca.1.0.insert'ipiv" = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.0.insert3'ipiv", i32 %".fca.1.0.extract'ipev", 1, 0, !dbg !9
+; CHECK-NEXT:   %".fca.1.0.insert'ipiv" = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.0.insert3'ipiv", i32 %.fca.1.0.extract, 1, 0, !dbg !9
 ; CHECK-NEXT:   %.fca.1.0.insert = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %.fca.0.insert3, i32 %.fca.1.0.extract, 1, 0, !dbg !9
-; CHECK-NEXT:   %".fca.1.1.insert'ipiv" = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.1.0.insert'ipiv", {} addrspace(10)* %"a4'ipev", 1, 1, !dbg !9
+; CHECK-NEXT:   %".fca.1.1.insert'ipiv" = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.1.0.insert'ipiv", {} addrspace(10)* %a4, 1, 1, !dbg !9
 ; CHECK-NEXT:   %.fca.1.1.insert = insertvalue { {} addrspace(10)*, { i32, {} addrspace(10)* } } %.fca.1.0.insert, {} addrspace(10)* %a4, 1, 1, !dbg !9
-; CHECK-NEXT:   %16 = getelementptr inbounds { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, i32 0, i32 1, !dbg !9
-; CHECK-NEXT:   store { {} addrspace(10)*, { i32, {} addrspace(10)* } } %.fca.1.1.insert, { {} addrspace(10)*, { i32, {} addrspace(10)* } }* %16, align 8, !dbg !9
-; CHECK-NEXT:   %17 = getelementptr inbounds { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, i32 0, i32 2, !dbg !9
-; CHECK-NEXT:   store { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.1.1.insert'ipiv", { {} addrspace(10)*, { i32, {} addrspace(10)* } }* %17, align 8, !dbg !9
-; CHECK-NEXT:   %18 = load { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, align 8, !dbg !9
-; CHECK-NEXT:   ret { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } } %18, !dbg !9
+; CHECK-NEXT:   %2 = getelementptr inbounds { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, i32 0, i32 1, !dbg !9
+; CHECK-NEXT:   store { {} addrspace(10)*, { i32, {} addrspace(10)* } } %.fca.1.1.insert, { {} addrspace(10)*, { i32, {} addrspace(10)* } }* %2, align 8, !dbg !9
+; CHECK-NEXT:   %3 = getelementptr inbounds { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, i32 0, i32 2, !dbg !9
+; CHECK-NEXT:   store { {} addrspace(10)*, { i32, {} addrspace(10)* } } %".fca.1.1.insert'ipiv", { {} addrspace(10)*, { i32, {} addrspace(10)* } }* %3, align 8, !dbg !9
+; CHECK-NEXT:   %4 = load { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }, { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } }* %0, align 8, !dbg !9
+; CHECK-NEXT:   ret { i8*, { {} addrspace(10)*, { i32, {} addrspace(10)* } }, { {} addrspace(10)*, { i32, {} addrspace(10)* } } } %4, !dbg !9
 ; CHECK-NEXT: }
 
