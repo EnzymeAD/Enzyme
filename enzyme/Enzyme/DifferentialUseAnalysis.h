@@ -470,6 +470,12 @@ inline bool is_value_needed_in_reverse(
     //  not llvm runtime values
     if (isa<InsertValueInst>(user) || isa<ExtractValueInst>(user))
       primalUsedInShadowPointer = false;
+    // The shadow of a phi or select is made of the shadows of the values it
+    // chooses between, which for an active value does not involve its primal.
+    if (isa<PHINode>(user) || (isa<SelectInst>(user) &&
+                               cast<SelectInst>(user)->getCondition() != inst))
+      if (!gutils->isConstantValue(const_cast<Value *>(inst)))
+        primalUsedInShadowPointer = false;
 
     if (primalUsedInShadowPointer)
       if (!user->getType()->isVoidTy() &&
