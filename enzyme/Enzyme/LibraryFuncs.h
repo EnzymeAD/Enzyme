@@ -51,6 +51,21 @@ static inline bool isRustRuntimeFunction(llvm::StringRef Name,
   return DemangledRef.empty() || startsWith(DemangledRef, "::h");
 }
 
+/// Return whether Name allocates memory managed by a garbage collector, which
+/// is never explicitly deallocated (see freeKnownAllocation).
+static inline bool isGCAllocationFunction(llvm::StringRef Name) {
+  return Name == "julia.gc_alloc_obj" || Name == "jl_gc_alloc_typed" ||
+         Name == "ijl_gc_alloc_typed" || Name == "jl_alloc_array_1d" ||
+         Name == "ijl_alloc_array_1d" || Name == "jl_alloc_array_2d" ||
+         Name == "ijl_alloc_array_2d" || Name == "jl_alloc_array_3d" ||
+         Name == "ijl_alloc_array_3d" || Name == "jl_new_array" ||
+         Name == "ijl_new_array" || Name == "jl_alloc_genericmemory" ||
+         Name == "ijl_alloc_genericmemory" ||
+         Name == "jl_alloc_genericmemory_unchecked" ||
+         Name == "ijl_alloc_genericmemory_unchecked" ||
+         Name == "julia.gc_alloc_memory";
+}
+
 /// Return whether Name is a Rust zero-initializing heap allocation shim.
 static inline bool isRustZeroedAllocationFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_alloc_zeroed");
