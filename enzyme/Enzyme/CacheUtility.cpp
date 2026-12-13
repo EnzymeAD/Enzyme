@@ -1514,6 +1514,38 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
     blk = idx.preheader;
   }
 
+  // Whether loop i (indexed from inner => outer) is nested inside at least one
+  // omitted invariant loop.
+  SmallVector<bool, 4> insideOmitted(contexts.size(), false);
+  if (!ctx.InvariantLoopHeaders.empty() && !ctx.ForceSingleIteration &&
+      !extraSize && contexts.size() > 1) {
+    SmallVector<LoopContext, 4> filtered;
+    SmallVector<bool, 4> filteredInsideOmitted;
+    BasicBlock *pendingPreheader = nullptr;
+    bool seenOmitted = false;
+    for (int i = (int)contexts.size() - 1; i >= 0; --i) {
+      if (ctx.InvariantLoopHeaders.count(contexts[i].header)) {
+        if (!pendingPreheader)
+          pendingPreheader = contexts[i].preheader;
+        seenOmitted = true;
+        continue;
+      }
+      LoopContext kept = std::move(contexts[i]);
+      if (pendingPreheader) {
+        kept.preheader = pendingPreheader;
+        pendingPreheader = nullptr;
+      }
+      filtered.push_back(std::move(kept));
+      filteredInsideOmitted.push_back(seenOmitted);
+    }
+    if (!filtered.empty()) {
+      std::reverse(filtered.begin(), filtered.end());
+      std::reverse(filteredInsideOmitted.begin(), filteredInsideOmitted.end());
+      contexts = std::move(filtered);
+      insideOmitted = std::move(filteredInsideOmitted);
+    }
+  }
+
   // Legal preheaders for loop i (indexed from inner => outer)
   SmallVector<BasicBlock *, 4> allocationPreheaders(contexts.size(), nullptr);
   // Limit of loop i (indexed from inner => outer)
@@ -1623,11 +1655,13 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         }
       }
 
-      bool canSkipLoop = false;
-      if (allocationPreheaders[i] != contexts[i].preheader) {
+      bool canSkipLoop = insideOmitted[i];
+      if (!canSkipLoop && allocationPreheaders[i] != contexts[i].preheader) {
         for (int k = i; (unsigned)(k + 1) < contexts.size() &&
                         allocationPreheaders[k] != contexts[k].preheader;
              ++k) {
+          assert(!insideOmitted[k] &&
+                 "outer loop cannot be nested inside an omitted loop");
           BasicBlock *cur = contexts[k].preheader;
           while (cur != contexts[k + 1].header) {
             if (cur->getTerminator()->getNumSuccessors() != 1) {
@@ -1652,10 +1686,11 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
       // minus one.
       if (inForwardPass) {
         // For efficiency, avoid doing this multiple times for
-        // the same <limitMinus1, Block requested at> pair by caching inside
-        // of LimitCache.
+        // the same <limitMinus1, Block requested at, canSkipLoop> tuple by
+        // caching inside of LimitCache.
         auto &map = LimitCache[limitMinus1];
-        auto found = map.find(allocationPreheaders[i]);
+        auto key = std::make_pair(allocationPreheaders[i], canSkipLoop);
+        auto found = map.find(key);
         if (found != map.end() && found->second != nullptr) {
           limits[i] = found->second;
         } else {
@@ -1666,7 +1701,7 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
             add = allocationBuilder.CreateSelect(
                 allocationBuilder.CreateICmpSLT(add, zero), zero, add);
           }
-          limits[i] = map[allocationPreheaders[i]] = add;
+          limits[i] = map[key] = add;
         }
       } else {
         Value *lim = unwrapM(limitMinus1, *RB, reverseMap,
