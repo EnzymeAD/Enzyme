@@ -881,14 +881,94 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
                                      SetVector<Value *> &MinReq,
                                      const GradientUtils *gutils,
                                      llvm::TargetLibraryInfo &TLI) {
-  Graph G;
+  // The innermost loop for which caching V requires caching a distinct value
+  // per iteration. This is the loop containing V, except for allocations whose
+  // contents are only valid for an iteration of a loop which does not contain
+  // the allocation (e.g. a stack allocation in the entry block whose
+  // lifetime.start is within a loop). Caching such an allocation requires
+  // caching its contents for each iteration of that loop (see
+  // GradientUtils::getWholeAllocationCacheLoop).
+  auto getCacheLoop = [&](Value *V) -> Loop * {
+    auto found = gutils->rematerializableAllocations.find(V);
+    if (found != gutils->rematerializableAllocations.end())
+      if (auto L = found->second.LI)
+        if (!L->contains(cast<Instruction>(V)->getParent()))
+          return L;
+    if (auto *I = dyn_cast<Instruction>(V))
+      return OrigLI.getLoopFor(I->getParent());
+    return nullptr;
+  };
+
+  // Weight each split vertex edge by loop nesting depth so max-flow prefers
+  // caching loop-invariant values outside a loop over allocating a
+  // per-iteration cache array inside a loop.
+  // Never cut a derived/capturing user of an allocation that is itself in
+  // Intermediates without cutting the allocation (caching an offset, cast, or
+  // non-nocapture use without caching the allocation violates
+  // needsCacheWholeAllocation).
+  SmallPtrSet<const Value *, 8> uncachableAllocDerived;
+  for (Value *V : Intermediates) {
+    if (!isAllocationCall(V, TLI) && !isa<AllocaInst>(V))
+      continue;
+    SmallVector<const Value *, 8> worklist = {V};
+    SmallPtrSet<const Value *, 8> visited = {V};
+    while (!worklist.empty()) {
+      const Value *cur = worklist.pop_back_val();
+      for (const Use &U : cur->uses()) {
+        const Instruction *UI = dyn_cast<Instruction>(U.getUser());
+        if (!UI)
+          continue;
+        if (isa<LoadInst>(UI) || isNVLoad(UI))
+          continue;
+        if (auto *II = dyn_cast<IntrinsicInst>(UI))
+          if (II->getIntrinsicID() == Intrinsic::masked_load)
+            continue;
+        if (auto *Call = dyn_cast<CallInst>(UI)) {
+          unsigned argNo = U.getOperandNo();
+          if (argNo < Call->arg_size()) {
+            if (isNoCapture(Call, argNo))
+              continue;
+            if (auto *PT = dyn_cast<PointerType>(
+                    Call->getArgOperand(argNo)->getType()))
+              if (EnzymeJuliaAddrLoad && PT->getAddressSpace() == 10)
+                if (auto *F = getFunctionFromCall(Call))
+                  if (!F->empty())
+                    continue;
+          }
+        }
+        if (auto *PT = dyn_cast<PointerType>(UI->getType()))
+          if (EnzymeJuliaAddrLoad && PT->getAddressSpace() == 10)
+            continue;
+        if (visited.insert(UI).second) {
+          uncachableAllocDerived.insert(UI);
+          worklist.push_back(UI);
+        }
+      }
+    }
+  }
+
+  constexpr uint64_t InfCap = std::numeric_limits<uint64_t>::max() / 4;
+  auto getNodeCap = [&](Value *V) -> uint64_t {
+    if (!Recomputes.count(V) && uncachableAllocDerived.count(V))
+      return InfCap;
+    Loop *L = getCacheLoop(V);
+    unsigned depth = L ? L->getLoopDepth() : 0;
+    return uint64_t(1) << std::min<unsigned>(depth * 4, 24);
+  };
+
+  Graph Orig;
+  std::map<Node, std::map<Node, uint64_t>> Residual;
+  auto addEdge = [&](Node u, Node v, uint64_t cap) {
+    Orig[u].insert(v);
+    Residual[u][v] = cap;
+  };
   for (auto V : Intermediates) {
-    G[Node(V, false)].insert(Node(V, true));
+    addEdge(Node(V, false), Node(V, true), getNodeCap(V));
     forEachDifferentialUser(
         [&](Value *U) {
           if (Intermediates.count(U)) {
             if (V != U)
-              G[Node(V, true)].insert(Node(U, false));
+              addEdge(Node(V, true), Node(U, false), InfCap);
           }
         },
         gutils, V);
@@ -898,13 +978,13 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
       for (LoadInst *L : pair.second.loads) {
         if (Intermediates.count(L)) {
           if (L != pair.first)
-            G[Node(pair.first, true)].insert(Node(L, false));
+            addEdge(Node(pair.first, true), Node(L, false), InfCap);
         }
       }
       for (auto L : pair.second.loadLikeCalls) {
         if (Intermediates.count(L.loadCall)) {
           if (L.loadCall != pair.first)
-            G[Node(pair.first, true)].insert(Node(L.loadCall, false));
+            addEdge(Node(pair.first, true), Node(L.loadCall, false), InfCap);
         }
       }
     }
@@ -918,12 +998,32 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
   }
 #endif
 
-  Graph Orig = G;
+  auto bfsResidual = [&](std::map<Node, Node> &parent) {
+    std::deque<Node> q;
+    for (auto V : Recomputes) {
+      Node N(V, false);
+      parent.emplace(N, Node(nullptr, true));
+      q.push_back(N);
+    }
+    while (!q.empty()) {
+      auto u = q.front();
+      q.pop_front();
+      auto found = Residual.find(u);
+      if (found == Residual.end())
+        continue;
+      for (const auto &edge : found->second) {
+        if (edge.second > 0 && parent.find(edge.first) == parent.end()) {
+          q.push_back(edge.first);
+          parent.emplace(edge.first, u);
+        }
+      }
+    }
+  };
 
-  // Augment the flow while there is a path from source to sink
+  // Augment the flow while there is a path from source to sink (Edmonds-Karp).
   while (1) {
     std::map<Node, Node> parent;
-    bfs(G, Recomputes, parent);
+    bfsResidual(parent);
     Node end(nullptr, false);
     for (auto req : Required) {
       if (parent.find(Node(req, true)) != parent.end()) {
@@ -933,17 +1033,25 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
     }
     if (end.V == nullptr)
       break;
-    // update residual capacities of the edges and reverse edges
-    // along the path
+    uint64_t flow = InfCap;
     Node v = end;
     while (1) {
       assert(parent.find(v) != parent.end());
       Node u = parent.find(v)->second;
       assert(u.V != nullptr);
-      assert(G[u].count(v) == 1);
-      assert(G[v].count(u) == 0);
-      G[u].erase(v);
-      G[v].insert(u);
+      flow = std::min(flow, Residual[u][v]);
+      if (Recomputes.count(u.V) && u.outgoing == false)
+        break;
+      v = u;
+    }
+    assert(flow > 0 && flow < InfCap &&
+           "augmenting path must have finite positive capacity");
+    // Update residual capacities of the edges and reverse edges along the path.
+    v = end;
+    while (1) {
+      Node u = parent.find(v)->second;
+      Residual[u][v] -= flow;
+      Residual[v][u] += flow;
       if (Recomputes.count(u.V) && u.outgoing == false)
         break;
       v = u;
@@ -953,7 +1061,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
   // Flow is maximum now, find vertices reachable from s
 
   std::map<Node, Node> parent;
-  bfs(G, Recomputes, parent);
+  bfsResidual(parent);
 
   SetVector<Value *> todo;
 
@@ -970,22 +1078,6 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         }
       }
   }
-
-  // The innermost loop for which caching V requires caching a distinct value
-  // per iteration. This is the loop containing V, except for allocations whose
-  // contents are only valid for an iteration of a loop which does not contain
-  // the allocation (e.g. a stack allocation in the entry block whose
-  // lifetime.start is within a loop). Caching such an allocation requires
-  // caching its contents for each iteration of that loop (see
-  // GradientUtils::getWholeAllocationCacheLoop).
-  auto getCacheLoop = [&](Value *V) {
-    auto found = gutils->rematerializableAllocations.find(V);
-    if (found != gutils->rematerializableAllocations.end())
-      if (auto L = found->second.LI)
-        if (!L->contains(cast<Instruction>(V)->getParent()))
-          return L;
-    return OrigLI.getLoopFor(cast<Instruction>(V)->getParent());
-  };
 
   // The number of bits which must be cached per iteration of getCacheLoop(V) in
   // order to cache V. This is the size of V, except for the allocations
@@ -1038,16 +1130,34 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
       // When ambiguous, push to cache the last value in a computation chain
       // This should be considered in a cost for the max flow
       if (mp.size() == 1 && !Required.count(V)) {
+        Value *next = (*mp.begin()).V;
+        bool isAlloc = isAllocationCall(V, TLI) || isa<AllocaInst>(V);
+        SmallPtrSet<Value *, 4> seenPtr;
+        // For an allocation whose sole differential user chain passes through
+        // pointer arithmetic/casts (e.g. GEP to a struct field in an sret
+        // alloca) to a non-capturing load or nocapture call, jump past the
+        // intermediate pointers so we cache the loaded value rather than
+        // keeping the allocation alive across the reverse pass.
+        if (isAlloc) {
+          seenPtr.insert(V);
+          while ((isa<GetElementPtrInst>(next) || isa<BitCastInst>(next) ||
+                  isa<AddrSpaceCastInst>(next)) &&
+                 !Required.count(next) && seenPtr.insert(next).second) {
+            auto nf = Orig.find(Node(next, true));
+            if (nf == Orig.end() || nf->second.size() != 1)
+              break;
+            next = (*nf->second.begin()).V;
+          }
+        }
         bool potentiallyRecursive =
-            isa<PHINode>((*mp.begin()).V) &&
-            OrigLI.isLoopHeader(cast<PHINode>((*mp.begin()).V)->getParent());
-        int moreOuterLoop =
-            cmpLoopNest(getCacheLoop(V), getCacheLoop((*mp.begin()).V));
+            isa<PHINode>(next) &&
+            OrigLI.isLoopHeader(cast<PHINode>(next)->getParent());
+        int moreOuterLoop = cmpLoopNest(getCacheLoop(V), getCacheLoop(next));
         if (potentiallyRecursive)
           continue;
         if (moreOuterLoop == -1)
           continue;
-        if (auto ASC = dyn_cast<AddrSpaceCastInst>((*mp.begin()).V)) {
+        if (auto ASC = dyn_cast<AddrSpaceCastInst>(next)) {
           if (ASC->getDestAddressSpace() == 11 ||
               ASC->getDestAddressSpace() == 13)
             continue;
@@ -1055,20 +1165,19 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
               ASC->getDestAddressSpace() == 0)
             continue;
         }
-        if (auto CI = dyn_cast<CastInst>((*mp.begin()).V)) {
+        if (auto CI = dyn_cast<CastInst>(next)) {
           if (CI->getType()->isPointerTy() &&
               CI->getType()->getPointerAddressSpace() == 13)
             continue;
         }
-        if (auto G = dyn_cast<GetElementPtrInst>((*mp.begin()).V)) {
+        if (auto G = dyn_cast<GetElementPtrInst>(next)) {
           if (G->getType()->getPointerAddressSpace() == 13)
             continue;
         }
-        if (hasNoCache((*mp.begin()).V)) {
+        if (hasNoCache(next)) {
           continue;
         }
         {
-          auto next = (*mp.begin()).V;
           // A pointer into a rematerializable allocation cannot be cached:
           // the reverse pass either recreates the allocation, which the
           // cached pointer would not point into, or caches it whole, and
@@ -1090,15 +1199,14 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
             continue;
         }
         // If an allocation call, we cannot cache any "capturing" users
-        if (isAllocationCall(V, TLI) || isa<AllocaInst>(V)) {
-          auto next = (*mp.begin()).V;
+        if (isAlloc) {
           bool noncapture = false;
           if (isa<LoadInst>(next) || isNVLoad(next)) {
             noncapture = true;
           } else if (auto CI = dyn_cast<CallInst>(next)) {
             bool captures = false;
             for (size_t i = 0; i < CI->arg_size(); i++) {
-              if (CI->getArgOperand(i) == V && !isNoCapture(CI, i)) {
+              if (seenPtr.count(CI->getArgOperand(i)) && !isNoCapture(CI, i)) {
                 captures = true;
                 break;
               }
@@ -1112,12 +1220,11 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
 
         if (moreOuterLoop == 1 ||
             (moreOuterLoop == 0 &&
-             getCacheSizeInBits(V) >= getCacheSizeInBits((*mp.begin()).V))) {
+             getCacheSizeInBits(V) >= getCacheSizeInBits(next))) {
           MinReq.remove(V);
-          auto nnode = (*mp.begin()).V;
-          MinReq.insert(nnode);
-          if (Orig.find(Node(nnode, true)) != Orig.end())
-            todo.insert(nnode);
+          MinReq.insert(next);
+          if (Orig.find(Node(next, true)) != Orig.end())
+            todo.insert(next);
         }
       }
     }

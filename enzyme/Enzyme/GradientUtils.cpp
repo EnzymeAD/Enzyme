@@ -9283,6 +9283,69 @@ void GradientUtils::computeMinCache() {
             if (found != rematerializableAllocations.end()) {
               if (found->second.nonRepeatableWritingCall)
                 legal = false;
+            } else if (hasMetadata(CI, "enzyme_fromstack") ||
+                       (EnzymeJuliaAddrLoad &&
+                        isa<PointerType>(CI->getType()) &&
+                        cast<PointerType>(CI->getType())->getAddressSpace() ==
+                            10)) {
+              // Stack allocas upgraded to malloc (enzyme_fromstack) can be
+              // restored to stack allocas if unneeded in reverse, and
+              // GC-managed allocations do not have to be preserved in the tape
+              // solely for freeing. Keep them out of Available so minCut can
+              // push past them to smaller derived values (e.g. a loaded flag),
+              // provided all transitive uses are non-capturing (otherwise
+              // needsCacheWholeAllocation forbids leaving the allocation
+              // uncached while caching a downstream user).
+              SmallVector<const Value *, 8> worklist = {CI};
+              SmallPtrSet<const Value *, 8> visited = {CI};
+              bool onlySafeUses = true;
+              while (!worklist.empty() && onlySafeUses) {
+                const Value *cur = worklist.pop_back_val();
+                for (const Use &U : cur->uses()) {
+                  const Instruction *UI = dyn_cast<Instruction>(U.getUser());
+                  if (!UI) {
+                    onlySafeUses = false;
+                    break;
+                  }
+                  if (isa<LoadInst>(UI) || isNVLoad(UI))
+                    continue;
+                  if (auto *II = dyn_cast<IntrinsicInst>(UI)) {
+                    auto ID = II->getIntrinsicID();
+                    if (ID == Intrinsic::masked_load ||
+                        ID == Intrinsic::lifetime_start ||
+                        ID == Intrinsic::lifetime_end ||
+                        isa<MemTransferInst>(II) || isa<MemSetInst>(II))
+                      continue;
+                  }
+                  if (isa<StoreInst>(UI)) {
+                    if (U.getOperandNo() == StoreInst::getPointerOperandIndex())
+                      continue;
+                    onlySafeUses = false;
+                    break;
+                  }
+                  if (isa<GetElementPtrInst>(UI) || isa<BitCastInst>(UI) ||
+                      isa<AddrSpaceCastInst>(UI)) {
+                    if (visited.insert(UI).second)
+                      worklist.push_back(UI);
+                    continue;
+                  }
+                  if (auto *Call = dyn_cast<CallInst>(UI)) {
+                    StringRef callee = getFuncNameFromCall(Call);
+                    if (isDeallocationFunction(callee, TLI) ||
+                        callee == "llvm.julia.gc_preserve_begin" ||
+                        callee == "llvm.julia.gc_preserve_end" ||
+                        isJuliaWriteBarrier(callee))
+                      continue;
+                    unsigned argNo = U.getOperandNo();
+                    if (argNo < Call->arg_size() && isNoCapture(Call, argNo))
+                      continue;
+                  }
+                  onlySafeUses = false;
+                  break;
+                }
+              }
+              if (onlySafeUses)
+                legal = false;
             }
             if (legal)
               Available[CI] = CI;

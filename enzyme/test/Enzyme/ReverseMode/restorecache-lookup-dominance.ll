@@ -38,6 +38,8 @@ head:
   %m64 = sext i32 %mv to i64
   %gp = getelementptr [8 x i8], ptr getelementptr (i8, ptr @g, i64 -24), i64 %m64
   store double 0.000000e+00, ptr %gp, align 8
+  %gp2 = getelementptr [8 x i8], ptr getelementptr (i8, ptr @g, i64 -16), i64 %n64
+  store double 0.000000e+00, ptr %gp2, align 8
   br i1 %c, label %head, label %outer.ph
 
 exit:
