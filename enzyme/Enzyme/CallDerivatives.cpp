@@ -3632,6 +3632,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               inLoop = true;
           }
         }
+        // The shadow of a garbage collected allocation is never freed, so there
+        // is no need to keep it for the reverse pass to free it. Like the
+        // shadow of a load, it is only kept for a pass which uses it, where the
+        // augmented forward pass decides for the reverse pass.
+        bool isGCAlloc = isGCAllocationFunction(funcName);
+        bool cacheShadow = !backwardsShadow;
+        if (cacheShadow && isGCAlloc) {
+          if (Mode == DerivativeMode::ReverseModePrimal)
+            gutils->getReturnDiffeType(&call, nullptr, &cacheShadow,
+                                       DerivativeMode::ReverseModeGradient);
+          else if (Mode != DerivativeMode::ReverseModeCombined)
+            cacheShadow = shadowReturnUsed;
+        }
         {
 
           if (!forwardsShadow) {
@@ -3653,6 +3666,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 isAlloca = true;
               goto endAnti;
             }
+          }
+          // The shadow is not on the tape and this pass does not use it.
+          if (!backwardsShadow && !cacheShadow &&
+              Mode != DerivativeMode::ReverseModePrimal) {
+            Value *replacement = getUndefinedValueForType(
+                *gutils->oldFunc->getParent(), placeholder->getType());
+            gutils->replaceAWithB(placeholder, replacement);
+            gutils->invertedPointers.erase(found);
+            gutils->invertedPointers.insert(
+                std::make_pair(&call, InvertedPointerVH(gutils, replacement)));
+            gutils->erase(placeholder);
+            anti = replacement;
+            goto endAnti;
           }
           placeholder->setName("");
           if (shadowHandlers.find(funcName) != shadowHandlers.end()) {
@@ -3680,7 +3706,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             if (auto inst = dyn_cast<Instruction>(anti))
               bb.SetInsertPoint(inst);
 
-            if (!backwardsShadow)
+            if (cacheShadow)
               anti = gutils->cacheForReverse(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
           } else {
@@ -3768,10 +3794,10 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             gutils->replaceAWithB(placeholder, anti);
             gutils->erase(placeholder);
 
-            if (!backwardsShadow)
+            if (cacheShadow)
               anti = gutils->cacheForReverse(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
-            else {
+            else if (backwardsShadow) {
               if (auto MD = hasMetadata(&call, "enzyme_fromstack")) {
                 isAlloca = true;
                 bb.SetInsertPoint(cast<Instruction>(anti));
@@ -3883,7 +3909,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         if (((Mode == DerivativeMode::ReverseModeCombined && shouldFree()) ||
              (Mode == DerivativeMode::ReverseModeGradient && shouldFree()) ||
              (Mode == DerivativeMode::ForwardModeSplit && shouldFree())) &&
-            !isAlloca) {
+            !isAlloca && !isGCAlloc) {
           IRBuilder<> Builder2(&call);
           getReverseBuilder(Builder2);
           assert(anti);
