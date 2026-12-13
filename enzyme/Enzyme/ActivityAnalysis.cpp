@@ -868,7 +868,8 @@ bool ActivityAnalyzer::isFunctionArgumentConstant(CallInst *CI, Value *val) {
 /// that could impact the activity of the call instruction
 static inline void propagateArgumentInformation(
     TargetLibraryInfo &TLI, CallInst &CI,
-    llvm::function_ref<bool(Value *)> propagateFromOperand) {
+    llvm::function_ref<bool(Value *)> propagateFromOperand,
+    bool onlyReadableArgs = false) {
   if (isInactiveCall(CI))
     return;
 
@@ -922,11 +923,22 @@ static inline void propagateArgumentInformation(
 
     if (F->getIntrinsicID() == Intrinsic::memcpy ||
         F->getIntrinsicID() == Intrinsic::memmove) {
-      propagateFromOperand(CI.getOperand(0));
+      if (!onlyReadableArgs)
+        propagateFromOperand(CI.getOperand(0));
       propagateFromOperand(CI.getOperand(1));
       return;
     }
+  } else if (onlyReadableArgs) {
+    // Indirect calls and inline assembly: the called operand itself (e.g., an
+    // active function pointer or InlineAsm) may produce active writes even
+    // when all data arguments are out-parameters.
+    if (propagateFromOperand(CI.getCalledOperand()))
+      return;
   }
+
+  // MPI routines can write active data received from another rank into a
+  // writeonly buffer, so do not skip out-parameters for MPI calls.
+  bool skipOutParams = onlyReadableArgs && canonicalizeMPIName(Name).empty();
 
   // For other calls, check all operands of the instruction
   // as conservatively they may impact the activity of the call
@@ -936,6 +948,12 @@ static inline void propagateArgumentInformation(
     if (CI.getAttributes().hasParamAttr(i, "enzyme_inactive") ||
         (F && F->getCallingConv() == CI.getCallingConv() &&
          F->getAttributes().hasParamAttr(i, "enzyme_inactive"))) {
+      i++;
+      continue;
+    }
+
+    if (skipOutParams && a->getType()->isPointerTy() && isNoCapture(&CI, i) &&
+        (isWriteOnly(&CI, i) || isReturnLikeParam(CI, i))) {
       i++;
       continue;
     }
@@ -968,6 +986,23 @@ static bool isAllIntegralMemory(TypeResults const &TR, Value *Pointer,
       return false;
   }
   return SeenInteger;
+}
+
+static bool isForcedActiveCallAttr(const CallInst *CI) {
+  if (CI->hasFnAttr("enzyme_active") || CI->hasFnAttr("enzyme_active_inst"))
+    return true;
+  if (auto Called = getFunctionFromCall(CI))
+    return Called->hasFnAttribute("enzyme_active") ||
+           Called->hasFnAttribute("enzyme_active_inst");
+  return false;
+}
+
+static bool isForcedActiveInstruction(const Instruction *I) {
+  if (hasMetadata(I, "enzyme_active") || hasMetadata(I, "enzyme_active_inst"))
+    return true;
+  if (auto CI = dyn_cast<CallInst>(I))
+    return isForcedActiveCallAttr(CI);
+  return false;
 }
 
 /// Return whether this instruction is known not to propagate adjoints
@@ -1029,22 +1064,11 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
   }
 
   if (auto CI = dyn_cast<CallInst>(I)) {
-    if (CI->hasFnAttr("enzyme_active") || CI->hasFnAttr("enzyme_active_inst")) {
+    if (isForcedActiveCallAttr(CI)) {
       if (EnzymePrintActivity)
         llvm::errs() << "forced active " << *I << "\n";
       ActiveInstructions.insert(I);
       return false;
-    }
-    auto called = getFunctionFromCall(CI);
-
-    if (called) {
-      if (called->hasFnAttribute("enzyme_active") ||
-          called->hasFnAttribute("enzyme_active_inst")) {
-        if (EnzymePrintActivity)
-          llvm::errs() << "forced active " << *I << "\n";
-        ActiveInstructions.insert(I);
-        return false;
-      }
     }
     if (isInactiveCallInst(*CI, TLI)) {
       if (EnzymePrintActivity)
@@ -2501,6 +2525,30 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
             potentiallyActiveStore = MTI;
         } else if (isa<MemSetInst>(I)) {
           potentialStore = I;
+        } else if (auto CI = dyn_cast<CallInst>(I)) {
+          // A call can only store an active value into Val if it has an active
+          // readable input (or is forced active). Ignoring nocapture writeonly
+          // / return-like out-parameters breaks self-referential cycles when
+          // Val itself is passed as an out-parameter.
+          bool cop = false;
+          if (!Hypothesis->ConstantInstructions.count(CI)) {
+            Value *activeArg = nullptr;
+            if (isForcedActiveInstruction(CI) ||
+                !Hypothesis->isCallInactiveFromInputs(
+                    TR, CI, /*OnlyReadableArgs=*/true, &activeArg)) {
+              cop = !Hypothesis->isConstantInstruction(TR, CI);
+              if (cop && activeArg && activeArg != Val &&
+                  EnzymeEnableRecursiveHypotheses)
+                ReEvaluateValueIfInactiveValue[activeArg].insert(Val);
+            }
+          }
+          if (EnzymePrintActivity)
+            llvm::errs() << " -- call store potential activity: " << (int)cop
+                         << " - " << *CI << " of "
+                         << " Val=" << *Val << "\n";
+          potentialStore = CI;
+          if (cop)
+            potentiallyActiveStore = CI;
         } else {
           // Otherwise fallback and check if the instruction is active
           // TODO: note that this can be optimized (especially for function
@@ -2793,6 +2841,47 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
   return false;
 }
 
+bool ActivityAnalyzer::isCallInactiveFromInputs(TypeResults const &TR,
+                                                CallInst *CI,
+                                                bool OnlyReadableArgs,
+                                                Value **ActiveArg) {
+  bool SeenUse = false;
+
+  propagateArgumentInformation(
+      TLI, *CI,
+      [&](Value *A) {
+        if (!isConstantValue(TR, A)) {
+          SeenUse = true;
+          if (ActiveArg)
+            *ActiveArg = A;
+          if (EnzymePrintActivity)
+            llvm::errs() << "nonconstant(" << (int)directions << ")  up-call "
+                         << *CI << " op " << *A << "\n";
+          return true;
+        }
+        return false;
+      },
+      OnlyReadableArgs);
+  if (!SeenUse && EnzymeGlobalActivity) {
+    if (!CI->onlyAccessesArgMemory() && !CI->doesNotAccessMemory()) {
+      StringRef FuncName = getFuncNameFromCall(CI);
+      bool LegalUse =
+          !FuncName.empty() &&
+          (isMemFreeLibMFunction(FuncName) ||
+           isDebugFunction(CI->getCalledFunction()) ||
+           isCertainPrint(FuncName) || isAllocationFunction(FuncName, TLI) ||
+           isDeallocationFunction(FuncName, TLI));
+      if (!LegalUse) {
+        if (EnzymePrintActivity)
+          llvm::errs() << "nonconstant(" << (int)directions << ")  up-global "
+                       << *CI << "\n";
+        SeenUse = true;
+      }
+    }
+  }
+  return !SeenUse;
+}
+
 /// Is the instruction guaranteed to be inactive because of its operands
 bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
                                                        llvm::Value *val,
@@ -2998,49 +3087,13 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
     }
     return false;
   } else if (auto ci = dyn_cast<CallInst>(inst)) {
-    bool seenuse = false;
-
-    propagateArgumentInformation(TLI, *ci, [&](Value *a) {
-      if (!isConstantValue(TR, a)) {
-        seenuse = true;
-        if (EnzymePrintActivity)
-          llvm::errs() << "nonconstant(" << (int)directions << ")  up-call "
-                       << *inst << " op " << *a << "\n";
-        return true;
-      }
-      return false;
-    });
-    if (EnzymeGlobalActivity) {
-      if (!ci->onlyAccessesArgMemory() && !ci->doesNotAccessMemory()) {
-        bool legalUse = false;
-
-        StringRef funcName = getFuncNameFromCall(ci);
-
-        if (funcName == "") {
-        } else if (isMemFreeLibMFunction(funcName) ||
-                   isDebugFunction(ci->getCalledFunction()) ||
-                   isCertainPrint(funcName) ||
-                   isAllocationFunction(funcName, TLI) ||
-                   isDeallocationFunction(funcName, TLI)) {
-          legalUse = true;
-        }
-
-        if (!legalUse) {
-          if (EnzymePrintActivity)
-            llvm::errs() << "nonconstant(" << (int)directions << ")  up-global "
-                         << *inst << "\n";
-          seenuse = true;
-        }
-      }
-    }
-
-    if (!seenuse) {
+    if (isCallInactiveFromInputs(TR, ci)) {
       if (EnzymePrintActivity)
         llvm::errs() << "constant(" << (int)directions << ")  up-call:" << *inst
                      << "\n";
       return true;
     }
-    return !seenuse;
+    return false;
   } else if (auto si = dyn_cast<SelectInst>(inst)) {
 
     if (isConstantValue(TR, si->getTrueValue()) &&

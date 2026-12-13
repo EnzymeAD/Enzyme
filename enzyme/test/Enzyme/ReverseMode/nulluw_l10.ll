@@ -96,11 +96,14 @@ declare dso_local double @__enzyme_autodiff(i8*, ...)
 ; CHECK-NEXT:   %i11 = icmp eq i32 %i10, 200
 ; CHECK-NEXT:   br i1 %i11, label %invertbb7, label %bb2
 
-; CHECK: bb12:  
+; CHECK: bb12:
 ; CHECK-NEXT:   %iv1 = phi i64 [ %iv.next2, %bb12 ], [ 0, %bb2 ]
 ; CHECK-NEXT:   %iv.next2 = add nuw nsw i64 %iv1, 1
 ; CHECK-NEXT:   %[[i6:.+]] = trunc i64 %iv1 to i32
-; CHECK-NEXT:   call fastcc void @augmented_evaluate_integrand(double* undef, double* undef)
+; CHECK-NEXT:   %i15 = tail call noalias dereferenceable_or_null(8) i8* @malloc(i64 8)
+; CHECK-NEXT:   %i16 = bitcast i8* %i15 to double*
+; CHECK-NEXT:   tail call fastcc void @evaluate_integrand(double* nonnull %i16)
+; CHECK-NEXT:   tail call void @free(i8* %i15)
 ; CHECK-NEXT:   %i19 = add nuw nsw i32 %[[i6]], 1
 ; CHECK-NEXT:   %i20 = icmp eq i32 %i19, %i5
 ; CHECK-NEXT:   br i1 %i20, label %bb7, label %bb12
@@ -109,10 +112,7 @@ declare dso_local double @__enzyme_autodiff(i8*, ...)
 ; CHECK-NEXT:   call void @free(i8* nonnull %malloccall)
 ; CHECK-NEXT:   ret { double } zeroinitializer
 
-; CHECK: invertbb2:   
-; CHECK-NEXT:   %"i18'de.0" = phi double [ %"i18'de.1", %invertbb7 ], [ 0.000000e+00, %remat_enter ] 
-; CHECK-NEXT:   %"i14'de.0" = phi double [ %"i14'de.1", %invertbb7 ], [ 0.000000e+00, %remat_enter ] 
-; CHECK-NEXT:   %"i17'de.0" = phi double [ %"i17'de.1", %invertbb7 ], [ 0.000000e+00, %remat_enter ] 
+; CHECK: invertbb2:
 ; CHECK-NEXT:   %[[i10:.+]] = icmp eq i64 %"iv'ac.0", 0
 ; CHECK-NEXT:   br i1 %[[i10]], label %invertbb, label %incinvertbb2
 
@@ -125,45 +125,24 @@ declare dso_local double @__enzyme_autodiff(i8*, ...)
 ; CHECK-NEXT:   %[[i14:.+]] = load i32, i32* %[[i13]], align 4, !invariant.group ![[ig6]]
 ; CHECK-NEXT:   %[[_unwrap1:.+]] = add i32 %[[i14]], -1
 ; CHECK-NEXT:   %[[_unwrap2:.+]] = sext i32 %[[_unwrap1]] to i64
-; CHECK-NEXT:   br label %remat_enter
+; CHECK-NEXT:   br label %invertbb12
 
 ; CHECK: invertbb7:                                        ; preds = %bb7, %incinvertbb2
-; CHECK-NEXT:   %"i18'de.1" = phi double [ %"i18'de.0", %incinvertbb2 ], [ 0.000000e+00, %bb7 ]
-; CHECK-NEXT:   %"i14'de.1" = phi double [ %"i14'de.0", %incinvertbb2 ], [ 0.000000e+00, %bb7 ]
-; CHECK-NEXT:   %"i17'de.1" = phi double [ %"i17'de.0", %incinvertbb2 ], [ 0.000000e+00, %bb7 ]
-; CHECK-NEXT:   %"i8'de.0" = phi double [ 0.000000e+00, %incinvertbb2 ], [ %differeturn, %bb7 ]
 ; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ %[[i11]], %incinvertbb2 ], [ 199, %bb7 ]
 ; CHECK-NEXT:   %[[i15:.+]] = getelementptr inbounds i32, i32* %i5_malloccache, i64 %"iv'ac.0"
 ; CHECK-NEXT:   %[[i16:.+]] = load i32, i32* %[[i15]], align 4, !invariant.group ![[ig6]]
 ; CHECK-NEXT:   %i6_unwrap = icmp sgt i32 %[[i16]], 0
-; CHECK-NEXT:   %[[i17:.+]] = fadd fast double %"i18'de.1", %"i8'de.0"
 ; CHECK-NEXT:   br i1 %i6_unwrap, label %invertbb7.loopexit, label %invertbb2
 
-; CHECK: incinvertbb12:                                    ; preds = %remat_enter
-; CHECK-NEXT:   %[[i18:.+]] = add nsw i64 %"iv1'ac.0", -1
-; CHECK-NEXT:   br label %remat_enter
-
-; CHECK: remat_enter:                                      ; preds = %incinvertbb12, %invertbb7.loopexit
-; CHECK-NEXT:   %"i18'de.2" = phi double [ %[[i17]], %invertbb7.loopexit ], [ %[[i19:.+]], %incinvertbb12 ]
-; CHECK-NEXT:   %"i14'de.2" = phi double [ %"i14'de.1", %invertbb7.loopexit ], [ 0.000000e+00, %incinvertbb12 ]
-; CHECK-NEXT:   %"i17'de.2" = phi double [ %"i17'de.1", %invertbb7.loopexit ], [ 0.000000e+00, %incinvertbb12 ]
-; CHECK-NEXT:   %"iv1'ac.0" = phi i64 [ %[[_unwrap2]], %invertbb7.loopexit ], [ %[[i18]], %incinvertbb12 ]
-; CHECK-NEXT:   %"i15'mi" = call noalias nonnull dereferenceable_or_null(8) i8* @malloc(i64 8)
-; CHECK-NEXT:   call void @llvm.memset.p0i8.i64(i8* nonnull dereferenceable(8) dereferenceable_or_null(8) %"i15'mi", i8 0, i64 8, i1 false)
-; CHECK-NEXT:   %[[i19]] = fadd fast double %"i14'de.2", %"i18'de.2"
-; CHECK-NEXT:   %[[i20:.+]] = fadd fast double %"i17'de.2", %"i18'de.2"
-; CHECK-NEXT:   %"i16'ipc_unwrap" = bitcast i8* %"i15'mi" to double*
-; CHECK-NEXT:   %[[i21:.+]] = load double, double* %"i16'ipc_unwrap", align 8
-; CHECK-NEXT:   %[[i22:.+]] = fadd fast double %[[i21]], %[[i20]]
-; CHECK-NEXT:   store double %[[i22]], double* %"i16'ipc_unwrap", align 8
-; CHECK-NEXT:   call fastcc void @diffeevaluate_integrand(double* {{(undef|poison)?}}, double* nonnull %"i16'ipc_unwrap")
-; CHECK-NEXT:   call void @free(i8* nonnull %"i15'mi")
+; CHECK: invertbb12:                                       ; preds = %incinvertbb12, %invertbb7.loopexit
+; CHECK-NEXT:   %"iv1'ac.0" = phi i64 [ %[[_unwrap2]], %invertbb7.loopexit ], [ %[[i18:.+]], %incinvertbb12 ]
 ; CHECK-NEXT:   %[[i27:.+]] = icmp eq i64 %"iv1'ac.0", 0
 ; CHECK-NEXT:   br i1 %[[i27]], label %invertbb2, label %incinvertbb12
+
+; CHECK: incinvertbb12:                                    ; preds = %invertbb12
+; CHECK-NEXT:   %[[i18]] = add nsw i64 %"iv1'ac.0", -1
+; CHECK-NEXT:   br label %invertbb12
 ; CHECK-NEXT: }
 
-; should not contain nonnull/noundef on primal
-; CHECK: define internal fastcc void @augmented_evaluate_integrand(double* nocapture writeonly %a0, double* nocapture %"a0'") 
-
-; should not contain nonnull/noundef on primal
-; CHECK: define internal fastcc void @diffeevaluate_integrand(double* nocapture writeonly %a0, double* nocapture %"a0'")
+; CHECK-NOT: @augmented_evaluate_integrand
+; CHECK-NOT: @diffeevaluate_integrand

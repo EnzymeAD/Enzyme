@@ -243,6 +243,13 @@ private:
   bool isInstructionInactiveFromOrigin(TypeResults const &TR, llvm::Value *val,
                                        bool considerValue);
 
+  /// Return whether all inputs of call \p CI (its arguments, and globals under
+  /// EnzymeGlobalActivity) are constant. When \p OnlyReadableArgs is true,
+  /// nocapture write-only / return-like out-parameters are skipped.
+  bool isCallInactiveFromInputs(TypeResults const &TR, llvm::CallInst *CI,
+                                bool OnlyReadableArgs = false,
+                                llvm::Value **ActiveArg = nullptr);
+
 public:
   enum class UseActivity {
     // No Additional use activity info
