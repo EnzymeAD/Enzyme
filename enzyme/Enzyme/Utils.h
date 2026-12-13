@@ -948,6 +948,26 @@ llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
 
 bool isAtomic(llvm::Value *origptr, bool AtomicAdd, llvm::Function *newFunc);
 
+/// Returns the synchronization scope for Enzyme-synthesized atomic adjoint
+/// accumulations on the target of \p M. On GPU architectures, adjoint
+/// accumulations only synchronize threads on the same device, avoiding
+/// system-scope atomics that are slower or unsupported on platforms without
+/// host-native atomics (e.g., NVPTX before sm_60, Pascal GPUs under
+/// Windows/WDDM, and Tegra before sm_72).
+static inline llvm::SyncScope::ID getAtomicSyncScope(const llvm::Module &M) {
+  auto &Ctx = M.getContext();
+  auto TT = llvm::Triple(M.getTargetTriple());
+  auto Arch = TT.getArch();
+  if (TT.isNVPTX() || TT.isSPIR() || TT.isSPIRV() ||
+      startsWith(TT.getArchName(), "air64")) {
+    return Ctx.getOrInsertSyncScopeID("device");
+  }
+  if (Arch == llvm::Triple::amd_target) {
+    return Ctx.getOrInsertSyncScopeID("agent");
+  }
+  return llvm::SyncScope::System;
+}
+
 /// Create function for type that performs the derivative memcpy on floating
 /// point memory
 llvm::Function *getOrInsertDifferentialFloatMemcpy(
