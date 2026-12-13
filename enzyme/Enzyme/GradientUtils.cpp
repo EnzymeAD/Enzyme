@@ -165,7 +165,7 @@ GradientUtils::GradientUtils(
     bool shadowReturnUsed_, ArrayRef<DIFFE_TYPE> ArgDiffeTypes_,
     llvm::ValueMap<const llvm::Value *, AssertingReplacingVH> &originalToNewFn_,
     DerivativeMode mode, bool runtimeActivity, bool strongZero, unsigned width,
-    bool omp)
+    bool omp, int64_t maxTapeFields)
     : CacheUtility(TLI_, newFunc_), Logic(Logic), mode(mode), oldFunc(oldFunc_),
       invertedPointers(),
       OrigDT(oldFunc_->empty()
@@ -195,8 +195,8 @@ GradientUtils::GradientUtils(
       OrigAA(oldFunc_->empty() ? ((AAResults *)nullptr)
                                : &Logic.PPC.getAAResultsFromFunction(oldFunc_)),
       TA(TA_), TR(TR_), omp(omp), runtimeActivity(runtimeActivity),
-      strongZero(strongZero), width(width), shadowReturnUsed(shadowReturnUsed_),
-      ArgDiffeTypes(ArgDiffeTypes_) {
+      strongZero(strongZero), maxTapeFields(maxTapeFields), width(width),
+      shadowReturnUsed(shadowReturnUsed_), ArgDiffeTypes(ArgDiffeTypes_) {
   if (oldFunc_->empty())
     return;
   if (oldFunc_->getSubprogram()) {
@@ -4631,7 +4631,8 @@ GradientUtils *GradientUtils::CreateFromClone(
     Function *todiff, TargetLibraryInfo &TLI, TypeAnalysis &TA,
     FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
     ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed, bool shadowReturnUsed,
-    std::map<AugmentedStruct, int> &returnMapping, bool omp) {
+    std::map<AugmentedStruct, int> &returnMapping, bool omp,
+    int64_t maxTapeFields) {
   Function *oldFunc = todiff;
 
   // Since this is forward pass this should always return the tape (at index 0)
@@ -4709,7 +4710,7 @@ GradientUtils *GradientUtils::CreateFromClone(
       Logic, newFunc, oldFunc, TLI, TA, TR, invertedPointers, constant_values,
       nonconstant_values, retType, shadowReturnUsed, constant_args,
       originalToNew, DerivativeMode::ReverseModePrimal, runtimeActivity,
-      strongZero, width, omp);
+      strongZero, width, omp, maxTapeFields);
   return res;
 }
 
@@ -4934,7 +4935,7 @@ static GlobalVariable *getOrCreateCommonGlobalShadow(
 Constant *GradientUtils::GetOrCreateShadowConstant(
     RequestContext context, EnzymeLogic &Logic, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, Constant *oval, DerivativeMode mode, bool runtimeActivity,
-    bool strongZero, unsigned width, bool AtomicAdd) {
+    bool strongZero, unsigned width, bool AtomicAdd, int64_t maxTapeFields) {
   if (isa<ConstantPointerNull>(oval)) {
     return oval;
   } else if (isa<UndefValue>(oval)) {
@@ -4946,7 +4947,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     for (size_t i = 0, len = CD->getNumElements(); i < len; i++) {
       Vals.push_back(GetOrCreateShadowConstant(
           context, Logic, TLI, TA, CD->getElementAsConstant(i), mode,
-          runtimeActivity, strongZero, width, AtomicAdd));
+          runtimeActivity, strongZero, width, AtomicAdd, maxTapeFields));
     }
     return ConstantArray::get(CD->getType(), Vals);
   } else if (auto CD = dyn_cast<ConstantArray>(oval)) {
@@ -4954,7 +4955,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     for (size_t i = 0, len = CD->getNumOperands(); i < len; i++) {
       Vals.push_back(GetOrCreateShadowConstant(
           context, Logic, TLI, TA, CD->getOperand(i), mode, runtimeActivity,
-          strongZero, width, AtomicAdd));
+          strongZero, width, AtomicAdd, maxTapeFields));
     }
     return ConstantArray::get(CD->getType(), Vals);
   } else if (auto CD = dyn_cast<ConstantStruct>(oval)) {
@@ -4962,7 +4963,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     for (size_t i = 0, len = CD->getNumOperands(); i < len; i++) {
       Vals.push_back(GetOrCreateShadowConstant(
           context, Logic, TLI, TA, CD->getOperand(i), mode, runtimeActivity,
-          strongZero, width, AtomicAdd));
+          strongZero, width, AtomicAdd, maxTapeFields));
     }
     return ConstantStruct::get(CD->getType(), Vals);
   } else if (auto CD = dyn_cast<ConstantVector>(oval)) {
@@ -4970,17 +4971,17 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
     for (size_t i = 0, len = CD->getNumOperands(); i < len; i++) {
       Vals.push_back(GetOrCreateShadowConstant(
           context, Logic, TLI, TA, CD->getOperand(i), mode, runtimeActivity,
-          strongZero, width, AtomicAdd));
+          strongZero, width, AtomicAdd, maxTapeFields));
     }
     return ConstantVector::get(Vals);
   } else if (auto F = dyn_cast<Function>(oval)) {
     return GetOrCreateShadowFunction(context, Logic, TLI, TA, F, mode,
                                      runtimeActivity, strongZero, width,
-                                     AtomicAdd);
+                                     AtomicAdd, maxTapeFields);
   } else if (auto arg = dyn_cast<ConstantExpr>(oval)) {
     auto C = GetOrCreateShadowConstant(
         context, Logic, TLI, TA, arg->getOperand(0), mode, runtimeActivity,
-        strongZero, width, AtomicAdd);
+        strongZero, width, AtomicAdd, maxTapeFields);
     if (arg->isCast() || arg->getOpcode() == Instruction::GetElementPtr ||
         arg->getOpcode() == Instruction::Add) {
       SmallVector<Constant *, 8> NewOps;
@@ -4991,7 +4992,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
   } else if (auto arg = dyn_cast<GlobalAlias>(oval)) {
     return GetOrCreateShadowConstant(context, Logic, TLI, TA, arg->getAliasee(),
                                      mode, runtimeActivity, strongZero, width,
-                                     AtomicAdd);
+                                     AtomicAdd, maxTapeFields);
   } else if (auto arg = dyn_cast<GlobalVariable>(oval)) {
     if (arg->getName() == "_ZTVN10__cxxabiv120__si_class_type_infoE" ||
         arg->getName() == "_ZTVN10__cxxabiv117__class_type_infoE" ||
@@ -5044,7 +5045,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
       if (arg->hasInitializer())
         shadow->setInitializer(GetOrCreateShadowConstant(
             context, Logic, TLI, TA, cast<Constant>(arg->getOperand(0)), mode,
-            runtimeActivity, strongZero, width, AtomicAdd));
+            runtimeActivity, strongZero, width, AtomicAdd, maxTapeFields));
       Logic.replaceLocalGlobalShadows(arg, {shadow});
       return shadow;
     }
@@ -5056,7 +5057,7 @@ Constant *GradientUtils::GetOrCreateShadowConstant(
 Constant *GradientUtils::GetOrCreateShadowFunction(
     RequestContext context, EnzymeLogic &Logic, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, Function *fn, DerivativeMode mode, bool runtimeActivity,
-    bool strongZero, unsigned width, bool AtomicAdd) {
+    bool strongZero, unsigned width, bool AtomicAdd, int64_t maxTapeFields) {
   //! Todo allow tape propagation
   //  Note that specifically this should _not_ be called with topLevel=true
   //  (since it may not be valid to always assume we can recompute the
@@ -5205,7 +5206,7 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
         /*shadowReturnUsed*/ false, type_args, subsequent_calls_may_write,
         overwritten_args, nowrite_shadows,
         /*forceAnonymousTape*/ true, runtimeActivity, strongZero, width,
-        AtomicAdd);
+        AtomicAdd, maxTapeFields);
     Constant *newf = Logic.CreateForwardDiff(
         context, fn, retType, types, TA, false, mode, /*freeMemory*/ true,
         runtimeActivity, strongZero, width, nullptr, type_args,
@@ -5250,7 +5251,7 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
         shadowReturnUsed, type_args, subsequent_calls_may_write,
         overwritten_args, nowrite_shadows,
         /*forceAnonymousTape*/ true, runtimeActivity, strongZero, width,
-        AtomicAdd);
+        AtomicAdd, maxTapeFields);
     Constant *newf = Logic.CreatePrimalAndGradient(
         context,
         (ReverseCacheKey){.todiff = fn,
@@ -5269,7 +5270,8 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
                           .forceAnonymousTape = true,
                           .typeInfo = type_args,
                           .runtimeActivity = runtimeActivity,
-                          .strongZero = strongZero},
+                          .strongZero = strongZero,
+                          .maxTapeFields = maxTapeFields},
         TA,
         /*map*/ &augdata);
     assert(newf);
@@ -6467,7 +6469,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
   } else if (auto fn = dyn_cast<Function>(oval)) {
     Constant *shadow = GetOrCreateShadowFunction(
         RequestContext(nullptr, &BuilderM), Logic, TLI, TA, fn, mode,
-        runtimeActivity, strongZero, width, AtomicAdd);
+        runtimeActivity, strongZero, width, AtomicAdd, maxTapeFields);
     if (width > 1) {
       SmallVector<Constant *, 3> arr;
       for (unsigned i = 0; i < width; ++i) {

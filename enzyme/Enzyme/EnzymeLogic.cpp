@@ -2140,7 +2140,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     bool subsequent_calls_may_write, const std::vector<bool> _overwritten_args,
     const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
     bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
-    bool omp) {
+    int64_t maxTapeFields, bool omp) {
 
   TimeTraceScope timeScope("CreateAugmentedPrimal", todiff->getName());
 
@@ -2168,7 +2168,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                            omp,
                            width,
                            runtimeActivity,
-                           strongZero};
+                           strongZero,
+                           maxTapeFields};
 
   if (_overwritten_args.size() != todiff->arg_size()) {
     std::string s;
@@ -2262,7 +2263,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           context, todiff, retType, next_constant_args, TA, returnUsed,
           shadowReturnUsed, oldTypeInfo_, subsequent_calls_may_write,
           _overwritten_args, nowrite_shadows, forceAnonymousTape,
-          runtimeActivity, strongZero, width, AtomicAdd, omp);
+          runtimeActivity, strongZero, width, AtomicAdd, maxTapeFields, omp);
 
       FunctionType *FTy =
           FunctionType::get(aug.fn->getReturnType(), dupargs,
@@ -2566,7 +2567,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       *this, runtimeActivity, strongZero, width, todiff, TLI, TA, oldTypeInfo,
       retType, constant_args,
       /*returnUsed*/ returnUsed, /*shadowReturnUsed*/ shadowReturnUsed,
-      returnMapping, omp);
+      returnMapping, omp, maxTapeFields);
   gutils->nowrite_shadows = nowrite_shadows;
 
   if (todiff->empty()) {
@@ -2909,7 +2910,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   // so that the augmented function returns only a pointer to it.
   bool recursive =
       AugmentedCachedFunctions.find(tup)->second.fn->getNumUses() > 0 ||
-      forceAnonymousTape || (!omp && isLargeTapeType(tapeType));
+      forceAnonymousTape || (!omp && isLargeTapeType(tapeType, maxTapeFields));
   bool noTape = MallocTypes.size() == 0 && !forceAnonymousTape;
 
   StructType *sty = cast<StructType>(gutils->newFunc->getReturnType());
@@ -3328,7 +3329,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     GV->setName("_tmp");
     auto R = gutils->GetOrCreateShadowFunction(
         context, *this, TLI, TA, todiff, pair.second, gutils->runtimeActivity,
-        gutils->strongZero, width, gutils->AtomicAdd);
+        gutils->strongZero, width, gutils->AtomicAdd, gutils->maxTapeFields);
     SmallVector<std::pair<ConstantExpr *, bool>, 1> users;
     GV->replaceAllUsesWith(ConstantExpr::getPointerCast(R, GV->getType()));
     GV->eraseFromParent();
@@ -3975,7 +3976,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
           key.returnUsed, key.shadowReturnUsed, key.typeInfo,
           key.subsequent_calls_may_write, key.overwritten_args, nowrite_shadows,
           /*forceAnonymousTape*/ false, key.runtimeActivity, key.strongZero,
-          key.width, key.AtomicAdd, omp);
+          key.width, key.AtomicAdd, key.maxTapeFields, omp);
 
       SmallVector<Value *, 4> fwdargs;
       for (auto &a : NewF->args())
@@ -4030,7 +4031,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .maxTapeFields = key.maxTapeFields},
           TA, &aug, omp);
 
       SmallVector<Value *, 4> revargs;
@@ -4129,7 +4131,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .maxTapeFields = key.maxTapeFields},
           TA, augmenteddata, omp);
 
       {
@@ -4466,7 +4469,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       key.todiff, TLI, TA, oldTypeInfo, key.retType,
       augmenteddata ? augmenteddata->shadowReturnUsed : key.shadowReturnUsed,
       diffeReturnArg, key.constant_args, /*returnTape*/ false, key.returnUsed,
-      key.additionalType, omp);
+      key.additionalType, omp, key.maxTapeFields);
 
   gutils->AtomicAdd = key.AtomicAdd;
   gutils->FreeMemory = key.freeMemory;

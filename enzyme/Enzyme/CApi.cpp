@@ -444,6 +444,10 @@ uint8_t EnzymeGradientUtilsGetAtomicAdd(GradientUtils *gutils) {
   return gutils->AtomicAdd;
 }
 
+int64_t EnzymeGradientUtilsGetMaxTapeFields(GradientUtils *gutils) {
+  return gutils->maxTapeFields;
+}
+
 uint64_t EnzymeGradientUtilsGetWidth(GradientUtils *gutils) {
   return gutils->getWidth();
 }
@@ -715,7 +719,7 @@ LLVMValueRef EnzymeCreatePrimalAndGradient(
     LLVMTypeRef additionalArg, uint8_t forceAnonymousTape, CFnTypeInfo typeInfo,
     uint8_t subsequent_calls_may_write, uint8_t *_overwritten_args,
     size_t overwritten_args_size, EnzymeAugmentedReturnPtr augmented,
-    uint8_t AtomicAdd) {
+    uint8_t AtomicAdd, int64_t maxTapeFields) {
   std::vector<DIFFE_TYPE> nconstant_args((DIFFE_TYPE *)constant_args,
                                          (DIFFE_TYPE *)constant_args +
                                              constant_args_size);
@@ -743,7 +747,8 @@ LLVMValueRef EnzymeCreatePrimalAndGradient(
           .forceAnonymousTape = (bool)forceAnonymousTape,
           .typeInfo = eunwrap(typeInfo, cast<Function>(unwrap(todiff))),
           .runtimeActivity = (bool)runtimeActivity,
-          .strongZero = (bool)strongZero},
+          .strongZero = (bool)strongZero,
+          .maxTapeFields = maxTapeFields},
       eunwrap(TA), eunwrap(augmented)));
 }
 EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
@@ -755,7 +760,7 @@ EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
     size_t overwritten_args_size, uint8_t *_nowrite_shadows,
     size_t nowrite_shadows_size, uint8_t forceAnonymousTape,
     uint8_t runtimeActivity, uint8_t strongZero, unsigned width,
-    uint8_t AtomicAdd) {
+    uint8_t AtomicAdd, int64_t maxTapeFields) {
 
   SmallVector<DIFFE_TYPE, 4> nconstant_args((DIFFE_TYPE *)constant_args,
                                             (DIFFE_TYPE *)constant_args +
@@ -777,7 +782,7 @@ EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
       F, (DIFFE_TYPE)retType, nconstant_args, eunwrap(TA), returnUsed,
       shadowReturnUsed, eunwrap(typeInfo, F), subsequent_calls_may_write,
       overwritten_args, nowrite_shadows, forceAnonymousTape, runtimeActivity,
-      strongZero, width, AtomicAdd));
+      strongZero, width, AtomicAdd, maxTapeFields));
 }
 
 LLVMValueRef EnzymeCreateBatch(EnzymeLogicRef Logic, LLVMValueRef request_req,

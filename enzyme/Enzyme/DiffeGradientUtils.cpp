@@ -80,11 +80,11 @@ DiffeGradientUtils::DiffeGradientUtils(
     bool shadowReturnUsed, ArrayRef<DIFFE_TYPE> constant_values,
     llvm::ValueMap<const llvm::Value *, AssertingReplacingVH> &origToNew_,
     DerivativeMode mode, bool runtimeActivity, bool strongZero, unsigned width,
-    bool omp)
+    bool omp, int64_t maxTapeFields)
     : GradientUtils(Logic, newFunc_, oldFunc_, TLI, TA, TR, invertedPointers_,
                     constantvalues_, returnvals_, ActiveReturn,
                     shadowReturnUsed, constant_values, origToNew_, mode,
-                    runtimeActivity, strongZero, width, omp) {
+                    runtimeActivity, strongZero, width, omp, maxTapeFields) {
   if (oldFunc_->empty())
     return;
   assert(reverseBlocks.size() == 0);
@@ -109,7 +109,8 @@ DiffeGradientUtils *DiffeGradientUtils::CreateFromClone(
     bool strongZero, unsigned width, Function *todiff, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
     bool shadowReturn, bool diffeReturnArg, ArrayRef<DIFFE_TYPE> constant_args,
-    bool returnTape, bool returnPrimal, Type *additionalArg, bool omp) {
+    bool returnTape, bool returnPrimal, Type *additionalArg, bool omp,
+    int64_t maxTapeFields) {
   Function *oldFunc = todiff;
   assert(mode == DerivativeMode::ReverseModeGradient ||
          mode == DerivativeMode::ReverseModeCombined ||
@@ -182,7 +183,7 @@ DiffeGradientUtils *DiffeGradientUtils::CreateFromClone(
   auto res = new DiffeGradientUtils(
       Logic, newFunc, oldFunc, TLI, TA, TR, invertedPointers, constant_values,
       nonconstant_values, retType, shadowReturn, constant_args, originalToNew,
-      mode, runtimeActivity, strongZero, width, omp);
+      mode, runtimeActivity, strongZero, width, omp, maxTapeFields);
 
   return res;
 }

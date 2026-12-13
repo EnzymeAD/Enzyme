@@ -255,7 +255,7 @@ LLVMValueRef EnzymeCreatePrimalAndGradient(
     LLVMTypeRef additionalArg, uint8_t forceAnonymousTape, CFnTypeInfo typeInfo,
     uint8_t subsequent_calls_may_write, uint8_t *_overwritten_args,
     size_t overwritten_args_size, EnzymeAugmentedReturnPtr augmented,
-    uint8_t AtomicAdd);
+    uint8_t AtomicAdd, int64_t maxTapeFields);
 
 EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
     EnzymeLogicRef Logic, LLVMValueRef request_req, LLVMBuilderRef request_ip,
@@ -266,7 +266,7 @@ EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
     size_t overwritten_args_size, uint8_t *_nowrite_shadows,
     size_t nowrite_shadows_size, uint8_t forceAnonymousTape,
     uint8_t runtimeActivity, uint8_t strongZero, unsigned width,
-    uint8_t AtomicAdd);
+    uint8_t AtomicAdd, int64_t maxTapeFields);
 
 LLVMValueRef EnzymeCreateBatch(EnzymeLogicRef Logic, LLVMValueRef request_req,
                                LLVMBuilderRef request_ip, LLVMValueRef tobatch,
@@ -293,6 +293,7 @@ uint64_t EnzymeGradientUtilsGetWidth(GradientUtils *gutils);
 uint8_t EnzymeGradientUtilsGetRuntimeActivity(GradientUtils *gutils);
 uint8_t EnzymeGradientUtilsGetStrongZero(GradientUtils *gutils);
 uint8_t EnzymeGradientUtilsGetAtomicAdd(GradientUtils *gutils);
+int64_t EnzymeGradientUtilsGetMaxTapeFields(GradientUtils *gutils);
 LLVMTypeRef EnzymeGradientUtilsGetShadowType(GradientUtils *gutils,
                                              LLVMTypeRef T);
 LLVMTypeRef EnzymeGetShadowType(uint64_t width, LLVMTypeRef T);

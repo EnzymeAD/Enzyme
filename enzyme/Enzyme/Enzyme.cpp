@@ -500,6 +500,7 @@ public:
     bool runtimeActivity;
     bool strongZero;
     bool subsequent_calls_may_write;
+    int64_t maxTapeFields;
   };
 
 #if LLVM_VERSION_MAJOR > 16
@@ -535,6 +536,7 @@ public:
     bool primalReturn = false;
     bool runtimeActivity = false;
     bool strongZero = false;
+    int64_t maxTapeFields = EnzymeMaxTapeFields;
     bool subsequent_calls_may_write =
         mode != DerivativeMode::ForwardMode &&
         mode != DerivativeMode::ForwardModeError &&
@@ -777,6 +779,15 @@ public:
           }
           allocatedTapeSize =
               cast<ConstantInt>(CI->getArgOperand(i))->getZExtValue();
+        } else if (*metaString == "enzyme_max_tape_fields") {
+          if (!isa<ConstantInt>(CI->getArgOperand(i))) {
+            EmitFailure("IllegalMaxTapeFields", CI->getDebugLoc(), CI,
+                        "illegal enzyme max tape fields ",
+                        *CI->getArgOperand(i), "in", *CI);
+            return {};
+          }
+          maxTapeFields =
+              cast<ConstantInt>(CI->getArgOperand(i))->getSExtValue();
         } else if (*metaString == "enzyme_tape") {
           assert(!sizeOnly);
           tape = CI->getArgOperand(i);
@@ -1113,7 +1124,8 @@ public:
                     overwritten_args,
                     runtimeActivity,
                     strongZero,
-                    subsequent_calls_may_write});
+                    subsequent_calls_may_write,
+                    maxTapeFields});
   }
 
   static FnTypeInfo populate_type_args(TypeAnalysis &TA, llvm::Function *fn,
@@ -1491,7 +1503,7 @@ public:
           /*returnUsed*/ false, /*shadowReturnUsed*/ false, type_args,
           subsequent_calls_may_write, overwritten_args, nowrite_shadows,
           forceAnonymousTape, options.runtimeActivity, options.strongZero,
-          width, /*atomicAdd*/ AtomicAdd);
+          width, /*atomicAdd*/ AtomicAdd, options.maxTapeFields);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
         // A tape kept in heap memory is returned as a pointer, which the
@@ -1560,7 +1572,8 @@ public:
                             .forceAnonymousTape = false,
                             .typeInfo = type_args,
                             .runtimeActivity = options.runtimeActivity,
-                            .strongZero = options.strongZero},
+                            .strongZero = options.strongZero,
+                            .maxTapeFields = options.maxTapeFields},
           TA, /*augmented*/ nullptr);
       break;
     case DerivativeMode::ReverseModePrimal:
@@ -1577,7 +1590,8 @@ public:
           context, fn, retType, constants, TA, returnUsed, shadowReturnUsed,
           type_args, subsequent_calls_may_write, overwritten_args,
           nowrite_shadows, forceAnonymousTape, options.runtimeActivity,
-          options.strongZero, width, /*atomicAdd*/ AtomicAdd);
+          options.strongZero, width, /*atomicAdd*/ AtomicAdd,
+          options.maxTapeFields);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
         // A tape kept in heap memory is returned as a pointer, which the
@@ -1633,7 +1647,8 @@ public:
                                                     aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
-                              .strongZero = options.strongZero},
+                              .strongZero = options.strongZero,
+                              .maxTapeFields = options.maxTapeFields},
             TA, aug);
     }
     }
@@ -2619,7 +2634,7 @@ public:
           RequestContext(CI, &Builder), Logic,
           Logic.PPC.FAM.getResult<TargetLibraryAnalysis>(F), TA, fn,
           pair.second, /*runtimeActivity*/ false, /*strongZero*/ false,
-          /*width*/ 1, AtomicAdd);
+          /*width*/ 1, AtomicAdd, EnzymeMaxTapeFields);
       CI->replaceAllUsesWith(ConstantExpr::getPointerCast(val, CI->getType()));
       CI->eraseFromParent();
       Changed = true;
