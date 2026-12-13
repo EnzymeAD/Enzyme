@@ -101,7 +101,7 @@ entry:
 ; CHECK-NEXT:   %[[i24:.+]] = bitcast i64 %[[i23]] to double
 ; CHECK-NEXT:   %[[i25:.+]] = extractvalue [2 x i64] %[[i18]], 1
 ; CHECK-NEXT:   %[[i26:.+]] = bitcast i64 %[[i25]] to double
-; CHECK-NEXT:   %[[i27:.+]] = atomicrmw fadd double addrspace(12)* %[[i20]], double %[[i24]] monotonic
-; CHECK-NEXT:   %[[i28:.+]] = atomicrmw fadd double addrspace(12)* %[[i22]], double %[[i26]] monotonic
+; CHECK-NEXT:   %[[i27:.+]] = atomicrmw fadd double addrspace(12)* %[[i20]], double %[[i24]] syncscope("device") monotonic
+; CHECK-NEXT:   %[[i28:.+]] = atomicrmw fadd double addrspace(12)* %[[i22]], double %[[i26]] syncscope("device") monotonic
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

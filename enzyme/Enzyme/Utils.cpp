@@ -1702,7 +1702,7 @@ Function *getOrInsertDifferentialFloatMemcpy(
     if (atomic) {
       B.CreateAtomicRMW(AtomicRMWInst::BinOp::FAdd, srci, dstl,
                         MaybeAlign(srcalign), AtomicOrdering::Monotonic,
-                        SyncScope::System);
+                        getAtomicSyncScope(M));
     } else {
       LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
       StoreInst *srcs = B.CreateStore(B.CreateFAdd(srcl, dstl), srci);

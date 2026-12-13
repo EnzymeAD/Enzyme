@@ -1132,6 +1132,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
      }
      */
     AtomicRMWInst::BinOp op = AtomicRMWInst::FAdd;
+    auto syncScope = getAtomicSyncScope(*newFunc->getParent());
     if (auto vt = dyn_cast<VectorType>(addingType)) {
       assert(!vt->getElementCount().isScalable());
       size_t numElems = vt->getElementCount().getKnownMinValue();
@@ -1154,8 +1155,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
             }
           }
           BuilderM.CreateAtomicRMW(op, vptr, vdif, alignv,
-                                   AtomicOrdering::Monotonic,
-                                   SyncScope::System);
+                                   AtomicOrdering::Monotonic, syncScope);
         }
       };
       applyChainRule(BuilderM, rule, dif, ptr);
@@ -1173,7 +1173,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
           }
         }
         BuilderM.CreateAtomicRMW(op, ptr, dif, alignv,
-                                 AtomicOrdering::Monotonic, SyncScope::System);
+                                 AtomicOrdering::Monotonic, syncScope);
       };
       applyChainRule(BuilderM, rule, dif, ptr);
     }

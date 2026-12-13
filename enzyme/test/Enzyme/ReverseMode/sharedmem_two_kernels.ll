@@ -91,11 +91,11 @@ declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
 ; CHECK-NEXT:   store double 0.000000e+00, ptr %"py'ipg", align 8
 ; CHECK-NEXT:   %[[DWHALF:.+]] = fmul fast double %[[DM]], %w
 ; CHECK-NEXT:   %[[DW:.+]] = fadd fast double %[[DWHALF]], %[[DWHALF]]
-; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr addrspace(3) %"sa'ipg", double %[[DW]] monotonic, align 8
+; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr addrspace(3) %"sa'ipg", double %[[DW]] syncscope("device") monotonic, align 8
 ; CHECK-NEXT:   call void @llvm.nvvm.barrier{{0\(\)|\.cta\.sync\.aligned\.all\(i32 0\)}}
 ; CHECK-NEXT:   %[[DSA:.+]] = load double, ptr addrspace(3) %"sa'ipg", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, ptr addrspace(3) %"sa'ipg", align 8
-; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr %"px'ipg", double %[[DSA]] monotonic, align 8
+; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr %"px'ipg", double %[[DSA]] syncscope("device") monotonic, align 8
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
@@ -132,11 +132,11 @@ declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
 ; CHECK-NEXT:   store double 0.000000e+00, ptr %"py'ipg", align 8
 ; CHECK-NEXT:   %[[DW:.+]] = fmul fast double %[[DM]], %v
 ; CHECK-NEXT:   %[[DVM:.+]] = fmul fast double %[[DM]], %w
-; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr addrspace(3) %"sb'ipg", double %[[DW]] monotonic, align 8
+; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr addrspace(3) %"sb'ipg", double %[[DW]] syncscope("device") monotonic, align 8
 ; CHECK-NEXT:   call void @llvm.nvvm.barrier{{0\(\)|\.cta\.sync\.aligned\.all\(i32 0\)}}
 ; CHECK-NEXT:   %[[DSB:.+]] = load double, ptr addrspace(3) %"sb'ipg", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, ptr addrspace(3) %"sb'ipg", align 8
 ; CHECK-NEXT:   %[[DV:.+]] = fadd fast double %[[DVM]], %[[DSB]]
-; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr %"px'ipg", double %[[DV]] monotonic, align 8
+; CHECK-NEXT:   %{{.+}} = atomicrmw fadd ptr %"px'ipg", double %[[DV]] syncscope("device") monotonic, align 8
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

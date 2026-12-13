@@ -5602,6 +5602,7 @@ public:
 
             MaybeAlign align;
             AtomicRMWInst::BinOp op = AtomicRMWInst::FAdd;
+            auto syncScope = getAtomicSyncScope(*F->getParent());
             if (auto vt = dyn_cast<VectorType>(dif->getType())) {
               assert(!vt->getElementCount().isScalable());
               size_t numElems = vt->getElementCount().getKnownMinValue();
@@ -5612,11 +5613,11 @@ public:
                     ConstantInt::get(Type::getInt32Ty(vt->getContext()), i)};
                 auto vptr = B.CreateInBoundsGEP(vt, ptr, Idxs);
                 B.CreateAtomicRMW(op, vptr, vdif, align,
-                                  AtomicOrdering::Monotonic, SyncScope::System);
+                                  AtomicOrdering::Monotonic, syncScope);
               }
             } else {
               B.CreateAtomicRMW(op, ptr, dif, align, AtomicOrdering::Monotonic,
-                                SyncScope::System);
+                                syncScope);
             }
           }
           B.CreateRetVoid();
