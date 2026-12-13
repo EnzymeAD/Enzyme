@@ -378,6 +378,10 @@ public:
                       bool legalRecomputeCache = true) const;
 
   std::map<const llvm::Value *, bool> knownRecomputeHeuristic;
+  /// Allocations which needsCacheWholeAllocation has already checked against
+  /// the current contents of knownRecomputeHeuristic.
+  mutable llvm::SmallPtrSet<const llvm::Value *, 1>
+      verifiedNoCacheWholeAllocation;
   bool shouldRecompute(const llvm::Value *val,
                        const llvm::ValueToValueMapTy &available,
                        llvm::IRBuilder<> *BuilderM);
