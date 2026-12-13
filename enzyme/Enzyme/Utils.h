@@ -2086,6 +2086,40 @@ static inline llvm::ModRefInfo getModRefInfo(llvm::AAResults &AA,
     res = llvm::intersectModRef(
         res, AA.getModRefInfo(I, llvm::MemoryLocation::getBeforeOrAfter(base)));
 #endif
+    if (llvm::isNoModRef(res))
+      return res;
+  }
+  // Prior to LLVM 23 (llvm-project#205010), BasicAA::aliasGEP gives up with
+  // MayAlias when both accesses have unknown size and the other pointer is not
+  // a GEP (e.g., gep(phi(...)) vs an allocation with beforeOrAfterPointer()).
+  // Also strip Enzyme-specific pointer wrappers (via getBaseObject) from the
+  // instruction's pointer operand.
+  if (loc.Ptr) {
+    if (auto iloc = llvm::MemoryLocation::getOrNone(I); iloc && iloc->Ptr) {
+      bool hasSyncEffects = false;
+      if (I->isAtomic()) {
+        if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(LI->getOrdering());
+        else if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(SI->getOrdering());
+        else if (auto *RMW = llvm::dyn_cast<llvm::AtomicRMWInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(RMW->getOrdering());
+        else if (auto *CX = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(I))
+          hasSyncEffects =
+              llvm::isStrongerThanMonotonic(CX->getMergedOrdering());
+      }
+      if (!hasSyncEffects) {
+        const llvm::Value *ibase = getBaseObject(iloc->Ptr);
+        if (ibase && ibase != iloc->Ptr && ibase->getType()->isPointerTy()) {
+          auto ibaseLoc = llvm::MemoryLocation::getBeforeOrAfter(ibase);
+          if (AA.isNoAlias(ibaseLoc, loc) ||
+              (base && base != loc.Ptr && base->getType()->isPointerTy() &&
+               AA.isNoAlias(ibaseLoc,
+                            llvm::MemoryLocation::getBeforeOrAfter(base))))
+            return llvm::ModRefInfo::NoModRef;
+        }
+      }
+    }
   }
   return res;
 }
