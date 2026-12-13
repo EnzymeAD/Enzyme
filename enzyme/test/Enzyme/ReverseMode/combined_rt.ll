@@ -694,8 +694,6 @@ attributes #21 = { willreturn }
 ; CHECK-NEXT:  %"i20'ip_phi_cache" = alloca {} addrspace(10)*, align 8
 ; CHECK-NEXT:  %i20_cache = alloca {} addrspace(10)*, align 8
 ; CHECK-NEXT:  %i = alloca { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* }, align 8, !enzyme_type !50, !enzymejl_byref_MUT_REF !8, !enzymejl_allocart !52, !enzymejl_allocart_name !53, !enzymejl_source_type_TSVI4\7BV0\7BAT2\7B2\2C\20\40NamedTuple\7BSymLP\3A\3ALP\7BFloat64\7D\2C\20SymLL\3A\3ALL\7BFloat64\7D\7D\7D\7D\2C\20AT2\7B2\2C\20\40NamedTuple\7BSymLP\3A\3ALP\7BFloat64\7D\2C\20SymLL\3A\3ALL\7BFloat64\7D\7D\7D\7D !8
-; CHECK-NEXT:  %"i4'ipa" = alloca [2 x [1 x double]], align 8
-; CHECK-NEXT:  store [2 x [1 x double]] zeroinitializer, [2 x [1 x double]]* %"i4'ipa", align 8
 ; CHECK-NEXT:  %i4 = alloca [2 x [1 x double]], align 8, !enzyme_type !54, !enzymejl_byref_MUT_REF !8, !enzymejl_allocart !55, !enzymejl_allocart_name !56, !enzymejl_source_type_\40NamedTuple\7BSymLP\3A\3ALP\7BFloat64\7D\2C\20SymLL\3A\3ALL\7BFloat64\7D\7D !8
 ; CHECK-NEXT:  %i5 = call {}*** @julia.get_pgcstack() #{{[0-9]+}}
 ; CHECK-NEXT:  %i6 = getelementptr inbounds {}**, {}*** %i5, i64 2
@@ -771,10 +769,11 @@ attributes #21 = { willreturn }
 ; CHECK-NEXT:  %i56 = fadd double %i55, %arg1
 ; CHECK-NEXT:  store double %i56, double addrspace(13)* %i54, align 8, !tbaa !58, !alias.scope !59, !noalias !60
 ; CHECK-NEXT:  %i57 = addrspacecast { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* }* %i to { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* } addrspace(11)*
+; CHECK-NEXT:  call fastcc void @nofree_a1([2 x [1 x double]]* noalias nocapture nofree noundef nonnull writeonly sret([2 x [1 x double]]) align 8 dereferenceable(16) %i4, { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* } addrspace(11)* nocapture noundef nonnull readonly align 8 dereferenceable(24) %i57) #{{[0-9]+}}
 ; CHECK-NEXT:  %"i58'ipc" = bitcast [2 x [1 x double]]* %"arg'" to i8*
 ; CHECK-NEXT:  %i58 = bitcast [2 x [1 x double]]* %arg to i8*
-; CHECK-NEXT:  %"i59'ipc" = bitcast [2 x [1 x double]]* %"i4'ipa" to i8*
 ; CHECK-NEXT:  %i59 = bitcast [2 x [1 x double]]* %i4 to i8*
+; CHECK-NEXT:  call void @llvm.memcpy.p0i8.p0i8.i64(i8* nocapture nofree noundef nonnull writeonly align 8 dereferenceable(16) %i58, i8* noundef nonnull align 8 dereferenceable(16) %i59, i64 noundef 16, i1 noundef false) #{{[0-9]+}}, !noalias !36
 ; CHECK-NEXT:  br label %bb60
 
 ; CHECK:bb60:                                             ; preds = %bb13, %bb
@@ -789,39 +788,7 @@ attributes #21 = { willreturn }
 
 ; CHECK:invertbb13:                                       ; preds = %invertbb60
 ; CHECK-NEXT:  %"i58'ipc_unwrap" = bitcast [2 x [1 x double]]* %"arg'" to i8*
-; CHECK-NEXT:  %i58_unwrap = bitcast [2 x [1 x double]]* %arg to i8*
-; CHECK-NEXT:  [[dst_inactive:%.*]] = icmp eq i8* %"i58'ipc_unwrap", %i58_unwrap
-; CHECK-NEXT:  %"i59'ipc_unwrap" = bitcast [2 x [1 x double]]* %"i4'ipa" to i8*
-; CHECK-NEXT:  %i59_unwrap = bitcast [2 x [1 x double]]* %i4 to i8*
-; CHECK-NEXT:  [[src_inactive:%.*]] = icmp eq i8* %"i59'ipc_unwrap", %i59_unwrap
-; CHECK-NEXT:  [[cast_dst:%.*]] = bitcast i8* %"i58'ipc_unwrap" to double*
-; CHECK-NEXT:  [[cast_src:%.*]] = bitcast i8* %"i59'ipc_unwrap" to double*
-; CHECK-NEXT:  br i1 [[dst_inactive]], label %__enzyme_memcpyadd_doubleda8sa8_runtime_activity.exit, label %check_src.i
-
-; CHECK:check_src.i:                                      ; preds = %invertbb13
-; CHECK-NEXT:  br i1 [[src_inactive]], label %memset_dst.i, label %for.body.i
-
-; CHECK:memset_dst.i:                                     ; preds = %check_src.i
 ; CHECK-NEXT:  call void @llvm.memset.p0i8.i64(i8* align 8 %"i58'ipc_unwrap", i8 0, i64 16, i1 false)
-; CHECK-NEXT:  br label %__enzyme_memcpyadd_doubleda8sa8_runtime_activity.exit
-
-; CHECK:for.body.i:                                       ; preds = %for.body.i, %check_src.i
-; CHECK-NEXT:  %idx.i = phi i64 [ 0, %check_src.i ], [ %idx.next.i, %for.body.i ]
-; CHECK-NEXT:  %dst.i.i = getelementptr inbounds double, double* [[cast_dst]], i64 %idx.i
-; CHECK-NEXT:  %dst.i.l.i = load double, double* %dst.i.i, align 8
-; CHECK-NEXT:  store double 0.000000e+00, double* %dst.i.i, align 8
-; CHECK-NEXT:  %src.i.i = getelementptr inbounds double, double* [[cast_src]], i64 %idx.i
-; CHECK-NEXT:  %src.i.l.i = load double, double* %src.i.i, align 8
-; CHECK-NEXT:  [[add:%.*]] = fadd fast double %src.i.l.i, %dst.i.l.i
-; CHECK-NEXT:  store double [[add]], double* %src.i.i, align 8
-; CHECK-NEXT:  %idx.next.i = add nuw i64 %idx.i, 1
-; CHECK-NEXT:  [[loop_exit_i:%.*]] = icmp eq i64 2, %idx.next.i
-; CHECK-NEXT:  br i1 [[loop_exit_i]], label %__enzyme_memcpyadd_doubleda8sa8_runtime_activity.exit, label %for.body.i
-
-; CHECK:__enzyme_memcpyadd_doubleda8sa8_runtime_activity.exit:{{.*}}
-; CHECK-NEXT:  %i57_unwrap = addrspacecast { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* }* %i to { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* } addrspace(11)*
-; CHECK-NEXT:  call fastcc void @diffea1([2 x [1 x double]]* nocapture nofree writeonly align 8 "enzyme_sret"="{{[0-9]+}}" %i4, [2 x [1 x double]]* nocapture nofree align 8 "enzyme_sret"="{{[0-9]+}}" %"i4'ipa", { [1 x [1 x [2 x [1 x double]]]], {} addrspace(10)* } addrspace(11)* nocapture readonly align 8 %i57_unwrap)
-; CHECK-NEXT:  call void @llvm.memcpy.p0i8.p0i8.i64(i8* nocapture nofree noundef nonnull writeonly align 8 dereferenceable(16) %i58_unwrap, i8* noundef nonnull align 8 dereferenceable(16) %i59_unwrap, i64 noundef 16, i1 noundef false) #{{[0-9]+}}, !noalias !36
 ; CHECK-NEXT:  [[val_i56:%.*]] = load double, double* %"i56'de", align 8
 ; CHECK-NEXT:  store double 0.000000e+00, double* %"i56'de", align 8
 ; CHECK-NEXT:  [[val_arg1:%.*]] = load double, double* %"arg1'de", align 8
@@ -871,3 +838,6 @@ attributes #21 = { willreturn }
 ; CHECK:invertbb60:                                       ; preds = %bb60
 ; CHECK-NEXT:  br i1 %i12, label %invertbb, label %invertbb13
 ; CHECK-NEXT: }
+
+; CHECK-NOT: @augmented_a1
+; CHECK-NOT: @diffea1
