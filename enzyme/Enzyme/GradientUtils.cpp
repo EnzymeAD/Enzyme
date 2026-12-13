@@ -10703,8 +10703,12 @@ void GradientUtils::computeGuaranteedFrees() {
           if (isAllocationFunction(sfuncName, TLI)) {
 
             bool hasPDFree = false;
-            if (dc->getParent() == CI->getParent() ||
-                OrigPDT->dominates(CI->getParent(), dc->getParent())) {
+            // A free outside of the loop of the allocation only frees the
+            // allocation of its last iteration.
+            Loop *allocLoop = OrigLI->getLoopFor(dc->getParent());
+            if ((!allocLoop || allocLoop->contains(CI->getParent())) &&
+                (dc->getParent() == CI->getParent() ||
+                 OrigPDT->dominates(CI->getParent(), dc->getParent()))) {
               hasPDFree = true;
             }
 
