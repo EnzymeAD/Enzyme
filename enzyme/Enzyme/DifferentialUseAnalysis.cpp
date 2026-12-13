@@ -189,8 +189,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         // Likewise, if not rematerializing in reverse pass, you
         // don't need to keep the pointer operand for known pointers
 
-        auto ct = TR.query(const_cast<Value *>(SI->getValueOperand()))[{-1}];
-        if (ct == BaseType::Pointer || ct == BaseType::Integer) {
+        if (!TR.anyFloat(const_cast<StoreInst *>(SI))) {
 
           if (!((mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||
                 (mode == DerivativeMode::ReverseModeGradient &&
