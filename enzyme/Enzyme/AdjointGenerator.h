@@ -1520,14 +1520,12 @@ public:
     // {void*, void*} or <2 x i64> ]
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
-    TypeTree vd;
-    if (auto MD = hasMetadata(&I, "enzyme_truetype"))
-      vd = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-    else if (auto MD =
-                 valType->isPointerTy() ? nullptr : getTrueTypeMD(orig_val))
-      vd = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
-    else
-      vd = TR.query(orig_ptr).Lookup(storeSize, DL);
+    auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+      if (TT.isKnown())
+        vd = TT;
+    }
 
     if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {
