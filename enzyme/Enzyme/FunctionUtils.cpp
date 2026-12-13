@@ -4594,6 +4594,8 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     resetClonedGUID(NewF);
     dropPreservedLinkage(NewF);
   }
+  if (auto *MD = F->getMetadata("enzyme_arg_truetype"))
+    NewF->setMetadata("enzyme_arg_truetype", MD);
   if (NewF->empty()) {
     auto entry = BasicBlock::Create(NewF->getContext(), "entry", NewF);
     IRBuilder<> B(entry);
@@ -4633,9 +4635,10 @@ Function *PreProcessCache::CloneFunctionWithReturns(
                                  F->getParamAttribute(ii, Attribute::StructRet)
                                      .getValueAsType())));
     }
-    for (auto attr : {"enzymejl_parmtype", "enzymejl_parmtype_ref",
-                      "enzyme_type", "enzymejl_rooted_typ",
-                      "enzymejl_returnRoots", "enzymejl_sret_union_bytes"})
+    for (auto attr :
+         {"enzymejl_parmtype", "enzymejl_parmtype_ref", "enzyme_type",
+          "enzyme_truetype_id", "enzymejl_rooted_typ", "enzymejl_returnRoots",
+          "enzymejl_sret_union_bytes"})
       if (F->getAttributes().hasParamAttr(ii, attr)) {
         NewF->addParamAttr(jj, F->getAttributes().getParamAttr(ii, attr));
       }
@@ -4706,6 +4709,12 @@ Function *PreProcessCache::CloneFunctionWithReturns(
           }
         }
 
+      if (width == 1 &&
+          F->getAttributes().hasParamAttr(ii, "enzyme_truetype_id")) {
+        NewF->addParamAttr(
+            jj + 1, F->getAttributes().getParamAttr(ii, "enzyme_truetype_id"));
+      }
+
       if (F->hasParamAttribute(ii, Attribute::StructRet)) {
         if (width == 1) {
           NewF->addParamAttr(
@@ -4741,8 +4750,6 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     }
     ++ii;
   }
-
-  remapArgTrueType(NewF, F, VMap, width == 1 ? &ptrInputs : nullptr);
 
   if (hasPtrInput && (mode == DerivativeMode::ReverseModeCombined ||
                       mode == DerivativeMode::ReverseModeGradient)) {

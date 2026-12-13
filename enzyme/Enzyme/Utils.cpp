@@ -5566,48 +5566,22 @@ llvm::MDNode *getTrueTypeMD(const llvm::Value *V) {
     const llvm::Function *F = A->getParent();
     if (!F)
       return nullptr;
-    auto *FnMD = F->getMetadata("enzyme_arg_truetype");
-    if (!FnMD || FnMD->getNumOperands() != F->arg_size())
+    auto Attrs = F->getAttributes();
+    if (!Attrs.hasParamAttr(A->getArgNo(), "enzyme_truetype_id"))
       return nullptr;
-    auto *ArgMD =
-        llvm::dyn_cast_or_null<llvm::MDNode>(FnMD->getOperand(A->getArgNo()));
+    unsigned Idx = 0;
+    if (Attrs.getParamAttr(A->getArgNo(), "enzyme_truetype_id")
+            .getValueAsString()
+            .getAsInteger(10, Idx))
+      return nullptr;
+    auto *FnMD = F->getMetadata("enzyme_arg_truetype");
+    if (!FnMD || Idx >= FnMD->getNumOperands())
+      return nullptr;
+    auto *ArgMD = llvm::dyn_cast_or_null<llvm::MDNode>(FnMD->getOperand(Idx));
     if (ArgMD && ArgMD->getNumOperands() > 0)
       return ArgMD;
   }
   return nullptr;
-}
-
-void remapArgTrueType(llvm::Function *NewF, const llvm::Function *OldF,
-                      const llvm::ValueToValueMapTy &VMap,
-                      const llvm::ValueToValueMapTy *shadowMap) {
-  auto *OldMD = OldF->getMetadata("enzyme_arg_truetype");
-  if (!OldMD || OldMD->getNumOperands() != OldF->arg_size()) {
-    NewF->setMetadata("enzyme_arg_truetype", nullptr);
-    return;
-  }
-  auto &Ctx = NewF->getContext();
-  auto *Empty = llvm::MDNode::get(Ctx, {});
-  llvm::SmallVector<llvm::Metadata *, 8> NewOps(NewF->arg_size(), Empty);
-  bool Any = false;
-  auto assign = [&](const llvm::Value *Mapped, llvm::Type *OrigTy,
-                    llvm::MDNode *ArgMD) {
-    auto *NewArg = llvm::dyn_cast_or_null<llvm::Argument>(Mapped);
-    if (!NewArg || NewArg->getParent() != NewF || NewArg->getType() != OrigTy)
-      return;
-    NewOps[NewArg->getArgNo()] = ArgMD;
-    Any = true;
-  };
-  for (const llvm::Argument &Arg : OldF->args()) {
-    auto *ArgMD =
-        llvm::dyn_cast_or_null<llvm::MDNode>(OldMD->getOperand(Arg.getArgNo()));
-    if (!ArgMD || ArgMD->getNumOperands() == 0)
-      continue;
-    assign(VMap.lookup(&Arg), Arg.getType(), ArgMD);
-    if (shadowMap)
-      assign(shadowMap->lookup(&Arg), Arg.getType(), ArgMD);
-  }
-  NewF->setMetadata("enzyme_arg_truetype",
-                    Any ? llvm::MDNode::get(Ctx, NewOps) : nullptr);
 }
 
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,

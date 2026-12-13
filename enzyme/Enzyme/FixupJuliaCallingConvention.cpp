@@ -979,7 +979,6 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
   SmallVector<ReturnInst *, 8> Returns; // Ignore returns cloned.
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
-  remapArgTrueType(NewF, F, VMap);
   resetClonedGUID(NewF);
 
   SmallVector<CallInst *, 1> callers;
@@ -1428,10 +1427,13 @@ void EnzymeFixupJuliaCallingConvention(Function *F, bool sret_jlvalue) {
     CI->eraseFromParent();
   }
   NewF->setAttributes(NewAttrs);
+  unsigned ArgTTKind = F->getContext().getMDKindID("enzyme_arg_truetype");
   SmallVector<std::pair<unsigned, MDNode *>, 1> MD;
   F->getAllMetadata(MD);
   for (auto pair : MD)
-    if (pair.first != LLVMContext::MD_dbg)
+    if (pair.first == ArgTTKind)
+      NewF->setMetadata(ArgTTKind, pair.second);
+    else if (pair.first != LLVMContext::MD_dbg)
       NewF->addMetadata(pair.first, *pair.second);
   NewF->takeName(F);
   NewF->setCallingConv(F->getCallingConv());
@@ -1485,6 +1487,8 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
       if (auto PT = dyn_cast<PointerType>(AT->getElementType())) {
         auto AS = PT->getAddressSpace();
         if (AS == 11 || AS == 12 || AS == 13 || sretv) {
+          NewAttrs = NewAttrs.removeParamAttribute(
+              F->getContext(), types.size(), "enzyme_truetype_id");
           for (unsigned i = 0; i < AT->getNumElements(); i++) {
             if (sretv) {
               NewAttrs = NewAttrs.addAttribute(
@@ -1550,7 +1554,6 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
   SmallVector<ReturnInst *, 8> Returns; // Ignore returns cloned.
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
-  remapArgTrueType(NewF, F, VMap);
   resetClonedGUID(NewF);
 
   {
@@ -1675,10 +1678,13 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
     CI->eraseFromParent();
   }
   NewF->setAttributes(NewAttrs);
+  unsigned ArgTTKind = F->getContext().getMDKindID("enzyme_arg_truetype");
   SmallVector<std::pair<unsigned, MDNode *>, 1> MD;
   F->getAllMetadata(MD);
   for (auto pair : MD)
-    if (pair.first != LLVMContext::MD_dbg)
+    if (pair.first == ArgTTKind)
+      NewF->setMetadata(ArgTTKind, pair.second);
+    else if (pair.first != LLVMContext::MD_dbg)
       NewF->addMetadata(pair.first, *pair.second);
   NewF->takeName(F);
   NewF->setCallingConv(F->getCallingConv());
