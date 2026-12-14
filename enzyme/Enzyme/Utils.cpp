@@ -1122,7 +1122,10 @@ Value *CreateAllocation(IRBuilder<> &Builder, llvm::Type *T, Value *Count,
   return res;
 }
 
-CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree) {
+bool hasCustomDeallocator() { return CustomDeallocator != nullptr; }
+
+CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree,
+                        bool mayBeNull) {
   CallInst *res = nullptr;
 
   if (CustomDeallocator) {
@@ -1148,11 +1151,14 @@ CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree) {
     if (!cast<Instruction>(res)->getParent())
       Builder.Insert(cast<Instruction>(res));
 #endif
+    if (!mayBeNull) {
 #if LLVM_VERSION_MAJOR >= 14
-    res->addAttributeAtIndex(AttributeList::FirstArgIndex, Attribute::NonNull);
+      res->addAttributeAtIndex(AttributeList::FirstArgIndex,
+                               Attribute::NonNull);
 #else
-    res->addAttribute(AttributeList::FirstArgIndex, Attribute::NonNull);
+      res->addAttribute(AttributeList::FirstArgIndex, Attribute::NonNull);
 #endif
+    }
   }
   return res;
 }

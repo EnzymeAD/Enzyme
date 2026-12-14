@@ -58,11 +58,10 @@ define void @caller(ptr %pp1, ptr %dpp1, ptr %pp2, ptr %dpp2, ptr %out, ptr %dou
 
 ; CHECK-LABEL: define internal void @diffesel(
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %truetape = load { ptr, ptr }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
-; CHECK-NEXT:   %"p1'ip_phi" = extractvalue { ptr, ptr } %truetape, {{[01]}}
-; CHECK-NEXT:   %"p2'ip_phi" = extractvalue { ptr, ptr } %truetape, {{[01]}}
-; CHECK-NEXT:   %[[dp:.+]] = select i1 %c, ptr %"p1'ip_phi", ptr %"p2'ip_phi"
+; CHECK-NOT:    @free(
+; CHECK-DAG:    %"p1'ip_phi" = load ptr, ptr %{{.+}}, align 8
+; CHECK-DAG:    %"p2'ip_phi" = load ptr, ptr %{{.+}}, align 8
+; CHECK:        %[[dp:.+]] = select i1 %c, ptr %"p1'ip_phi", ptr %"p2'ip_phi"
 ; CHECK:        store double %{{.+}}, ptr %[[dp]], align 8
 
 ; CHECK-LABEL: define internal ptr @augmented_phi(
@@ -76,9 +75,8 @@ define void @caller(ptr %pp1, ptr %dpp1, ptr %pp2, ptr %dpp2, ptr %out, ptr %dou
 
 ; CHECK-LABEL: define internal void @diffephi(
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %truetape = load { ptr, ptr }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
-; CHECK-NEXT:   %"p1'ip_phi" = extractvalue { ptr, ptr } %truetape, {{[01]}}
-; CHECK-NEXT:   %"p2'ip_phi" = extractvalue { ptr, ptr } %truetape, {{[01]}}
-; CHECK-NEXT:   %[[dp:.+]] = select i1 %c, ptr %"p1'ip_phi", ptr %"p2'ip_phi"
+; CHECK-NOT:    @free(
+; CHECK-DAG:    %"p1'ip_phi" = load ptr, ptr %{{.+}}, align 8
+; CHECK-DAG:    %"p2'ip_phi" = load ptr, ptr %{{.+}}, align 8
+; CHECK:        %[[dp:.+]] = select i1 %c, ptr %"p1'ip_phi", ptr %"p2'ip_phi"
 ; CHECK:        store double %{{.+}}, ptr %[[dp]], align 8

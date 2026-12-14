@@ -1677,6 +1677,7 @@ public:
       }
     }
 
+    Value *tapeToFree = nullptr;
     if ((mode == DerivativeMode::ReverseModeGradient ||
          mode == DerivativeMode::ForwardModeSplit) &&
         tape && tapeType) {
@@ -1698,6 +1699,10 @@ public:
       }
       assert(tape->getType() == tapeType);
       args.push_back(tape);
+      if (mode == DerivativeMode::ReverseModeGradient && aug->tapeType &&
+          freeMemory && DL.getTypeAllocSizeInBits(aug->tapeType) != 0) {
+        tapeToFree = tape;
+      }
     }
 
     if (EnzymePrint) {
@@ -1747,6 +1752,10 @@ public:
     for (auto &&[attr, ty] : byVal) {
       diffretc->addParamAttr(
           attr, Attribute::getWithByValType(diffretc->getContext(), ty));
+    }
+
+    if (tapeToFree) {
+      CreateDealloc(Builder, tapeToFree);
     }
 
     Value *diffret = diffretc;

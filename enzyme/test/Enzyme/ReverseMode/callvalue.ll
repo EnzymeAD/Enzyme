@@ -57,9 +57,8 @@ attributes #2 = { nounwind }
 ; CHECK-NEXT:   ret { i8*, double } %[[iv2]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* %tapeArg)
+; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %[[mul:.+]] = fmul fast double %differeturn, %x
 ; CHECK-NEXT:   %[[add:.+]] = fadd fast double %[[mul]], %[[mul]]
 ; CHECK-NEXT:   %[[rv:.+]] = insertvalue { double } undef, double %[[add]], 0
@@ -87,5 +86,6 @@ attributes #2 = { nounwind }
 ; CHECK-NEXT:   %[[dptrloc:.+]] = getelementptr { double } (double, double, i8*)*, { double } (double, double, i8*)** %[[dcst]], i64 1
 ; CHECK-NEXT:   %[[diffeptr:.+]] = load { double } (double, double, i8*)*, { double } (double, double, i8*)** %[[dptrloc]]
 ; CHECK-NEXT:   %[[ret:.+]] = call { double } %[[diffeptr]](double %x, double %differeturn, i8* %[[tape]])
+; CHECK-NEXT:   tail call void @free(i8* %[[tape]])
 ; CHECK-NEXT:   ret { double } %[[ret:.+]]
 ; CHECK-NEXT: }

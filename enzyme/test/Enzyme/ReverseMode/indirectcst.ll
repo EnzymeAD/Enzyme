@@ -37,6 +37,7 @@ entry:
 ; CHECK-NEXT:   %7 = getelementptr { double, double } (double, double, double, i8*)*, { double, double } (double, double, double, i8*)** %6, i64 1
 ; CHECK-NEXT:   %8 = load { double, double } (double, double, double, i8*)*, { double, double } (double, double, double, i8*)** %7
 ; CHECK-NEXT:   %9 = call { double, double } %8(double %x, double 1.000000e+00, double %differeturn, i8* %subcache)
+; CHECK-NEXT:   tail call void @free(i8* %subcache)
 ; CHECK-NEXT:   %10 = extractvalue { double, double } %9, 0
 ; CHECK-NEXT:   %11 = insertvalue { double } undef, double %10, 0
 ; CHECK-NEXT:   ret { double } %11

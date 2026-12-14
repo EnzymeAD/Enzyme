@@ -91,7 +91,6 @@ define void @caller(ptr %pp, ptr %dpp, ptr %q, ptr %dq, ptr %r, ptr %dr, i64 %n)
 ; CHECK-LABEL: define internal void @diffezero_double(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[dp:.+]] = load ptr, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   store i64 0, ptr %[[dp]], align 8
 ; CHECK-NEXT:   ret void
 
@@ -110,5 +109,5 @@ define void @caller(ptr %pp, ptr %dpp, ptr %q, ptr %dq, ptr %r, ptr %dr, i64 %n)
 ; CHECK-NEXT:   ret ptr null
 
 ; CHECK-LABEL: define internal void @diffeint_and_double(
-; CHECK:   %"p'il_phi" = extractvalue { ptr, double } %truetape, 0
-; CHECK:   load { i64, double }, ptr %"p'il_phi", align 8
+; CHECK:   %[[dp2:.+]] = load ptr, ptr %tapeArg, align 8
+; CHECK:   load { i64, double }, ptr %[[dp2]], align 8

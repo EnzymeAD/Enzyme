@@ -345,6 +345,11 @@ private:
   /// physical tape storage is needed.
   int *lastTapeIndex = nullptr;
   llvm::Value *tape;
+  /// When non-null, `tape` is a pointer to a tape of this type rather than a
+  /// tape value, so fields are loaded lazily via GEP + load.
+  llvm::Type *tapeElemType = nullptr;
+  /// Loads synthesized directly from `tape` when `tapeElemType` is non-null.
+  llvm::SmallSetVector<const llvm::LoadInst *, 8> tapeLoads;
 
   std::map<llvm::BasicBlock *,
            llvm::ValueMap<llvm::Value *,
@@ -407,7 +412,14 @@ public:
 
   // TODO consider invariant group and/or valueInvariant group
 
-  void setTape(llvm::Value *newtape);
+  void setTape(llvm::Value *newtape, llvm::Type *elemType = nullptr);
+
+  llvm::Value *loadFromTape(llvm::IRBuilder<> &B, int idx,
+                            const llvm::Twine &name = "");
+
+  void sinkTapeLoadsToReverseUses();
+
+  void eraseUnusedTapeLoads();
 
   void dumpPointers();
 

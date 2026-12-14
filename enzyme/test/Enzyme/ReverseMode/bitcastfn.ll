@@ -328,9 +328,8 @@ attributes #8 = { noreturn nounwind "correctly-rounded-divide-sqrt-fp-math"="fal
 ; CHECK-NEXT:   ret i8* null
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffeindir(%"class.boost::array.1"* %x, %"class.boost::array.1"* %"x'", i8* %tapeArg)
+; CHECK: define internal void @diffeindir(%"class.boost::array.1"* %x, %"class.boost::array.1"* %"x'", i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
@@ -363,5 +362,6 @@ attributes #8 = { noreturn nounwind "correctly-rounded-divide-sqrt-fp-math"="fal
 ; CHECK-NEXT:   %1 = getelementptr {} (%"class.boost::array.1"*, %"class.boost::array.1"*, i8*)*, {} (%"class.boost::array.1"*, %"class.boost::array.1"*, i8*)** %0, i64 1
 ; CHECK-NEXT:   %2 = load {} (%"class.boost::array.1"*, %"class.boost::array.1"*, i8*)*, {} (%"class.boost::array.1"*, %"class.boost::array.1"*, i8*)** %1
 ; CHECK-NEXT:   %3 = call {} %2(%"class.boost::array.1"* %Arg, %"class.boost::array.1"* %"Arg'", i8* %tapeArg1)
+; CHECK-NEXT:   tail call void @free(i8* %tapeArg1)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

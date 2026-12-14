@@ -20,15 +20,14 @@ entry:
   ret void
 }
 
-; CHECK: define internal void @diffesquare(i8* %tapeArg)
+; CHECK: define internal void @diffesquare(i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to i64*
-; CHECK-NEXT:   %z = load i64, i64* %0
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:                                      ; preds = %entry
-; CHECK-NEXT:   call void @cuStreamSynchronize(i64 %z)
+; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to i64*
+; CHECK-NEXT:   %[[z:.+]] = load i64, i64* %0
+; CHECK-NEXT:   call void @cuStreamSynchronize(i64 %[[z]])
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 

@@ -4,12 +4,13 @@
 
 ; The tape of @big holds 1280 scalars, more than -enzyme-max-tape-fields, so
 ; it is kept in heap memory: the augmented function returns a pointer, the
-; caller caches the pointer for each iteration, and the reverse pass loads and
-; frees the tape. The small tape of @small is still returned by value.
+; caller caches the pointer for each iteration, the reverse pass lazily loads
+; fields from the tape pointer, and the caller frees the tape after the reverse
+; call returns. The small tape of @small is still returned by value.
 ; By default every tape is returned by value.
 
 ; DEFAULT: define internal { <640 x double>, <640 x double> } @augmented_big(
-; DEFAULT: define internal void @diffebig(ptr nocapture %x, ptr nocapture %"x'", { <640 x double>, <640 x double> } %tapeArg)
+; DEFAULT: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", { <640 x double>, <640 x double> } %tapeArg)
 
 declare <640 x double> @llvm.sin.v640f64(<640 x double>)
 declare <4 x double> @llvm.sin.v4f64(<4 x double>)
@@ -121,6 +122,11 @@ run:
 ; d/dx sin(sin(x)) at x = 0.5 for @dcaller, then d/dx sin(x) for @dsplit.
 ; EVAL: 0.778644 0.778644 0.778644 0.778644 0.877583 0.877583
 
+; CHECK: define void @dsplit(
+; CHECK: call ptr @augmented_big(ptr %x, ptr %dx)
+; CHECK: call void @diffebig(ptr %x, ptr %dx, ptr %[[stape:.+]])
+; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %[[stape]])
+
 ; CHECK: define internal void @diffecaller(
 ; CHECK: %[[aug:.+]] = call ptr @augmented_big(ptr %x, ptr %"x'")
 ; CHECK: call {{.*}}<4 x double> @augmented_small(ptr %y, ptr %"y'")
@@ -128,16 +134,23 @@ run:
 ; CHECK: invertloop:
 ; CHECK: %[[tape:.+]] = load ptr, ptr %{{.+}}
 ; CHECK-NEXT: call void @diffebig(ptr %x, ptr %"x'", ptr %[[tape]])
+; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %[[tape]])
 
 ; CHECK: define internal <4 x double> @augmented_small(ptr {{.*}}%y, ptr {{.*}}%"y'")
 ; CHECK: ret <4 x double>
 
 ; CHECK: define internal ptr @augmented_big(ptr {{.*}}%x, ptr {{.*}}%"x'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %malloccall = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
-; CHECK: ret ptr %malloccall
+; CHECK-NEXT: %[[tapemem:(malloccall|tapemem)]] = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
+; CHECK: ret ptr %[[tapemem]]
 
-; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %tapeArg)
+; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16384) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
-; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %tapeArg)
+; CHECK-NOT: load { <640 x double>, <640 x double> }
+; CHECK-NOT: @free(
+; CHECK: %[[B:.+]] = load <640 x double>, ptr %{{.+}}, align 8192
+; CHECK-NEXT: {{.*}}call fast <640 x double> @llvm.cos.v640f64(<640 x double> %[[B]])
+; CHECK: %[[A:.+]] = load <640 x double>, ptr %tapeArg, align 8192
+; CHECK-NEXT: {{.*}}call fast <640 x double> @llvm.cos.v640f64(<640 x double> %[[A]])
+; CHECK-NOT: @free(
+; CHECK: ret void

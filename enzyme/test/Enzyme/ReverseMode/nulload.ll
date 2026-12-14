@@ -42,26 +42,28 @@ bb:
 
 !0 = !{}
 
-; CHECK: define internal void @diffewat({} addrspace(10)* align 16 %arg2, {} addrspace(10)* align 16 %"arg2'", i8* %tapeArg) 
+; CHECK: define internal void @diffewat({} addrspace(10)* align 16 %arg2, {} addrspace(10)* align 16 %"arg2'", i8* noalias nocapture nofree readonly dereferenceable(16) %tapeArg) 
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i8*, i8* }*
-; CHECK-NEXT:   %truetape = load { i8*, i8* }, { i8*, i8* }* %0, align 8
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %outp = alloca {} addrspace(10)*, i64 1, align 8
-; CHECK-NEXT:   %"malloccall'mi" = extractvalue { i8*, i8* } %truetape, 0
-; CHECK-NEXT:   %malloccall = extractvalue { i8*, i8* } %truetape, 1
+; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i8*, i8* }*
+; CHECK-NEXT:   %1 = getelementptr inbounds { i8*, i8* }, { i8*, i8* }* %0, i32 0, i32 0
+; CHECK-NEXT:   %"malloccall'mi" = load i8*, i8** %1, align 8
+; CHECK-NEXT:   %2 = bitcast i8* %tapeArg to { i8*, i8* }*
+; CHECK-NEXT:   %3 = getelementptr inbounds { i8*, i8* }, { i8*, i8* }* %2, i32 0, i32 1
+; CHECK-NEXT:   %malloccall = load i8*, i8** %3, align 8
 ; CHECK-NEXT:   %"stacked'ipc" = bitcast i8* %"malloccall'mi" to {} addrspace(10)**
 ; CHECK-NEXT:   %stacked = bitcast i8* %malloccall to {} addrspace(10)**
 ; CHECK-NEXT:   %"outp'ai" = alloca {} addrspace(10)*, i64 1, align 8
-; CHECK-NEXT:   %1 = bitcast {} addrspace(10)** %"outp'ai" to i8*
-; CHECK-NEXT:   call void @llvm.memset.p0i8.i64(i8* nonnull dereferenceable(8) dereferenceable_or_null(8) %1, i8 0, i64 8, i1 false)
+; CHECK-NEXT:   %4 = bitcast {} addrspace(10)** %"outp'ai" to i8*
+; CHECK-NEXT:   call void @llvm.memset.p0i8.i64(i8* nonnull dereferenceable(8) dereferenceable_or_null(8) %4, i8 0, i64 8, i1 false)
 ; CHECK-NEXT:   %"getvalue'ipl" = load {} addrspace(10)*, {} addrspace(10)** %"stacked'ipc", align 8
 ; CHECK-NEXT:   %getvalue = load {} addrspace(10)*, {} addrspace(10)** %stacked, align 8
 ; CHECK-NEXT:   store {} addrspace(10)* %"getvalue'ipl", {} addrspace(10)** %"outp'ai", align 8
 ; CHECK-NEXT:   store {} addrspace(10)* %getvalue, {} addrspace(10)** %outp, align 8
 ; CHECK-NEXT:   call void @diffeinner({} addrspace(10)** nocapture readonly align 8 %outp, {} addrspace(10)** nocapture align 8 %"outp'ai")
 ; CHECK-NEXT:   call fastcc void @diffesetter({} addrspace(10)** nocapture align 8 undef, {} addrspace(10)** nocapture align 8 undef, {} addrspace(10)* align 16 %arg2, {} addrspace(10)* align 16 %"arg2'")
-; CHECK-NEXT:   call void @free(i8* nonnull %"malloccall'mi")
+; CHECK-NEXT:   %"malloccall'mi_unwrap" = load i8*, i8** %1, align 8
+; CHECK-NEXT:   call void @free(i8* nonnull %"malloccall'mi_unwrap")
 ; CHECK-NEXT:   call void @free(i8* %malloccall)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

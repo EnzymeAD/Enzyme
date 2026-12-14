@@ -6401,12 +6401,10 @@ public:
 
     Value *tape = nullptr;
     // Whether the subcall's heap tape is passed to its reverse pass as a
-    // pointer, rather than being loaded here.
+    // caller-owned pointer, rather than being loaded and freed here.
     bool tapeByRef = false;
-    // If non-null, loading and freeing the heap-allocated subcall tape is
-    // deferred to Builder2 so only the tape pointer is cached across
-    // forward->reverse.
-    Type *deferredTapeType = nullptr;
+    bool callerFreesHeapTape = false;
+    bool callerFreesHeapTapeMayBeNull = false;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6846,35 +6844,40 @@ public:
       if (fnandtapetype && fnandtapetype->tapeType &&
           (Mode == DerivativeMode::ReverseModeCombined ||
            Mode == DerivativeMode::ReverseModeGradient ||
-           Mode == DerivativeMode::ForwardModeSplit) &&
-          shouldFree()) {
+           Mode == DerivativeMode::ForwardModeSplit)) {
         assert(tape);
-        // A large tape stays in memory: the reverse pass of the subcall
-        // loads and frees it, so that it is never passed by value.
-        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
-                    isLargeTapeType(fnandtapetype->tapeType);
-        if (!tapeByRef) {
-          if (Mode == DerivativeMode::ForwardModeSplit) {
-            auto tapep = BuilderZ.CreatePointerCast(
-                tape,
-                getPointerType(
-                    fnandtapetype->tapeType,
-                    cast<PointerType>(tape->getType())->getAddressSpace()));
-            auto truetape =
-                BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
-            truetape->setMetadata("enzyme_mustcache",
-                                  MDNode::get(truetape->getContext(), {}));
+        if (Mode != DerivativeMode::ForwardModeSplit) {
+          // Keep heap-allocated subcall tapes in memory: pass the tape pointer
+          // to the reverse pass (which lazily loads individual fields) and
+          // deallocate it in the caller after the reverse call returns.
+          tapeByRef = true;
+          auto size = gutils->newFunc->getParent()
+                          ->getDataLayout()
+                          .getTypeAllocSizeInBits(fnandtapetype->tapeType);
+          callerFreesHeapTape = shouldFree() && (size != 0);
+        } else if (shouldFree()) {
+          auto tapep = BuilderZ.CreatePointerCast(
+              tape, getPointerType(
+                        fnandtapetype->tapeType,
+                        cast<PointerType>(tape->getType())->getAddressSpace()));
+          auto truetape =
+              BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
+          truetape->setMetadata("enzyme_mustcache",
+                                MDNode::get(truetape->getContext(), {}));
 
+          auto size = gutils->newFunc->getParent()
+                          ->getDataLayout()
+                          .getTypeAllocSizeInBits(fnandtapetype->tapeType);
+          if (size != 0)
             CreateDealloc(BuilderZ, tape);
-            tape = truetape;
-          } else {
-            // Defer loading and freeing the heap-allocated tape until the
-            // reverse call site (Builder2) so that only the tape pointer is
-            // carried across the forward-to-reverse boundary, avoiding caching
-            // or spilling the full tape struct value.
-            deferredTapeType = fnandtapetype->tapeType;
-          }
+          tape = truetape;
         }
+      } else if (!called && tape &&
+                 (Mode == DerivativeMode::ReverseModeCombined ||
+                  Mode == DerivativeMode::ReverseModeGradient) &&
+                 shouldFree()) {
+        callerFreesHeapTape = true;
+        callerFreesHeapTapeMayBeNull = true;
       }
     } else {
       auto ifound = gutils->invertedPointers.find(&call);
@@ -6955,9 +6958,7 @@ public:
               .width = gutils->getWidth(),
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
-              .additionalType =
-                  tape ? (deferredTapeType ? deferredTapeType : tape->getType())
-                       : nullptr,
+              .additionalType = tape ? tape->getType() : nullptr,
               .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
@@ -7008,20 +7009,14 @@ public:
       args.push_back(diffe(&call, Builder2));
     }
 
+    Value *tapeToFree = nullptr;
     if (tape) {
       auto ntape = gutils->lookupM(tape, Builder2);
       assert(ntape);
       assert(ntape->getType());
-      if (deferredTapeType) {
-        auto tapep = Builder2.CreatePointerCast(
-            ntape, getPointerType(
-                       deferredTapeType,
-                       cast<PointerType>(ntape->getType())->getAddressSpace()));
-        auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
-        CreateDealloc(Builder2, ntape);
-        ntape = truetape;
-      }
       args.push_back(ntape);
+      if (callerFreesHeapTape)
+        tapeToFree = ntape;
     }
 
     assert(newcalled);
@@ -7075,6 +7070,26 @@ public:
     for (auto &pair : structAttrs) {
       for (auto val : pair.second)
         diffes->addParamAttr(pair.first, val);
+    }
+
+    if (tapeToFree) {
+      if (callerFreesHeapTapeMayBeNull && hasCustomDeallocator()) {
+        BasicBlock *current = Builder2.GetInsertBlock();
+        BasicBlock *freeBB =
+            gutils->addReverseBlock(current, current->getName() + "_freetape");
+        BasicBlock *mergeBB = gutils->addReverseBlock(
+            freeBB, current->getName() + "_freetape_merge");
+        Value *isNonNull = Builder2.CreateICmpNE(
+            tapeToFree,
+            ConstantPointerNull::get(cast<PointerType>(tapeToFree->getType())));
+        Builder2.CreateCondBr(isNonNull, freeBB, mergeBB);
+        Builder2.SetInsertPoint(freeBB);
+        CreateDealloc(Builder2, tapeToFree, /*mayBeNull*/ false);
+        Builder2.CreateBr(mergeBB);
+        Builder2.SetInsertPoint(mergeBB);
+      } else {
+        CreateDealloc(Builder2, tapeToFree, callerFreesHeapTapeMayBeNull);
+      }
     }
 
     unsigned structidx = 0;

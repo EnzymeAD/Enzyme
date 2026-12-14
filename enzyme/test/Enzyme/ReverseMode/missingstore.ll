@@ -33,9 +33,8 @@ bb:
 ; Function Attrs: inaccessiblememonly allocsize(1)
 declare noalias nonnull {} addrspace(10)* @julia.gc_alloc_obj(i8*, i64)
 
-; CHECK: define internal fastcc void @diffejulia__foldl_impl_3869({ [1 x {} addrspace(10)*] } addrspace(11)* nocapture readonly align 8 %arg, { [1 x {} addrspace(10)*] } addrspace(11)* nocapture align 8 %"arg'", i8* %tapeArg)
+; CHECK: define internal fastcc void @diffejulia__foldl_impl_3869({ [1 x {} addrspace(10)*] } addrspace(11)* nocapture readonly align 8 %arg, { [1 x {} addrspace(10)*] } addrspace(11)* nocapture align 8 %"arg'", i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: top:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"i11'mi" = call noalias nonnull {} addrspace(10)* @julia.gc_alloc_obj(i8* null, i64 8) 
 ; CHECK-NEXT:   %[[i1:.+]] = bitcast {} addrspace(10)* %"i11'mi" to i8 addrspace(10)*
 ; CHECK-NEXT:   call void @llvm.memset.p10i8.i64(i8 addrspace(10)* nonnull dereferenceable(8) dereferenceable_or_null(8) %[[i1]], i8 0, i64 8, i1 false)
