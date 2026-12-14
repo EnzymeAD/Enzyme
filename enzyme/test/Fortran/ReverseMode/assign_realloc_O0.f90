@@ -8,17 +8,18 @@
 
 program main
   use, intrinsic :: iso_fortran_env, only: real64
-  use, intrinsic :: iso_c_binding
+  use, intrinsic :: iso_c_binding, only: c_double, c_int, c_ptr, c_null_ptr
   use enzyme, only: enzyme_const, enzyme_dup, enzyme_autodiff
   implicit none
   interface
     subroutine rtassign(to, from, file, line) bind(C, name="_FortranAAssign")
-      import
+      import :: c_double, c_int, c_ptr
+      implicit none
       real(c_double), allocatable, intent(inout) :: to(:)
       real(c_double), pointer, intent(in) :: from(:)
       type(c_ptr), value :: file
       integer(c_int), value :: line
-    end subroutine
+    end subroutine rtassign
   end interface
   integer :: n
   real(real64) :: x(4), dx(4), y, dy

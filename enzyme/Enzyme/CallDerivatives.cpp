@@ -136,7 +136,7 @@ struct FlangRuntimeCalls {
 
   /// \p Bytes of stack storage, zeroed at \p B.
   Value *createZeroed(IRBuilder<> &B, uint64_t Bytes) const {
-    IRBuilder<> AB(Allocas);
+    IRBuilder<> AB(Allocas, Allocas->begin());
     Type *StorageTy = ArrayType::get(I64, (Bytes + 7) / 8);
     Value *Storage = AB.CreatePointerCast(AB.CreateAlloca(StorageTy), PtrTy);
     B.CreateMemSet(Storage, B.getInt8(0), Bytes, MaybeAlign());
@@ -218,6 +218,222 @@ struct FlangRuntimeCalls {
 };
 
 } // namespace
+
+/// Returns an internal always-inline function
+///   void (ptr sTo, ptr dTo, ptr dFrom, ptr old, ptr file, i32 line)
+/// that is the reverse pass of one lane of a flang assignment: it adds the
+/// adjoint of `to` to that of `from` (if `dFrom` is not null) and zeroes it,
+/// then restores the shadow allocation of `to` from before a reallocation (if
+/// `old` is not null). `dTo` and `dFrom` are the malloc'ed descriptors saved
+/// by the augmented forward pass, and are freed.
+static Function *getOrInsertFlangAssignAdjoint(Module &M) {
+  LLVMContext &C = M.getContext();
+  Type *PtrTy = getInt8PtrTy(C);
+  Type *I32 = Type::getInt32Ty(C);
+  FunctionType *FT = FunctionType::get(Type::getVoidTy(C),
+                                       {PtrTy, PtrTy, PtrTy, PtrTy, PtrTy, I32},
+                                       /*isVarArg*/ false);
+  Function *F = cast<Function>(
+      M.getOrInsertFunction("__enzyme_flang_assign_adjoint", FT).getCallee());
+  if (!F->empty())
+    return F;
+  F->setLinkage(Function::LinkageTypes::InternalLinkage);
+  F->addFnAttr(Attribute::AlwaysInline);
+
+  Value *sTo = F->getArg(0);
+  Value *dTo = F->getArg(1);
+  Value *dFrom = F->getArg(2);
+  Value *old = F->getArg(3);
+  Value *file = F->getArg(4);
+  Value *line = F->getArg(5);
+  sTo->setName("sto");
+  dTo->setName("dto");
+  dFrom->setName("dfrom");
+  old->setName("old");
+  file->setName("file");
+  line->setName("line");
+
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Adjoint = BasicBlock::Create(C, "adjoint", F);
+  BasicBlock *Spread = BasicBlock::Create(C, "spread", F);
+  BasicBlock *Join = BasicBlock::Create(C, "join", F);
+  BasicBlock *Other = BasicBlock::Create(C, "other", F);
+  BasicBlock *Error = BasicBlock::Create(C, "error", F);
+  BasicBlock *Restore = BasicBlock::Create(C, "restore", F);
+  FlangRuntimeCalls RT(M, Entry);
+  IRBuilder<> B(Entry);
+
+  // Only REAL and COMPLEX elements have an adjoint to move, and a derived
+  // type is not supported.
+  B.CreateCondBr(RT.isDifferentiable(B, dTo), Adjoint, Other);
+
+  B.SetInsertPoint(Other);
+  Value *TypeCode = RT.type(B, dTo);
+  Value *Derived = B.CreateICmpEQ(TypeCode, B.getInt32(FlangTypeStruct));
+  Derived = B.CreateOr(Derived, B.CreateICmpSLT(TypeCode, B.getInt32(0)));
+  B.CreateCondBr(Derived, Error, Restore);
+
+  B.SetInsertPoint(Error);
+  Value *Message = B.CreatePointerCast(
+      B.CreateGlobalString("Enzyme: the derivative of a Fortran assignment "
+                           "does not support derived types"),
+      PtrTy);
+  RT.callVoid(B, "_FortranAReportFatalUserError", {Message, file, line});
+  B.CreateUnreachable();
+
+  // Take the adjoint of `to` and zero it, before reading the adjoint of
+  // `from`: the two may overlap.
+  B.SetInsertPoint(Adjoint);
+  Value *Taken = RT.createTemporary(B);
+  RT.copyIn(B, Taken, dTo);
+  Value *Zero = RT.createTemporary(B);
+  RT.copyIn(B, Zero, dTo);
+  Value *Bytes = RT.dataBytes(B, Taken);
+  B.CreateMemSet(RT.base(B, Zero), B.getInt8(0), Bytes, MaybeAlign());
+  RT.copyOut(B, dTo, Zero);
+  B.CreateCondBr(B.CreateIsNull(dFrom), Join, Spread);
+
+  // dfrom = SUM(SPREAD(dfrom, rank + 1, copies), rank + 1), where the taken
+  // adjoint replaces all copies but the first. There are two copies, or one
+  // more than `to` has elements if `from` is a scalar.
+  B.SetInsertPoint(Spread);
+  Value *FromSize = RT.size(B, dFrom);
+  Value *Empty = B.CreateICmpEQ(FromSize, B.getInt64(0));
+  Value *Divisor = B.CreateSelect(Empty, B.getInt64(1), FromSize);
+  Value *Copies = B.CreateUDiv(RT.size(B, Taken), Divisor);
+  Copies = B.CreateAdd(Copies, B.getInt64(1));
+  Value *Dim = B.CreateAdd(RT.rank(B, dFrom), B.getInt32(1));
+  Value *Stacked = RT.createTemporary(B);
+  RT.callVoid(B, "_FortranASpread",
+              {Stacked, dFrom, Dim, Copies, RT.Null, RT.NoLine});
+  Value *First = B.CreateMul(FromSize, RT.elemLen(B, Stacked));
+  Value *Rest = B.CreateInBoundsGEP(B.getInt8Ty(), RT.base(B, Stacked), First);
+  B.CreateMemCpy(Rest, MaybeAlign(), RT.base(B, Taken), MaybeAlign(), Bytes);
+  Value *Sum = RT.createTemporary(B);
+  RT.callVoid(B, "_FortranASumDim",
+              {Sum, Stacked, Dim, RT.Null, RT.NoLine, RT.Null});
+  RT.copyOut(B, dFrom, Sum);
+  RT.deallocate(B, Stacked);
+  B.CreateBr(Join);
+
+  B.SetInsertPoint(Join);
+  RT.deallocate(B, Taken);
+  B.CreateBr(Restore);
+
+  // If the augmented forward pass allocated the shadow of `to` anew, free it
+  // and move the old allocation back. MOVE_ALLOC between unallocated
+  // descriptors does nothing.
+  B.SetInsertPoint(Restore);
+  Value *Unused = RT.createTemporary(B);
+  Value *Reallocated = B.CreateIsNotNull(old);
+  RT.free(B, B.CreateSelect(Reallocated, RT.base(B, dTo), RT.Null));
+  Value *Target = B.CreateSelect(Reallocated, sTo, Unused);
+  RT.setBase(B, Target, RT.Null);
+  RT.moveAlloc(B, Target, B.CreateSelect(Reallocated, old, Unused));
+  RT.free(B, dTo);
+  RT.free(B, dFrom);
+  B.CreateRetVoid();
+  return F;
+}
+
+/// Returns an internal always-inline function
+///   void (ptr dx, ptr mask, FT dret)
+/// that is the reverse pass of one lane of flang's SUM of the REAL array of
+/// \p FT elements described by `dx`, a malloc'ed descriptor of its shadow
+/// that is freed. It adds `dret` to the elements of the shadow that the
+/// contiguous copy `mask` of the mask selects, or to all elements if `mask`
+/// is null.
+static Function *getOrInsertFlangSumAdjoint(Module &M, Type *FT) {
+  LLVMContext &C = M.getContext();
+  Type *PtrTy = getInt8PtrTy(C);
+  FunctionType *FnTy = FunctionType::get(Type::getVoidTy(C), {PtrTy, PtrTy, FT},
+                                         /*isVarArg*/ false);
+  Function *F = cast<Function>(
+      M.getOrInsertFunction(FT->isFloatTy() ? "__enzyme_flang_sum_adjoint_f32"
+                                            : "__enzyme_flang_sum_adjoint_f64",
+                            FnTy)
+          .getCallee());
+  if (!F->empty())
+    return F;
+  F->setLinkage(Function::LinkageTypes::InternalLinkage);
+  F->addFnAttr(Attribute::AlwaysInline);
+
+  Value *dX = F->getArg(0);
+  Value *Mask = F->getArg(1);
+  Value *dRet = F->getArg(2);
+  dX->setName("dx");
+  Mask->setName("mask");
+  dRet->setName("dret");
+
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Present = BasicBlock::Create(C, "mask", F);
+  BasicBlock *Scalar = BasicBlock::Create(C, "scalar", F);
+  BasicBlock *All = BasicBlock::Create(C, "all", F);
+  BasicBlock *AllLoop = BasicBlock::Create(C, "all.add", F);
+  BasicBlock *AllNext = BasicBlock::Create(C, "all.added", F);
+  BasicBlock *Masked = BasicBlock::Create(C, "masked", F);
+  BasicBlock *MaskedLoop = BasicBlock::Create(C, "masked.add", F);
+  BasicBlock *MaskedNext = BasicBlock::Create(C, "masked.added", F);
+  BasicBlock *Done = BasicBlock::Create(C, "done", F);
+  FlangRuntimeCalls RT(M, Entry);
+  IRBuilder<> B(Entry);
+
+  // Adds dret to the elements of the contiguous array \p Selected.
+  auto Add = [&](Value *Selected, BasicBlock *Loop, BasicBlock *Next) {
+    Value *N = RT.size(B, Selected);
+    Value *Elements = B.CreatePointerCast(RT.base(B, Selected), getUnqual(FT));
+    BasicBlock *Pre = B.GetInsertBlock();
+    B.CreateCondBr(B.CreateICmpSGT(N, B.getInt64(0)), Loop, Next);
+    B.SetInsertPoint(Loop);
+    PHINode *I = B.CreatePHI(RT.I64, 2);
+    I->addIncoming(B.getInt64(0), Pre);
+    Value *Element = B.CreateInBoundsGEP(FT, Elements, I);
+    B.CreateStore(B.CreateFAdd(B.CreateLoad(FT, Element), dRet), Element);
+    Value *Inc = B.CreateAdd(I, B.getInt64(1), "", /*HasNUW*/ true,
+                             /*HasNSW*/ true);
+    I->addIncoming(Inc, Loop);
+    B.CreateCondBr(B.CreateICmpSLT(Inc, N), Loop, Next);
+    B.SetInsertPoint(Next);
+  };
+
+  B.CreateCondBr(B.CreateIsNull(Mask), All, Present);
+
+  B.SetInsertPoint(Present);
+  Value *Rank = RT.rank(B, Mask);
+  B.CreateCondBr(B.CreateICmpEQ(Rank, B.getInt32(0)), Scalar, Masked);
+
+  // A scalar mask selects all elements or none.
+  B.SetInsertPoint(Scalar);
+  Value *Any = RT.call(B, "_FortranAAny", B.getInt1Ty(),
+                       {Mask, RT.Null, RT.NoLine, B.getInt32(0)});
+  B.CreateCondBr(Any, All, Done);
+
+  // dx = dx + dret
+  B.SetInsertPoint(All);
+  Value *Copy = RT.createTemporary(B);
+  RT.copyIn(B, Copy, dX);
+  Add(Copy, AllLoop, AllNext);
+  RT.copyOut(B, dX, Copy);
+  B.CreateBr(Done);
+
+  // dx = UNPACK(PACK(dx, mask) + dret, mask, dx)
+  B.SetInsertPoint(Masked);
+  Value *Packed = RT.createTemporary(B);
+  RT.callVoid(B, "_FortranAPack",
+              {Packed, dX, Mask, RT.Null, RT.Null, RT.NoLine});
+  Add(Packed, MaskedLoop, MaskedNext);
+  Value *Unpacked = RT.createTemporary(B);
+  RT.callVoid(B, "_FortranAUnpack",
+              {Unpacked, Packed, Mask, dX, RT.Null, RT.NoLine});
+  RT.copyOut(B, dX, Unpacked);
+  RT.deallocate(B, Packed);
+  B.CreateBr(Done);
+
+  B.SetInsertPoint(Done);
+  RT.free(B, dX);
+  B.CreateRetVoid();
+  return F;
+}
 
 /// Forward mode of an MPI call whose derivative is the same call with the
 /// buffers \p ShadowArgs replaced by their shadows (for the reductions, of a
@@ -3213,106 +3429,18 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               lookup(gutils->getNewFromOriginal(call.getArgOperand(2)),
                      Builder2),
               I8PtrTy);
-          Value *line = lookup(
-              gutils->getNewFromOriginal(call.getArgOperand(3)), Builder2);
+          Value *line = Builder2.CreateSExtOrTrunc(
+              lookup(gutils->getNewFromOriginal(call.getArgOperand(3)),
+                     Builder2),
+              RT.I32);
+          Function *Adjoint =
+              getOrInsertFlangAssignAdjoint(*gutils->newFunc->getParent());
           for (unsigned w = 0; w < width; ++w) {
             Value *sTo = Builder2.CreateExtractValue(tape, 4 * w);
             Value *dTo = Builder2.CreateExtractValue(tape, 4 * w + 1);
             Value *dFrom = Builder2.CreateExtractValue(tape, 4 * w + 2);
             Value *old = Builder2.CreateExtractValue(tape, 4 * w + 3);
-
-            // Only REAL and COMPLEX elements have an adjoint to move, and a
-            // derived type is not supported.
-            BasicBlock *Adjoint = gutils->addReverseBlock(
-                Builder2.GetInsertBlock(), "flang.assign.adjoint");
-            BasicBlock *Other =
-                gutils->addReverseBlock(Adjoint, "flang.assign.other");
-            BasicBlock *Error =
-                gutils->addReverseBlock(Other, "flang.assign.error");
-            BasicBlock *Restore =
-                gutils->addReverseBlock(Error, "flang.assign.restore");
-            Value *type = RT.type(Builder2, dTo);
-            Value *active = RT.isDifferentiable(Builder2, dTo);
-            Builder2.CreateCondBr(active, Adjoint, Other);
-
-            Builder2.SetInsertPoint(Other);
-            Value *derived =
-                Builder2.CreateICmpEQ(type, Builder2.getInt32(FlangTypeStruct));
-            derived = Builder2.CreateOr(
-                derived, Builder2.CreateICmpSLT(type, Builder2.getInt32(0)));
-            Builder2.CreateCondBr(derived, Error, Restore);
-
-            Builder2.SetInsertPoint(Error);
-            Value *message = Builder2.CreatePointerCast(
-                Builder2.CreateGlobalString(
-                    "Enzyme: the derivative of a Fortran assignment does not "
-                    "support derived types"),
-                I8PtrTy);
-            RT.callVoid(Builder2, "_FortranAReportFatalUserError",
-                        {message, file, line});
-            Builder2.CreateUnreachable();
-
-            // Take the adjoint of `to` and zero it, before reading the
-            // adjoint of `from`: the two may overlap.
-            Builder2.SetInsertPoint(Adjoint);
-            Value *taken = RT.createTemporary(Builder2);
-            RT.copyIn(Builder2, taken, dTo);
-            Value *zero = RT.createTemporary(Builder2);
-            RT.copyIn(Builder2, zero, dTo);
-            Value *bytes = RT.dataBytes(Builder2, taken);
-            Builder2.CreateMemSet(RT.base(Builder2, zero), Builder2.getInt8(0),
-                                  bytes, MaybeAlign());
-            RT.copyOut(Builder2, dTo, zero);
-            if (fromActive) {
-              // dfrom = SUM(SPREAD(dfrom, rank + 1, copies), rank + 1), where
-              // the taken adjoint replaces all copies but the first. There
-              // are two copies, or one more than `to` has elements if `from`
-              // is a scalar.
-              Value *fromSize = RT.size(Builder2, dFrom);
-              Value *empty =
-                  Builder2.CreateICmpEQ(fromSize, Builder2.getInt64(0));
-              Value *divisor =
-                  Builder2.CreateSelect(empty, Builder2.getInt64(1), fromSize);
-              Value *copies =
-                  Builder2.CreateUDiv(RT.size(Builder2, taken), divisor);
-              copies = Builder2.CreateAdd(copies, Builder2.getInt64(1));
-              Value *dim = Builder2.CreateAdd(RT.rank(Builder2, dFrom),
-                                              Builder2.getInt32(1));
-              Value *stacked = RT.createTemporary(Builder2);
-              RT.callVoid(Builder2, "_FortranASpread",
-                          {stacked, dFrom, dim, copies, RT.Null, RT.NoLine});
-              Value *first =
-                  Builder2.CreateMul(fromSize, RT.elemLen(Builder2, stacked));
-              Value *rest = Builder2.CreateInBoundsGEP(
-                  Builder2.getInt8Ty(), RT.base(Builder2, stacked), first);
-              Builder2.CreateMemCpy(rest, MaybeAlign(),
-                                    RT.base(Builder2, taken), MaybeAlign(),
-                                    bytes);
-              Value *sum = RT.createTemporary(Builder2);
-              RT.callVoid(Builder2, "_FortranASumDim",
-                          {sum, stacked, dim, RT.Null, RT.NoLine, RT.Null});
-              RT.copyOut(Builder2, dFrom, sum);
-              RT.deallocate(Builder2, stacked);
-            }
-            RT.deallocate(Builder2, taken);
-            Builder2.CreateBr(Restore);
-
-            // If the augmented forward pass allocated the shadow of `to`
-            // anew, free it and move the old allocation back. MOVE_ALLOC
-            // between unallocated descriptors does nothing.
-            Builder2.SetInsertPoint(Restore);
-            Value *unused = RT.createTemporary(Builder2);
-            Value *reallocated = Builder2.CreateIsNotNull(old);
-            Value *data = RT.base(Builder2, dTo);
-            RT.free(Builder2,
-                    Builder2.CreateSelect(reallocated, data, RT.Null));
-            Value *target = Builder2.CreateSelect(reallocated, sTo, unused);
-            RT.setBase(Builder2, target, RT.Null);
-            RT.moveAlloc(Builder2, target,
-                         Builder2.CreateSelect(reallocated, old, unused));
-            RT.free(Builder2, dTo);
-            if (fromActive)
-              RT.free(Builder2, dFrom);
+            Builder2.CreateCall(Adjoint, {sTo, dTo, dFrom, old, file, line});
           }
         }
         if (Mode == DerivativeMode::ReverseModeGradient)
@@ -3417,96 +3545,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           tape = lookup(tape, Builder2);
           Value *dret = diffe(&call, Builder2);
           Value *mask =
-              hasMask ? Builder2.CreateExtractValue(tape, width + 1) : nullptr;
+              hasMask ? Builder2.CreateExtractValue(tape, width + 1) : RT.Null;
+          Function *Adjoint =
+              getOrInsertFlangSumAdjoint(*gutils->newFunc->getParent(), FPTy);
           for (unsigned w = 0; w < width; ++w) {
             Value *dX = Builder2.CreateExtractValue(tape, w);
             Value *d =
                 width > 1 ? gutils->extractMeta(Builder2, dret, w) : dret;
-            // The last block continues the reverse pass.
-            BasicBlock *Last = Builder2.GetInsertBlock();
-            auto block = [&](const Twine &Name) {
-              Last = gutils->addReverseBlock(Last, Name);
-              return Last;
-            };
-            // Adds the adjoint of the result to the elements of a
-            // contiguous array.
-            auto add = [&](Value *selected, BasicBlock *Loop,
-                           BasicBlock *Next) {
-              Value *n = RT.size(Builder2, selected);
-              Value *elements = Builder2.CreatePointerCast(
-                  RT.base(Builder2, selected), getUnqual(FPTy));
-              BasicBlock *Pre = Builder2.GetInsertBlock();
-              Builder2.CreateCondBr(
-                  Builder2.CreateICmpSGT(n, Builder2.getInt64(0)), Loop, Next);
-              Builder2.SetInsertPoint(Loop);
-              PHINode *i = Builder2.CreatePHI(RT.I64, 2);
-              i->addIncoming(Builder2.getInt64(0), Pre);
-              Value *element = Builder2.CreateInBoundsGEP(FPTy, elements, i);
-              Value *sum =
-                  Builder2.CreateFAdd(Builder2.CreateLoad(FPTy, element), d);
-              Builder2.CreateStore(sum, element);
-              Value *inc = Builder2.CreateAdd(i, Builder2.getInt64(1), "",
-                                              /*HasNUW*/ true, /*HasNSW*/ true);
-              i->addIncoming(inc, Loop);
-              Builder2.CreateCondBr(Builder2.CreateICmpSLT(inc, n), Loop, Next);
-              Builder2.SetInsertPoint(Next);
-            };
-            // dx = dx + dret
-            auto addAll = [&](BasicBlock *Loop, BasicBlock *Next) {
-              Value *copy = RT.createTemporary(Builder2);
-              RT.copyIn(Builder2, copy, dX);
-              add(copy, Loop, Next);
-              RT.copyOut(Builder2, dX, copy);
-            };
-            if (!hasMask) {
-              BasicBlock *Loop = block("flang.sum.add");
-              BasicBlock *Next = block("flang.sum.added");
-              addAll(Loop, Next);
-            } else {
-              BasicBlock *Present = block("flang.sum.mask");
-              BasicBlock *Scalar = block("flang.sum.scalar");
-              BasicBlock *All = block("flang.sum.all");
-              BasicBlock *AllLoop = block("flang.sum.all.add");
-              BasicBlock *AllNext = block("flang.sum.all.added");
-              BasicBlock *Masked = block("flang.sum.masked");
-              BasicBlock *MaskedLoop = block("flang.sum.masked.add");
-              BasicBlock *MaskedNext = block("flang.sum.masked.added");
-              BasicBlock *Done = block("flang.sum.done");
-              Builder2.CreateCondBr(Builder2.CreateIsNull(mask), All, Present);
-
-              Builder2.SetInsertPoint(Present);
-              Value *rank = RT.rank(Builder2, mask);
-              Builder2.CreateCondBr(
-                  Builder2.CreateICmpEQ(rank, Builder2.getInt32(0)), Scalar,
-                  Masked);
-
-              // A scalar mask selects all elements or none.
-              Builder2.SetInsertPoint(Scalar);
-              Value *any =
-                  RT.call(Builder2, "_FortranAAny", Builder2.getInt1Ty(),
-                          {mask, RT.Null, RT.NoLine, Builder2.getInt32(0)});
-              Builder2.CreateCondBr(any, All, Done);
-
-              Builder2.SetInsertPoint(All);
-              addAll(AllLoop, AllNext);
-              Builder2.CreateBr(Done);
-
-              // dx = UNPACK(PACK(dx, mask) + dret, mask, dx)
-              Builder2.SetInsertPoint(Masked);
-              Value *packed = RT.createTemporary(Builder2);
-              RT.callVoid(Builder2, "_FortranAPack",
-                          {packed, dX, mask, RT.Null, RT.Null, RT.NoLine});
-              add(packed, MaskedLoop, MaskedNext);
-              Value *unpacked = RT.createTemporary(Builder2);
-              RT.callVoid(Builder2, "_FortranAUnpack",
-                          {unpacked, packed, mask, dX, RT.Null, RT.NoLine});
-              RT.copyOut(Builder2, dX, unpacked);
-              RT.deallocate(Builder2, packed);
-              Builder2.CreateBr(Done);
-
-              Builder2.SetInsertPoint(Done);
-            }
-            RT.free(Builder2, dX);
+            Builder2.CreateCall(Adjoint, {dX, mask, d});
           }
           setDiffe(
               &call,

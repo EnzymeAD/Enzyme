@@ -37,28 +37,30 @@ entry:
 ; CHECK-NEXT: call void @_FortranAPointerAssociate(ptr %[[DFROM]], ptr %from)
 ; CHECK: %[[SAVED:.+]] = select i1 %[[NEEDED]], ptr %[[OLD]], ptr null
 
-; CHECK: flang.assign.adjoint:
-; CHECK: call void @_FortranACopyInAssign(ptr %[[TAKEN:.+]], ptr %[[DTO]],
-; CHECK: call void @_FortranACopyInAssign(ptr %[[ZERO:.+]], ptr %[[DTO]],
-; CHECK: call void @llvm.memset
-; CHECK-NEXT: call void @_FortranACopyOutAssign(ptr %[[DTO]], ptr %[[ZERO]],
-; CHECK: call void @_FortranASpread(ptr %[[STACKED:.+]], ptr %[[DFROM]],
-; CHECK: call void @llvm.memcpy
-; CHECK: call void @_FortranASumDim(ptr %[[SUM:.+]], ptr %[[STACKED]],
-; CHECK-NEXT: call void @_FortranACopyOutAssign(ptr %[[DFROM]], ptr %[[SUM]],
-; CHECK-NEXT: call i32 @_FortranAAllocatableDeallocate(ptr %[[STACKED]],
-; CHECK-NEXT: call i32 @_FortranAAllocatableDeallocate(ptr %[[TAKEN]],
-
-; CHECK: flang.assign.error:
-; CHECK-NEXT: call void @_FortranAReportFatalUserError(
-; CHECK-NEXT: unreachable
-
-; CHECK: flang.assign.restore:
-; CHECK: %[[REALLOCATED:.+]] = icmp ne ptr %[[SAVED]], null
-; CHECK: %[[TARGET:.+]] = select i1 %[[REALLOCATED]], ptr %"to'", ptr %[[UNUSED:.+]]
-; CHECK: %[[SOURCE:.+]] = select i1 %[[REALLOCATED]], ptr %[[SAVED]], ptr %[[UNUSED]]
-; CHECK-NEXT: call i32 @_FortranAMoveAlloc(ptr %[[TARGET]], ptr %[[SOURCE]],
-; CHECK-NEXT: call void @free(ptr %[[DTO]])
+; CHECK: call void @free(ptr %[[DTO]])
 ; CHECK-NEXT: call void @free(ptr %[[DFROM]])
 
-; CHECK-NOT: __enzyme_flang
+; CHECK-LABEL: define internal void @__enzyme_flang_assign_adjoint(ptr %sto, ptr %dto, ptr %dfrom, ptr %old, ptr %file, i32 %line)
+; CHECK: adjoint:
+; CHECK: call void @_FortranACopyInAssign(ptr %[[TAKEN:.+]], ptr %dto,
+; CHECK: call void @_FortranACopyInAssign(ptr %[[ZERO:.+]], ptr %dto,
+; CHECK: call void @llvm.memset
+; CHECK-NEXT: call void @_FortranACopyOutAssign(ptr %dto, ptr %[[ZERO]],
+; CHECK: spread:
+; CHECK: call void @_FortranASpread(ptr %[[STACKED:.+]], ptr %dfrom,
+; CHECK: call void @llvm.memcpy
+; CHECK: call void @_FortranASumDim(ptr %[[SUM:.+]], ptr %[[STACKED]],
+; CHECK-NEXT: call void @_FortranACopyOutAssign(ptr %dfrom, ptr %[[SUM]],
+; CHECK-NEXT: call i32 @_FortranAAllocatableDeallocate(ptr %[[STACKED]],
+; CHECK: join:
+; CHECK-NEXT: call i32 @_FortranAAllocatableDeallocate(ptr %[[TAKEN]],
+; CHECK: error:
+; CHECK-NEXT: call void @_FortranAReportFatalUserError(ptr @{{.*}}, ptr %file, i32 %line)
+; CHECK-NEXT: unreachable
+; CHECK: restore:
+; CHECK: %[[REALLOCATED:.+]] = icmp ne ptr %old, null
+; CHECK: %[[TARGET:.+]] = select i1 %[[REALLOCATED]], ptr %sto, ptr %[[UNUSED:.+]]
+; CHECK: %[[SOURCE:.+]] = select i1 %[[REALLOCATED]], ptr %old, ptr %[[UNUSED]]
+; CHECK-NEXT: call i32 @_FortranAMoveAlloc(ptr %[[TARGET]], ptr %[[SOURCE]],
+; CHECK-NEXT: call void @free(ptr %dto)
+; CHECK-NEXT: call void @free(ptr %dfrom)
