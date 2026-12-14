@@ -9734,6 +9734,26 @@ void GradientUtils::forceAugmentedReturns() {
         continue;
       }
 
+      // Handle llvm.julia.gc_preserve_begin before the pointer check: it
+      // returns an unsized token (for which TR.anyPointer is false), but
+      // reverse-mode lowering still needs a placeholder in invertedPointers.
+      if (mode == DerivativeMode::ReverseModeGradient ||
+          mode == DerivativeMode::ReverseModeCombined) {
+        if (auto *op = dyn_cast<CallInst>(inst)) {
+          Function *called = op->getCalledFunction();
+          if (called && called->getName() == "llvm.julia.gc_preserve_begin") {
+            IRBuilder<> BuilderZ(inst);
+            getForwardBuilder(BuilderZ);
+            auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
+                                            op->getName() + "'ip");
+            anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
+            invertedPointers.insert(std::make_pair(
+                (const Value *)inst, InvertedPointerVH(this, anti)));
+            continue;
+          }
+        }
+      }
+
       if (inst->getType()->isFPOrFPVectorTy())
         continue; //! op->getType()->isPointerTy() &&
                   //! !op->getType()->isIntegerTy()) {
@@ -9757,27 +9777,9 @@ void GradientUtils::forceAugmentedReturns() {
         continue;
       }
 
-      if (auto *op = dyn_cast<CallInst>(inst)) {
-        Function *called = op->getCalledFunction();
-
-        if ((mode == DerivativeMode::ReverseModeGradient ||
-             mode == DerivativeMode::ReverseModeCombined) &&
-            called && called->getName() == "llvm.julia.gc_preserve_begin") {
-          IRBuilder<> BuilderZ(inst);
-          getForwardBuilder(BuilderZ);
-          auto anti = BuilderZ.CreateCall(called, ArrayRef<Value *>(),
-                                          op->getName() + "'ip");
-          anti->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
-          invertedPointers.insert(std::make_pair(
-              (const Value *)inst, InvertedPointerVH(this, anti)));
-          continue;
-        }
-
-        if (isa<IntrinsicInst>(inst)) {
-          continue;
-        }
-      } else if (!isa<AtomicCmpXchgInst, AtomicRMWInst, VAArgInst,
-                      LandingPadInst>(inst)) {
+      if (isa<IntrinsicInst>(inst) ||
+          !isa<CallInst, AtomicCmpXchgInst, AtomicRMWInst, VAArgInst,
+               LandingPadInst>(inst)) {
         continue;
       }
 
