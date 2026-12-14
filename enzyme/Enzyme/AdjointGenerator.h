@@ -1942,7 +1942,6 @@ public:
         return;
 
       Value *orig_op0 = I.getOperand(0);
-      Value *op0 = gutils->getNewFromOriginal(orig_op0);
 
       IRBuilder<> Builder2(&I);
       getReverseBuilder(Builder2);
@@ -1998,28 +1997,29 @@ public:
           auto rule = [&](Value *dif) {
             if (I.getOpcode() == CastInst::CastOps::FPTrunc ||
                 I.getOpcode() == CastInst::CastOps::FPExt) {
-              return Builder2.CreateFPCast(dif, op0->getType());
+              return Builder2.CreateFPCast(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::BitCast) {
-              return Builder2.CreateBitCast(dif, op0->getType());
+              return Builder2.CreateBitCast(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::Trunc) {
               // TODO CHECK THIS
-              return Builder2.CreateZExt(dif, op0->getType());
+              return Builder2.CreateZExt(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::ZExt) {
               // The extended bits are zero and carry no derivative (e.g. a
               // float widened to be packed into a larger integer)
-              return Builder2.CreateTrunc(dif, op0->getType());
+              return Builder2.CreateTrunc(dif, orig_op0->getType());
             } else {
               std::string s;
               llvm::raw_string_ostream ss(s);
               ss << *I.getParent()->getParent() << "\n";
               ss << "cannot handle above cast " << I << "\n";
               EmitNoDerivativeError(ss.str(), I, gutils, Builder2);
-              return (llvm::Value *)UndefValue::get(op0->getType());
+              return (llvm::Value *)UndefValue::get(orig_op0->getType());
             }
           };
 
           Value *dif = diffe(&I, Builder2);
-          Value *diff = applyChainRule(op0->getType(), Builder2, rule, dif);
+          Value *diff =
+              applyChainRule(orig_op0->getType(), Builder2, rule, dif);
 
           addToDiffe(orig_op0, diff, Builder2, FT);
         }
@@ -2068,9 +2068,7 @@ public:
 
     Value *op0 = gutils->getNewFromOriginal(SI.getOperand(0));
     Value *orig_op1 = SI.getOperand(1);
-    Value *op1 = gutils->getNewFromOriginal(orig_op1);
     Value *orig_op2 = SI.getOperand(2);
-    Value *op2 = gutils->getNewFromOriginal(orig_op2);
 
     // TODO fix all the reverse builders
     IRBuilder<> Builder2(&SI);
@@ -2144,8 +2142,8 @@ public:
                     Builder2.CreateICmpEQ(gutils->lookupM(index, EB), inc);
                 Value *dif =
                     CreateSelect(Builder2, isSelected, difSI,
-                                 Constant::getNullValue(
-                                     gutils->getShadowType(op1->getType())));
+                                 Constant::getNullValue(gutils->getShadowType(
+                                     orig_op1->getType())));
                 addToDiffe(SI.getOperand(2 - i), dif, Builder2, addingType);
               }
             }
@@ -2157,13 +2155,13 @@ public:
     if (!gutils->isConstantValue(orig_op1))
       dif1 = CreateSelect(
           Builder2, lookup(op0, Builder2), diffe(&SI, Builder2),
-          Constant::getNullValue(gutils->getShadowType(op1->getType())),
-          "diffe" + op1->getName());
+          Constant::getNullValue(gutils->getShadowType(orig_op1->getType())),
+          "diffe" + orig_op1->getName());
     if (!gutils->isConstantValue(orig_op2))
       dif2 = CreateSelect(
           Builder2, lookup(op0, Builder2),
-          Constant::getNullValue(gutils->getShadowType(op2->getType())),
-          diffe(&SI, Builder2), "diffe" + op2->getName());
+          Constant::getNullValue(gutils->getShadowType(orig_op2->getType())),
+          diffe(&SI, Builder2), "diffe" + orig_op2->getName());
 
     setDiffe(&SI, Constant::getNullValue(gutils->getShadowType(SI.getType())),
              Builder2);
@@ -2263,7 +2261,6 @@ public:
 
       Value *orig_op0 = IEI.getOperand(0);
       Value *orig_op1 = IEI.getOperand(1);
-      Value *op1 = gutils->getNewFromOriginal(orig_op1);
       Value *op2 = gutils->getNewFromOriginal(IEI.getOperand(2));
 
       size_t size0 = 1;
@@ -2283,13 +2280,13 @@ public:
 
       if (!gutils->isConstantValue(orig_op0)) {
         if (gutils->getWidth() == 1) {
-          addToDiffe(
-              orig_op0,
-              Builder2.CreateInsertElement(
-                  dif1,
-                  Constant::getNullValue(gutils->getShadowType(op1->getType())),
-                  lookup(op2, Builder2)),
-              Builder2, TR.addingType(size0, orig_op0));
+          addToDiffe(orig_op0,
+                     Builder2.CreateInsertElement(
+                         dif1,
+                         Constant::getNullValue(
+                             gutils->getShadowType(orig_op1->getType())),
+                         lookup(op2, Builder2)),
+                     Builder2, TR.addingType(size0, orig_op0));
         } else {
           for (size_t i = 0; i < gutils->getWidth(); i++) {
             Value *sv[] = {ConstantInt::get(op2->getType(), i)};
@@ -2297,7 +2294,7 @@ public:
                 ->addToDiffe(orig_op0,
                              Builder2.CreateInsertElement(
                                  gutils->extractMeta(Builder2, dif1, i),
-                                 Constant::getNullValue(op1->getType()),
+                                 Constant::getNullValue(orig_op1->getType()),
                                  lookup(op2, Builder2)),
                              Builder2, TR.addingType(size0, orig_op0), sv);
           }
