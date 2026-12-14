@@ -1065,6 +1065,14 @@ static bool isValuePotentiallyUsedAsPointer(Value val) {
       continue;
     seen.insert(cur);
     for (Operation *user : cur.getUsers()) {
+      if (user->getBlock()->getTerminator() == user) {
+        if (auto adIface = dyn_cast_if_present<ADDataFlowOpInterface>(
+                user->getParentOp())) {
+          for (Value post : adIface.getPotentialTerminatorUsers(user, cur))
+            todo.push_back(post);
+          continue;
+        }
+      }
       if (auto regionIface =
               dyn_cast<RegionBranchOpInterface>(user->getParentOp()))
         if (auto termIface =
@@ -1074,14 +1082,10 @@ static bool isValuePotentiallyUsedAsPointer(Value val) {
               SmallVector<Attribute>(termIface->getNumOperands(), Attribute()),
               successors);
 
-          auto parentOp = termIface->getParentOp();
           for (auto &successor : successors) {
             OperandRange operandRange =
                 termIface.getSuccessorOperands(successor);
-            ValueRange targetValues =
-                successor.isOperation()
-                    ? parentOp->getResults()
-                    : regionIface.getSuccessorInputs(successor);
+            ValueRange targetValues = regionIface.getSuccessorInputs(successor);
             assert(operandRange.size() == targetValues.size());
             for (auto &&[prev, post] : llvm::zip(operandRange, targetValues)) {
               if (prev == cur) {

@@ -979,9 +979,7 @@ struct ParallelOpADDataFlow
   }
   SmallVector<Value> getPotentialIncomingValuesArg(Operation *op,
                                                    BlockArgument arg) const {
-    // TO DO:  do we need this?
-    assert(0);
-    return SmallVector<Value>();
+    return {};
   }
   SmallVector<Value> getPotentialTerminatorUsers(Operation *op, Operation *term,
                                                  Value val) const {
