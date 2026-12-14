@@ -5078,7 +5078,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     auto daddress = lookup(gutils->getNewFromOriginal(address), Builder2);
 
     Value *dchoice;
-    if (TR.query(&call)[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(&call)) {
       dchoice = gutils->invertPointerM(&call, Builder2);
     } else {
       dchoice = diffe(&call, Builder2);
@@ -5115,7 +5115,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     auto dname = lookup(gutils->getNewFromOriginal(name), Builder2);
     Value *darg;
 
-    if (TR.query(arg)[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(arg)) {
       darg = gutils->invertPointerM(arg, Builder2);
     } else {
       darg = diffe(arg, Builder2);

@@ -81,7 +81,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   // Floating point numbers cannot be used as a shadow pointer/etc
   if (qtype == QueryType::ShadowByConstPrimal)
-    if (TR.query(const_cast<Value *>(val))[{-1}].isFloat())
+    if (TR.queryOrTrueType(const_cast<Value *>(val))[{-1}].isFloat())
       return false;
 
   if (!user) {
@@ -218,7 +218,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
   if (!shadow)
     if (auto LI = dyn_cast<LoadInst>(user)) {
       if (gutils->runtimeActivity) {
-        auto vd = TR.query(const_cast<llvm::Instruction *>(user));
+        auto vd = TR.queryOrTrueType(const_cast<llvm::Instruction *>(user));
         if (!vd.isKnown()) {
           auto ET = LI->getType();
           // It verbatim needs to replicate the same behavior as
