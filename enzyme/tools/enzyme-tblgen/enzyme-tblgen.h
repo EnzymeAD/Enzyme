@@ -52,7 +52,7 @@ public:
       OS << " && ";
     if (MaxVer != 0)
       OS << "LLVM_VERSION_MAJOR <= " << MaxVer;
-    OS << "\n";
+    OS << '\n';
   }
   ~LLVMVersionGuard() {
     if (Active)
