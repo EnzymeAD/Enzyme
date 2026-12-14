@@ -7,22 +7,42 @@
 #include "enzyme-tblgen.h"
 #include "llvm/Support/raw_ostream.h"
 
-inline void
-collectForwardUnits(const llvm::DagInit *dag,
-                    llvm::SmallVectorImpl<const llvm::DagInit *> &out) {
+struct ForwardDiffUnit {
+  const llvm::DagInit *dag;
+  llvm::SmallVector<std::string, 4> extraReq;
+};
+
+inline void collectForwardUnits(const llvm::DagInit *dag,
+                                llvm::SmallVectorImpl<ForwardDiffUnit> &out,
+                                llvm::ArrayRef<std::string> inheritedReq = {}) {
   auto *Def = llvm::cast<llvm::DefInit>(dag->getOperator())->getDef();
   if (Def->getName() == "InactiveArgSpec" ||
       Def->isSubClassOf("InactiveArgSpec"))
     return;
-  if (Def->isSubClassOf("Seq") || Def->isSubClassOf("FAdd") ||
-      Def->getName() == "FirstUse" || Def->isSubClassOf("FirstUse")) {
+  if (Def->isSubClassOf("GuardedSeq")) {
+    llvm::SmallVector<std::string, 4> req(inheritedReq.begin(),
+                                          inheritedReq.end());
+    for (auto r : Def->getValueAsListOfStrings("req"))
+      req.push_back(r.str());
     for (size_t i = 0; i < dag->getNumArgs(); i++) {
       if (auto *subDag = llvm::dyn_cast<llvm::DagInit>(dag->getArg(i)))
-        collectForwardUnits(subDag, out);
+        collectForwardUnits(subDag, out, req);
     }
     return;
   }
-  out.push_back(dag);
+  if (Def->isSubClassOf("Seq") || Def->isSubClassOf("FAdd") ||
+      Def->isSubClassOf("AfterPrimal") || Def->getName() == "FirstUse" ||
+      Def->isSubClassOf("FirstUse") || Def->getName() == "IfNotFirstUse" ||
+      Def->isSubClassOf("IfNotFirstUse")) {
+    for (size_t i = 0; i < dag->getNumArgs(); i++) {
+      if (auto *subDag = llvm::dyn_cast<llvm::DagInit>(dag->getArg(i)))
+        collectForwardUnits(subDag, out, inheritedReq);
+    }
+    return;
+  }
+  out.push_back(
+      ForwardDiffUnit{dag, llvm::SmallVector<std::string, 4>(
+                               inheritedReq.begin(), inheritedReq.end())});
 }
 
 inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
@@ -32,7 +52,7 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
   auto nameVec = pattern.getArgNames();
   auto actArgs = pattern.getActiveArgs();
   const auto *duals = pattern.getDuals();
-  llvm::SmallVector<const llvm::DagInit *, 4> fwdUnits;
+  llvm::SmallVector<ForwardDiffUnit, 4> fwdUnits;
   collectForwardUnits(duals, fwdUnits);
 
   auto name = pattern.getName();
@@ -117,9 +137,11 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
     if (!fwdUnits.empty()) {
       os << "    if (mode == DerivativeMode::ForwardMode || "
             "mode == DerivativeMode::ForwardModeSplit) {\n";
-      for (const llvm::DagInit *unit : fwdUnits) {
+      for (const ForwardDiffUnit &unit : fwdUnits) {
         llvm::StringSet<> shadows;
-        collectShadows(pattern, unit, shadows);
+        collectShadows(pattern, unit.dag, shadows);
+        for (const std::string &r : unit.extraReq)
+          shadows.insert(r);
         std::string cond;
         for (const auto &s : shadows.keys()) {
           if (!cond.empty())
@@ -131,7 +153,7 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
         if (shadows.count(argname)) {
           os << "      if (shadow && (" << cond << ")) return true;\n";
         }
-        if (isArgUsed(pattern.getLoc(), argname, unit, nameVec, typeMap)) {
+        if (isArgUsed(pattern.getLoc(), argname, unit.dag, nameVec, typeMap)) {
           os << "      if (!shadow && (" << cond << ")) return true;\n";
         }
       }

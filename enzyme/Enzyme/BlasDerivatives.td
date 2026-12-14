@@ -175,6 +175,18 @@ class FirstUse<string var_> {
   string var = var_;
 }
 
+class IfNotFirstUse<string var_> {
+  string var = var_;
+}
+
+class AfterPrimal<string _tmp = ""> {
+  string unused = _tmp;
+}
+
+class GuardedSeq<list<string> _req = []> {
+  list<string> req = _req;
+}
+
 class use<string _name> {
   string name = _name;
 }
@@ -191,8 +203,8 @@ class MatAxpby<string _tmp = ""> {
   string unused = _tmp;
 }
 
-class TriMatMulAdd<string _tmp = ""> {
-  string unused = _tmp;
+class TriMatMulAdd<bit _accumulate = 1> {
+  bit accumulate = _accumulate;
 }
 
 class TriVecMulAdd<string _tmp = ""> {
@@ -465,7 +477,43 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   (Seq<[], ["dalpha"], 1>
                     (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
                     (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
-                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                    (TriMatMulAdd<1> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                  )
+                  >;
+
+// Out-of-place cuBLAS trmm: C := alpha*op(A)*B or C := alpha*B*op(A)
+// (also valid when C aliases B in place).
+def trmm_oop : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb, $C, $ldc),
+                  ["C"],
+                  [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, mld<["m", "n"]>],
+                  [
+                    /* alpha */ (AssertingInactiveArg),
+                    /* A     */ (AssertingInactiveArg),
+                    /* B     */ (AssertingInactiveArg),
+                    /* C     */ (AssertingInactiveArg)
+                  ],
+                  // FWD (before primal cublas<t>trmm so B holds B_in even if C == B):
+                  // dC = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
+                  (Seq<[], ["initC"], 1>
+                    (GuardedSeq<["alpha", "B", "C"]>
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, $alpha, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C))),
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, $lda, (Shadow $C), (Shadow $C))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (IfNotFirstUse<"initC">
+                      (TriMatMulAdd<1> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $C))
+                    ),
+                    (FirstUse<"initC">
+                      (TriMatMulAdd<0> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (MatAxpby<""> $layout, $m, $n, Constant<"0.0">, (Shadow $C), Constant<"0.0">, (Shadow $C))
+                    )
                   )
                   >;
 
@@ -714,7 +762,7 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   ],
                   // FWD (after primal trtrs): dB = op(A) \ (dB - op(tri(dA)) B)
                   (Seq<[], [], 0>
-                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                    (TriMatMulAdd<1> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
                     (BlasCall<"trtrs"> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
                   )
                   >;
@@ -767,7 +815,21 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                     /* alpha */ (AssertingInactiveArg),
                     /* A     */ (AssertingInactiveArg),
                     /* B     */ (AssertingInactiveArg),
-                  ]
+                  ],
+                  // FWD: dX = op(A) \ (alpha * dB + dalpha * B - op(tri(dA)) * X)
+                  // (and right-divided for side 'R').
+                  (Seq<[], ["scaled"], 1>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B)),
+                    (FirstUse<"scaled">
+                      (GuardedSeq<["A", "B"]>
+                        (MatAxpby<""> $layout, $m, $n, Constant<"0.0">, (Shadow $B), (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B))
+                      )
+                    ),
+                    (AfterPrimal<"">
+                      (TriMatMulAdd<1> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                      (BlasCall<"trsm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
+                    )
+                  )
                   >;
 
 def uplo_to_normal : IntMatchers<

@@ -107,6 +107,25 @@ static void checkBlasCalls(const RecordKeeper &RK,
   }
 }
 
+static bool hasActiveRevRule(const TGPattern &pattern) {
+  for (Rule rule : pattern.getRules()) {
+    const auto ruleDag = rule.getRuleDag();
+    const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+    if (Def->getName() == "InactiveArgSpec" ||
+        Def->isSubClassOf("InactiveArgSpec"))
+      continue;
+    return true;
+  }
+  return false;
+}
+
+static bool hasActiveFwdRule(const TGPattern &pattern) {
+  const auto *duals = pattern.getDuals();
+  const auto *Def = cast<DefInit>(duals->getOperator())->getDef();
+  return !(Def->getName() == "InactiveArgSpec" ||
+           Def->isSubClassOf("InactiveArgSpec"));
+}
+
 // handleBLAS is called in the AdjointGenerator.h
 void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
   os << "bool handleBLAS(llvm::CallInst &call, llvm::Function *called,"
@@ -117,23 +136,25 @@ void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
      << "    Type *fpType = blas.fpType(call.getContext());                 \n";
   bool first = true;
   for (auto &&pattern : blasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : pattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    bool hasRev = hasActiveRevRule(pattern);
+    bool hasFwd = hasActiveFwdRule(pattern);
+    if (!hasRev && !hasFwd)
       continue;
     auto name = pattern.getName();
     os << "    " << ((first) ? "" : "} else ") << " if (blas.function == \""
-       << name << "\") {                           \n"
-       << "      result = handle_" << name
-       << "(blas, call, called, overwritten_args, fpType);                 \n";
+       << name << "\") {                           \n";
+    if (!hasRev) {
+      os << "      if (Mode == DerivativeMode::ForwardMode ||\n"
+         << "          Mode == DerivativeMode::ForwardModeSplit)\n"
+         << "        result = handle_" << name
+         << "(blas, call, called, overwritten_args, fpType);\n"
+         << "      else\n"
+         << "        return false;\n";
+    } else {
+      os << "      result = handle_" << name
+         << "(blas, call, called, overwritten_args, fpType);                 "
+            "\n";
+    }
     first = false;
   }
   os << "    } else {                                                       \n"
@@ -1205,8 +1226,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
 
       std::string dfnc_ret_ty = get_blas_ret_ty(dfnc_name);
       os << "    llvm::FunctionType *FT" << dfnc_name << " = FunctionType::get("
-         << "cublasv2 ? Type::getVoidTy(fpType->getContext()) : " << dfnc_ret_ty
-         << ", tys, false);\n";
+         << "cublasv2 ? cublas_retty : " << dfnc_ret_ty << ", tys, false);\n";
 
       os << "    auto str_" << dfnc_name
          << " = blas.prefix + blas.floatType + \"" << dfnc_name;
@@ -1530,7 +1550,7 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
     n = 2;
   if (func == "trmv" || func == "trtrs")
     n = 3;
-  if (func == "trmm" || func == "trsm")
+  if (func == "trmm" || func == "trmm_oop" || func == "trsm")
     n = 4;
   if (n != 0) {
     os << "    auto tmpF_" << func
@@ -1814,11 +1834,12 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
 
     std::string dfnc_ret_ty = get_blas_ret_ty(dfnc_name);
     os << "    llvm::FunctionType *FT" << dfnc_name << " = FunctionType::get("
-       << "cublasv2 ? Type::getVoidTy(fpType->getContext()) : " << dfnc_ret_ty
-       << ", tys, false);\n";
+       << "cublasv2 ? cublas_retty : " << dfnc_ret_ty << ", tys, false);\n";
 
+    std::string emit_dfnc_name =
+        (dfnc_name == "trmm_oop") ? "trmm" : dfnc_name.str();
     os << "    auto str_" << dfnc_name << " = blas.prefix + blas.floatType + \""
-       << dfnc_name << "\" + ";
+       << emit_dfnc_name << "\" + ";
     if (dfnc_name == "copy")
       os << "(cublasv2 ? \"\" : blas.suffix);\n";
     else
@@ -2053,7 +2074,8 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
           "blasIntType, type_vec_like, charLenTy, ArrayRef<Value *>("
        << argPrefix
        << "), Defs, byRef, byRefFloat, cblas, cublas, cublasv2, julia_decl, "
-          "cublas_retty);\n";
+          "cublas_retty, /*accumulate=*/"
+       << (Def->getValueAsBit("accumulate") ? "true" : "false") << ");\n";
     if (!forward && !runtimeChecked)
       emit_runtime_continue(ruleDag, argName, "        ", "Builder2", false,
                             os);
@@ -2146,6 +2168,59 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
              runtimeChecked, vars);
     os << "        }\n";
+    os << "        }\n";
+    return;
+  }
+  if (Def->getName() == "IfNotFirstUse" || Def->isSubClassOf("IfNotFirstUse")) {
+    os << "        {\n";
+    os << "      // IfNotFirstUse\n";
+    os << "          auto CI = cast<ConstantInt>(first_use_"
+       << Def->getValueAsString("var") << ");\n";
+    os << "        if (CI->isZero()) {\n";
+    emit_dag(forward, resultVarName, cast<DagInit>(ruleDag->getArg(0)),
+             argName + "_" + std::to_string(0), os, argName, actArg, pattern,
+             runtimeChecked, vars);
+    os << "        }\n";
+    os << "        }\n";
+    return;
+  }
+  if (Def->isSubClassOf("AfterPrimal")) {
+    assert(forward && "AfterPrimal is only supported in forward mode");
+    os << "        {\n";
+    os << "      // AfterPrimal\n";
+    os << "      auto savedIP = Builder2.saveIP();\n";
+    os << "      Builder2.SetInsertPoint(gutils->getNewFromOriginal(&call)->"
+          "getNextNode());\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_after_" + std::to_string(i), os, argName, actArg,
+               pattern, runtimeChecked, vars);
+    }
+    os << "      Builder2.restoreIP(savedIP);\n";
+    os << "        }\n";
+    return;
+  }
+  if (Def->isSubClassOf("GuardedSeq")) {
+    assert(forward && "GuardedSeq is only supported in forward mode");
+    auto req = Def->getValueAsListOfStrings("req");
+    os << "        if (";
+    for (size_t i = 0; i < req.size(); i++) {
+      if (i > 0)
+        os << " && ";
+      os << "d_" << req[i];
+    }
+    if (req.empty())
+      os << "true";
+    os << ") {\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_g_" + std::to_string(i), os, argName, actArg,
+               pattern, runtimeChecked, vars);
+    }
     os << "        }\n";
     return;
   }
@@ -2667,17 +2742,7 @@ void emitBlasDerivatives(const RecordKeeper &RK, raw_ostream &os) {
      << "};\n";
 
   for (auto &&newPattern : newBlasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : newPattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    if (!hasActiveRevRule(newPattern) && !hasActiveFwdRule(newPattern))
       continue;
 
     emit_beginning(newPattern, os);

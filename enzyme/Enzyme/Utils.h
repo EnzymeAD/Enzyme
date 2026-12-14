@@ -2635,8 +2635,9 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
 
-/// Emit a helper computing Y := beta * Y + alpha * X for m x n matrices
-/// (respecting layout and leading dimensions) using BLAS scal and axpy.
+/// Emit a helper computing Y := beta * Y + alpha * X (8 args) or
+/// Z := beta * Y + alpha * X (10 args) for m x n matrices, using cublas<t>geam
+/// on cuBLAS and BLAS scal/axpy on CPU.
 void callMatAxpby(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *fpType,
                   llvm::IntegerType *intType, llvm::Type *blasFPType,
@@ -2646,10 +2647,10 @@ void callMatAxpby(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                   bool byRefFloat, bool cblas, bool cublas, bool cublasv2,
                   bool julia_decl, llvm::Type *cublasRetTy);
 
-/// Emit a helper computing dB += alpha * op(tri(dA)) * B (side 'L') or
-/// dB += alpha * B * op(tri(dA)) (side 'R'), using the shifted strict-triangle
-/// submatrix of dA when diag == 'U' to avoid reading the diagonal or
-/// cancelling.
+/// Emit a helper computing dB += alpha * op(tri(dA)) * B (accumulate == true)
+/// or dB = alpha * op(tri(dA)) * B (accumulate == false) for side 'L'
+/// (analogously for side 'R'), using the shifted strict-triangle submatrix of
+/// dA when diag == 'U' to avoid reading the diagonal or cancelling.
 void callTriMatMulAdd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *fpType,
                       llvm::IntegerType *intType, llvm::Type *blasCharType,
@@ -2658,7 +2659,8 @@ void callTriMatMulAdd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                       llvm::ArrayRef<llvm::Value *> args,
                       llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                       bool byRef, bool byRefFloat, bool cblas, bool cublas,
-                      bool cublasv2, bool julia_decl, llvm::Type *cublasRetTy);
+                      bool cublasv2, bool julia_decl, llvm::Type *cublasRetTy,
+                      bool accumulate = true);
 
 /// Emit a helper computing dx += op(tri(dA)) * x, using the shifted
 /// strict-triangle submatrix of dA when diag == 'U' to avoid reading the
