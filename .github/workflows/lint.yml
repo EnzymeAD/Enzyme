@@ -27,9 +27,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
-# Write permissions are not needed for all jobs in this workflow
-permissions: {}
-
 jobs:
   emission-order:
     name: Deterministic IR emission order
