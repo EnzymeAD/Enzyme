@@ -3680,14 +3680,21 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             anti = replacement;
             goto endAnti;
           }
-          placeholder->setName("");
-          if (shadowHandlers.find(funcName) != shadowHandlers.end()) {
-            bb.SetInsertPoint(placeholder);
-
-            if (Mode == DerivativeMode::ReverseModeCombined ||
-                (Mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||
-                (Mode == DerivativeMode::ReverseModeGradient &&
-                 backwardsShadow)) {
+          // In split mode, read the cached shadow directly from the tape
+          // instead of creating a dummy shadow allocation.
+          if (cacheShadow && (Mode == DerivativeMode::ReverseModeGradient ||
+                              Mode == DerivativeMode::ForwardModeSplit)) {
+            placeholder->setName(call.getName() + "'mi");
+            gutils->invertedPointers.erase(found);
+            int idx = getIndex(&call, CacheType::Shadow, BuilderZ);
+            anti = gutils->cacheForReverse(bb, placeholder, idx);
+            if (idx == IndexMappingError) {
+              gutils->replaceAWithB(placeholder, anti);
+              gutils->erase(placeholder);
+            }
+          } else if (shadowHandlers.find(funcName) != shadowHandlers.end()) {
+            placeholder->setName("");
+            if (Mode != DerivativeMode::ForwardModeSplit) {
               anti = applyChainRule(call.getType(), bb, [&]() {
                 return shadowHandlers[funcName](bb, &call, args, gutils);
               });
@@ -3710,10 +3717,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               anti = gutils->cacheForReverse(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
           } else {
-            bool zeroed = false;
+            placeholder->setName("");
             uint64_t idx = 0;
             Value *prev = nullptr;
-            ;
             auto Defs = gutils->getAllocationZeroingBundles(&call, bb,
                                                             /*lookup*/ false);
             auto rule = [&]() {
@@ -3768,19 +3774,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   }
                 }
               }
-              if (Mode == DerivativeMode::ReverseModeCombined ||
-                  (Mode == DerivativeMode::ReverseModePrimal &&
-                   forwardsShadow) ||
-                  (Mode == DerivativeMode::ReverseModeGradient &&
-                   backwardsShadow) ||
-                  (Mode == DerivativeMode::ForwardModeSplit &&
-                   backwardsShadow)) {
-                if (!inLoop) {
-                  zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
-                                      &call);
-                  zeroed = true;
-                }
-              }
+              if (!inLoop)
+                zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
+                                    &call);
               idx++;
               prev = anti;
               return anti;
@@ -3889,16 +3885,6 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 auto replacement =
                     applyChainRule(call.getType(), bb, rule, anti);
                 anti = replacement;
-              }
-            }
-
-            if (Mode == DerivativeMode::ReverseModeCombined ||
-                (Mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||
-                (Mode == DerivativeMode::ReverseModeGradient &&
-                 backwardsShadow) ||
-                (Mode == DerivativeMode::ForwardModeSplit && backwardsShadow)) {
-              if (!inLoop) {
-                assert(zeroed);
               }
             }
           }
