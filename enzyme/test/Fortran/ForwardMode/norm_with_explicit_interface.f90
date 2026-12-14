@@ -6,9 +6,7 @@
 ! RUN: %if flangenzyme %{ %fc -O0 %loadFortran %loadFlangEnzyme %s -o %t2 && %t2 | FileCheck %s %}
 ! RUN: %if flangenzyme %{ %fc -O2 %loadFortran %loadFlangEnzyme %s -o %t2 && %t2 | FileCheck %s %}
 
-! NOTE: This test is only configured to run with the ifx compiler
-!       For it to work with the flang compiler we will need to address
-!       https://github.com/EnzymeAD/Enzyme/issues/2822
+! TODO: Drop 'ifx' requirement once assumed shape working for forward mode
 
 module normForward
   implicit none

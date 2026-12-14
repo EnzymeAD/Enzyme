@@ -5,9 +5,7 @@
 ! RUN: %fc -flto -O2 -c %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O2 %t.ll -o %t1 && %t1 | FileCheck %s
 ! RUN: %fc -flto -O3 -c %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O3 %t.ll -o %t1 && %t1 | FileCheck %s
 
-! NOTE: This test is only configured to run with the ifx compiler
-!       For it to work with the flang compiler we will need to address
-!       https://github.com/EnzymeAD/Enzyme/issues/2822
+! TODO: Drop 'ifx' requirement once assumed shape working for forward mode
 
 module selectFirstForward
   implicit none

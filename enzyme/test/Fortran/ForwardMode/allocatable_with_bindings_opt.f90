@@ -31,9 +31,7 @@ program main
 
 contains
 
-    ! TODO: Switch to assumed shape implementation once
-    !       https://github.com/EnzymeAD/Enzyme/issues/2820
-    !       has been addressed
+    ! TODO: Switch to assumed shape once working for forward mode
     subroutine selectFirst(n, x, y)
         integer, intent(in) :: n
         real, intent(in) :: x(n)
