@@ -3927,20 +3927,28 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             if (CI) {
               CI->addAttributeAtIndex(AttributeList::FirstArgIndex,
                                       Attribute::NonNull);
-              bool combined = Mode == DerivativeMode::ReverseModeCombined;
+              // Only pair enzyme_cache_alloc with the free when the shadow
+              // allocation is created in this function; otherwise anti is a
+              // tape value or placeholder and must not be extracted into the
+              // reverse block.
+              Value *anti_i = nullptr;
+              if (Mode == DerivativeMode::ReverseModeCombined ||
+                  backwardsShadow) {
+                unsigned lane = static_cast<unsigned>(i);
+                anti_i = gutils->getWidth() == 1
+                             ? anti
+                             : GradientUtils::extractMeta(
+                                   Builder2, anti, ArrayRef<unsigned>(lane), "",
+                                   /*fallback=*/false);
+              }
+              auto *anti_call = dyn_cast_or_null<CallInst>(anti_i);
               auto ident = MDNode::getDistinct(
                   CI->getContext(),
                   {ConstantAsMetadata::get(
-                      combined ? ConstantInt::getTrue(CI->getContext())
-                               : ConstantInt::getFalse(CI->getContext()))});
-              Value *anti_i =
-                  gutils->getWidth() == 1
-                      ? anti
-                      : GradientUtils::extractMeta(Builder2, anti, i);
-              // In split mode the shadow allocation comes out of the tape. If
-              // it is the only value on the tape, it is the tape argument.
-              if (auto anti_inst = dyn_cast<Instruction>(anti_i))
-                anti_inst->setMetadata("enzyme_cache_alloc",
+                      anti_call ? ConstantInt::getTrue(CI->getContext())
+                                : ConstantInt::getFalse(CI->getContext()))});
+              if (anti_call)
+                anti_call->setMetadata("enzyme_cache_alloc",
                                        MDNode::get(CI->getContext(), {ident}));
               CI->setMetadata("enzyme_cache_free",
                               MDNode::get(CI->getContext(), {ident}));
