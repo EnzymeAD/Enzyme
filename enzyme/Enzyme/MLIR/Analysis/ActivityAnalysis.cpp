@@ -3509,66 +3509,37 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
         Value operand = dyn_cast<Value>(call.getCallableForCallee());
         assert(operand);
 
-        bool toContinue = false;
         if (operand.getDefiningOp<enzyme::LoadLikeInterface>()) {
-          bool legal = true;
-
-          for (unsigned i = 0; i < call.getArgOperands().size(); ++i) {
-            Value a = call.getArgOperands()[i];
-
-            // FIXME: yet another ingrained assumption that integers cannot be
-            // active.
+          auto isTracked = [&](Value opVal) {
             llvm::APInt intValue;
-            if (matchPattern(a, m_ConstantInt(&intValue)))
-              continue;
+            if (matchPattern(opVal, m_ConstantInt(&intValue)))
+              return true;
+            for (Value ptr = opVal;;) {
+              Value base = oputils::getBaseObject(ptr);
+              if (AllocaSet.count(base))
+                return true;
+              if (base.getDefiningOp<enzyme::AllocaLikeInterface>() ||
+                  (PUA == UseActivity::None &&
+                   base.getDefiningOp<enzyme::MallocLikeInterface>())) {
+                done.insert(std::make_tuple(a, opVal, UA));
+                pushUsers(base, UA);
+                AllocaSet.insert(base);
+                return true;
+              }
+              auto loadOp = base.getDefiningOp<enzyme::LoadLikeInterface>();
+              if (PUA != UseActivity::None || !loadOp)
+                return false;
+              ptr = loadOp.getLoadedPointer();
+            }
+          };
 
-            // Value ptr = a;
-            bool subValue = false;
-            // while (ptr) {
-            //   auto TmpOrig2 = getUnderlyingObject(ptr, 100);
-            //   if (AllocaSet.count(TmpOrig2)) {
-            //     subValue = true;
-            //     break;
-            //   }
-            //   if (isa<AllocaInst>(TmpOrig2)) {
-            //     done.insert(std::make_tuple((User *)call, a, UA));
-            //     for (const auto a : TmpOrig2->users()) {
-            //       todo.push_back(std::make_tuple(a, TmpOrig2, UA));
-            //     }
-            //     AllocaSet.insert(TmpOrig2);
-            //     subValue = true;
-            //     break;
-            //   }
-
-            //   if (PUA == UseActivity::None) {
-            //     if (isAllocationCall(TmpOrig2, TLI)) {
-            //       done.insert(std::make_tuple((User *)call, a, UA));
-            //       for (const auto a : TmpOrig2->users()) {
-            //         todo.push_back(std::make_tuple(a, TmpOrig2, UA));
-            //       }
-            //       AllocaSet.insert(TmpOrig2);
-            //       subValue = true;
-            //       break;
-            //     }
-            //     if (auto L = dyn_cast<LoadInst>(TmpOrig2)) {
-            //       ptr = L->getPointerOperand();
-            //     } else
-            //       ptr = nullptr;
-            //   } else
-            //     ptr = nullptr;
-            // }
-            if (subValue)
-              continue;
-            legal = false;
-            break;
-          }
-          if (legal) {
-            toContinue = true;
-            break;
+          if (isTracked(operand) &&
+              llvm::all_of(call.getArgOperands(), isTracked)) {
+            for (Value result : call->getResults())
+              pushUsers(result, UseActivity::None);
+            continue;
           }
         }
-        if (toContinue)
-          continue;
       }
     }
 
