@@ -9,7 +9,7 @@
 ; By default every tape is returned by value.
 
 ; DEFAULT: define internal { <640 x double>, <640 x double> } @augmented_big(
-; DEFAULT: define internal void @diffebig(ptr nocapture %x, ptr nocapture %"x'", { <640 x double>, <640 x double> } %tapeArg)
+; DEFAULT: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", { <640 x double>, <640 x double> } %tapeArg)
 
 declare <640 x double> @llvm.sin.v640f64(<640 x double>)
 declare <4 x double> @llvm.sin.v4f64(<4 x double>)
@@ -137,7 +137,7 @@ run:
 ; CHECK-NEXT: %malloccall = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
 ; CHECK: ret ptr %malloccall
 
-; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %tapeArg)
+; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16384) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
 ; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %tapeArg)

@@ -118,7 +118,7 @@ entry:
 ; CHECK-NEXT:   ret ptr [[TAPEMEM]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr %tapeArg)
+; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %truetape = load { ptr, ptr }, ptr %tapeArg, align 8
 ; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)

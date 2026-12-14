@@ -128,7 +128,7 @@ attributes #6 = { mustprogress noinline norecurse optnone uwtable "frame-pointer
 ; CHECK-NEXT:   ret ptr %1
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffe_ZN4Test12test_virtualEv(ptr align 8 %this, ptr align 8 %"this'", ptr %tapeArg)
+; CHECK: define internal void @diffe_ZN4Test12test_virtualEv(ptr align 8 %this, ptr align 8 %"this'", ptr noalias {{(nocapture|captures\(none\))}} %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   br label %invertentry

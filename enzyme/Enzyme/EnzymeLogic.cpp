@@ -4578,6 +4578,31 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
     // TODO VERIFY THIS
     if (augmenteddata->tapeType && (omp || key.forceAnonymousTape)) {
+      if (!omp && key.forceAnonymousTape) {
+        auto *tapeArg = cast<Argument>(additionalValue);
+        unsigned tapeArgNo = tapeArg->getArgNo();
+        const DataLayout &DL = gutils->newFunc->getParent()->getDataLayout();
+        uint64_t tapeSize =
+            DL.getTypeAllocSize(augmenteddata->tapeType).getKnownMinValue();
+        gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoAlias);
+        if (!gutils->FreeMemory || !CustomDeallocator)
+          addFunctionNoCapture(gutils->newFunc, tapeArgNo);
+        if (!gutils->FreeMemory) {
+          gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoFree);
+          if (!augmenteddata->tapeType->isEmptyTy())
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadOnly);
+          else
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadNone);
+        }
+        if (tapeSize != 0) {
+#if LLVM_VERSION_MAJOR >= 14
+          gutils->newFunc->addDereferenceableParamAttr(tapeArgNo, tapeSize);
+#else
+          gutils->newFunc->addDereferenceableAttr(
+              tapeArgNo + AttributeList::FirstArgIndex, tapeSize);
+#endif
+        }
+      }
       IRBuilder<> BuilderZ(gutils->inversionAllocs);
       if (!augmenteddata->tapeType->isEmptyTy()) {
         auto tapep = BuilderZ.CreatePointerCast(

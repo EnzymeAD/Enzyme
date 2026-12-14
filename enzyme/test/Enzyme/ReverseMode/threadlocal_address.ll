@@ -62,7 +62,7 @@ entry:
 ; CHECK: %tls = call ptr @llvm.threadlocal.address.p0(ptr @counter)
 ; CHECK: %"c'ipl" = load double, ptr %[[fshadow]]
 
-; CHECK-LABEL: define internal { double } @diffescale.{{[0-9]+}}(double %x, double %differeturn, ptr %tapeArg)
+; CHECK-LABEL: define internal { double } @diffescale.{{[0-9]+}}(double %x, double %differeturn, ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(8) %tapeArg)
 ; CHECK: call ptr @llvm.threadlocal.address.p0(ptr @counter_shadow)
 
 !0 = !{ptr @counter_shadow}

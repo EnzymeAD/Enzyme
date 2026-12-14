@@ -43,7 +43,7 @@ entry:
   ret void
 }
 
-; CHECK: define internal void @diffef(ptr {{.*}}%x, ptr {{.*}}%"x'", i1 %c, i1 %d, ptr %tapeArg)
+; CHECK: define internal void @diffef(ptr {{.*}}%x, ptr {{.*}}%"x'", i1 %c, i1 %d, ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(8) %tapeArg)
 ; CHECK: entry:
 ; CHECK-DAG: %[[B:.+]] = alloca double, i64 1, align 8
 ; CHECK-DAG: %[[A:.+]] = alloca double, i64 1, align 8
