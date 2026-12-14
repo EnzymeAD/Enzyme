@@ -187,6 +187,13 @@ class DiagUpdateSPMV<string _tmp> {
   string unused = _tmp;
 }
 
+// (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, dA, x, dx):
+// dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA selected by uplo,
+// without its diagonal if diag is unit.
+class TriVecMulAdd<string _tmp> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -347,7 +354,12 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   )
                   ),
                   /* x      */  (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
-                  ]
+                  ],
+                  // FWD: dx = op(A) dx + op(tri(dA)) x
+                  (Seq<[], [], 1>
+                    (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x)),
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, (Shadow $A), $x, (Shadow $x))
+                  )
                   >;
 // 
 def ger : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
