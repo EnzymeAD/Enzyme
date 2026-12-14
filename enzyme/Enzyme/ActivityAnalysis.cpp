@@ -788,7 +788,8 @@ bool ActivityAnalyzer::isFunctionArgumentConstant(CallInst *CI, Value *val) {
 
   // Only the 0-th arg impacts activity
   if (Name == "jl_genericmemory_copy_slice" ||
-      Name == "ijl_genericmemory_copy_slice")
+      Name == "ijl_genericmemory_copy_slice" ||
+      Name == "jl_get_nth_field_checked" || Name == "ijl_get_nth_field_checked")
     return val != CI->getArgOperand(0);
 
   // Allocations, deallocations, and c++ guards don't impact the activity
@@ -894,7 +895,9 @@ static inline void propagateArgumentInformation(
 
   // Only the 0-th arg impacts activity
   if (Name == "jl_genericmemory_copy_slice" ||
-      Name == "ijl_genericmemory_copy_slice") {
+      Name == "ijl_genericmemory_copy_slice" ||
+      Name == "jl_get_nth_field_checked" ||
+      Name == "ijl_get_nth_field_checked") {
     propagateFromOperand(CI.getArgOperand(0));
     return;
   }
@@ -1323,7 +1326,18 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
   return false;
 }
 
-bool isValuePotentiallyUsedAsPointer(llvm::Value *val) {
+static inline bool isJuliaNthFieldLoad(const llvm::Value *V) {
+  auto *CI = dyn_cast<CallInst>(V);
+  if (!CI || CI->arg_size() < 1)
+    return false;
+  StringRef Name = getFuncNameFromCall(CI);
+  return Name == "jl_get_nth_field_checked" ||
+         Name == "ijl_get_nth_field_checked";
+}
+
+static bool isValuePotentiallyUsedAsPointer(
+    llvm::Value *val,
+    const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &notForAnalysis) {
   std::deque<llvm::Value *> todo = {val};
   SmallPtrSet<Value *, 3> seen;
   while (todo.size()) {
@@ -1333,13 +1347,18 @@ bool isValuePotentiallyUsedAsPointer(llvm::Value *val) {
       continue;
     seen.insert(cur);
     for (auto u : cur->users()) {
-      if (isa<ReturnInst>(u))
+      auto *UI = dyn_cast<Instruction>(u);
+      if (!UI)
         return true;
-      if (!cast<Instruction>(u)->mayReadOrWriteMemory()) {
-        todo.push_back(u);
+      if (notForAnalysis.count(UI->getParent()))
+        continue;
+      if (isa<ReturnInst>(UI))
+        return true;
+      if (!UI->mayReadOrWriteMemory()) {
+        todo.push_back(UI);
         continue;
       }
-      if (auto *CompareExchange = dyn_cast<AtomicCmpXchgInst>(u)) {
+      if (auto *CompareExchange = dyn_cast<AtomicCmpXchgInst>(UI)) {
         if (CompareExchange->getPointerOperand() != cur &&
             CompareExchange->getNewValOperand() != cur)
           continue;
@@ -1773,7 +1792,8 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
   if (containsPointer && Val->getType()->isFPOrFPVectorTy())
     containsPointer = false;
 
-  if (containsPointer && !isValuePotentiallyUsedAsPointer(Val)) {
+  if (containsPointer &&
+      !isValuePotentiallyUsedAsPointer(Val, notForAnalysis)) {
     containsPointer = false;
     if (auto Arg = dyn_cast<Argument>(Val)) {
       assert(Arg->hasByValAttr());
@@ -1793,8 +1813,8 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
 
     if (auto LI = dyn_cast<LoadInst>(TmpOrig))
       return isConstantValue(TR, LI->getPointerOperand());
-    if (isNVLoad(TmpOrig)) {
-      return isConstantValue(TR, cast<Instruction>(TmpOrig)->getOperand(0));
+    if (isNVLoad(TmpOrig) || isJuliaNthFieldLoad(TmpOrig)) {
+      return isConstantValue(TR, cast<CallInst>(TmpOrig)->getArgOperand(0));
     }
 
     if (TmpOrig == Val)
@@ -1887,24 +1907,25 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                 TmpOrig);
           }
         }
-      } else if (isNVLoad(TmpOrig)) {
-        auto II = cast<IntrinsicInst>(TmpOrig);
+      } else if (isNVLoad(TmpOrig) || isJuliaNthFieldLoad(TmpOrig)) {
+        auto II = cast<CallInst>(TmpOrig);
         if (directions == UP) {
-          if (isConstantValue(TR, II->getOperand(0))) {
+          if (isConstantValue(TR, II->getArgOperand(0))) {
             InsertConstantValue(TR, Val);
             return true;
           }
         } else {
-          if (UpHypothesis->isConstantValue(TR, II->getOperand(0))) {
+          if (UpHypothesis->isConstantValue(TR, II->getArgOperand(0))) {
             InsertConstantValue(TR, Val);
             insertConstantsFrom(TR, *UpHypothesis);
             return true;
           }
         }
         if (EnzymeEnableRecursiveHypotheses) {
-          ReEvaluateValueIfInactiveValue[II->getOperand(0)].insert(Val);
+          ReEvaluateValueIfInactiveValue[II->getArgOperand(0)].insert(Val);
           if (TmpOrig != Val) {
-            ReEvaluateValueIfInactiveValue[II->getOperand(0)].insert(TmpOrig);
+            ReEvaluateValueIfInactiveValue[II->getArgOperand(0)].insert(
+                TmpOrig);
           }
         }
       } else if (auto RMW = dyn_cast<AtomicRMWInst>(TmpOrig)) {
@@ -2413,8 +2434,8 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
           isRefSet(AARes)) {
         if (EnzymePrintActivity)
           llvm::errs() << "potential active load: " << *I << "\n";
-        if (isa<LoadInst>(I) || isNVLoad(I) || isa<AtomicRMWInst>(I) ||
-            isa<AtomicCmpXchgInst>(I)) {
+        if (isa<LoadInst>(I) || isNVLoad(I) || isJuliaNthFieldLoad(I) ||
+            isa<AtomicRMWInst>(I) || isa<AtomicCmpXchgInst>(I)) {
           // If the ref'ing value is a load check if the loaded value is
           // active
           if (!Hypothesis->isConstantValue(TR, I)) {
@@ -3211,12 +3232,12 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
              .second)
       continue;
 
-    if (auto LI = dyn_cast<LoadInst>(a)) {
+    if (isa<LoadInst>(a) || isJuliaNthFieldLoad(a)) {
       if (UA == UseActivity::OnlyStores)
         continue;
       if (UA == UseActivity::OnlyNonPointerStores ||
           UA == UseActivity::AllStores) {
-        if (!TR.anyPointer(LI))
+        if (!TR.anyPointer(a))
           continue;
       }
     }
@@ -3789,7 +3810,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
         if (UA == UseActivity::OnlyLoads || UA == UseActivity::OnlyStores ||
             UA == UseActivity::OnlyNonPointerStores) {
           if (!isPointerArithmeticInst(I) &&
-              !(UA == UseActivity::OnlyNonPointerStores && isa<LoadInst>(I)))
+              !(UA == UseActivity::OnlyNonPointerStores &&
+                (isa<LoadInst>(I) || isJuliaNthFieldLoad(I))))
             NU = UseActivity::None;
         }
 
@@ -3800,7 +3822,8 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
         pushUsers(I, NU);
         continue;
       }
-      if (!I->mayWriteToMemory() || isa<LoadInst>(I)) {
+      if (!I->mayWriteToMemory() || isa<LoadInst>(I) ||
+          isJuliaNthFieldLoad(I)) {
         if (TR.query(I)[{-1}].isIntegral()) {
           continue;
         }
@@ -3868,7 +3891,7 @@ bool ActivityAnalyzer::isValueActivelyStoredOrReturned(TypeResults const &TR,
       continue;
     }
     // Loading a value prevents its pointer from being captured
-    if (isa<LoadInst>(a)) {
+    if (isa<LoadInst>(a) || isJuliaNthFieldLoad(a)) {
       continue;
     }
 
