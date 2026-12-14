@@ -7411,11 +7411,7 @@ TypeTree TypeResults::queryOrTrueType(Value *val) const {
       if (val->getType()->isSized()) {
         auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
         size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
-        if (size > 0) {
-          auto TT = TypeTree::fromTrueTypeMD(MD, size, DL);
-          if (TT.isKnown())
-            return TT;
-        }
+        return TypeTree::fromTrueTypeMD(MD, size, DL);
       }
     }
   }
