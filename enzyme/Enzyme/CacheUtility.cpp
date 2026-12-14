@@ -822,7 +822,8 @@ llvm::AllocaInst *CacheUtility::getDynamicLoopLimit(llvm::Loop *L,
 /// Compute the exact backedge-taken count of L (CouldNotCompute if it is not
 /// statically known) and the maximum number of iterations, ignoring exits that
 /// are guaranteed to reach unreachable.
-std::pair<const SCEV *, const SCEV *> CacheUtility::computeLoopLimit(Loop *L) {
+std::pair<const SCEV *, const SCEV *>
+computeLoopLimit(Loop *L, MustExitScalarEvolution &SE) {
   const SCEV *MaxIterations = nullptr;
   const SCEV *MayExitMaxBECount = nullptr;
 
@@ -912,6 +913,10 @@ std::pair<const SCEV *, const SCEV *> CacheUtility::computeLoopLimit(Loop *L) {
     MaxIterations = SE.getCouldNotCompute();
   }
   return std::make_pair(MayExitMaxBECount, MaxIterations);
+}
+
+std::pair<const SCEV *, const SCEV *> CacheUtility::computeLoopLimit(Loop *L) {
+  return ::computeLoopLimit(L, SE);
 }
 
 bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
