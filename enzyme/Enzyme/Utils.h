@@ -267,11 +267,11 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
 
 llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
 
-/// Whether a tape of type \p T has more scalar fields than
-/// -enzyme-max-tape-fields allows to be returned by value. Such a tape is kept
-/// in heap memory and passed around by pointer, since code generation cannot
-/// lower aggregates with very many fields. Disabled by default.
-bool isLargeTapeType(llvm::Type *T);
+/// Whether a tape of type \p T has more scalar fields than \p maxTapeFields
+/// allows to be returned by value. Such a tape is kept in heap memory and
+/// passed around by pointer, since code generation cannot lower aggregates with
+/// very many fields. Disabled when \p maxTapeFields < 0.
+bool isLargeTapeType(llvm::Type *T, int64_t maxTapeFields);
 
 class GradientUtils;
 extern llvm::StringMap<std::function<llvm::Value *(

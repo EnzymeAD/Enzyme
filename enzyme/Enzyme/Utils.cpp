@@ -112,9 +112,9 @@ llvm::cl::opt<bool> EnzymeNonPower2Cache(
 
 llvm::cl::opt<int> EnzymeMaxTapeFields(
     "enzyme-max-tape-fields", cl::init(-1), cl::Hidden,
-    cl::desc("Keep a subcall tape with more scalar fields than this in heap "
-             "memory and pass it by pointer, instead of returning it by value "
-             "(-1: never)"));
+    cl::desc("Default threshold for keeping a subcall tape with more scalar "
+             "fields than this in heap memory and passing it by pointer, "
+             "instead of returning it by value (-1: never)"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -763,10 +763,10 @@ static uint64_t countScalarFields(Type *T, uint64_t Limit) {
   return std::min(std::min(Count, Limit) * PerElem, Limit);
 }
 
-bool isLargeTapeType(Type *T) {
-  if (EnzymeMaxTapeFields < 0)
+bool isLargeTapeType(Type *T, int64_t maxTapeFields) {
+  if (maxTapeFields < 0)
     return false;
-  uint64_t Max = EnzymeMaxTapeFields;
+  uint64_t Max = static_cast<uint64_t>(maxTapeFields);
   return countScalarFields(T, Max + 1) > Max;
 }
 

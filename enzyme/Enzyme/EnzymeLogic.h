@@ -183,6 +183,7 @@ struct ReverseCacheKey {
   const FnTypeInfo typeInfo;
   bool runtimeActivity;
   bool strongZero;
+  int64_t maxTapeFields = -1;
 
   ReverseCacheKey replaceTypeInfo(const FnTypeInfo &newTypeInfo) const {
     return {todiff,
@@ -200,7 +201,8 @@ struct ReverseCacheKey {
             forceAnonymousTape,
             newTypeInfo,
             runtimeActivity,
-            strongZero};
+            strongZero,
+            maxTapeFields};
   }
   /*
   inline bool operator==(const ReverseCacheKey& rhs) const {
@@ -305,6 +307,11 @@ struct ReverseCacheKey {
     if (strongZero < rhs.strongZero)
       return true;
     if (rhs.strongZero < strongZero)
+      return false;
+
+    if (maxTapeFields < rhs.maxTapeFields)
+      return true;
+    if (rhs.maxTapeFields < maxTapeFields)
       return false;
 
     // equal
@@ -502,6 +509,7 @@ public:
     unsigned width;
     bool runtimeActivity;
     bool strongZero;
+    int64_t maxTapeFields;
 
     inline bool operator<(const AugmentedCacheKey &rhs) const {
       if (fn < rhs.fn)
@@ -591,6 +599,11 @@ public:
       if (rhs.strongZero < strongZero)
         return false;
 
+      if (maxTapeFields < rhs.maxTapeFields)
+        return true;
+      if (rhs.maxTapeFields < maxTapeFields)
+        return false;
+
       // equal
       return false;
     }
@@ -626,7 +639,7 @@ public:
       const std::vector<bool> _overwritten_args,
       const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
-      bool omp = false);
+      int64_t maxTapeFields = -1, bool omp = false);
 
   std::map<ReverseCacheKey, llvm::Function *> ReverseCachedFunctions;
 

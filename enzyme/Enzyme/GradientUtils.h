@@ -437,6 +437,7 @@ public:
   // Whether to use additional checks to ensure correct behavior when handling
   // functions with inf
   bool strongZero;
+  int64_t maxTapeFields;
 
 private:
   unsigned width;
@@ -460,7 +461,7 @@ public:
                 llvm::ValueMap<const llvm::Value *, AssertingReplacingVH>
                     &originalToNewFn_,
                 DerivativeMode mode, bool runtimeActivity, bool strongZero,
-                unsigned width, bool omp);
+                unsigned width, bool omp, int64_t maxTapeFields = -1);
 
 public:
   DIFFE_TYPE getDiffeType(llvm::Value *v, bool foreignFunction) const;
@@ -477,14 +478,13 @@ public:
   DIFFE_TYPE getReturnDiffeType(llvm::Value *orig, bool *primalReturnUsedP,
                                 bool *shadowReturnUsedP) const;
 
-  static GradientUtils *
-  CreateFromClone(EnzymeLogic &Logic, bool runtimeActivity, bool strongZero,
-                  unsigned width, llvm::Function *todiff,
-                  llvm::TargetLibraryInfo &TLI, TypeAnalysis &TA,
-                  FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
-                  llvm::ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed,
-                  bool shadowReturnUsed,
-                  std::map<AugmentedStruct, int> &returnMapping, bool omp);
+  static GradientUtils *CreateFromClone(
+      EnzymeLogic &Logic, bool runtimeActivity, bool strongZero, unsigned width,
+      llvm::Function *todiff, llvm::TargetLibraryInfo &TLI, TypeAnalysis &TA,
+      FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
+      llvm::ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed,
+      bool shadowReturnUsed, std::map<AugmentedStruct, int> &returnMapping,
+      bool omp, int64_t maxTapeFields = -1);
 
   llvm::ValueMap<const llvm::Value *, llvm::MDNode *>
       differentialAliasScopeDomains;
@@ -595,12 +595,14 @@ public:
   static llvm::Constant *GetOrCreateShadowConstant(
       RequestContext context, EnzymeLogic &Logic, llvm::TargetLibraryInfo &TLI,
       TypeAnalysis &TA, llvm::Constant *F, DerivativeMode mode,
-      bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd);
+      bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
+      int64_t maxTapeFields = -1);
 
   static llvm::Constant *GetOrCreateShadowFunction(
       RequestContext context, EnzymeLogic &Logic, llvm::TargetLibraryInfo &TLI,
       TypeAnalysis &TA, llvm::Function *F, DerivativeMode mode,
-      bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd);
+      bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
+      int64_t maxTapeFields = -1);
 
   // Target and PHI maps use MapVector so code emission follows insertion order.
   void branchToCorrespondingTarget(

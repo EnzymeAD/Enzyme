@@ -5246,7 +5246,7 @@ public:
             /*shadowReturnUsed*/ false, nextTypeInfo,
             subsequent_calls_may_write, overwritten_args, nowrite_shadows,
             false, gutils->runtimeActivity, gutils->strongZero,
-            gutils->getWidth(), /*AtomicAdd*/ true,
+            gutils->getWidth(), /*AtomicAdd*/ true, gutils->maxTapeFields,
             /*OpenMP*/ true);
         if (Mode == DerivativeMode::ReverseModePrimal) {
           assert(augmentedReturn);
@@ -5472,7 +5472,8 @@ public:
                 .forceAnonymousTape = false,
                 .typeInfo = nextTypeInfo,
                 .runtimeActivity = gutils->runtimeActivity,
-                .strongZero = gutils->strongZero},
+                .strongZero = gutils->strongZero,
+                .maxTapeFields = gutils->maxTapeFields},
             TR.analyzer->interprocedural, subdata,
             /*omp*/ true);
 
@@ -6480,7 +6481,7 @@ public:
               /*return is used*/ subretused, shadowReturnUsed, nextTypeInfo,
               subsequent_calls_may_write, overwritten_args, nowrite_shadows,
               false, gutils->runtimeActivity, gutils->strongZero,
-              gutils->getWidth(), gutils->AtomicAdd);
+              gutils->getWidth(), gutils->AtomicAdd, gutils->maxTapeFields);
           if (Mode == DerivativeMode::ReverseModePrimal) {
             assert(augmentedReturn);
             auto subaugmentations =
@@ -6847,8 +6848,9 @@ public:
         assert(tape);
         // A large tape stays in memory: the reverse pass of the subcall
         // loads and frees it, so that it is never passed by value.
-        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
-                    isLargeTapeType(fnandtapetype->tapeType);
+        tapeByRef =
+            Mode != DerivativeMode::ForwardModeSplit &&
+            isLargeTapeType(fnandtapetype->tapeType, gutils->maxTapeFields);
       }
       if (fnandtapetype && fnandtapetype->tapeType &&
           (Mode == DerivativeMode::ReverseModeCombined ||
@@ -6950,7 +6952,8 @@ public:
               .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
-              .strongZero = gutils->strongZero},
+              .strongZero = gutils->strongZero,
+              .maxTapeFields = gutils->maxTapeFields},
           TR.analyzer->interprocedural, subdata);
       if (!newcalled)
         return;
