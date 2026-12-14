@@ -2635,6 +2635,16 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
 
+/// Emit dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA that uplo
+/// selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, dA, lda, x, incx, dx,
+/// incdx.
+void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

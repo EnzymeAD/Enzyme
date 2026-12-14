@@ -1982,6 +1982,29 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "        }\n";
     return;
   }
+  // Forward mode derivatives that are emitted by a function in Utils.cpp,
+  // which is given the arguments of the rule.
+  const char *helper = nullptr;
+  if (Def->isSubClassOf("TriVecMulAdd"))
+    helper = "callTriVecMulAdd";
+  if (helper) {
+    assert(forward && "only implemented for forward mode");
+    emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
+    os << "        {\n";
+    os << "      // " << helper << "\n";
+    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ArgType::len,
+                  vars);
+    os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
+       << ValueType_helper(pattern, actArg, ruleDag)
+       << "}, Builder2, /* lookup */ false);\n";
+    os << "        " << helper
+       << "(Builder2, blas, called->getName(), blasFPType, blasIntType, "
+          "type_vec_like, ArrayRef<Value *>("
+       << argPrefix << "), Defs);\n";
+    os << "        }\n";
+    os << "        }\n";
+    return;
+  }
   if (Def->isSubClassOf("MemcpyMatAdd")) {
 
     assert(!forward);

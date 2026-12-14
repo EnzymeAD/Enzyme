@@ -75,6 +75,12 @@ void my_potrf(char layout, char uplo, int N, double *__restrict__ A, int lda) {
     cblas_dpotrf(layout, uplo, N, A, lda, nullptr); //&info);
 }
 
+void my_dtrmv(char layout, char uplo, char trans, char diag, int N,
+              double *__restrict__ A, int lda, double *__restrict__ X,
+              int incx) {
+    cblas_dtrmv(layout, uplo, trans, diag, N, A, lda, X, incx);
+}
+
 static void dotTests() {
   {
     std::string Test = "DOT active both ";
@@ -955,6 +961,107 @@ static void potrfTests() {
   }
 }
 
+static void trmvTests() {
+  int N = 7;
+  for (char layout : {CblasColMajor, CblasRowMajor}) {
+    for (auto uplo : {'U', 'u', 'L', 'l'}) {
+      for (auto diag : {'U', 'u', 'N', 'n'}) {
+        for (auto transA :
+             {CBLAS_TRANSPOSE::CblasNoTrans, CBLAS_TRANSPOSE::CblasTrans}) {
+          BlasInfo inputs[6] = {
+              /*A*/ BlasInfo(A, layout, N, N, lda),
+              /*B*/ BlasInfo(B, N, incB),
+              /*C*/ BlasInfo(),
+              BlasInfo(),
+              BlasInfo(),
+              BlasInfo(),
+          };
+          bool lower = uplo == 'L' || uplo == 'l';
+          bool normal = is_normal(transA);
+          int d = (diag == 'N' || diag == 'n') ? 0 : 1;
+          int nEff = N - d;
+          bool outIsLo = lower != normal;
+          auto elemPtr = [&](double *base, int r, int c) {
+            return &base[r * (layout == CblasRowMajor ? lda : 1) +
+                         c * (layout == CblasRowMajor ? 1 : lda)];
+          };
+
+          {
+            std::string Test = "TRMV active A, x";
+            init();
+            my_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, B, incB);
+            checkMemoryTrace(inputs, "Primal " + Test, calls);
+
+            init();
+            __enzyme_fwddiff<void>(
+                (void *)my_dtrmv, enzyme_const, layout, enzyme_const, uplo,
+                enzyme_const, (char)transA, enzyme_const, diag, enzyme_const, N,
+                enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup, B, dB,
+                enzyme_const, incB);
+            foundCalls = calls;
+            init();
+
+            cblas_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, dB, incB);
+            assert(foundCalls.size() >= 2);
+            assert(foundCalls[1].type == CallType::COPY);
+            double *tmp = (double *)foundCalls[1].pout_arg1;
+            inputs[3] = BlasInfo(tmp, N, 1);
+
+            cblas_dcopy(N, B, incB, tmp, 1);
+            cblas_dtrmv(layout, uplo, (char)transA, 'N', nEff,
+                        elemPtr(dA, lower ? d : 0, lower ? 0 : d), lda,
+                        tmp + (outIsLo ? d : 0), 1);
+            cblas_daxpy(nEff, 1.0, tmp + (outIsLo ? d : 0), 1,
+                        dB + (outIsLo ? 0 : d * incB), incB);
+            my_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, B, incB);
+
+            checkTest(Test);
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
+
+          {
+            std::string Test = "TRMV active x";
+            init();
+            __enzyme_fwddiff<void>(
+                (void *)my_dtrmv, enzyme_const, layout, enzyme_const, uplo,
+                enzyme_const, (char)transA, enzyme_const, diag, enzyme_const, N,
+                enzyme_const, A, enzyme_const, lda, enzyme_dup, B, dB,
+                enzyme_const, incB);
+            foundCalls = calls;
+            init();
+
+            cblas_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, dB, incB);
+            my_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, B, incB);
+
+            checkTest(Test);
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
+
+          {
+            std::string Test = "TRMV active A only (const x)";
+            init();
+            __enzyme_fwddiff<void>(
+                (void *)my_dtrmv, enzyme_const, layout, enzyme_const, uplo,
+                enzyme_const, (char)transA, enzyme_const, diag, enzyme_const, N,
+                enzyme_dup, A, dA, enzyme_const, lda, enzyme_const, B,
+                enzyme_const, incB);
+            foundCalls = calls;
+            init();
+
+            my_dtrmv(layout, uplo, (char)transA, diag, N, A, lda, B, incB);
+
+            checkTest(Test);
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
+        }
+      }
+    }
+  }
+}
+
 int main() {
   dotTests();
 
@@ -969,4 +1076,6 @@ int main() {
   potrfTests();
 
   symvTests();
+
+  trmvTests();
 }
