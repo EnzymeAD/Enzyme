@@ -33,6 +33,6 @@ declare void @__enzyme_autodiff(...)
 
 ; CHECK: define internal void @diffesquare(ptr {{.*}}%x, ptr {{.*}}%"x'")
 ; CHECK-NOT: augmented
-; CHECK: %r = call i32 @nf_sync_(ptr @fid)
+; CHECK: %r = call i32 @nf_sync_(ptr {{.*}}@fid)
 ; CHECK: invertentry:
 ; CHECK: ret void

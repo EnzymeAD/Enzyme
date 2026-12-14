@@ -3773,60 +3773,20 @@ static bool CanonicalizeGCPreserveEnds(Function &F,
   return changed;
 }
 
-/// Rewrite direct calls whose function type is not their callee's to the
-/// callee's type, when the callee is a definition and the call only passes
-/// extra trailing arguments, which the callee ignores. The IR linker leaves
-/// such calls when it merges the declarations of a Fortran routine called
-/// through implicit interfaces with disagreeing argument lists.
-static void CanonicalizeMismatchedCalls(Function &F) {
-  SmallVector<CallInst *, 1> ToRewrite;
+/// Whether `F` has a direct call whose function type is not its callee's. The
+/// IR linker leaves such calls when it merges declarations that disagree, for
+/// example those of a Fortran routine called through implicit interfaces with
+/// different argument lists.
+static bool hasMismatchedCall(Function &F) {
   for (Instruction &I : instructions(F)) {
-    auto *CI = dyn_cast<CallInst>(&I);
-    if (!CI)
+    auto *CB = dyn_cast<CallBase>(&I);
+    if (!CB)
       continue;
-    auto *Callee = dyn_cast<Function>(CI->getCalledOperand());
-    if (!Callee || Callee->empty())
-      continue;
-    FunctionType *CalleeTy = Callee->getFunctionType();
-    FunctionType *CallTy = CI->getFunctionType();
-    if (CalleeTy == CallTy || CalleeTy->isVarArg() || CallTy->isVarArg() ||
-        CI->isMustTailCall() || CI->hasOperandBundles())
-      continue;
-    if (CalleeTy->getReturnType() != CallTy->getReturnType())
-      continue;
-    unsigned N = CalleeTy->getNumParams();
-    if (CI->arg_size() < N)
-      continue;
-    bool Compatible = true;
-    for (unsigned i = 0; i < N; i++)
-      if (CalleeTy->getParamType(i) != CI->getArgOperand(i)->getType()) {
-        Compatible = false;
-        break;
-      }
-    if (Compatible)
-      ToRewrite.push_back(CI);
+    auto *Callee = dyn_cast<Function>(CB->getCalledOperand());
+    if (Callee && Callee->getFunctionType() != CB->getFunctionType())
+      return true;
   }
-
-  for (auto *CI : ToRewrite) {
-    auto *Callee = cast<Function>(CI->getCalledOperand());
-    unsigned N = Callee->getFunctionType()->getNumParams();
-    SmallVector<Value *, 4> Args(CI->arg_begin(), CI->arg_begin() + N);
-    AttributeList Attrs = CI->getAttributes();
-    SmallVector<AttributeSet, 4> ParamAttrs;
-    for (unsigned i = 0; i < N; i++)
-      ParamAttrs.push_back(Attrs.getParamAttrs(i));
-    IRBuilder<> B(CI);
-    CallInst *NewCI = B.CreateCall(Callee->getFunctionType(), Callee, Args);
-    NewCI->takeName(CI);
-    NewCI->setCallingConv(CI->getCallingConv());
-    NewCI->setTailCallKind(CI->getTailCallKind());
-    NewCI->setAttributes(AttributeList::get(
-        CI->getContext(), Attrs.getFnAttrs(), Attrs.getRetAttrs(), ParamAttrs));
-    NewCI->copyMetadata(*CI);
-    NewCI->setDebugLoc(CI->getDebugLoc());
-    CI->replaceAllUsesWith(NewCI);
-    CI->eraseFromParent();
-  }
+  return false;
 }
 
 Function *PreProcessCache::preprocessForClone(Function *F,
@@ -3945,7 +3905,14 @@ Function *PreProcessCache::preprocessForClone(Function *F,
     }
   }
 
-  CanonicalizeMismatchedCalls(*NewF);
+  // InstCombine rewrites a mismatched call to its callee's function type
+  // where that is lossless (e.g. it drops extra trailing arguments passed to a
+  // definition). The pipeline that ran before Enzyme may not have included it,
+  // or the linker may have created the mismatch after it ran.
+  if (hasMismatchedCall(*NewF)) {
+    PreservedAnalyses PA = InstCombinePass().run(*NewF, FAM);
+    FAM.invalidate(*NewF, PA);
+  }
 
   // Assume allocations do not return null
   {

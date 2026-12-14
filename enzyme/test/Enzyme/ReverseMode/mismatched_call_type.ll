@@ -3,8 +3,9 @@
 
 ; A Fortran implicit interface lets @f call @sub with an extra trailing
 ; argument (here a hidden character length), so the call's function type is not
-; @sub's. Enzyme rewrites the call to @sub's type, as InstCombine would, instead
-; of asserting that the call has as many operands as @sub has parameters.
+; @sub's. Enzyme runs InstCombine on a function with such a call, which rewrites
+; the call to @sub's type, instead of asserting that the call has as many
+; operands as @sub has parameters.
 
 @.fmt = private unnamed_addr constant [7 x i8] c"dx=%f\0A\00"
 
