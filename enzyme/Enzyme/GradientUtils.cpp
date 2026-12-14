@@ -3657,7 +3657,13 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
             Value *orig_ptr = SI->getPointerOperand();
             Value *orig_val = SI->getValueOperand();
             Type *valType = orig_val->getType();
-            assert(!isConstantValue(orig_ptr));
+            // The allocation is active, but activity analysis may still prove
+            // a pointer derived from it inactive, e.g. the address of a field
+            // that only ever receives inactive data. The forward pass does not
+            // store to the shadow of such a pointer, so there is nothing to
+            // restore here either.
+            if (isConstantValue(orig_ptr))
+              continue;
 
             auto &DL = newFunc->getParent()->getDataLayout();
 
