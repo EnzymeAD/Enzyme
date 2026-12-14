@@ -30,26 +30,30 @@ entry:
   ret i8* %call
 }
 
-; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* %tapeArg)
+; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* noalias nocapture nofree readonly dereferenceable(32) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { { i8*, i8* }, i8*, double }*
-; CHECK-NEXT:   %truetape = load { { i8*, i8* }, i8*, double }, { { i8*, i8* }, i8*, double }* %0
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
-; CHECK-NEXT:   %"malloccall'mi" = extractvalue { { i8*, i8* }, i8*, double } %truetape, 1
+; CHECK-NEXT:   %1 = getelementptr inbounds { { i8*, i8* }, i8*, double }, { { i8*, i8* }, i8*, double }* %0, i32 0, i32 1
+; CHECK-NEXT:   %"malloccall'mi" = load i8*, i8** %1, align 8
 ; CHECK-NEXT:   %"a'ipc" = bitcast i8* %"malloccall'mi" to double**
-; CHECK-NEXT:   %[[tapeArg1:.+]] = extractvalue { { i8*, i8* }, i8*, double } %truetape, 0
+; CHECK-NEXT:   %2 = bitcast i8* %tapeArg to { { i8*, i8* }, i8*, double }*
+; CHECK-NEXT:   %3 = getelementptr inbounds { { i8*, i8* }, i8*, double }, { { i8*, i8* }, i8*, double }* %2, i32 0, i32 0
 ; CHECK-NEXT:   %"m'ipl" = load double*, double** %"a'ipc", align 8
-; CHECK-NEXT:   %ld = extractvalue { { i8*, i8* }, i8*, double } %truetape, 2
-; CHECK-NEXT:   %[[m0diffeld:.+]] = fmul fast double %differeturn, %ld
-; CHECK-NEXT:   %[[m1diffeld:.+]] = fmul fast double %differeturn, %ld
+; CHECK-NEXT:   %4 = bitcast i8* %tapeArg to { { i8*, i8* }, i8*, double }*
+; CHECK-NEXT:   %5 = getelementptr inbounds { { i8*, i8* }, i8*, double }, { { i8*, i8* }, i8*, double }* %4, i32 0, i32 2
+; CHECK-NEXT:   %[[ld:.+]] = load double, double* %5, align 8
+; CHECK-NEXT:   %[[m0diffeld:.+]] = fmul fast double %differeturn, %[[ld]]
+; CHECK-NEXT:   %[[m1diffeld:.+]] = fmul fast double %differeturn, %[[ld]]
 ; CHECK-NEXT:   %[[i1:.+]] = fadd fast double %[[m0diffeld]], %[[m1diffeld]]
 ; CHECK-NEXT:   %[[i2:.+]] = load double, double* %"m'ipl", align 8
 ; CHECK-NEXT:   %[[i3:.+]] = fadd fast double %[[i2:.+]], %[[i1:.+]]
 ; CHECK-NEXT:   store double %[[i3:.+]], double* %"m'ipl", align 8
 ; CHECK-NEXT:   %[[i4:.+]] = load double, double* %"m'ipl", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"m'ipl", align 8
+; CHECK-NEXT:   %[[tapeArg1:.+]] = load { i8*, i8* }, { i8*, i8* }* %3, align 8
 ; CHECK-NEXT:   call void @diffeset(double** undef, double** undef, { i8*, i8* } %[[tapeArg1]])
-; CHECK-NEXT:   call void @free(i8* nonnull %"malloccall'mi")
+; CHECK-NEXT:   %[[mcfree:.+]] = load i8*, i8** %1, align 8
+; CHECK-NEXT:   call void @free(i8* nonnull %[[mcfree]])
 ; CHECK-NEXT:   %[[i5:.+]] = insertvalue { double } undef, double %[[i4:.+]], 0
 ; CHECK-NEXT:   ret { double } %[[i5:.+]]
 ; CHECK-NEXT: }

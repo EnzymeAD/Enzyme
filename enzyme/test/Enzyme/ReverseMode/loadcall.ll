@@ -68,11 +68,8 @@ attributes #4 = { nounwind }
 !8 = !{!9, !9, i64 0}
 !9 = !{!"any pointer", !4, i64 0}
 
-; CHECK: define internal void @diffebad(double* %a, double* %"a'", double %differeturn, i8* %tapeArg)
+; CHECK: define internal void @diffebad(double* {{(readnone )?}}%a, double* {{(readnone )?}}%"a'", double %differeturn, i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to double**
-; CHECK-NEXT:   %[[callp:.+]] = load double*, double** %0{{(, align 8)?}}, !enzyme_mustcache !
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"loaded'de" = alloca double
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"loaded'de"
 ; CHECK-NEXT:   br label %invertentry
@@ -81,6 +78,8 @@ attributes #4 = { nounwind }
 ; CHECK-NEXT:   store double %differeturn, double* %"loaded'de"
 ; CHECK-NEXT:   %[[loadde:.+]] = load double, double* %"loaded'de"
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"loaded'de"
+; CHECK-NEXT:   %[[tapep:.+]] = bitcast i8* %tapeArg to double**
+; CHECK-NEXT:   %[[callp:.+]] = load double*, double** %[[tapep]]{{(, align 8)?}}
 ; CHECK-NEXT:   %[[ligep:.+]] = load double, double* %[[callp]], align 8
 ; CHECK-NEXT:   %[[add:.+]] = fadd fast double %[[ligep]], %[[loadde]]
 ; CHECK-NEXT:   store double %[[add]], double* %[[callp]], align 8

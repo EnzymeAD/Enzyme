@@ -234,6 +234,7 @@ GradientUtils::GradientUtils(
     originalBlocks.push_back(&BB);
   }
   tape = nullptr;
+  tapeElemType = nullptr;
   tapeidx = 0;
   lastTapeIndex = nullptr;
   assert(originalBlocks.size() > 0);
@@ -1334,7 +1335,8 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     if (load->getMetadata("enzyme_noneedunwrap"))
       return load;
 
-    bool legalMove = unwrapMode == UnwrapMode::LegalFullUnwrap ||
+    bool isTapeLoad = tapeLoads.count(load);
+    bool legalMove = isTapeLoad || unwrapMode == UnwrapMode::LegalFullUnwrap ||
                      unwrapMode == UnwrapMode::LegalFullUnwrapNoTapeReplace;
     if (!legalMove) {
       BasicBlock *parent = nullptr;
@@ -1383,7 +1385,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     ToCopy2.push_back(LLVMContext::MD_alias_scope);
     toreturn->copyMetadata(*load, ToCopy2);
     toreturn->copyIRFlags(load);
-    if (load->getParent()->getParent() == newFunc)
+    if (!isTapeLoad && load->getParent()->getParent() == newFunc)
       if (auto orig = isOriginal(load)) {
         SmallVector<Metadata *, 1> scopeMD = {
             getDerivativeAliasScope(orig->getOperand(0), -1)};
@@ -1408,6 +1410,8 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
         toreturn->setMetadata(LLVMContext::MD_noalias, noscope);
       }
     unwrappedLoads[toreturn] = load;
+    if (isTapeLoad)
+      tapeLoads.insert(toreturn);
     if (toreturn->getParent()->getParent() != load->getParent()->getParent())
       toreturn->setDebugLoc(nullptr);
     else
@@ -1422,27 +1426,29 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
       toreturn->setDebugLoc(getNewFromOriginal(load->getDebugLoc()));
     toreturn->setMetadata(LLVMContext::MD_tbaa,
                           load->getMetadata(LLVMContext::MD_tbaa));
-    auto invar_group = load->getMetadata(LLVMContext::MD_invariant_group);
-    if (!invar_group) {
-      bool legal = true;
-      if (load->getParent()->getParent() != newFunc)
-        legal = false;
-      else if (auto norig = isOriginal(load))
-        for (const auto &pair : rematerializableAllocations) {
-          for (auto V : pair.second.loads)
-            if (V == norig) {
-              legal = false;
+    if (!isTapeLoad) {
+      auto invar_group = load->getMetadata(LLVMContext::MD_invariant_group);
+      if (!invar_group) {
+        bool legal = true;
+        if (load->getParent()->getParent() != newFunc)
+          legal = false;
+        else if (auto norig = isOriginal(load))
+          for (const auto &pair : rematerializableAllocations) {
+            for (auto V : pair.second.loads)
+              if (V == norig) {
+                legal = false;
+                break;
+              }
+            if (!legal)
               break;
-            }
-          if (!legal)
-            break;
+          }
+        if (legal) {
+          invar_group = MDNode::getDistinct(load->getContext(), {});
+          load->setMetadata(LLVMContext::MD_invariant_group, invar_group);
         }
-      if (legal) {
-        invar_group = MDNode::getDistinct(load->getContext(), {});
-        load->setMetadata(LLVMContext::MD_invariant_group, invar_group);
       }
+      toreturn->setMetadata(LLVMContext::MD_invariant_group, invar_group);
     }
-    toreturn->setMetadata(LLVMContext::MD_invariant_group, invar_group);
     // TODO adding to cache only legal if no alias of any future writes
     if (permitCache)
       unwrap_cache[BuilderM.GetInsertBlock()][idx.first][idx.second] = toreturn;
@@ -2899,43 +2905,43 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
       return rebuiltArg;
     }
     assert(tape && "expected non-null tape for cached value");
-    if (idx >= 0 && !tape->getType()->isStructTy()) {
+    Type *underlyingTy = tapeElemType ? tapeElemType : tape->getType();
+    if (idx >= 0 && !underlyingTy->isStructTy()) {
       llvm::errs() << "cacheForReverse incorrect tape type: " << *tape
-                   << " idx: " << idx << "\n";
+                   << " underlying: " << *underlyingTy << " idx: " << idx
+                   << "\n";
     }
-    assert(idx < 0 || tape->getType()->isStructTy());
+    assert(idx < 0 || underlyingTy->isStructTy());
     if (idx >= 0 &&
-        (unsigned)idx >= cast<StructType>(tape->getType())->getNumElements()) {
+        (unsigned)idx >= cast<StructType>(underlyingTy)->getNumElements()) {
       llvm::errs() << "oldFunc: " << *oldFunc << "\n";
       llvm::errs() << "newFunc: " << *newFunc << "\n";
       if (malloc)
         llvm::errs() << "malloc: " << *malloc << "\n";
-      llvm::errs() << "tape: " << *tape << "\n";
+      llvm::errs() << "tape: " << *tape << " underlying: " << *underlyingTy
+                   << "\n";
       llvm::errs() << "idx: " << idx << "\n";
     }
     assert(idx < 0 ||
-           (unsigned)idx < cast<StructType>(tape->getType())->getNumElements());
-    Value *ret =
-        (idx < 0) ? tape : BuilderQ.CreateExtractValue(tape, {(unsigned)idx});
+           (unsigned)idx < cast<StructType>(underlyingTy)->getNumElements());
+    Type *retType = (idx < 0)
+                        ? underlyingTy
+                        : cast<StructType>(underlyingTy)->getElementType(idx);
 
-    if (ret->getType()->isEmptyTy()) {
+    if (retType->isEmptyTy()) {
       if (auto inst = dyn_cast_or_null<Instruction>(malloc)) {
-        if (inst->getType() != ret->getType()) {
+        if (inst->getType() != retType) {
           llvm::errs() << "oldFunc: " << *oldFunc << "\n";
           llvm::errs() << "newFunc: " << *newFunc << "\n";
           llvm::errs() << "inst==malloc: " << *inst << "\n";
-          llvm::errs() << "ret: " << *ret << "\n";
+          llvm::errs() << "retType: " << *retType << "\n";
         }
-        assert(inst->getType() == ret->getType());
+        assert(inst->getType() == retType);
         if (replace) {
-          inst->replaceAllUsesWith(UndefValue::get(ret->getType()));
+          inst->replaceAllUsesWith(UndefValue::get(retType));
           erase(inst);
         }
       }
-      Type *retType = ret->getType();
-      if (replace)
-        if (auto ri = dyn_cast<Instruction>(ret))
-          erase(ri);
       return UndefValue::get(retType);
     }
 
@@ -2958,7 +2964,10 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
       inLoop = getContext(ctx.Block, lc);
     }
 
+    Value *ret = nullptr;
+    Value *tapeLoopCachePtr = nullptr;
     if (!inLoop) {
+      ret = loadFromTape(BuilderQ, idx);
       ret->setName(malloc->getName() + "_fromtape");
       if (omp) {
         Value *tid = ompThreadId();
@@ -2967,12 +2976,10 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
         ret = BuilderQ.CreateLoad(malloc->getType(), tPtr);
       }
     } else {
-      if (idx >= 0)
-        erase(cast<Instruction>(ret));
       IRBuilder<> entryBuilder(inversionAllocs);
       entryBuilder.setFastMathFlags(getFast());
-      ret = (idx < 0) ? tape
-                      : entryBuilder.CreateExtractValue(tape, {(unsigned)idx});
+      ret = loadFromTape(entryBuilder, idx);
+      tapeLoopCachePtr = ret;
 
       assert(malloc);
 
@@ -3129,9 +3136,7 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
               IRBuilder<> lb(li);
               if (replace) {
 
-                Value *replacewith =
-                    (idx < 0) ? tape
-                              : lb.CreateExtractValue(tape, {(unsigned)idx});
+                Value *replacewith = loadFromTape(lb, idx);
                 if (!inLoop && omp) {
                   Value *tid = ompThreadId();
                   Value *tPtr = lb.CreateInBoundsGEP(li->getType(), replacewith,
@@ -3225,10 +3230,11 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
               // as since we're in a loop this load is a load of cache
               // not of the final value (thereby overwriting the new
               // inst
-              IRBuilder<> lb(li);
-              auto replacewith =
-                  (idx < 0) ? tape
-                            : lb.CreateExtractValue(tape, {(unsigned)idx});
+              Value *replacewith = tapeElemType ? tapeLoopCachePtr : nullptr;
+              if (!replacewith) {
+                IRBuilder<> lb(li);
+                replacewith = loadFromTape(lb, idx);
+              }
               li->replaceAllUsesWith(replacewith);
               erase(li);
             } else {
@@ -4273,6 +4279,11 @@ bool GradientUtils::legalRecompute(const Value *val,
     return false;
   }
 
+  // Loads from a read-only tape pointer are always legal to recompute.
+  if (isa<LoadInst>(val) && tapeLoads.count(cast<LoadInst>(val))) {
+    return true;
+  }
+
   // If this is a load from cache already, dont force a cache of this
   if (legalRecomputeCache && isa<LoadInst>(val) &&
       CacheLookups.count(cast<LoadInst>(val))) {
@@ -4463,7 +4474,8 @@ bool GradientUtils::shouldRecompute(const Value *val,
 
   // If this is a load from cache already, just reload this
   if (isa<LoadInst>(val) &&
-      cast<LoadInst>(val)->getMetadata("enzyme_fromcache"))
+      (cast<LoadInst>(val)->getMetadata("enzyme_fromcache") ||
+       tapeLoads.count(cast<LoadInst>(val))))
     return true;
 
   if (!isa<Instruction>(val))
@@ -4495,7 +4507,8 @@ bool GradientUtils::shouldRecompute(const Value *val,
       if (!legalRecompute(op, available, BuilderM)) {
 
         // If this is a load from cache already, dont force a cache of this
-        if (isa<LoadInst>(op) && CacheLookups.count(cast<LoadInst>(op)))
+        if (isa<LoadInst>(op) && (CacheLookups.count(cast<LoadInst>(op)) ||
+                                  tapeLoads.count(cast<LoadInst>(op))))
           continue;
 
         // If a previously cached this operand, don't let it trigger the
@@ -7444,7 +7457,19 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
       reduceRegister = false;
   }
 
-  if (!reduceRegister) {
+  bool deferTapeLoad = false;
+  if (auto *LI = dyn_cast<LoadInst>(inst)) {
+    if (tapeLoads.count(LI) &&
+        !this->isOriginalBlock(*BuilderM.GetInsertBlock()) &&
+        BuilderM.GetInsertBlock() != inversionAllocs) {
+      BasicBlock *forwardBlock =
+          isOriginal(originalForReverseBlock(*BuilderM.GetInsertBlock()));
+      if (forwardBlock && !OrigLI->getLoopFor(forwardBlock))
+        deferTapeLoad = true;
+    }
+  }
+
+  if (!reduceRegister && !deferTapeLoad) {
     if (isOriginalBlock(*BuilderM.GetInsertBlock())) {
       if (BuilderM.GetInsertBlock()->size() &&
           BuilderM.GetInsertPoint() != BuilderM.GetInsertBlock()->end()) {
@@ -7656,7 +7681,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
 
   // TODO consider call as part of
   bool lrc = false, src = false;
-  if (tryLegalRecomputeCheck &&
+  if ((tryLegalRecomputeCheck || deferTapeLoad) &&
       (lrc = legalRecompute(prelcssaInst, available, &BuilderM))) {
     if ((src = shouldRecompute(prelcssaInst, available, &BuilderM))) {
       auto ity = inst->getType();
@@ -10558,6 +10583,8 @@ void GradientUtils::erase(Instruction *I) {
     }
   }
   unwrappedLoads.erase(I);
+  if (auto *LI = dyn_cast<LoadInst>(I))
+    tapeLoads.remove(LI);
 
   for (auto &pair : unwrap_cache) {
     if (pair.second.find(I) != pair.second.end())
@@ -10602,12 +10629,163 @@ void GradientUtils::eraseWithPlaceholder(Instruction *I, Instruction *orig,
   }
 }
 
-void GradientUtils::setTape(Value *newtape) {
+void GradientUtils::setTape(Value *newtape, Type *elemType) {
   assert(tape == nullptr);
   assert(newtape != nullptr);
   assert(tapeidx == 0);
   assert(addedTapeVals.size() == 0);
+  assert(!elemType || newtape->getType()->isPointerTy());
   tape = newtape;
+  tapeElemType = elemType;
+}
+
+Value *GradientUtils::loadFromTape(IRBuilder<> &B, int idx, const Twine &name) {
+  assert(tape && "expected non-null tape for cached value");
+  Type *underlyingTy = tapeElemType ? tapeElemType : tape->getType();
+  assert(idx < 0 || underlyingTy->isStructTy());
+  assert(idx < 0 ||
+         (unsigned)idx < cast<StructType>(underlyingTy)->getNumElements());
+
+  if (!tapeElemType) {
+    if (idx < 0)
+      return tape;
+    return B.CreateExtractValue(tape, {(unsigned)idx}, name);
+  }
+
+  Type *fieldTy = (idx < 0)
+                      ? tapeElemType
+                      : cast<StructType>(tapeElemType)->getElementType(idx);
+  if (fieldTy->isEmptyTy())
+    return UndefValue::get(fieldTy);
+
+  Value *ptr = B.CreatePointerCast(
+      tape,
+      getPointerType(tapeElemType,
+                     cast<PointerType>(tape->getType())->getAddressSpace()));
+  if (idx >= 0) {
+    Value *Idxs[] = {B.getInt32(0), B.getInt32(idx)};
+    ptr = B.CreateInBoundsGEP(tapeElemType, ptr, Idxs);
+  }
+  LoadInst *li = B.CreateLoad(fieldTy, ptr, name);
+  tapeLoads.insert(li);
+  return li;
+}
+
+void GradientUtils::sinkTapeLoadsToReverseUses() {
+  if (tapeLoads.empty())
+    return;
+  SmallVector<LoadInst *, 8> initialLoads;
+  for (const LoadInst *li : tapeLoads) {
+    if (isOriginalBlock(*li->getParent()))
+      initialLoads.push_back(const_cast<LoadInst *>(li));
+  }
+  for (LoadInst *li : initialLoads) {
+    if (!tapeLoads.count(li))
+      continue;
+    BasicBlock *origSrc = isOriginal(li->getParent());
+    Loop *srcLoop = origSrc ? OrigLI->getLoopFor(origSrc) : nullptr;
+    SmallVector<Use *, 4> usesToSink;
+    for (Use &U : li->uses()) {
+      auto *userI = dyn_cast<Instruction>(U.getUser());
+      if (!userI || isa<PHINode>(userI))
+        continue;
+      BasicBlock *useBB = userI->getParent();
+      if (isOriginalBlock(*useBB) || useBB == inversionAllocs)
+        continue;
+      BasicBlock *fwdBB = isOriginal(originalForReverseBlock(*useBB));
+      if (!fwdBB)
+        continue;
+      Loop *useLoop = OrigLI->getLoopFor(fwdBB);
+      // Do not sink a tape load into a loop that it was not already inside.
+      if (useLoop && useLoop != srcLoop)
+        continue;
+      usesToSink.push_back(&U);
+    }
+    if (usesToSink.empty())
+      continue;
+    DenseMap<BasicBlock *, Instruction *> firstUserInBlock;
+    for (Use *U : usesToSink) {
+      auto *userI = cast<Instruction>(U->getUser());
+      BasicBlock *BB = userI->getParent();
+      auto [it, inserted] = firstUserInBlock.try_emplace(BB, userI);
+      if (!inserted && userI->comesBefore(it->second))
+        it->second = userI;
+    }
+    DenseMap<BasicBlock *, Value *> perBlockLoad;
+    for (Use *U : usesToSink) {
+      auto *userI = cast<Instruction>(U->getUser());
+      BasicBlock *BB = userI->getParent();
+      Value *&cached = perBlockLoad[BB];
+      if (!cached) {
+        IRBuilder<> B(firstUserInBlock[BB]);
+        Value *ptr = li->getPointerOperand();
+        if (auto *gep = dyn_cast<GetElementPtrInst>(ptr)) {
+          SmallVector<Value *, 4> idxs(gep->indices());
+          Value *base = gep->getPointerOperand();
+          if (auto *bc = dyn_cast<CastInst>(base))
+            base = B.CreatePointerCast(bc->getOperand(0), bc->getType());
+          ptr = B.CreateGEP(gep->getSourceElementType(), base, idxs);
+          if (auto *newGep = dyn_cast<GetElementPtrInst>(ptr))
+            newGep->setIsInBounds(gep->isInBounds());
+        } else if (auto *bc = dyn_cast<CastInst>(ptr)) {
+          ptr = B.CreatePointerCast(bc->getOperand(0), bc->getType());
+        }
+        LoadInst *newLi = B.CreateLoad(li->getType(), ptr, li->getName());
+        newLi->setAlignment(li->getAlign());
+        tapeLoads.insert(newLi);
+        cached = newLi;
+      }
+      U->set(cached);
+    }
+  }
+}
+
+void GradientUtils::eraseUnusedTapeLoads() {
+  SmallVector<LoadInst *, 8> toErase;
+  SmallPtrSet<const Value *, 8> toEraseSet;
+  for (const LoadInst *li : tapeLoads) {
+    if (li->use_empty()) {
+      toErase.push_back(const_cast<LoadInst *>(li));
+      toEraseSet.insert(li);
+    }
+  }
+  if (toErase.empty())
+    return;
+  SmallVector<const Value *, 4> invKeysToErase;
+  for (auto pair : invertedPointers) {
+    if (toEraseSet.count(&*pair.second))
+      invKeysToErase.push_back(pair.first);
+  }
+  for (const Value *k : invKeysToErase)
+    invertedPointers.erase(k);
+
+  SmallVector<const Instruction *, 4> unwKeysToErase;
+  for (auto pair : unwrappedLoads) {
+    if (toEraseSet.count(&*pair.second))
+      unwKeysToErase.push_back(pair.first);
+  }
+  for (const Instruction *k : unwKeysToErase)
+    unwrappedLoads.erase(k);
+
+  for (LoadInst *li : toErase) {
+    Value *ptr = li->getPointerOperand();
+    erase(li);
+    while (auto *inst = dyn_cast_or_null<Instruction>(ptr)) {
+      if (!inst->use_empty() ||
+          (!isa<GetElementPtrInst>(inst) && !isa<CastInst>(inst)))
+        break;
+      ptr = inst->getOperand(0);
+      // Clear any ValueHandles referencing dead GEP/cast before erasing.
+      SmallVector<const Instruction *, 2> deadPtrUnw;
+      for (auto pair : unwrappedLoads) {
+        if (&*pair.second == inst)
+          deadPtrUnw.push_back(pair.first);
+      }
+      for (const Instruction *k : deadPtrUnw)
+        unwrappedLoads.erase(k);
+      erase(inst);
+    }
+  }
 }
 
 void GradientUtils::dumpPointers() {

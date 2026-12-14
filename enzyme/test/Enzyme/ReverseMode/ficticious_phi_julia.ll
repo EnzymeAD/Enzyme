@@ -73,13 +73,13 @@ attributes #0 = { allocsize(1) }
 ; CHECK-NEXT:   [[I12:%.+]] = load { ptr, ptr addrspace(10), ptr addrspace(10) }, ptr [[I0]], align 8
 ; CHECK-NEXT:   ret { ptr, ptr addrspace(10), ptr addrspace(10) } [[I12]]
 
-; CHECK: define internal fastcc void @diffejulia_mlogloss_core_3044(ptr addrspace(10) readonly %"pred::Array", ptr addrspace(10) %"pred::Array'", ptr nocapture readonly %tl, ptr nocapture %"tl'", ptr %tapeArg)
+; CHECK: define internal fastcc void @diffejulia_mlogloss_core_3044(ptr addrspace(10) readonly %"pred::Array", ptr addrspace(10) %"pred::Array'", ptr nocapture readonly %tl, ptr nocapture %"tl'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: top:
-; CHECK-NEXT:   [[TRUETAPE:%.+]] = load { ptr addrspace(10), i32 }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
-; CHECK-NEXT:   [[E2:%.+]] = extractvalue { ptr addrspace(10), i32 } [[TRUETAPE]], 1
+; CHECK-NEXT:   [[E2P:%.+]] = getelementptr inbounds {{(\{ ptr addrspace\(10\), i32 \}, ptr %tapeArg, i32 0, i32 1|i8, ptr %tapeArg, i64 8)}}
+; CHECK-NEXT:   [[E2:%.+]] = load i32, ptr [[E2P]], align 4
 ; CHECK-NEXT:   [[ZEXT2:%.+]] = zext i32 [[E2]] to i64
-; CHECK-NEXT:   [[PRIMAL_MEM2:%.+]] = extractvalue { ptr addrspace(10), i32 } [[TRUETAPE]], 0
+; CHECK-NEXT:   [[P0:%.+]] = getelementptr inbounds { ptr addrspace(10), i32 }, ptr %tapeArg, i32 0, i32 0
+; CHECK-NEXT:   [[PRIMAL_MEM2:%.+]] = load ptr addrspace(10), ptr [[P0]], align 8
 ; CHECK-NEXT:   [[NEW_ARRAY2:%.+]] = call ptr addrspace(10) @julia.gc_alloc_obj(ptr null, i64 1)
 ; CHECK-NEXT:   [[I13:%.+]] = addrspacecast ptr addrspace(10) [[NEW_ARRAY2]] to ptr addrspace(11)
 ; CHECK-NEXT:   store ptr addrspace(10) [[PRIMAL_MEM2]], ptr addrspace(11) [[I13]], align 8

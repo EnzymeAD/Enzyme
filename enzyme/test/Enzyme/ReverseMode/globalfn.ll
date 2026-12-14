@@ -128,6 +128,7 @@ attributes #4 = { nounwind "correctly-rounded-divide-sqrt-fp-math"="false" "disa
 ; CHECK-NEXT:   %9 = getelementptr {} (double*, double*, i8*)*, {} (double*, double*, i8*)** %8, i64 1
 ; CHECK-NEXT:   %10 = load {} (double*, double*, i8*)*, {} (double*, double*, i8*)** %9
 ; CHECK-NEXT:   %11 = call {} %10(double* %alloc, double* %"alloc'ipa", i8* %subcache)
+; CHECK-NEXT:   tail call void @free(i8* %subcache)
 ; CHECK-NEXT:   %12 = load double, double* %"alloc'ipa"
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"alloc'ipa"
 ; CHECK-NEXT:   %13 = insertvalue { double } undef, double %12, 0

@@ -67,11 +67,10 @@ entry:
 ; CHECK-NEXT:   ret i8* %malloccall
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffeindirect(double* nocapture readonly %x, double* nocapture %"x'", double* %dxdt, double* %"dxdt'", double %t, i8* %tapeArg)
+; CHECK: define internal { double } @diffeindirect(double* nocapture readonly %x, double* nocapture %"x'", double* %dxdt, double* %"dxdt'", double %t, i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[elt1:.+]] = bitcast i8* %tapeArg to double**
 ; CHECK-NEXT:   %[[unpack:.+]] = load double*, double** %[[elt1]]
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %[[loadc:.+]] = load double, double* %[[unpack]], align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double* %[[unpack]], align 8
 ; CHECK-NEXT:   call void @diffebad(double* %dxdt, double* {{(undef|poison)}})

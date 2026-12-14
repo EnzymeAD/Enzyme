@@ -55,24 +55,32 @@ define void @d_loop(ptr %arr, ptr %darr, i64 %n) {
   ret void
 }
 
-; In ReverseModeGradient (@differec.2), neither subcall tape struct is spilled
-; to a stack alloca; each subcall tape pointer is loaded and freed immediately
-; before its corresponding reverse call.
-; CHECK-LABEL: define internal { double } @differec.2(double %x, i32 %n, double %differeturn, { ptr, double, ptr, double } %tapeArg)
+; In ReverseModeGradient (@differec.2), the heap tape is passed by caller-owned
+; read-only pointer: no full-struct load or stack alloca is emitted, base-case
+; paths perform no tape loads, recursive calls receive their child tape pointer
+; directly, and each child tape is freed by the caller after the call returns.
+; CHECK-LABEL: define internal { double } @differec.2(double %x, i32 %n, double %differeturn, ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(32) %tapeArg)
 ; CHECK-NOT: alloca {
+; CHECK-NOT: load {
+; CHECK: entry:
+; CHECK-NOT: load
+; CHECK-NOT: @free(
 ; CHECK: recurse:
-; CHECK:   %[[TP1:.+]] = extractvalue { ptr, double, ptr, double } %tapeArg, 0
-; CHECK-NEXT:   %[[LD1:.+]] = load { ptr, double, ptr, double }, ptr %[[TP1]]
-; CHECK-NEXT:   tail call void @free(ptr nonnull %[[TP1]])
-; CHECK-NEXT:   call { double } @differec.2(double %{{.+}}, i32 %{{.+}}, double %{{.+}}, { ptr, double, ptr, double } %[[LD1]])
-; CHECK:   %[[TP2:.+]] = extractvalue { ptr, double, ptr, double } %tapeArg, 2
-; CHECK-NEXT:   %[[LD2:.+]] = load { ptr, double, ptr, double }, ptr %[[TP2]]
-; CHECK-NEXT:   tail call void @free(ptr nonnull %[[TP2]])
-; CHECK-NEXT:   call { double } @differec.2(double %{{.+}}, i32 %{{.+}}, double %{{.+}}, { ptr, double, ptr, double } %[[LD2]])
+; CHECK-NOT: load {
+; CHECK:   %[[TP1:.+]] = load ptr, ptr %tapeArg, align 8
+; CHECK-NEXT:   call {{(fast )?}}{ double } @differec.2(double %{{.+}}, i32 %{{.+}}, double %{{.+}}, ptr %[[TP1]])
+; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %[[TP1]])
+; CHECK:   %[[TP2:.+]] = load ptr, ptr %{{.+}}, align 8
+; CHECK-NEXT:   call {{(fast )?}}{ double } @differec.2(double %{{.+}}, i32 %{{.+}}, double %{{.+}}, ptr %[[TP2]])
+; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %[[TP2]])
+; CHECK: invertbase:
+; CHECK-NOT: load
+; CHECK-NOT: @free(
+; CHECK:   br label %invertentry
 
 ; In @diffeloop_caller, the loop caches only 8-byte tape pointers (not the
-; 32-byte tape struct), and defers loading + freeing the heap tape to
-; invertloop.
+; 32-byte tape struct), passes the pointer directly to @differec.2 in
+; invertloop, and frees it after the call returns.
 ; CHECK-LABEL: define internal void @diffeloop_caller(
 ; CHECK: entry:
 ; CHECK:   mul nuw nsw i64 %n, 8
@@ -87,6 +95,6 @@ define void @d_loop(ptr %arr, ptr %darr, i64 %n) {
 ; CHECK:   store ptr %subcache, ptr %{{.+}}, align 8
 ; CHECK: invertloop:
 ; CHECK:   %[[LPTR:.+]] = load ptr, ptr %{{.+}}, align 8
-; CHECK-NEXT:   %[[LLD:.+]] = load { ptr, double, ptr, double }, ptr %[[LPTR]]
-; CHECK-NEXT:   tail call void @free(ptr nonnull %[[LPTR]])
-; CHECK-NEXT:   call { double } @differec.2(double %{{.+}}, i32 2, double %{{.+}}, { ptr, double, ptr, double } %[[LLD]])
+; CHECK-NOT: load {
+; CHECK-NEXT:   call {{(fast )?}}{ double } @differec.2(double %{{.+}}, i32 2, double %{{.+}}, ptr %[[LPTR]])
+; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %[[LPTR]])

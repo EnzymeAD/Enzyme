@@ -67,6 +67,11 @@ entry:
   ret void
 }
 
+; CHECK: define void @dg(
+; CHECK:   %[[DGTAPE:.+]] = call ptr @augmented_g(
+; CHECK-NEXT:   call void @diffeg({{.*}}, ptr %[[DGTAPE]])
+; CHECK-NEXT:   tail call void @free(ptr nonnull %[[DGTAPE]])
+
 ; CHECK: define internal ptr @augmented_g(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   [[TAPEMEM:%[^ ]+]] = tail call noalias nonnull {{.*}}ptr @malloc(i64 16)
@@ -118,16 +123,15 @@ entry:
 ; CHECK-NEXT:   ret ptr [[TAPEMEM]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr %tapeArg)
+; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %truetape = load { ptr, ptr }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; Relevant part: the reverse pass reads %x from the cache on the tape. It had
 ; created its own cache for %x while unwrapping %p; cacheForReverse replaced
 ; that cache with the tape and removed its stores and frees. The cache
 ; allocation stays until then (it was erased with the free before).
-; CHECK-NEXT:   [[R0:%.+]] = extractvalue { ptr, ptr } %truetape, 0
-; CHECK-NEXT:   [[R1:%.+]] = extractvalue { ptr, ptr } %truetape, 1
+; CHECK-NEXT:   [[R0:%.+]] = load ptr, ptr %tapeArg, align 8
+; CHECK-NEXT:   [[R1P:%[0-9]+]] = getelementptr inbounds {{(\{ ptr, ptr \}, ptr %tapeArg, i32 0, i32 1|i8, ptr %tapeArg, i64 8)}}
+; CHECK-NEXT:   [[R1:%.+]] = load ptr, ptr [[R1P]], align 8
 ; CHECK-NEXT:   [[R2:%[0-9]+]] = add i64 %n, -1
 ; CHECK-NEXT:   [[PSIZE:%[^ ]+]] = mul nuw nsw i64 %n, 8
 ; CHECK-NEXT:   [[PCACHE:%[^ ]+]] = tail call noalias nonnull ptr @malloc(i64 [[PSIZE]])
@@ -185,8 +189,7 @@ entry:
 ; CHECK-NEXT:   [[R10:%[0-9]+]] = load double, ptr %"po2'ipg_unwrap", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, ptr %"po2'ipg_unwrap", align 8
 ; CHECK-NEXT:   [[R11:%[0-9]+]] = fadd fast double %"vv'de.1", [[R10]]
-; CHECK-NEXT:   [[R12:%[0-9]+]] = extractvalue { ptr, ptr } %truetape, 1
-; CHECK-NEXT:   [[R13:%[0-9]+]] = getelementptr inbounds double, ptr [[R12]], i64 %"iv'ac.0"
+; CHECK-NEXT:   [[R13:%[0-9]+]] = getelementptr inbounds {{(double|\[8 x i8\])}}, ptr [[R1]], i64 %"iv'ac.0"
 ; CHECK-NEXT:   [[R14:%[0-9]+]] = load double, ptr [[R13]], align 8
 ; CHECK-NEXT:   [[R15:%[0-9]+]] = fmul fast double [[R11]], [[R14]]
 ; CHECK-NEXT:   [[R16:%[0-9]+]] = fadd fast double %"v'de.1", [[R15]]
@@ -199,8 +202,7 @@ entry:
 ; CHECK-NEXT:   br label %invertloop
 ; CHECK-EMPTY:
 ; CHECK-NEXT: invertmerge_phirc:
-; CHECK-NEXT:   [[R21:%[0-9]+]] = extractvalue { ptr, ptr } %truetape, 1
-; CHECK-NEXT:   [[R22:%[0-9]+]] = getelementptr inbounds double, ptr [[R21]], i64 %"iv'ac.0"
+; CHECK-NEXT:   [[R22:%[0-9]+]] = getelementptr inbounds {{(double|\[8 x i8\])}}, ptr [[R1]], i64 %"iv'ac.0"
 ; CHECK-NEXT:   [[R23:%[0-9]+]] = load double, ptr [[R22]], align 8
 ; CHECK-NEXT:   br label %invertmerge_phimerge
 ; CHECK-EMPTY:

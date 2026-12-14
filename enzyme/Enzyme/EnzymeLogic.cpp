@@ -4577,7 +4577,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     assert(augmenteddata);
 
     // TODO VERIFY THIS
-    if (augmenteddata->tapeType && (omp || key.forceAnonymousTape)) {
+    if (augmenteddata->tapeType && omp) {
       IRBuilder<> BuilderZ(gutils->inversionAllocs);
       if (!augmenteddata->tapeType->isEmptyTy()) {
         auto tapep = BuilderZ.CreatePointerCast(
@@ -4589,21 +4589,36 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
             BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
-
-        if (!omp && gutils->FreeMemory) {
-          CreateDealloc(BuilderZ, additionalValue);
-        }
         additionalValue = truetape;
       } else {
-        if (gutils->FreeMemory) {
-          CreateDealloc(BuilderZ, additionalValue);
-        }
         additionalValue = UndefValue::get(augmenteddata->tapeType);
       }
+      gutils->setTape(additionalValue);
+    } else if (augmenteddata->tapeType && key.forceAnonymousTape) {
+      auto *tapeArg = cast<Argument>(additionalValue);
+      unsigned tapeArgNo = tapeArg->getArgNo();
+      const DataLayout &DL = gutils->newFunc->getParent()->getDataLayout();
+      uint64_t tapeSize =
+          DL.getTypeAllocSize(augmenteddata->tapeType).getKnownMinValue();
+      addFunctionNoCapture(gutils->newFunc, tapeArgNo);
+      gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoAlias);
+      gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoFree);
+      if (tapeSize != 0) {
+        gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadOnly);
+#if LLVM_VERSION_MAJOR >= 14
+        gutils->newFunc->addDereferenceableParamAttr(tapeArgNo, tapeSize);
+#else
+        gutils->newFunc->addDereferenceableAttr(
+            tapeArgNo + AttributeList::FirstArgIndex, tapeSize);
+#endif
+        gutils->setTape(additionalValue, augmenteddata->tapeType);
+      } else {
+        gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadNone);
+        gutils->setTape(UndefValue::get(augmenteddata->tapeType));
+      }
+    } else {
+      gutils->setTape(additionalValue);
     }
-
-    // TODO here finish up making recursive structs simply pass in i8*
-    gutils->setTape(additionalValue);
   }
 
   Argument *differetval = nullptr;
@@ -4771,6 +4786,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     restoreCache(gutils, mapping, guaranteedUnreachable);
 
   gutils->eraseFictiousPHIs();
+  gutils->sinkTapeLoadsToReverseUses();
+  gutils->eraseUnusedTapeLoads();
 
   BasicBlock *entry = &gutils->newFunc->getEntryBlock();
 
