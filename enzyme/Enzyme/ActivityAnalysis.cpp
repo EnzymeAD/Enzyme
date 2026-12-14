@@ -2820,7 +2820,7 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
     if (Inserted && isConstantValue(TR, Inserted)) {
       if (EnzymePrintActivity)
         llvm::errs() << " constant instruction as extracted value is inactive "
-                     << *inst << "\n";
+                     << *inst << '\n';
       return true;
     }
   }
