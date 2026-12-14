@@ -20,6 +20,14 @@
 ; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=two_outparams_mixed -S -o /dev/null | FileCheck %s --check-prefix=MIXED
 ; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -print-activity-analysis -activity-analysis-func=aliased_out_and_in -o /dev/null | FileCheck %s --check-prefix=ALIASED; fi
 ; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=aliased_out_and_in -S -o /dev/null | FileCheck %s --check-prefix=ALIASED
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -print-activity-analysis -activity-analysis-func=outparam_returned_ptr -activity-analysis-inactive-args -activity-analysis-duplicated-ret -o /dev/null | FileCheck %s --check-prefix=RETPTRDUP; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=outparam_returned_ptr -activity-analysis-inactive-args -activity-analysis-duplicated-ret -S -o /dev/null | FileCheck %s --check-prefix=RETPTRDUP
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -print-activity-analysis -activity-analysis-func=outparam_returned_ptr -activity-analysis-inactive-args -o /dev/null | FileCheck %s --check-prefix=RETPTRCONST; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=outparam_returned_ptr -activity-analysis-inactive-args -S -o /dev/null | FileCheck %s --check-prefix=RETPTRCONST
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -print-activity-analysis -activity-analysis-func=inactive_call_returned_ptr -activity-analysis-inactive-args -activity-analysis-duplicated-ret -o /dev/null | FileCheck %s --check-prefix=INACTIVERET; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=inactive_call_returned_ptr -activity-analysis-inactive-args -activity-analysis-duplicated-ret -S -o /dev/null | FileCheck %s --check-prefix=INACTIVERET
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -print-activity-analysis -activity-analysis-func=outparam_scalar_into_dup_struct -activity-analysis-duplicated-ret -o /dev/null | FileCheck %s --check-prefix=SCALARDUP; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="print-activity-analysis" -activity-analysis-func=outparam_scalar_into_dup_struct -activity-analysis-duplicated-ret -S -o /dev/null | FileCheck %s --check-prefix=SCALARDUP
 
 @const_tree = external global i8
 
@@ -32,6 +40,8 @@ declare i32 @MPI_Recv(ptr nocapture writeonly, i32, ptr, i32, i32, ptr, ptr)
 declare void @write_zero(ptr nocapture writeonly)
 declare void @write_two_zeros(ptr nocapture writeonly, ptr nocapture writeonly)
 declare void @copy_shifted(ptr nocapture writeonly, ptr nocapture readonly)
+declare void @make_struct(ptr nocapture writeonly sret({ ptr, float }), ptr nocapture readonly)
+declare void @inactive_make_struct(ptr nocapture writeonly sret({ ptr, float }), ptr nocapture readonly) "enzyme_inactive"
 
 ; Case 1: Local returnRoots/sret buffers passed to a call with only constant
 ; readable inputs. Breaking the self-cycle on %roots should prove %roots,
@@ -160,6 +170,51 @@ entry:
   ret double %v
 }
 
+; Case 11 (soundness): A pointer loaded from a nocapture writeonly sret slot
+; and returned in a duplicated return requires the sret slot and callee to stay
+; active so the callee allocates a shadow pointer (even with constant inputs).
+; With a constant return (Case 12), the sret slot and callee remain constant.
+define { ptr, float } @outparam_returned_ptr(ptr %const_x) {
+entry:
+  %innersret = alloca { ptr, float }, align 8
+  call void @make_struct(ptr nocapture writeonly sret({ ptr, float }) %innersret, ptr nocapture readonly %const_x)
+  %p = load ptr, ptr %innersret, align 8
+  %fslot = getelementptr inbounds { ptr, float }, ptr %innersret, i64 0, i32 1
+  %f = load float, ptr %fslot, align 4
+  %s0 = insertvalue { ptr, float } poison, ptr %p, 0
+  %s1 = insertvalue { ptr, float } %s0, float %f, 1
+  ret { ptr, float } %s1
+}
+
+; Case 13 (soundness): An enzyme_inactive callee is not a differentiable writer
+; (no potentialStore), so the sret slot stays constant even when returned.
+define { ptr, float } @inactive_call_returned_ptr(ptr %const_x) {
+entry:
+  %innersret = alloca { ptr, float }, align 8
+  call void @inactive_make_struct(ptr nocapture writeonly sret({ ptr, float }) %innersret, ptr nocapture readonly %const_x)
+  %p = load ptr, ptr %innersret, align 8
+  %fslot = getelementptr inbounds { ptr, float }, ptr %innersret, i64 0, i32 1
+  %f = load float, ptr %fslot, align 4
+  %s0 = insertvalue { ptr, float } poison, ptr %p, 0
+  %s1 = insertvalue { ptr, float } %s0, float %f, 1
+  ret { ptr, float } %s1
+}
+
+; Case 14 (precision): Returning a duplicated struct whose pointer field comes
+; from elsewhere, while only a scalar float loaded through the sret pointer is
+; inserted, keeps the sret slot and callee constant.
+define { ptr, float } @outparam_scalar_into_dup_struct(ptr %active_p) {
+entry:
+  %innersret = alloca { ptr, float }, align 8
+  call void @make_struct(ptr nocapture writeonly sret({ ptr, float }) %innersret, ptr nocapture readonly @const_tree)
+  %p = load ptr, ptr %innersret, align 8
+  %v = load float, ptr %p, align 4
+  %v2 = fadd float %v, 1.0
+  %s0 = insertvalue { ptr, float } poison, ptr %active_p, 0
+  %s1 = insertvalue { ptr, float } %s0, float %v2, 1
+  ret { ptr, float } %s1
+}
+
 attributes #0 = { writeonly }
 !0 = !{}
 
@@ -202,3 +257,21 @@ attributes #0 = { writeonly }
 ; ALIASED: %p0 = getelementptr inbounds [2 x double], ptr %buf, i64 0, i64 0: icv:0 ici:1
 ; ALIASED: call void @copy_shifted({{.*}} %p0, {{.*}} %p1): icv:1 ici:0
 ; ALIASED: %v = load double, ptr %p0, align 8: icv:0 ici:0
+
+; RETPTRDUP: %innersret = alloca { ptr, float }, align 8: icv:0 ici:1
+; RETPTRDUP: call void @make_struct({{.*}} %innersret, {{.*}} %const_x): icv:1 ici:0
+; RETPTRDUP: %p = load ptr, ptr %innersret, align 8: icv:0 ici:{{[01]}}
+
+; RETPTRCONST: %innersret = alloca { ptr, float }, align 8: icv:1 ici:1
+; RETPTRCONST: call void @make_struct({{.*}} %innersret, {{.*}} %const_x): icv:1 ici:1
+; RETPTRCONST: %p = load ptr, ptr %innersret, align 8: icv:1 ici:1
+
+; INACTIVERET: %innersret = alloca { ptr, float }, align 8: icv:1 ici:1
+; INACTIVERET: call void @inactive_make_struct({{.*}} %innersret, {{.*}} %const_x): icv:1 ici:1
+; INACTIVERET: %p = load ptr, ptr %innersret, align 8: icv:1 ici:1
+
+; SCALARDUP: %innersret = alloca { ptr, float }, align 8: icv:1 ici:1
+; SCALARDUP: call void @make_struct({{.*}} %innersret, {{.*}} @const_tree): icv:1 ici:1
+; SCALARDUP: %p = load ptr, ptr %innersret, align 8: icv:1 ici:1
+; SCALARDUP: %v = load float, ptr %p, align 4: icv:1 ici:1
+; SCALARDUP: %v2 = fadd float %v, 1.000000e+00: icv:1 ici:1

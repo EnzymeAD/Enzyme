@@ -2274,6 +2274,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
     Instruction *potentiallyActiveStore = nullptr;
     Instruction *potentialStore = nullptr;
     Instruction *potentiallyActiveLoad = nullptr;
+    Instruction *loadedPtrActiveReturn = nullptr;
 
     // Assume the value (not instruction) is itself active
     // In spite of that can we show that there are either no active stores
@@ -2427,6 +2428,19 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                   if (TR.anyPointer(V)) {
                     for (auto UU : V->users()) {
                       auto U = cast<Instruction>(UU);
+                      if (notForAnalysis.count(U->getParent()))
+                        continue;
+                      if (isa<ReturnInst>(U)) {
+                        if (ActiveReturns != DIFFE_TYPE::CONSTANT) {
+                          if (EnzymePrintActivity)
+                            llvm::errs() << "potential active return via "
+                                            "pointer in load: "
+                                         << *I << " of " << *Val << " via "
+                                         << *U << "\n";
+                          loadedPtrActiveReturn = U;
+                        }
+                        continue;
+                      }
                       if (U->mayWriteToMemory()) {
                         if (!Hypothesis->isConstantInstruction(TR, U)) {
                           if (EnzymePrintActivity)
@@ -2729,6 +2743,12 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
       // investigate more]
       ActiveMemory |= ActiveDown;
 
+      // Similarly, if a pointer loaded from this memory is returned in an
+      // active return and this memory may be written (e.g., by an out-parameter
+      // call allocating the returned pointer), keep this memory active so the
+      // writer creates a shadow pointer instead of returning a constant one.
+      ActiveMemory |= (loadedPtrActiveReturn && potentialStore);
+
       // If we go to an active return and only load it, however, that doesn't
       // transfer derivatives and we can say this memory is inactive
 
@@ -2736,6 +2756,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
         llvm::errs() << " @@MEMSEARCH" << (int)directions << ">" << *Val
                      << " potentiallyActiveLoad=" << potentiallyActiveLoad
                      << " potentialStore=" << potentialStore
+                     << " loadedPtrActiveReturn=" << loadedPtrActiveReturn
                      << " ActiveUp=" << ActiveUp << " ActiveDown=" << ActiveDown
                      << " ActiveMemory=" << ActiveMemory << "\n";
 
