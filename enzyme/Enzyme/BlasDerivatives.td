@@ -187,6 +187,18 @@ class DiagUpdateSPMV<string _tmp> {
   string unused = _tmp;
 }
 
+class MatAxpby<string _tmp = ""> {
+  string unused = _tmp;
+}
+
+class TriMatMulAdd<string _tmp = ""> {
+  string unused = _tmp;
+}
+
+class TriVecMulAdd<string _tmp = ""> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -347,7 +359,12 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   )
                   ),
                   /* x      */  (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
-                  ]
+                  ],
+                  // FWD: dx = op(A) dx + op(tri(dA)) x
+                  (Seq<[], [], 1>
+                    (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x)),
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, (Shadow $A), $x, (Shadow $x))
+                  )
                   >;
 // 
 def ger : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
@@ -443,7 +460,13 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                     )
                     ),
                     /* B   */ (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
-                  ]
+                  ],
+                  // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B (side 'L', analogously for side 'R')
+                  (Seq<[], ["dalpha"], 1>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
+                    (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                  )
                   >;
 
 def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $B, $ldb, $beta, $C, $ldc),
@@ -688,7 +711,12 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                       (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"tri">, $n, (Shadow $A))
                       ),
                   /* b     */ (BlasCall<"trtrs"> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>),
-                  ]
+                  ],
+                  // FWD (after primal trtrs): dB = op(A) \ (dB - op(tri(dA)) B)
+                  (Seq<[], [], 0>
+                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                    (BlasCall<"trtrs"> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                  )
                   >;
 
 def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy, $ap),

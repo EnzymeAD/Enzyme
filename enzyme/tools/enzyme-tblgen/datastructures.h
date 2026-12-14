@@ -45,6 +45,10 @@ bool isVecLikeArg(ArgType ty);
 // Whether the blas function returns an active value
 bool has_active_return(StringRef str);
 
+bool isArgUsed(ArrayRef<SMLoc> loc, StringRef toFind, const DagInit *toSearch,
+               ArrayRef<std::string> nameVec,
+               const DenseMap<size_t, ArgType> &argTypesFull);
+
 class TGPattern;
 
 /// Subset of the general pattern info,

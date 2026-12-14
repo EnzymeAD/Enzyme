@@ -76,7 +76,7 @@ bool isVecLikeArg(ArgType ty) {
   return false;
 }
 
-bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
+bool isArgUsed(ArrayRef<SMLoc> loc, StringRef toFind, const DagInit *toSearch,
                ArrayRef<std::string> nameVec,
                const DenseMap<size_t, ArgType> &argTypesFull) {
   auto Def = cast<DefInit>(toSearch->getOperator())->getDef();
@@ -85,9 +85,9 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
   // However, consider the extra added inc.
   if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (toSearch->getNumArgs() != 1)
-      PrintFatalError(rule->getLoc(), "only single op shadow supported");
+      PrintFatalError(loc, "only single op shadow supported");
     if (!toSearch->getArgName(0))
-      PrintFatalError(rule->getLoc(), "only shadow of arg name is supported");
+      PrintFatalError(loc, "only shadow of arg name is supported");
 
     auto name = toSearch->getArgName(0)->getAsUnquotedString();
 
@@ -99,10 +99,9 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
       }
     }
     if (argPosition == (size_t)(-1)) {
-      PrintFatalError(rule->getLoc(),
-                      Twine("arg '") + name +
-                          "' (pos=" + std::to_string(argPosition) +
-                          ") not in inverted nameMap isArgUsed(1)!");
+      PrintFatalError(loc, Twine("arg '") + name +
+                               "' (pos=" + std::to_string(argPosition) +
+                               ") not in inverted nameMap isArgUsed(1)!");
     }
     auto ty = argTypesFull.lookup(argPosition);
     if (ty == ArgType::vincData || ty == ArgType::mldData) {
@@ -120,7 +119,7 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
   for (size_t i = 0; i < toSearch->getNumArgs(); i++) {
     if (auto arg = dyn_cast<DagInit>(toSearch->getArg(i))) {
       // os << " Recursing. Magic!\n";
-      if (isArgUsed(rule, toFind, arg, nameVec, argTypesFull))
+      if (isArgUsed(loc, toFind, arg, nameVec, argTypesFull))
         return true;
     } else {
       auto name = toSearch->getArgNameStr(i);
@@ -150,10 +149,9 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
             }
           }
           if (argPosition == (size_t)(-1)) {
-            PrintFatalError(rule->getLoc(),
-                            Twine("arg '") + name +
-                                "' (pos=" + std::to_string(argPosition) +
-                                ") not in inverted nameMap isArgUsed(1)!");
+            PrintFatalError(loc, Twine("arg '") + name +
+                                     "' (pos=" + std::to_string(argPosition) +
+                                     ") not in inverted nameMap isArgUsed(1)!");
           }
           auto ty = argTypesFull.lookup(argPosition);
           if (ty == ArgType::vincData) {
@@ -186,6 +184,12 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
     }
   }
   return false;
+}
+
+bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
+               ArrayRef<std::string> nameVec,
+               const DenseMap<size_t, ArgType> &argTypesFull) {
+  return isArgUsed(rule->getLoc(), toFind, toSearch, nameVec, argTypesFull);
 }
 
 Rule::Rule(TGPattern *pattern, ArrayRef<std::string> nameVec,

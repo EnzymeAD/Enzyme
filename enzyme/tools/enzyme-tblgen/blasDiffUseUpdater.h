@@ -7,12 +7,33 @@
 #include "enzyme-tblgen.h"
 #include "llvm/Support/raw_ostream.h"
 
+inline void
+collectForwardUnits(const llvm::DagInit *dag,
+                    llvm::SmallVectorImpl<const llvm::DagInit *> &out) {
+  auto *Def = llvm::cast<llvm::DefInit>(dag->getOperator())->getDef();
+  if (Def->getName() == "InactiveArgSpec" ||
+      Def->isSubClassOf("InactiveArgSpec"))
+    return;
+  if (Def->isSubClassOf("Seq") || Def->isSubClassOf("FAdd") ||
+      Def->getName() == "FirstUse" || Def->isSubClassOf("FirstUse")) {
+    for (size_t i = 0; i < dag->getNumArgs(); i++) {
+      if (auto *subDag = llvm::dyn_cast<llvm::DagInit>(dag->getArg(i)))
+        collectForwardUnits(subDag, out);
+    }
+    return;
+  }
+  out.push_back(dag);
+}
+
 inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
   auto typeMap = pattern.getArgTypeMap();
   auto argUsers = pattern.getArgUsers();
   bool lv23 = pattern.isBLASLevel2or3();
   auto nameVec = pattern.getArgNames();
   auto actArgs = pattern.getActiveArgs();
+  const auto *duals = pattern.getDuals();
+  llvm::SmallVector<const llvm::DagInit *, 4> fwdUnits;
+  collectForwardUnits(duals, fwdUnits);
 
   auto name = pattern.getName();
   if (name == "lascl")
@@ -92,6 +113,31 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
 
     os << "  if (val == arg_" << argname
        << " || gutils->usedInRooting(CI, valTys, val, shadow)) {\n";
+
+    if (!fwdUnits.empty()) {
+      os << "    if (mode == DerivativeMode::ForwardMode || "
+            "mode == DerivativeMode::ForwardModeSplit) {\n";
+      for (const llvm::DagInit *unit : fwdUnits) {
+        llvm::StringSet<> shadows;
+        collectShadows(pattern, unit, shadows);
+        std::string cond;
+        for (const auto &s : shadows.keys()) {
+          if (!cond.empty())
+            cond += " && ";
+          cond += "active_" + s.str();
+        }
+        if (cond.empty())
+          cond = "true";
+        if (shadows.count(argname)) {
+          os << "      if (shadow && (" << cond << ")) return true;\n";
+        }
+        if (isArgUsed(pattern.getLoc(), argname, unit, nameVec, typeMap)) {
+          os << "      if (!shadow && (" << cond << ")) return true;\n";
+        }
+      }
+      os << "      if (mode == DerivativeMode::ForwardMode) return false;\n";
+      os << "    }\n";
+    }
 
     // We need the shadow of the value we're updating
     if (typeMap[argPos] == ArgType::fp) {
