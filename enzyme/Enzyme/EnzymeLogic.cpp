@@ -1639,8 +1639,7 @@ bool legalCombinedForwardReverse(
       }
       return;
     }
-    if (!I->getType()->isVoidTy() &&
-        gutils->TR.query(I)[{-1}].isPossiblePointer() &&
+    if (!I->getType()->isVoidTy() && gutils->TR.anyPointer(I) &&
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Shadow>(
             gutils, I, DerivativeMode::ReverseModeCombined, oldUnreachable)) {
       legal = false;
@@ -2779,7 +2778,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           Value *invertri = nullptr;
           if (gutils->isConstantValue(orig_oldval)) {
             if (!gutils->runtimeActivity &&
-                gutils->TR.query(orig_oldval)[{-1}].isPossiblePointer()) {
+                gutils->TR.anyPointer(orig_oldval)) {
               if (!isa<UndefValue>(orig_oldval) &&
                   !isa<ConstantPointerNull>(orig_oldval)) {
                 std::string str;
@@ -3383,8 +3382,7 @@ void createTerminator(DiffeGradientUtils *gutils, BasicBlock *oBB,
     bool floatLike = rt->isFPOrFPVectorTy();
     if (!floatLike && TR.getReturnAnalysis().Inner0().isPossiblePointer()) {
       if (gutils->isConstantValue(ret)) {
-        if (!gutils->runtimeActivity &&
-            TR.query(ret)[{-1}].isPossiblePointer()) {
+        if (!gutils->runtimeActivity && TR.anyPointer(ret)) {
           if (!isa<UndefValue>(ret) && !isa<ConstantPointerNull>(ret)) {
             std::string str;
             raw_string_ostream ss(str);

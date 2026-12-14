@@ -812,7 +812,7 @@ public:
 
     //! Store inverted pointer loads that need to be cached for use in reverse
     //! pass
-    if (vd[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(&I)) {
       auto found = gutils->invertedPointers.find(&I);
       if (found != gutils->invertedPointers.end()) {
         Instruction *placeholder = cast<Instruction>(&*found->second);
@@ -7550,7 +7550,7 @@ public:
           if (EnzymeJuliaAddrLoad && isSpecialPtr(a->getType()))
             continue;
           // if could not be a pointer, it cannot be freed
-          if (!TR.query(a)[{-1}].isPossiblePointer())
+          if (!TR.anyPointer(a))
             continue;
           // if active value, we need to do memory preservation
           if (!gutils->isConstantValue(a)) {

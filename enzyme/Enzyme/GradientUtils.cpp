@@ -9738,7 +9738,7 @@ void GradientUtils::forceAugmentedReturns() {
         continue; //! op->getType()->isPointerTy() &&
                   //! !op->getType()->isIntegerTy()) {
 
-      if (!TR.query(inst)[{-1}].isPossiblePointer())
+      if (!TR.anyPointer(inst))
         continue;
 
       if (isa<LoadInst>(inst)) {
@@ -10116,7 +10116,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
 
       // If loaded value is an int or pointer, may need
       // to preserve initialization within the primal.
-      auto TT = TR.query(load)[{-1}];
+      auto TT = TR.queryOrTrueType(load)[{-1}];
       if (!TT.isFloat()) {
         shadowPointerLoads.push_back(cur);
       }
