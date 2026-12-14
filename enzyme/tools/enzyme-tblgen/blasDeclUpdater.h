@@ -242,8 +242,7 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
   {
     const auto &patterns = RK.getAllDerivedDefinitions("CallPattern");
     for (const Record *pattern : patterns) {
-      if (!isInLLVMVersionRange(pattern))
-        continue;
+      LLVMVersionGuard VersionGuard(os, pattern);
       auto tree = pattern->getValueAsDag("PatternToMatch");
       os << "  if ((";
       bool prev = false;
