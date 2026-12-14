@@ -6,6 +6,7 @@
 #include "Analysis/ActivityAnnotations.h"
 #include "mlir/IR/Block.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "llvm/ADT/MapVector.h"
 
 namespace mlir {
 
@@ -101,6 +102,19 @@ private:
   /// activity.
   llvm::SmallPtrSet<Value, 1> DeducingPointers;
 
+  /// Root analyzer owning the active-use record shared across hypotheses.
+  ActivityAnalyzer *const root;
+
+  /// Values known to have a ConstantOperations-only active use, appended
+  /// downstream-first with the relied-on user (or null), plus each user's
+  /// earliest index. Truncated on the root / capped via activeUseLimit on
+  /// hypotheses when an op enters ConstantOperations.
+  llvm::MapVector<Value, Operation *> activeUses;
+  DenseMap<Operation *, unsigned> activeUseOpPos;
+  unsigned activeUseLimit = ~0U;
+
+  void addConstantOperation(Operation *op);
+
 public:
   /// Construct the analyzer from the a previous set of constant and active
   /// values and whether returns are active. The all arguments of the functions
@@ -117,7 +131,7 @@ public:
       : notForAnalysis(notForAnalysis_), readOnlyCache(readOnlyCache_),
         ActiveReturns(ActiveReturns), directions(UP | DOWN),
         ConstantValues(ConstantValues.begin(), ConstantValues.end()),
-        ActiveValues(ActiveValues.begin(), ActiveValues.end()) {}
+        ActiveValues(ActiveValues.begin(), ActiveValues.end()), root(this) {}
 
   /// Return whether this operation is known not to propagate adjoints
   /// Note that operations could return an active pointer, but
@@ -147,7 +161,8 @@ private:
         readOnlyCache(Other.readOnlyCache), ActiveReturns(Other.ActiveReturns),
         directions(directions), ConstantOperations(Other.ConstantOperations),
         ActiveOperations(Other.ActiveOperations),
-        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues) {
+        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        root(Other.root), activeUseLimit(Other.activeUseLimit) {
     // DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);
