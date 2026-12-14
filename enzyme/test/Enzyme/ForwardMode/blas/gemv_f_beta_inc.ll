@@ -21,5 +21,6 @@ entry:
 }
 
 ; CHECK: define internal void @fwddiffef(ptr %trans, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %x, ptr %incx, ptr %beta, ptr %"beta'", ptr %y, ptr %"y'", ptr %incy)
+; CHECK: call void @dscal_64_(ptr %{{[0-9]+}}, ptr %beta, ptr %"y'", ptr %incy)
 ; CHECK: call void @daxpy_64_(ptr %{{[0-9]+}}, ptr %"beta'", ptr %y, ptr %incy, ptr %"y'", ptr %incy)
 ; CHECK: call void @dgemv_64_(ptr %trans, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %x, ptr %incx, ptr %beta, ptr %y, ptr %incy, i64 1)
