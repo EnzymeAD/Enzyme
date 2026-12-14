@@ -2189,6 +2189,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     bool potentiallyActiveStore = false;
     bool potentialStore = false;
     bool potentiallyActiveLoad = false;
+    Operation *loadedPtrActiveReturn = nullptr;
 
     // Assume the value (not instruction) is itself active
     // In spite of that can we show that there are either no active stores
@@ -2336,7 +2337,8 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
 
       // If we haven't already shown a potentially active load
       // check if this loads the given value and is active
-      if (!potentiallyActiveLoad && isRefSet(modRef)) {
+      if ((!potentiallyActiveLoad || !potentiallyActiveStore) &&
+          isRefSet(modRef)) {
         if (EnzymePrintActivity)
           llvm::errs() << "potential active load: " << *op << "\n";
         if (isa<enzyme::LoadLikeInterface>(op)) {
@@ -2355,11 +2357,38 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                   if (Seen.count(V))
                     return false;
                   Seen.insert(V);
-                  // TODO: in absence of MLIR type analysis, assume everything
-                  // is a possible pointer.
-                  //
-                  if (TR.query(V)[{-1}].isPossiblePointer()) {
+                  if (TR.anyPointer(V)) {
                     for (Operation *user : V.getUsers()) {
+                      if (notForAnalysis.count(user->getBlock()))
+                        continue;
+                      if (auto termUsers =
+                              getPotentialTerminatorUsers(user, V)) {
+                        for (Value target : *termUsers) {
+                          if (target != Val &&
+                              !Hypothesis->isConstantValue(TR, target)) {
+                            if (loadCheck(target, Seen))
+                              return true;
+                          }
+                        }
+                        continue;
+                      }
+                      if (isFunctionReturn(user)) {
+                        assert(user->getOperands().size() ==
+                               ActiveReturns.size());
+                        for (auto &&[retval, act] :
+                             llvm::zip(user->getOperands(), ActiveReturns)) {
+                          if (retval == V && act != DIFFE_TYPE::CONSTANT) {
+                            if (EnzymePrintActivity)
+                              llvm::errs() << "potential active return via "
+                                              "pointer in load: "
+                                           << *op << " of " << Val << " via "
+                                           << *user << '\n';
+                            loadedPtrActiveReturn = user;
+                            break;
+                          }
+                        }
+                        continue;
+                      }
                       if (mayWriteToMemory(user)) {
                         if (!Hypothesis->isConstantOperation(TR, user)) {
                           if (EnzymePrintActivity)
@@ -2445,7 +2474,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                   llvm::any_of(op->getResults(), [&](Value V) -> bool {
                     return !Hypothesis->DeducingPointers.count(V) &&
                            !Hypothesis->isConstantValue(TR, V) &&
-                           TR.query(V)[{-1}].isPossiblePointer();
+                           TR.anyPointer(V);
                   })) {
                 if (EnzymePrintActivity)
                   llvm::errs() << "potential active store via pointer in "
@@ -2655,6 +2684,12 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
       // investigate more]
       ActiveMemory |= ActiveDown;
 
+      // Similarly, if a pointer loaded from this memory is returned in an
+      // active return and this memory may be written (e.g., by an out-parameter
+      // call or store into the slot), keep this memory active so the writer
+      // maintains a shadow pointer instead of returning a constant one.
+      ActiveMemory |= (loadedPtrActiveReturn && potentialStore);
+
       // If we go to an active return and only load it, however, that doesnt
       // transfer derivatives and we can say this memory is inactive
 
@@ -2662,8 +2697,9 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         llvm::errs() << " @@MEMSEARCH" << (int)directions << ">" << Val
                      << " potentiallyActiveLoad=" << potentiallyActiveLoad
                      << " potentialStore=" << potentialStore
+                     << " loadedPtrActiveReturn=" << loadedPtrActiveReturn
                      << " ActiveUp=" << ActiveUp << " ActiveDown=" << ActiveDown
-                     << " ActiveMemory=" << ActiveMemory << "\n";
+                     << " ActiveMemory=" << ActiveMemory << '\n';
 
       if (ActiveMemory) {
         ActiveValues.insert(Val);

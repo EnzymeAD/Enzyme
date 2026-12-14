@@ -2436,7 +2436,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                             llvm::errs() << "potential active return via "
                                             "pointer in load: "
                                          << *I << " of " << *Val << " via "
-                                         << *U << "\n";
+                                         << *U << '\n';
                           loadedPtrActiveReturn = U;
                         }
                         continue;
@@ -2758,7 +2758,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                      << " potentialStore=" << potentialStore
                      << " loadedPtrActiveReturn=" << loadedPtrActiveReturn
                      << " ActiveUp=" << ActiveUp << " ActiveDown=" << ActiveDown
-                     << " ActiveMemory=" << ActiveMemory << "\n";
+                     << " ActiveMemory=" << ActiveMemory << '\n';
 
       if (ActiveMemory) {
         ActiveValues.insert(Val);

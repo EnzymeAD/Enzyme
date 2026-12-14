@@ -114,6 +114,8 @@ public:
 
   MConcreteType firstPointer(size_t num, Value val, bool errIfNotFound = true,
                              bool pointerIntSame = false) const;
+
+  bool anyPointer(Value val) const;
 };
 
 class MEnzymeLogic {
