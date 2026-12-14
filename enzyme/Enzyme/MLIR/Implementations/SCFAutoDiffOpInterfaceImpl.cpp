@@ -18,7 +18,9 @@
 #include "Interfaces/EnzymeLogic.h"
 #include "Interfaces/GradientUtilsReverse.h"
 #include "Passes/RemovalUtils.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -32,6 +34,31 @@
 
 using namespace mlir;
 using namespace mlir::enzyme;
+
+/// Returns true if `region` is a single-block `scf.reduce` reducer that
+/// combines its two block arguments using an additive operation
+/// (`arith.addf`, `arith.addi`, or `complex.add`).
+static bool isAdditiveReducer(Region &region) {
+  if (!llvm::hasSingleElement(region))
+    return false;
+  Block &block = region.front();
+  if (block.getNumArguments() != 2)
+    return false;
+  // Ensure the block contains only the combiner operation and terminator,
+  // since `matchReduction` only inspects the def-use chain of the combiner.
+  if (block.empty() || llvm::hasSingleElement(block) ||
+      std::next(block.begin(), 2) != block.end())
+    return false;
+  if (!isa<scf::ReduceReturnOp>(block.getTerminator()))
+    return false;
+
+  SmallVector<Operation *> combinerOps;
+  Value reducedVal =
+      matchReduction({block.getArgument(1)}, /*redPos=*/0, combinerOps);
+  if (reducedVal != block.getArgument(0) || combinerOps.size() != 1)
+    return false;
+  return isa<arith::AddFOp, arith::AddIOp, complex::AddOp>(combinerOps.front());
+}
 
 namespace {
 #include "Implementations/SCFDerivatives.inc"
@@ -601,18 +628,23 @@ struct ParallelOpEnzymeOpsRemover
         otherParallelOp,
         newOtherParOp.getResults().slice(0, otherParallelOp.getNumResults()));
 
-    if (operands.size() >= 1) {
+    unsigned numOldReductions =
+        newOtherParOp.getBody()->getTerminator()->getNumRegions();
+    if (operands.size() > numOldReductions) {
       OpBuilder::InsertionGuard guard(rewriter);
       Operation *oldTerm = newOtherParOp.getBody()->getTerminator();
       rewriter.setInsertionPointToEnd(newOtherParOp.getBody());
       auto term = scf::ReduceOp::create(rewriter, newOtherParOp.getLoc(),
                                         oldTerm->getOperands());
 
-      for (auto [reg, operand] :
-           llvm::zip_equal(term->getRegions(), operands)) {
-        Block *b = &reg.front();
+      for (unsigned i = 0; i < numOldReductions; ++i)
+        term->getRegion(i).takeBody(oldTerm->getRegion(i));
+
+      for (unsigned i = numOldReductions; i < operands.size(); ++i) {
+        Block *b = &term->getRegion(i).front();
         rewriter.setInsertionPointToEnd(b);
 
+        Value operand = operands[i];
         auto Ty = cast<AutoDiffTypeInterface>(operand.getType());
         Value reduced = Ty.createAddOp(rewriter, operand.getLoc(),
                                        b->getArgument(0), b->getArgument(1));
@@ -648,10 +680,20 @@ struct ParallelOpInterfaceReverse
                                          MGradientUtilsReverse *gutils,
                                          SmallVector<Value> caches) const {
     auto parallelOp = cast<scf::ParallelOp>(op);
-    if (parallelOp.getNumReductions() != 0) {
-      return parallelOp.emitError()
-             << "parallel reductions not yet implemented\n";
-    }
+    auto reduceOp = cast<scf::ReduceOp>(parallelOp.getBody()->getTerminator());
+
+    FailureOr<SmallVector<Value>> incomingGradients =
+        enzyme::detail::collectParallelReductionGradients(
+            parallelOp, builder, gutils, [&](unsigned i) -> LogicalResult {
+              if (!isAdditiveReducer(reduceOp.getRegion(i))) {
+                return parallelOp.emitError()
+                       << "reverse mode of non-additive scf.parallel "
+                          "reductions is not yet implemented";
+              }
+              return success();
+            });
+    if (failed(incomingGradients))
+      return failure();
 
     unsigned loopCount = parallelOp.getNumLoops();
     SmallVector<Value> bounds = llvm::map_to_vector(
@@ -678,6 +720,9 @@ struct ParallelOpInterfaceReverse
 
       bodyBuilder.setInsertionPoint(revBB->getTerminator());
 
+      enzyme::detail::propagateResultGradients(
+          reduceOp->getOperands(), *incomingGradients, gutils, bodyBuilder);
+
       auto first = oBB->rbegin();
       first++; // skip terminator
 
@@ -690,6 +735,10 @@ struct ParallelOpInterfaceReverse
     }
 
     gutils->AtomicAdd = wasAtomic;
+
+    enzyme::detail::propagateResultGradients(
+        parallelOp.getInitVals(), *incomingGradients, gutils, builder);
+
     return success(valid);
   }
 
@@ -979,9 +1028,8 @@ struct ParallelOpADDataFlow
   }
   SmallVector<Value> getPotentialIncomingValuesArg(Operation *op,
                                                    BlockArgument arg) const {
-    // TO DO:  do we need this?
-    assert(0);
-    return SmallVector<Value>();
+    // scf.parallel block arguments are induction variables only.
+    return {};
   }
   SmallVector<Value> getPotentialTerminatorUsers(Operation *op, Operation *term,
                                                  Value val) const {
