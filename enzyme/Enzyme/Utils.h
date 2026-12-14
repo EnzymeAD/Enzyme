@@ -2635,6 +2635,26 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
 
+/// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
+/// library called by \p calledName.
+/// \p args are [layout or handle,] m, n, alpha, X, ldx, beta, Y, ldy.
+void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dB += alpha * op(tri(dA)) * B if side is left, and
+/// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+/// that uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, trans, diag, m, n, alpha, dA,
+/// lda, B, ldb, dB, lddb.
+void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 /// Emit dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA that uplo
 /// selects, without its diagonal if diag is unit.
 /// \p args are [layout or handle,] uplo, trans, diag, n, dA, lda, x, incx, dx,
