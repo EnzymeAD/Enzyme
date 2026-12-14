@@ -1985,6 +1985,10 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
   // Forward mode derivatives that are emitted by a function in Utils.cpp,
   // which is given the arguments of the rule.
   const char *helper = nullptr;
+  if (Def->isSubClassOf("MatAxpby"))
+    helper = "callMatAxpby";
+  if (Def->isSubClassOf("TriMatMulAdd"))
+    helper = "callTriMatMulAdd";
   if (Def->isSubClassOf("TriVecMulAdd"))
     helper = "callTriVecMulAdd";
   if (helper) {

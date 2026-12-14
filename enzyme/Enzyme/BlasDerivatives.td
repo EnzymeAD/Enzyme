@@ -187,6 +187,20 @@ class DiagUpdateSPMV<string _tmp> {
   string unused = _tmp;
 }
 
+// (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y):
+// Y = beta * Y + alpha * X for m x n matrices.
+class MatAxpby<string _tmp> {
+  string unused = _tmp;
+}
+
+// (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB):
+// dB += alpha * op(tri(dA)) * B if side is left, and
+// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+// selected by uplo, without its diagonal if diag is unit.
+class TriMatMulAdd<string _tmp> {
+  string unused = _tmp;
+}
+
 // (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, dA, x, dx):
 // dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA selected by uplo,
 // without its diagonal if diag is unit.
@@ -455,7 +469,14 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                     )
                     ),
                     /* B   */ (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
-                  ]
+                  ],
+                  // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
+                  // (and multiplied from the right for side 'R').
+                  (Seq<[], ["dalpha"], 1>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
+                    (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                  )
                   >;
 
 def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $B, $ldb, $beta, $C, $ldc),
@@ -700,7 +721,12 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                       (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"tri">, $n, (Shadow $A))
                       ),
                   /* b     */ (BlasCall<"trtrs"> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>),
-                  ]
+                  ],
+                  // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
+                  (Seq<[], [], 0>
+                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                    (BlasCall<"trtrs"> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                  )
                   >;
 
 def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy, $ap),
