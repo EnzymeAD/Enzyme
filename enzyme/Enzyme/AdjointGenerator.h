@@ -6680,7 +6680,8 @@ public:
         } else {
           BuilderZ.SetInsertPoint(BuilderZ.GetInsertPoint()->getNextNode());
           eraseIfUnused(call, /*erase*/ true, /*check*/ false);
-          gutils->originalToNewFn[&call] = augmentcall;
+          if (call.getType()->isVoidTy())
+            gutils->originalToNewFn[&call] = augmentcall;
           gutils->newToOriginalFn[augmentcall] = &call;
         }
 
@@ -7153,7 +7154,8 @@ public:
         }
       }
 
-      gutils->originalToNewFn[&call] = retval ? retval : diffes;
+      if (retval || call.getType()->isVoidTy())
+        gutils->originalToNewFn[&call] = retval ? retval : diffes;
       gutils->newToOriginalFn.erase(newCall);
       gutils->newToOriginalFn[retval ? retval : diffes] = &call;
 
@@ -7190,7 +7192,8 @@ public:
       } else {
         eraseIfUnused(call, /*erase*/ true, /*check*/ false);
         if (augmentcall) {
-          gutils->originalToNewFn[&call] = augmentcall;
+          if (call.getType()->isVoidTy())
+            gutils->originalToNewFn[&call] = augmentcall;
           gutils->newToOriginalFn.erase(newCall);
           gutils->newToOriginalFn[augmentcall] = &call;
         }
