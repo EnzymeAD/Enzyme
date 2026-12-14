@@ -388,6 +388,7 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
   auto termIface = dyn_cast<RegionBranchTerminatorOpInterface>(origTerminator);
   auto regionBranchOp =
       dyn_cast<RegionBranchOpInterface>(origTerminator->getParentOp());
+  bool hasForwardedOperands = false;
   if (termIface && regionBranchOp) {
 
     SmallVector<RegionSuccessor> successors;
@@ -397,6 +398,9 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
 
     for (auto &successor : successors) {
       OperandRange operandRange = termIface.getSuccessorOperands(successor);
+      if (operandRange.empty())
+        continue;
+      hasForwardedOperands = true;
       ValueRange targetValues =
           successor.isOperation()
               ? parentOp->getResults()
@@ -411,10 +415,11 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
           operandsToShadow.insert(operandRange.getBeginOperandIndex() + i);
       }
     }
-  } else {
-    // The parent may carry more results than its terminator forwards (a gpu
-    // wrapper's token-like result has no yield operand); only the paired
-    // results can be shadowed.
+  }
+  if (!hasForwardedOperands) {
+    // Reductions (e.g., affine.parallel) and non-RegionBranch ops do not expose
+    // yielded operands as forwarded successor operands; pair the common prefix
+    // with the parent's results positionally.
     size_t numPaired = std::min<size_t>(parentOp->getNumResults(),
                                         origTerminator->getNumOperands());
     for (auto res : parentOp->getResults().take_front(numPaired)) {
@@ -468,6 +473,8 @@ LogicalResult mlir::enzyme::detail::controlFlowForwardHandler(
 
     OperandRange operandRange =
         iface.getSuccessorOperands(regionBranchOp, successor);
+    if (operandRange.empty())
+      continue;
 
     ValueRange targetValues =
         successor.isOperation() ? op->getResults()
