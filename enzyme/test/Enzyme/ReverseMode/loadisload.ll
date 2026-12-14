@@ -1691,7 +1691,7 @@ declare void @free(i8* %0)
 !1602 = !DILocation(line: 0, scope: !1510)
 
 
-; CHECK: define internal fastcc { float } @diffejulia__mapreduce_kernel__1426(i64* readonly %sz, float %arrayref, i8* %tapeArg)
+; CHECK: define internal fastcc { float } @diffejulia__mapreduce_kernel__1426(i64* readonly %sz, float %arrayref, i8* noalias nocapture dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"iv'ac" = alloca i64, align 8
 ; CHECK-NEXT:   %"iv1'ac" = alloca i64, align 8

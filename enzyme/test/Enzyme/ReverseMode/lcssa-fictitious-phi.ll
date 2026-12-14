@@ -39,7 +39,7 @@ entry:
 
 declare i8* @__enzyme_virtualreverse(...)
 
-; CHECK: define internal { double } @diffemygamma(double %x, double %differeturn, {{i8\*|ptr}} %tapeArg)
+; CHECK: define internal { double } @diffemygamma(double %x, double %differeturn, {{i8\*|ptr}} noalias {{(nocapture|captures\(none\))}} dereferenceable({{[0-9]+}}) %tapeArg)
 
 ; CHECK: invertloop2:
 ; CHECK:   %[[divadj:.+]] = fdiv fast double %"z.div'de.0", %{{.+}}

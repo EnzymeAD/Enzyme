@@ -26,7 +26,7 @@ entry:
   ret double %call
 }
 
-; CHECK: define internal { double } @diffemid(double** %rp, double** %"rp'", double %x, double %differeturn, i8* %tapeArg) 
+; CHECK: define internal { double } @diffemid(double** %rp, double** %"rp'", double %x, double %differeturn, i8* noalias nocapture dereferenceable(24) %tapeArg) 
 ; THIS MUST NOT CONTAIN NOUNDEF OR NONNULL
 ; UNDEF:  call void @diffesubsq(double** undef, double** undef, double* %r, double* %"r'ipc")
 ; ZERO:  call void @diffesubsq(double** null, double** null, double* %r, double* %"r'ipc")

@@ -16,7 +16,7 @@ bb:
   ret void
 }
 
-; CHECK: define internal void @diffejulia___2553_inner.1(double* %arg, double* %"arg'", double %arg2, i8* %tapeArg)
+; CHECK: define internal void @diffejulia___2553_inner.1(double* %arg, double* %"arg'", double %arg2, i8* noalias nocapture %tapeArg)
 ; CHECK-NEXT: bb:
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"g'ipg" = getelementptr double, double* %"arg'", i32 1
