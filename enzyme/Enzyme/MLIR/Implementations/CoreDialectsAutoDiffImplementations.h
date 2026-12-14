@@ -64,6 +64,14 @@ LogicalResult memoryIdentityForwardHandler(Operation *op, OpBuilder &builder,
                                            MGradientUtils *gutils,
                                            ArrayRef<int> storedVals);
 
+// Implements the reverse-mode shadow of an op whose results are views of the
+// operands at ptrArgs (-1 for all operands): clones the op onto the shadows of
+// those operands. Fails if an active result is not of a mutable type or one of
+// those operands is constant.
+LogicalResult memoryViewIdentityShadowHandler(Operation *op, OpBuilder &builder,
+                                              MGradientUtilsReverse *gutils,
+                                              ArrayRef<int> ptrArgs);
+
 // Implements shadow initialization differentiation of allocation
 LogicalResult allocationForwardHandler(Operation *op, OpBuilder &builder,
                                        MGradientUtils *gutils, bool zero);
@@ -167,6 +175,31 @@ public:
 
     return memoryIdentityForwardHandler(
         op, builder, gutils, std::initializer_list<int>{storedvals...});
+  }
+};
+
+// Implements the reverse autodiff interface for operations whose results are
+// views of the operands at ptrargs.
+template <typename OpTy, int... ptrargs>
+class AutoDiffUsingMemoryViewIdentityRev
+    : public ReverseAutoDiffOpInterface::ExternalModel<
+          AutoDiffUsingMemoryViewIdentityRev<OpTy, ptrargs...>, OpTy> {
+public:
+  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
+                                         MGradientUtilsReverse *gutils,
+                                         SmallVector<Value> caches) const {
+    return success();
+  }
+
+  SmallVector<Value> cacheValues(Operation *op,
+                                 MGradientUtilsReverse *gutils) const {
+    return {};
+  }
+
+  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
+                                   MGradientUtilsReverse *gutils) const {
+    return memoryViewIdentityShadowHandler(
+        op, builder, gutils, std::initializer_list<int>{ptrargs...});
   }
 };
 
@@ -299,6 +332,12 @@ template <typename OpTy, int... storedvals>
 void registerAutoDiffUsingMemoryIdentityInterface(MLIRContext &context) {
   OpTy::template attachInterface<
       detail::AutoDiffUsingMemoryIdentity<OpTy, storedvals...>>(context);
+}
+// Registers AutoDiffUsingMemoryViewIdentityRev for the given op.
+template <typename OpTy, int... ptrargs>
+void registerAutoDiffUsingMemoryViewIdentityInterface(MLIRContext &context) {
+  OpTy::template attachInterface<
+      detail::AutoDiffUsingMemoryViewIdentityRev<OpTy, ptrargs...>>(context);
 }
 // Registers AutoDiffUsingAllocation for the given op.
 template <typename OpTy>
