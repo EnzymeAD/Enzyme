@@ -223,6 +223,9 @@ public:
   // be considered a float.
   bool anyFloat(llvm::Value *val, bool anythingIsFloat = true) const;
 
+  /// Whether any part of the data written by a store can contain a float.
+  bool anyFloat(llvm::StoreInst *SI, bool anythingIsFloat = true) const;
+
   /// Whether all of the top level register is known to contain float data
   bool allFloat(llvm::Value *val) const;
 

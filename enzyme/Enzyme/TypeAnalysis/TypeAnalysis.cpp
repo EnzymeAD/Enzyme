@@ -7504,6 +7504,18 @@ bool TypeResults::anyFloat(Value *val, bool anythingIsFloat) const {
   return false;
 }
 
+bool TypeResults::anyFloat(StoreInst *SI, bool anythingIsFloat) const {
+  assert(SI && "StoreInst must not be null");
+  auto *sval = SI->getValueOperand();
+  if (auto *MD = hasMetadata(SI, "enzyme_truetype")) {
+    auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+    size_t size = (dl.getTypeSizeInBits(sval->getType()) + 7) / 8;
+    return TypeTree::fromTrueTypeMD(MD, size, dl)
+        .anyFloat(sval, dl, anythingIsFloat);
+  }
+  return anyFloat(sval, anythingIsFloat);
+}
+
 bool TypeResults::anyPointer(Value *val) const {
   assert(val);
   assert(val->getType());
