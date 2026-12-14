@@ -1277,6 +1277,57 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
   }
 }
 
+/// Return the scalar/vector-element leaf type occupying byte \p off within
+/// \p T, together with the byte offset of that leaf's start within \p T, or
+/// {nullptr, 0} if \p off falls in struct/array padding.
+static std::pair<Type *, size_t> getLeafTypeAtOffset(Type *T,
+                                                     const DataLayout &DL,
+                                                     size_t off,
+                                                     size_t base = 0) {
+  if (auto *ST = dyn_cast<StructType>(T)) {
+    const StructLayout *SL = DL.getStructLayout(ST);
+    if (off >= SL->getSizeInBytes() || ST->getNumElements() == 0)
+      return {nullptr, 0};
+    unsigned idx = SL->getElementContainingOffset(off);
+    size_t elemOff = SL->getElementOffset(idx);
+    Type *ET = ST->getElementType(idx);
+    size_t elemSize = (DL.getTypeSizeInBits(ET) + 7) / 8;
+    if (off - elemOff >= elemSize)
+      return {nullptr, 0};
+    return getLeafTypeAtOffset(ET, DL, off - elemOff, base + elemOff);
+  }
+  if (auto *AT = dyn_cast<ArrayType>(T)) {
+    Type *ET = AT->getElementType();
+    TypeSize allocSz = DL.getTypeAllocSize(ET);
+    if (allocSz.isScalable() || allocSz.isZero())
+      return {nullptr, 0};
+    uint64_t stride = allocSz.getFixedValue();
+    uint64_t idx = off / stride;
+    if (idx >= AT->getNumElements())
+      return {nullptr, 0};
+    size_t rem = off % stride;
+    size_t elemSize = (DL.getTypeSizeInBits(ET) + 7) / 8;
+    if (rem >= elemSize)
+      return {nullptr, 0};
+    return getLeafTypeAtOffset(ET, DL, rem, base + idx * stride);
+  }
+  if (auto *VT = dyn_cast<FixedVectorType>(T)) {
+    Type *ET = VT->getElementType();
+    size_t elemBits = DL.getTypeSizeInBits(ET);
+    if (elemBits >= 8 && elemBits % 8 == 0) {
+      size_t stride = elemBits / 8;
+      uint64_t idx = off / stride;
+      if (idx < VT->getNumElements())
+        return {ET, base + idx * stride};
+    }
+    return {ET, base};
+  }
+  size_t sz = (DL.getTypeSizeInBits(T) + 7) / 8;
+  if (off >= sz)
+    return {nullptr, 0};
+  return {T, base};
+}
+
 void DiffeGradientUtils::addToInvertedPtrDiffe(
     llvm::Instruction *orig, llvm::Value *origVal, TypeTree vd,
     unsigned LoadSize, llvm::Value *origptr, llvm::Value *prediff,
@@ -1288,49 +1339,89 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(
   unsigned size = LoadSize;
 
   assert(prediff);
+  if (size == 0)
+    return;
+  assert(vd.isKnown() && "expected known type tree for inverted pointer diffe");
 
   const DataLayout &DL = oldFunc->getParent()->getDataLayout();
   BasicBlock *merge = nullptr;
 
+  auto clampPtrStep = [&](size_t off, size_t step) -> size_t {
+    if (step > 1 && !vd[{-1}].isKnown()) {
+      size_t end = std::min(off + step, (size_t)size);
+      for (size_t j = off + 1; j < end; ++j) {
+        if (vd[{(int)j}].isKnown())
+          return j - off;
+      }
+    }
+    return step;
+  };
+
+  bool warnedPartialType = false;
   while (1) {
     unsigned nextStart = size;
 
-    ConcreteType dt = vd[{-1}];
+    ConcreteType dt(BaseType::Unknown);
     for (size_t i = start; i < size;) {
       ConcreteType next = vd[{(int)i}];
-      if (i == start && next == BaseType::Anything) {
+      size_t step = 1;
+      if (next.isKnown()) {
+        if (Type *flt = next.isFloat())
+          step = (DL.getTypeSizeInBits(flt) + 7) / 8;
+        else if (next == BaseType::Pointer)
+          step = clampPtrStep(i, DL.getPointerSizeInBits() / 8);
+      } else if (origVal) {
+        auto [leafTy, leafStart] =
+            getLeafTypeAtOffset(origVal->getType(), DL, i);
+        if (leafTy && i == leafStart && leafTy->isFloatingPointTy()) {
+          size_t fltSize = (DL.getTypeSizeInBits(leafTy) + 7) / 8;
+          bool overlap = false;
+          if (!vd[{-1}].isKnown()) {
+            size_t end = std::min(i + fltSize, (size_t)size);
+            for (size_t j = i + 1; j < end; ++j) {
+              if (vd[{(int)j}].isKnown()) {
+                overlap = true;
+                break;
+              }
+            }
+          }
+          if (!overlap) {
+            next = ConcreteType(leafTy);
+            step = fltSize;
+          }
+        } else if (leafTy && leafTy->isIntegerTy() &&
+                   cast<IntegerType>(leafTy)->getBitWidth() >= 16 &&
+                   !dt.isKnown() && i == start && orig && !warnedPartialType) {
+          warnedPartialType = true;
+          std::string str;
+          raw_string_ostream ss(str);
+          ss << "Cannot deduce type of load " << *orig << " at offset " << i
+             << ", assumed Pointer";
+          EmitWarningAlways("CannotDeduceType", *orig, ss.str());
+        }
+      }
+
+      if (i == start) {
         dt = next;
-        ++i;
+        i += step;
         continue;
       }
-      bool Legal = true;
-      ConcreteType tmp = dt;
-      tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
-      // Prevent fusion of {Anything, non-Anything} so Anything does not
-      // overwrite a known Float type in checkedOrIn.
-      if ((dt == BaseType::Anything &&
-           (next != BaseType::Anything && next.isKnown())) ||
-          (next == BaseType::Anything &&
-           (dt != BaseType::Anything && dt.isKnown())))
-        Legal = false;
-      if (!Legal) {
+
+      // Never coalesce Unknown or non-matching bytes into a Float run.
+      if (dt.isFloat()) {
+        if (next != dt) {
+          nextStart = i;
+          break;
+        }
+        i += step;
+        continue;
+      }
+      if (next.isFloat()) {
         nextStart = i;
         break;
       }
-      dt = tmp;
-      if (Type *flt = next.isFloat())
-        i += DL.getTypeSizeInBits(flt) / 8;
-      else if (next == BaseType::Pointer)
-        i += DL.getPointerSizeInBits() / 8;
-      else
-        ++i;
+      i += step;
     }
-    if (!dt.isKnown()) {
-      TR.dump();
-      llvm::errs() << " vd:" << vd.str() << " start:" << start
-                   << " size: " << size << " dt:" << dt.str() << "\n";
-    }
-    assert(dt.isKnown());
 
     if (Type *isfloat = dt.isFloat()) {
 
