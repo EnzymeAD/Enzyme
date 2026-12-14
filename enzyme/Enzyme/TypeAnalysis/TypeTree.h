@@ -33,6 +33,8 @@
 
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -275,9 +277,122 @@ public:
 
   void remove(const std::vector<int> Seq) { mapping.erase(Seq); }
 
-  /// Return if changed
-  bool insert(const std::vector<int> Seq, ConcreteType CT,
-              bool PointerIntSame = false) {
+private:
+  static bool startsWith(const std::vector<int> &Key,
+                         const std::vector<int> &Prefix) {
+    return Key.size() >= Prefix.size() &&
+           std::equal(Prefix.begin(), Prefix.end(), Key.begin());
+  }
+
+  /// Visit all keys K in `mapping` with K.size() == Seq.size() such that
+  /// K is at least as general as Seq (for all i: K[i] == -1 || K[i] == Seq[i]).
+  /// Callback returns true to stop early.
+  template <typename Fn>
+  bool visitMoreGeneralOrEqual(const std::vector<int> &Seq, size_t Depth,
+                               std::vector<int> &Cand, Fn &&Callback) {
+    const size_t SeqSize = Seq.size();
+    if (Depth == SeqSize) {
+      auto It = mapping.find(Cand);
+      if (It != mapping.end())
+        return Callback(It, Cand == Seq);
+      return false;
+    }
+
+    auto tryVal = [&](int V) -> bool {
+      Cand.push_back(V);
+      bool Stop = false;
+      if (Depth + 1 == SeqSize) {
+        auto It = mapping.find(Cand);
+        if (It != mapping.end())
+          Stop = Callback(It, Cand == Seq);
+      } else {
+        auto It = mapping.lower_bound(Cand);
+        if (It != mapping.end() && startsWith(It->first, Cand))
+          Stop = visitMoreGeneralOrEqual(Seq, Depth + 1, Cand, Callback);
+      }
+      Cand.pop_back();
+      return Stop;
+    };
+
+    if (tryVal(-1))
+      return true;
+    if (Seq[Depth] != -1) {
+      if (tryVal(Seq[Depth]))
+        return true;
+    }
+    return false;
+  }
+
+  /// Visit all keys K in `mapping` with K.size() == Seq.size() such that
+  /// Seq is strictly more general than K (K != Seq and for all i:
+  /// Seq[i] == -1 || K[i] == Seq[i]). Callback may erase the passed iterator
+  /// and returns true to stop early.
+  template <typename Fn>
+  bool visitStrictlyLessGeneral(const std::vector<int> &Seq, size_t Depth,
+                                std::vector<int> &Cand, bool HasStrictDiff,
+                                Fn &&Callback) {
+    const size_t SeqSize = Seq.size();
+    if (Depth == SeqSize) {
+      if (!HasStrictDiff)
+        return false;
+      auto It = mapping.find(Cand);
+      if (It != mapping.end())
+        return Callback(It);
+      return false;
+    }
+
+    if (Seq[Depth] != -1) {
+      Cand.push_back(Seq[Depth]);
+      bool Stop = false;
+      if (Depth + 1 == SeqSize) {
+        if (HasStrictDiff) {
+          auto It = mapping.find(Cand);
+          if (It != mapping.end())
+            Stop = Callback(It);
+        }
+      } else {
+        auto It = mapping.lower_bound(Cand);
+        if (It != mapping.end() && startsWith(It->first, Cand))
+          Stop = visitStrictlyLessGeneral(Seq, Depth + 1, Cand, HasStrictDiff,
+                                          Callback);
+      }
+      Cand.pop_back();
+      return Stop;
+    }
+
+    auto It = mapping.lower_bound(Cand);
+    if (It != mapping.end() && It->first.size() == Depth)
+      ++It;
+    while (It != mapping.end() && startsWith(It->first, Cand)) {
+      int V = It->first[Depth];
+      bool NextStrict = HasStrictDiff || (V != -1);
+      Cand.push_back(V);
+      bool Stop = false;
+      if (Depth + 1 == SeqSize) {
+        if (NextStrict && It->first.size() == SeqSize)
+          Stop = Callback(It);
+      } else {
+        Stop = visitStrictlyLessGeneral(Seq, Depth + 1, Cand, NextStrict,
+                                        Callback);
+      }
+      if (Stop) {
+        Cand.pop_back();
+        return true;
+      }
+      if (V == std::numeric_limits<int>::max()) {
+        Cand.pop_back();
+        break;
+      }
+      Cand.back() = V + 1;
+      It = mapping.lower_bound(Cand);
+      Cand.pop_back();
+    }
+    return false;
+  }
+
+  template <bool Checked>
+  bool insertImpl(const std::vector<int> &Seq, ConcreteType CT,
+                  bool PointerIntSame, bool &LegalOr) {
     size_t SeqSize = Seq.size();
     if (SeqSize > Traits::maxDepth()) {
       Traits::depthLimitExceeded(
@@ -294,17 +409,22 @@ public:
     {
       std::vector<int> tmp(Seq);
       while (tmp.size() > 0) {
-        tmp.erase(tmp.end() - 1);
+        tmp.pop_back();
         auto found = mapping.find(tmp);
         if (found != mapping.end()) {
           if (found->second == BaseType::Anything)
             return false;
           if (found->second != BaseType::Pointer) {
-            llvm::errs() << "FAILED CT: " << str()
-                         << " adding Seq: " << to_string(Seq) << ": "
-                         << CT.str() << "\n";
+            if constexpr (Checked) {
+              LegalOr = false;
+              return false;
+            } else {
+              llvm::errs() << "FAILED CT: " << str()
+                           << " adding Seq: " << to_string(Seq) << ": "
+                           << CT.str() << "\n";
+              assert(found->second == BaseType::Pointer);
+            }
           }
-          assert(found->second == BaseType::Pointer);
         }
       }
     }
@@ -312,93 +432,87 @@ public:
     bool changed = false;
     // Check if there is an existing match, e.g. [-1, -1, -1] and inserting
     // [-1, 8, -1]
-    {
-      for (const auto &pair : llvm::make_early_inc_range(mapping)) {
-        if (pair.first.size() == SeqSize) {
-          // Whether the the inserted val (e.g. [-1, 0] or [0, 0]) is at least
-          // as general as the existing map val (e.g. [0, 0]).
-          bool newMoreGeneralThanOld = true;
-          // Whether the the existing val (e.g. [-1, 0] or [0, 0]) is at least
-          // as general as the inserted map val (e.g. [0, 0]).
-          bool oldMoreGeneralThanNew = true;
-          for (unsigned i = 0; i < SeqSize; i++) {
-            if (pair.first[i] == Seq[i])
-              continue;
-            if (Seq[i] == -1) {
-              oldMoreGeneralThanNew = false;
-            } else if (pair.first[i] == -1) {
-              newMoreGeneralThanOld = false;
-            } else {
-              oldMoreGeneralThanNew = false;
-              newMoreGeneralThanOld = false;
-              break;
+    if (!mapping.empty()) {
+      std::vector<int> Cand;
+      Cand.reserve(SeqSize);
+      bool ReturnFalse = false;
+      visitMoreGeneralOrEqual(
+          Seq, 0, Cand,
+          [&](typename ConcreteTypeMapType::iterator It, bool IsEqual) -> bool {
+            if (CT == It->second) {
+              ReturnFalse = true;
+              return true;
             }
-          }
-
-          if (oldMoreGeneralThanNew) {
-            // Inserting an existing or less general version
-            if (CT == pair.second)
-              return false;
-
-            // Inserting an existing or less general version (with pointer-int
-            // equivalence)
-            if (PointerIntSame)
-              if ((CT == BaseType::Pointer &&
-                   pair.second == BaseType::Integer) ||
-                  (CT == BaseType::Integer && pair.second == BaseType::Pointer))
-                return false;
-
-            // Inserting into an anything. Since from above we know this is not
-            // an anything, the inserted value contains no new information
-            if (pair.second == BaseType::Anything)
-              return false;
-
-            // Inserting say a [0]:anything into a [-1]:Float
-            if (CT == BaseType::Anything)
-              continue;
-
-            // Otherwise, inserting a non-equivalent pair into a more general
-            // slot. This is invalid.
-            llvm::errs() << "inserting into : " << str() << " with "
-                         << to_string(Seq) << " of " << CT.str() << "\n";
-            llvm_unreachable("illegal insertion");
-          } else if (newMoreGeneralThanOld) {
-            // This new is strictly more general than the old. If they were
-            // equivalent, the case above would have been hit.
-
-            if (CT == BaseType::Anything || CT == pair.second) {
-              // previous equivalent values or values overwritten by
-              // an anything are removed
-              changed = true;
-              mapping.erase(pair.first);
-              continue;
+            if (PointerIntSame &&
+                ((CT == BaseType::Pointer && It->second == BaseType::Integer) ||
+                 (CT == BaseType::Integer &&
+                  It->second == BaseType::Pointer))) {
+              ReturnFalse = true;
+              return true;
             }
-
-            // Inserting an existing or less general version (with pointer-int
-            // equivalence)
-            if (PointerIntSame)
-              if ((CT == BaseType::Pointer &&
-                   pair.second == BaseType::Integer) ||
-                  (CT == BaseType::Integer &&
-                   pair.second == BaseType::Pointer)) {
-                changed = true;
-                mapping.erase(pair.first);
-                continue;
+            if (It->second == BaseType::Anything) {
+              ReturnFalse = true;
+              return true;
+            }
+            if (CT == BaseType::Anything) {
+              if constexpr (Checked) {
+                if (IsEqual)
+                  mapping.erase(It);
               }
+              return false;
+            }
+            if constexpr (Checked) {
+              LegalOr = false;
+              ReturnFalse = true;
+              return true;
+            } else {
+              llvm::errs() << "inserting into : " << str() << " with "
+                           << to_string(Seq) << " of " << CT.str() << "\n";
+              llvm_unreachable("illegal insertion");
+            }
+          });
+      if (ReturnFalse)
+        return false;
 
-            // Keep lingering anythings if not being overwritten, even if this
-            // (e.g. Float) applies to more locations. Therefore it is legal to
-            // have [-1]:Float, [8]:Anything
-            if (CT != BaseType::Anything && pair.second == BaseType::Anything)
-              continue;
-
-            // Otherwise, inserting a more general non-equivalent pair. This is
-            // invalid.
-            llvm::errs() << "inserting into : " << str() << " with "
-                         << to_string(Seq) << " of " << CT.str() << "\n";
-            llvm_unreachable("illegal insertion");
-          }
+      bool HasWildcard = false;
+      for (int V : Seq) {
+        if (V == -1) {
+          HasWildcard = true;
+          break;
         }
+      }
+      if (HasWildcard) {
+        Cand.clear();
+        visitStrictlyLessGeneral(
+            Seq, 0, Cand, false,
+            [&](typename ConcreteTypeMapType::iterator It) -> bool {
+              if (CT == BaseType::Anything || CT == It->second) {
+                changed = true;
+                mapping.erase(It);
+                return false;
+              }
+              if (PointerIntSame && ((CT == BaseType::Pointer &&
+                                      It->second == BaseType::Integer) ||
+                                     (CT == BaseType::Integer &&
+                                      It->second == BaseType::Pointer))) {
+                changed = true;
+                mapping.erase(It);
+                return false;
+              }
+              if (CT != BaseType::Anything && It->second == BaseType::Anything)
+                return false;
+              if constexpr (Checked) {
+                LegalOr = false;
+                ReturnFalse = true;
+                return true;
+              } else {
+                llvm::errs() << "inserting into : " << str() << " with "
+                             << to_string(Seq) << " of " << CT.str() << "\n";
+                llvm_unreachable("illegal insertion");
+              }
+            });
+        if (ReturnFalse)
+          return false;
       }
     }
 
@@ -458,6 +572,14 @@ public:
       return changed;
     mapping.insert(std::pair<const std::vector<int>, ConcreteType>(Seq, CT));
     return true;
+  }
+
+public:
+  /// Return if changed
+  bool insert(const std::vector<int> Seq, ConcreteType CT,
+              bool PointerIntSame = false) {
+    bool LegalOr = true;
+    return insertImpl<false>(Seq, CT, PointerIntSame, LegalOr);
   }
 
   /// How this TypeTree compares with another
@@ -698,6 +820,16 @@ public:
   /// Given that this tree represents something of at most size len,
   /// canonicalize this, creating -1's where possible
   void CanonicalizeInPlace(size_t len, const llvm::DataLayout &dl) {
+    if (mapping.empty())
+      return;
+    if (!mapping.begin()->first.empty() && !mapping.rbegin()->first.empty() &&
+        mapping.begin()->first[0] == -1 && mapping.rbegin()->first[0] == -1) {
+#ifndef NDEBUG
+      for (const auto &pair : mapping)
+        assert(pair.first.size() != 0 && pair.first[0] == -1);
+#endif
+      return;
+    }
     bool canonicalized = true;
     for (const auto &pair : mapping) {
       assert(pair.first.size() != 0);
@@ -1221,117 +1353,7 @@ public:
     if (!LegalOr)
       return subchanged;
 
-    auto SeqSize = Seq.size();
-
-    if (SeqSize > 0) {
-      // check pointer abilities from before
-      for (size_t i = 0; i < SeqSize; ++i) {
-        std::vector<int> tmp(Seq.begin(), Seq.end() - 1 - i);
-        auto found = mapping.find(tmp);
-        if (found != mapping.end()) {
-          if (!(found->second == BaseType::Pointer ||
-                found->second == BaseType::Anything)) {
-            LegalOr = false;
-            return false;
-          }
-        }
-      }
-
-      // Check if there is an existing match, e.g. [-1, -1, -1] and inserting
-      // [-1, 8, -1]
-      {
-        for (const auto &pair : llvm::make_early_inc_range(mapping)) {
-          if (pair.first.size() == SeqSize) {
-            // Whether the the inserted val (e.g. [-1, 0] or [0, 0]) is at least
-            // as general as the existing map val (e.g. [0, 0]).
-            bool newMoreGeneralThanOld = true;
-            // Whether the the existing val (e.g. [-1, 0] or [0, 0]) is at least
-            // as general as the inserted map val (e.g. [0, 0]).
-            bool oldMoreGeneralThanNew = true;
-            for (unsigned i = 0; i < SeqSize; i++) {
-              if (pair.first[i] == Seq[i])
-                continue;
-              if (Seq[i] == -1) {
-                oldMoreGeneralThanNew = false;
-              } else if (pair.first[i] == -1) {
-                newMoreGeneralThanOld = false;
-              } else {
-                oldMoreGeneralThanNew = false;
-                newMoreGeneralThanOld = false;
-                break;
-              }
-            }
-
-            if (oldMoreGeneralThanNew) {
-              // Inserting an existing or less general version
-              if (CT == pair.second)
-                return false;
-
-              // Inserting an existing or less general version (with pointer-int
-              // equivalence)
-              if (PointerIntSame)
-                if ((CT == BaseType::Pointer &&
-                     pair.second == BaseType::Integer) ||
-                    (CT == BaseType::Integer &&
-                     pair.second == BaseType::Pointer))
-                  return false;
-
-              // Inserting into an anything. Since from above we know this is
-              // not an anything, the inserted value contains no new information
-              if (pair.second == BaseType::Anything)
-                return false;
-
-              // Inserting say a [0]:anything into a [-1]:Float
-              if (CT == BaseType::Anything) {
-                // If both at same index, remove old index
-                if (newMoreGeneralThanOld)
-                  mapping.erase(pair.first);
-                continue;
-              }
-
-              // Otherwise, inserting a non-equivalent pair into a more general
-              // slot. This is invalid.
-              LegalOr = false;
-              return false;
-            } else if (newMoreGeneralThanOld) {
-              // This new is strictly more general than the old. If they were
-              // equivalent, the case above would have been hit.
-
-              if (CT == BaseType::Anything || CT == pair.second) {
-                // previous equivalent values or values overwritten by
-                // an anything are removed
-                mapping.erase(pair.first);
-                continue;
-              }
-
-              // Inserting an existing or less general version (with pointer-int
-              // equivalence)
-              if (PointerIntSame)
-                if ((CT == BaseType::Pointer &&
-                     pair.second == BaseType::Integer) ||
-                    (CT == BaseType::Integer &&
-                     pair.second == BaseType::Pointer)) {
-                  mapping.erase(pair.first);
-                  continue;
-                }
-
-              // Keep lingering anythings if not being overwritten, even if this
-              // (e.g. Float) applies to more locations. Therefore it is legal
-              // to have [-1]:Float, [8]:Anything
-              if (CT != BaseType::Anything && pair.second == BaseType::Anything)
-                continue;
-
-              // Otherwise, inserting a more general non-equivalent pair. This
-              // is invalid.
-              LegalOr = false;
-              return false;
-            }
-          }
-        }
-      }
-    }
-
-    return insert(Seq, CT);
+    return insertImpl<true>(Seq, CT, PointerIntSame, LegalOr);
   }
 
   bool orIn(const std::vector<int> &Seq, ConcreteType RHS,
