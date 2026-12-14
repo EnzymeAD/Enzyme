@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "DeferVectorization.h"
 #include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
@@ -3284,6 +3285,11 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
         MPM.addPass(EnzymeThinLTOImportPass(
             EnzymeThinLTOImportPass::Step::RequestImports));
+      // The full LTO pre-link is the whole per-module pipeline, which would
+      // vectorize and unroll the loops before Enzyme sees them.
+      if (Phase == ThinOrFullLTOPhase::FullLTOPreLink)
+        MPM.addPass(EnzymeDeferVectorizationPass(
+            EnzymeDeferVectorizationPass::Step::Hold));
       return;
     }
 #endif
@@ -3321,7 +3327,8 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizerPM2)));
     MPM.addPass(GlobalOptPass());
   };
-  // TODO need for perf reasons to move Enzyme pass to the pre vectorization.
+  // OptimizerEarly follows the simplification pipeline and precedes the
+  // vectorizers and the unroller, which would multiply what Enzyme caches.
   PB.registerOptimizerEarlyEPCallback(loadPass);
 
   auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel, auto...) {
@@ -3582,6 +3589,10 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 
   auto loadLTO = [preLTOPass, loadPass](ModulePassManager &MPM,
                                         OptimizationLevel Level) {
+#if LLVM_VERSION_MAJOR >= 20
+    MPM.addPass(EnzymeDeferVectorizationPass(
+        EnzymeDeferVectorizationPass::Step::Release));
+#endif
     preLTOPass(MPM, Level);
     MPM.addPass(
         createModuleToPostOrderCGSCCPassAdaptor(PostOrderFunctionAttrsPass()));
@@ -3682,6 +3693,16 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         if (Name == "enzyme-thinlto-postlink") {
           MPM.addPass(EnzymeThinLTOImportPass(
               EnzymeThinLTOImportPass::Step::LocalizeImports));
+          return true;
+        }
+        if (Name == "enzyme-defer-vectorization") {
+          MPM.addPass(EnzymeDeferVectorizationPass(
+              EnzymeDeferVectorizationPass::Step::Hold));
+          return true;
+        }
+        if (Name == "enzyme-release-vectorization") {
+          MPM.addPass(EnzymeDeferVectorizationPass(
+              EnzymeDeferVectorizationPass::Step::Release));
           return true;
         }
         if (Name == "enzyme-thinlto-unpack") {
