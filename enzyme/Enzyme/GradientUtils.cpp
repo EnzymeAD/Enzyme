@@ -6092,9 +6092,8 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
   if (shouldNullShadow) {
     size_t size = (DL.getTypeSizeInBits(oval->getType()) + 7) / 8;
     TypeTree NullTT = TT;
-    if (auto *OI = dyn_cast<Instruction>(oval))
-      if (auto MD = hasMetadata(OI, "enzyme_truetype"))
-        NullTT = TypeTree::fromTrueTypeMD(MD, size, DL);
+    if (auto MD = getTrueTypeMD(oval))
+      NullTT = TypeTree::fromTrueTypeMD(MD, size, DL);
     if (NullTT.anyFloat(oval, DL)) {
       if (NullTT.allFloat(oval, DL, /*anythingIsFloat*/ true))
         return Constant::getNullValue(getShadowType(oval->getType()));

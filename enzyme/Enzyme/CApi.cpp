@@ -1351,10 +1351,13 @@ LLVMValueRef EnzymeCloneFunctionWithoutReturnOrArgs(LLVMValueRef FC,
   if (!keepReturn)
     for (auto &Arg : NewF->args())
       Arg.removeAttr(Attribute::Returned);
+  unsigned ArgTTKind = F->getContext().getMDKindID("enzyme_arg_truetype");
   SmallVector<std::pair<unsigned, MDNode *>, 1> MD;
   F->getAllMetadata(MD);
   for (auto pair : MD)
-    if (pair.first != LLVMContext::MD_dbg)
+    if (pair.first == ArgTTKind)
+      NewF->setMetadata(ArgTTKind, pair.second);
+    else if (pair.first != LLVMContext::MD_dbg)
       NewF->addMetadata(pair.first, *pair.second);
   NewF->takeName(F);
   NewF->setCallingConv(F->getCallingConv());

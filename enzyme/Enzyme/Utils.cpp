@@ -5559,6 +5559,31 @@ llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
   }
 }
 
+llvm::MDNode *getTrueTypeMD(const llvm::Value *V) {
+  if (auto *I = llvm::dyn_cast<llvm::Instruction>(V))
+    return hasMetadata(I, "enzyme_truetype");
+  if (auto *A = llvm::dyn_cast<llvm::Argument>(V)) {
+    const llvm::Function *F = A->getParent();
+    if (!F)
+      return nullptr;
+    auto Attrs = F->getAttributes();
+    if (!Attrs.hasParamAttr(A->getArgNo(), "enzyme_truetype_id"))
+      return nullptr;
+    unsigned Idx = 0;
+    if (Attrs.getParamAttr(A->getArgNo(), "enzyme_truetype_id")
+            .getValueAsString()
+            .getAsInteger(10, Idx))
+      return nullptr;
+    auto *FnMD = F->getMetadata("enzyme_arg_truetype");
+    if (!FnMD || Idx >= FnMD->getNumOperands())
+      return nullptr;
+    auto *ArgMD = llvm::dyn_cast_or_null<llvm::MDNode>(FnMD->getOperand(Idx));
+    if (ArgMD && ArgMD->getNumOperands() > 0)
+      return ArgMD;
+  }
+  return nullptr;
+}
+
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length) {
   // Each (type, offset) entry describes the bytes from its offset up to the

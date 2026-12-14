@@ -212,8 +212,8 @@ public:
   /// The TypeTree of a particular Value
   const TypeTree &query(llvm::Value *val) const;
 
-  /// Return the TypeTree from `!enzyme_truetype` metadata on `val` if present,
-  /// otherwise fall back to `query(val)`.
+  /// Return the TypeTree from `enzyme_truetype` / `enzyme_arg_truetype`
+  /// metadata on `val` if present, otherwise fall back to `query(val)`.
   TypeTree queryOrTrueType(llvm::Value *val) const;
 
   /// Whether any part of the top level register can contain a float

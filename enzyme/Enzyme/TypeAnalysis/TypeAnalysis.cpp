@@ -1517,6 +1517,15 @@ static void checkEnzymeTypeExtent(TypeAnalyzer *TA, const TypeTree &TT,
 void TypeAnalyzer::considerTBAA() {
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
 
+  for (Argument &A : fntypeinfo.Function->args()) {
+    if (!A.getType()->isSized())
+      continue;
+    if (auto MD = getTrueTypeMD(&A)) {
+      size_t Size = (DL.getTypeSizeInBits(A.getType()) + 7) / 8;
+      updateAnalysis(&A, TypeTree::fromTrueTypeMD(MD, Size, DL), &A);
+    }
+  }
+
   for (BasicBlock &BB : *fntypeinfo.Function) {
     if (notForAnalysis.count(&BB))
       continue;
@@ -7406,12 +7415,10 @@ const TypeTree &TypeResults::query(Value *val) const {
 }
 
 TypeTree TypeResults::queryOrTrueType(Value *val) const {
-  if (auto *I = dyn_cast<Instruction>(val)) {
-    if (auto MD = hasMetadata(I, "enzyme_truetype")) {
-      auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
-      size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
-      return TypeTree::fromTrueTypeMD(MD, size, DL);
-    }
+  if (auto MD = getTrueTypeMD(val)) {
+    auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+    size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+    return TypeTree::fromTrueTypeMD(MD, size, DL);
   }
   return query(val);
 }

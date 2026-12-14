@@ -946,6 +946,12 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in);
 llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length);
 
+/// Return the `enzyme_truetype` MDNode for a Value: `!enzyme_truetype` on an
+/// Instruction, or for an Argument with a `"enzyme_truetype_id"="<idx>"`
+/// parameter attribute, the `<idx>`-th operand of `!enzyme_arg_truetype` on its
+/// parent Function. Returns nullptr if none is present.
+llvm::MDNode *getTrueTypeMD(const llvm::Value *V);
+
 bool isAtomic(llvm::Value *origptr, bool AtomicAdd, llvm::Function *newFunc);
 
 /// Returns the synchronization scope for Enzyme-synthesized atomic adjoint

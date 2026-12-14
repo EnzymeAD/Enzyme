@@ -3025,6 +3025,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
              "enzymejl_parmtype",
              "enzymejl_parmtype_ref",
              "enzyme_type",
+             "enzyme_truetype_id",
              "enzymejl_sret_union_bytes",
              "enzymejl_sret_union_bytes_v",
              "enzymejl_rooted_typ",
@@ -6067,6 +6068,10 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
   CloneFunctionInto(NewF, totrunc, originalToNewFn,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
+  for (unsigned idx = 0, e = totrunc->arg_size(); idx < e; ++idx) {
+    if (totrunc->getArg(idx)->getType() != NewF->getArg(idx)->getType())
+      NewF->removeParamAttr(idx, "enzyme_truetype_id");
+  }
   resetClonedGUID(NewF);
   dropPreservedLinkage(NewF);
 
