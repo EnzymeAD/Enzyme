@@ -6625,8 +6625,13 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
     auto ip = invertPointerM(arg->getOperand(0), bb, agg_look);
 
     auto rule = [&bb, &arg, &newi, this](Value *ip) -> llvm::Value * {
-      if (ip == getNewFromOriginal(arg->getOperand(0)))
-        return newi;
+      // Only reuse the primal extractvalue if it is kept alive and actually
+      // extracts from ip (getNewFromOriginal(op0) can alias the shadow call
+      // when op0's primal return is unused).
+      if (auto *newEV = dyn_cast<ExtractValueInst>(newi))
+        if (newEV->getAggregateOperand() == ip &&
+            (!unnecessaryValuesP || !unnecessaryValuesP->count(arg)))
+          return newi;
       return bb.CreateExtractValue(ip, arg->getIndices(),
                                    arg->getName() + "'ipev");
     };
