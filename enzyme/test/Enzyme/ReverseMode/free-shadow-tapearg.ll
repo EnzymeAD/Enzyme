@@ -1,7 +1,9 @@
-; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S 2>&1 | FileCheck %s
 
 ; The shadow of %p is the only value on the tape of @helper, so in
 ; @diffehelper it is the tape argument itself rather than an instruction.
+; Its free must still carry !enzyme_cache_free so nested AD recognizes it
+; without warning "freeing without malloc".
 
 declare void @__enzyme_autodiff(...)
 
@@ -37,10 +39,25 @@ entry:
   ret void
 }
 
-; CHECK: define internal ptr @augmented_helper(ptr {{.*}}%x, ptr {{.*}}%"x'")
+define void @test_nested_derivative(ptr %x, ptr %dx, ptr %ddx, ptr %dddx) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @test_derivative, metadata !"enzyme_dup", ptr %x, ptr %ddx, metadata !"enzyme_dup", ptr %dx, ptr %dddx)
+  ret void
+}
+
+; CHECK-NOT: freeing without malloc
+
+; CHECK-LABEL: define internal ptr @augmented_helper(ptr {{.*}}%x, ptr {{.*}}%"x'")
 ; CHECK:   %"p'mi" = call noalias nonnull {{.*}}ptr @malloc(i64 8)
 ; CHECK:   ret ptr %"p'mi"
 
-; CHECK: define internal void @diffehelper(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %"p'mi")
-; CHECK:   call void @free(ptr nonnull %"p'mi")
+; CHECK-LABEL: define internal void @diffehelper(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr %"p'mi")
+; CHECK:   call void @free(ptr nonnull %"p'mi"), !enzyme_cache_free ![[FREE:[0-9]+]]
 ; CHECK-NEXT:   ret void
+
+; CHECK-LABEL: define internal void @diffediffehelper(
+; CHECK-NOT: call void @free(
+; CHECK:   ret void
+
+; CHECK-DAG: ![[FREE]] = !{![[FREE_IN:[0-9]+]]}
+; CHECK-DAG: ![[FREE_IN]] = distinct !{i1 false}
