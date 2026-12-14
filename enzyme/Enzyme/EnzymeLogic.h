@@ -180,6 +180,9 @@ struct ReverseCacheKey {
   bool AtomicAdd;
   llvm::Type *additionalType;
   bool forceAnonymousTape;
+  /// Whether the caller frees an anonymous tape once the reverse pass has
+  /// returned, rather than the reverse pass freeing it itself.
+  bool callerFreesTape = false;
   const FnTypeInfo typeInfo;
   bool runtimeActivity;
   bool strongZero;
@@ -198,6 +201,7 @@ struct ReverseCacheKey {
             AtomicAdd,
             additionalType,
             forceAnonymousTape,
+            callerFreesTape,
             newTypeInfo,
             runtimeActivity,
             strongZero};
@@ -290,6 +294,11 @@ struct ReverseCacheKey {
     if (forceAnonymousTape < rhs.forceAnonymousTape)
       return true;
     if (rhs.forceAnonymousTape < forceAnonymousTape)
+      return false;
+
+    if (callerFreesTape < rhs.callerFreesTape)
+      return true;
+    if (rhs.callerFreesTape < callerFreesTape)
       return false;
 
     if (typeInfo < rhs.typeInfo)

@@ -228,6 +228,7 @@ extern "C" {
 extern llvm::cl::opt<bool> EnzymePrintPerf;
 extern llvm::cl::opt<bool> EnzymeNonPower2Cache;
 extern llvm::cl::opt<int> EnzymeMaxTapeFields;
+extern llvm::cl::opt<bool> EnzymeCallerFreeTape;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;

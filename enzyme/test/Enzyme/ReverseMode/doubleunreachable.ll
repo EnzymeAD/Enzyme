@@ -33,8 +33,7 @@ retb:
   ret double 2.7
 }
 
-; CHECK: define internal void @diffe_take(ptr %a0, ptr %"a0'", i1 %a1, i1 %a2, double %differeturn, ptr noalias {{(nocapture|captures\(none\))}} %tapeArg)
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
+; CHECK: define internal void @diffe_take(ptr %a0, ptr %"a0'", i1 %a1, i1 %a2, double %differeturn, ptr noalias {{(nocapture )?}}nofree readnone {{(captures\(none\) )?}}%tapeArg)
 ; CHECK-NEXT:   br i1 true, label %merge, label %fval
 
 ; CHECK: fval:                                             ; preds = %0

@@ -1691,13 +1691,12 @@ declare void @free(i8* %0)
 !1602 = !DILocation(line: 0, scope: !1510)
 
 
-; CHECK: define internal fastcc { float } @diffejulia__mapreduce_kernel__1426(i64* readonly %sz, float %arrayref, i8* noalias nocapture dereferenceable(16) %tapeArg)
+; CHECK: define internal fastcc { float } @diffejulia__mapreduce_kernel__1426(i64* readonly %sz, float %arrayref, i8* noalias nocapture nofree readonly dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"iv'ac" = alloca i64, align 8
 ; CHECK-NEXT:   %"iv1'ac" = alloca i64, align 8
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i64*, i1** }*
 ; CHECK-NEXT:   %truetape = load { i64*, i1** }, { i64*, i1** }* %0, align 8
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"arrayref'de" = alloca float, align 4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"arrayref'de", align 4
 ; CHECK-NEXT:   %1 = extractvalue { i64*, i1** } %truetape, 0

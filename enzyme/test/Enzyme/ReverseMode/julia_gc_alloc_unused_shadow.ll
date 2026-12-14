@@ -90,7 +90,6 @@ attributes #0 = { allocsize(1) }
 ; CHECK-LABEL: define internal void @diffeunused(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %v = load double, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NOT:    julia.gc_alloc_obj
 ; CHECK:        ret void
 
@@ -111,7 +110,6 @@ attributes #0 = { allocsize(1) }
 ; CHECK-LABEL: define internal void @diffeused(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %truetape = load { ptr addrspace(10), double }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   %"box'mi" = extractvalue { ptr addrspace(10), double } %truetape, 0
 ; CHECK:        %{{.+}} = load double, ptr addrspace(10) %"box'mi", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, ptr addrspace(10) %"box'mi", align 8

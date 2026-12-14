@@ -57,9 +57,8 @@ attributes #2 = { nounwind }
 ; CHECK-NEXT:   ret { i8*, double } %[[iv2]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* noalias nocapture %tapeArg)
+; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %[[mul:.+]] = fmul fast double %differeturn, %x
 ; CHECK-NEXT:   %[[add:.+]] = fadd fast double %[[mul]], %[[mul]]
 ; CHECK-NEXT:   %[[rv:.+]] = insertvalue { double } undef, double %[[add]], 0

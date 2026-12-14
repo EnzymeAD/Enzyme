@@ -6403,6 +6403,7 @@ public:
     // Whether the subcall's heap tape is passed to its reverse pass as a
     // pointer, rather than being loaded here.
     bool tapeByRef = false;
+    bool callerFreesTape = false;
     // If non-null, loading and freeing the heap-allocated subcall tape is
     // deferred to Builder2 so only the tape pointer is cached across
     // forward->reverse.
@@ -6850,9 +6851,14 @@ public:
           shouldFree()) {
         assert(tape);
         // A large tape stays in memory: the reverse pass of the subcall
-        // loads and frees it, so that it is never passed by value.
+        // loads it, so that it is never passed by value.
         tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
                     isLargeTapeType(fnandtapetype->tapeType);
+        callerFreesTape =
+            tapeByRef && EnzymeCallerFreeTape &&
+            gutils->newFunc->getParent()
+                    ->getDataLayout()
+                    .getTypeAllocSizeInBits(fnandtapetype->tapeType) != 0;
         if (!tapeByRef) {
           if (Mode == DerivativeMode::ForwardModeSplit) {
             auto tapep = BuilderZ.CreatePointerCast(
@@ -6959,6 +6965,7 @@ public:
                   tape ? (deferredTapeType ? deferredTapeType : tape->getType())
                        : nullptr,
               .forceAnonymousTape = tapeByRef,
+              .callerFreesTape = callerFreesTape,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
               .strongZero = gutils->strongZero},
@@ -7008,6 +7015,9 @@ public:
       args.push_back(diffe(&call, Builder2));
     }
 
+    // The heap tape of the subcall, when it is freed here after the call
+    // rather than by the reverse pass of the subcall.
+    Value *tapeToFree = nullptr;
     if (tape) {
       auto ntape = gutils->lookupM(tape, Builder2);
       assert(ntape);
@@ -7022,6 +7032,8 @@ public:
         ntape = truetape;
       }
       args.push_back(ntape);
+      if (callerFreesTape)
+        tapeToFree = ntape;
     }
 
     assert(newcalled);
@@ -7076,6 +7088,9 @@ public:
       for (auto val : pair.second)
         diffes->addParamAttr(pair.first, val);
     }
+
+    if (tapeToFree)
+      CreateDealloc(Builder2, tapeToFree);
 
     unsigned structidx = 0;
     if (replaceFunction) {

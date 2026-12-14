@@ -67,6 +67,11 @@ entry:
   ret void
 }
 
+; CHECK: define void @dg(
+; CHECK:   %[[DGTAPE:.+]] = call ptr @augmented_g(
+; CHECK-NEXT:   call void @diffeg({{.*}}, ptr %[[DGTAPE]])
+; CHECK-NEXT:   tail call void @free(ptr nonnull %[[DGTAPE]])
+
 ; CHECK: define internal ptr @augmented_g(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   [[TAPEMEM:%[^ ]+]] = tail call noalias nonnull {{.*}}ptr @malloc(i64 16)
@@ -118,10 +123,9 @@ entry:
 ; CHECK-NEXT:   ret ptr [[TAPEMEM]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16) %tapeArg)
+; CHECK: define internal void @diffeg(ptr noalias {{.*}}%a, ptr {{.*}}%"a'", ptr noalias {{.*}}%out, ptr {{.*}}%"out'", i64 %n, ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %truetape = load { ptr, ptr }, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; Relevant part: the reverse pass reads %x from the cache on the tape. It had
 ; created its own cache for %x while unwrapping %p; cacheForReverse replaced
 ; that cache with the tape and removed its stores and frees. The cache

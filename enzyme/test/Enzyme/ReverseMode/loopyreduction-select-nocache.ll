@@ -48,6 +48,10 @@ declare void @__enzyme_reverse(...)
 ; The tape holds only the per-iteration conditions; the start value %x0 is not
 ; stored (without the fix the tape was { double, ptr } with %x0 in it).
 
+; CHECK: define void @rev(
+; CHECK:   call void @diffemaxred(ptr %x, ptr %dx, i64 %n, ptr %out, ptr %dout, ptr %tape)
+; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %tape)
+
 ; CHECK: define internal ptr @augmented_maxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'")
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[tape:.+]] = {{(tail )?}}call noalias nonnull dereferenceable(8) dereferenceable_or_null(8) ptr @malloc(i64 8)
@@ -82,10 +86,9 @@ declare void @__enzyme_reverse(...)
 ; conditions; the start value's adjoint is taken when that index is 0, and its
 ; primal is never read.
 
-; CHECK: define internal void @diffemaxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(8) %tapeArg)
+; CHECK: define internal void @diffemaxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %truetape = load ptr, ptr %tapeArg, align 8, !enzyme_mustcache
-; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   %[[rnm2:.+]] = add i64 %n, -2
 ; CHECK-NEXT:   br label %loop
 

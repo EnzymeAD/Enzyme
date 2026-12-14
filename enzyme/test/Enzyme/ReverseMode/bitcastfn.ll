@@ -328,9 +328,8 @@ attributes #8 = { noreturn nounwind "correctly-rounded-divide-sqrt-fp-math"="fal
 ; CHECK-NEXT:   ret i8* null
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffeindir(%"class.boost::array.1"* %x, %"class.boost::array.1"* %"x'", i8* noalias nocapture %tapeArg)
+; CHECK: define internal void @diffeindir(%"class.boost::array.1"* %x, %"class.boost::array.1"* %"x'", i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 

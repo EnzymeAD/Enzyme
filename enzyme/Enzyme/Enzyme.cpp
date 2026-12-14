@@ -1459,6 +1459,7 @@ public:
     Function *newFunc = nullptr;
     Type *tapeType = nullptr;
     const AugmentedReturn *aug;
+    bool callerFreesTape = false;
     switch (mode) {
     case DerivativeMode::ForwardModeError:
     case DerivativeMode::ForwardMode:
@@ -1613,7 +1614,9 @@ public:
       }
       if (mode == DerivativeMode::ReverseModePrimal)
         newFunc = aug->fn;
-      else
+      else {
+        callerFreesTape = EnzymeCallerFreeTape && freeMemory && aug->tapeType &&
+                          DL.getTypeAllocSizeInBits(aug->tapeType) != 0;
         newFunc = Logic.CreatePrimalAndGradient(
             context,
             (ReverseCacheKey){.todiff = fn,
@@ -1631,10 +1634,12 @@ public:
                               .additionalType = tapeType,
                               .forceAnonymousTape = forceAnonymousTape ||
                                                     aug->tapeType != nullptr,
+                              .callerFreesTape = callerFreesTape,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
                               .strongZero = options.strongZero},
             TA, aug);
+      }
     }
     }
 
@@ -1677,6 +1682,8 @@ public:
       }
     }
 
+    // A heap tape whose freeing was left to the caller of the reverse pass.
+    Value *tapeToFree = nullptr;
     if ((mode == DerivativeMode::ReverseModeGradient ||
          mode == DerivativeMode::ForwardModeSplit) &&
         tape && tapeType) {
@@ -1698,6 +1705,8 @@ public:
       }
       assert(tape->getType() == tapeType);
       args.push_back(tape);
+      if (callerFreesTape)
+        tapeToFree = tape;
     }
 
     if (EnzymePrint) {
@@ -1748,6 +1757,9 @@ public:
       diffretc->addParamAttr(
           attr, Attribute::getWithByValType(diffretc->getContext(), ty));
     }
+
+    if (tapeToFree)
+      CreateDealloc(Builder, tapeToFree);
 
     Value *diffret = diffretc;
     if (mode == DerivativeMode::ReverseModePrimal && tape) {

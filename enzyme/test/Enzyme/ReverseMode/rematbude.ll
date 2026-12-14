@@ -44,9 +44,8 @@ bb:
 
 declare void @__enzyme_reverse(...)
 
-; CHECK: define internal { float } @diffefasten_main(float %i6, float %differeturn, i8* noalias nocapture %tapeArg) 
+; CHECK: define internal { float } @diffefasten_main(float %i6, float %differeturn, i8* noalias nocapture nofree readnone %tapeArg) 
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %i = alloca [256 x float], i64 1, align 16
 ; CHECK-NEXT:   %"i'ai" = alloca [256 x float], i64 1, align 16
 ; CHECK-NEXT:   %0 = bitcast [256 x float]* %"i'ai" to i8*
