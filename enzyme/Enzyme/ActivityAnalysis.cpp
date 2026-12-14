@@ -2811,6 +2811,20 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
     }
   }
 
+  // An extractvalue yields the value inserted at its indices, or an element of
+  // a constant aggregate, which may be inactive even if other members of the
+  // aggregate are active.
+  if (auto EVI = dyn_cast<ExtractValueInst>(inst)) {
+    Value *Inserted =
+        FindInsertedValue(EVI->getAggregateOperand(), EVI->getIndices());
+    if (Inserted && isConstantValue(TR, Inserted)) {
+      if (EnzymePrintActivity)
+        llvm::errs() << " constant instruction as extracted value is inactive "
+                     << *inst << "\n";
+      return true;
+    }
+  }
+
   if (auto SI = dyn_cast<StoreInst>(inst)) {
     // if either src or dst is inactive, there cannot be a transfer of active
     // values and thus the store is inactive
