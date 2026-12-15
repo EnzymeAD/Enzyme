@@ -1094,7 +1094,7 @@ static SmallVector<Value> callCacheValuesSplit(Operation *orig,
   cachedArguments.push_back(gutils->initAndPushCache(tape, cacheBuilder));
 
   gutils->erase(newOp);
-  gutils->originalToNewFnOps[orig] = primal;
+  gutils->originalToNewFn.map(orig, primal.getOperation());
 
   return cachedArguments;
 }

@@ -57,90 +57,86 @@ module {
 // CHECK-NEXT:    %1:2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %c0, %arg5 = %cst) -> (index, f64) {
 // CHECK-NEXT:      memref.store %arg5, %alloc[%arg3] : memref<4xf64>
 // CHECK-NEXT:      memref.store %arg4, %alloc_0[%arg3] : memref<4xindex>
-// CHECK-NEXT:      %5 = arith.subi %c10, %arg4 : index
-// CHECK-NEXT:      %6 = arith.subi %c4, %arg3 : index
-// CHECK-NEXT:      %7 = arith.minui %6, %5 : index
-// CHECK-NEXT:      %8 = enzyme.binomial_progress %5, %7 : index
-// CHECK-NEXT:      %9 = arith.index_cast %arg3 : index to i64
-// CHECK-NEXT:      %10 = arith.muli %9, %c10_i64 : i64
-// CHECK-NEXT:      %11 = llvm.getelementptr %0[%10] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-// CHECK-NEXT:      llvm_ext.memcpy %11, %arg0, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
-// CHECK-NEXT:      %12 = scf.for %arg6 = %c0 to %8 step %c1 iter_args(%arg7 = %arg5) -> (f64) {
-// CHECK-NEXT:        %14 = arith.addi %arg4, %arg6 : index
-// CHECK-NEXT:        %15 = arith.index_cast %14 : index to i64
-// CHECK-NEXT:        %16 = llvm.getelementptr %arg0[%15] : (!llvm.ptr, i64) -> !llvm.ptr, f64
-// CHECK-NEXT:        %17 = llvm.load %16 : !llvm.ptr -> f64
-// CHECK-NEXT:        %18 = arith.addf %arg7, %17 : f64
-// CHECK-NEXT:        llvm.store %18, %arg0 : f64, !llvm.ptr
-// CHECK-NEXT:        scf.yield %18 : f64
+// CHECK-NEXT:      %4 = arith.subi %c10, %arg4 : index
+// CHECK-NEXT:      %5 = arith.subi %c4, %arg3 : index
+// CHECK-NEXT:      %6 = arith.minui %5, %4 : index
+// CHECK-NEXT:      %7 = enzyme.binomial_progress %4, %6 : index
+// CHECK-NEXT:      %8 = arith.index_cast %arg3 : index to i64
+// CHECK-NEXT:      %9 = arith.muli %8, %c10_i64 : i64
+// CHECK-NEXT:      %10 = llvm.getelementptr %0[%9] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+// CHECK-NEXT:      llvm_ext.memcpy %10, %arg0, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
+// CHECK-NEXT:      %11 = scf.for %arg6 = %c0 to %7 step %c1 iter_args(%arg7 = %arg5) -> (f64) {
+// CHECK-NEXT:        %13 = arith.addi %arg4, %arg6 : index
+// CHECK-NEXT:        %14 = arith.index_cast %13 : index to i64
+// CHECK-NEXT:        %15 = llvm.getelementptr %arg0[%14] : (!llvm.ptr, i64) -> !llvm.ptr, f64
+// CHECK-NEXT:        %16 = llvm.load %15 : !llvm.ptr -> f64
+// CHECK-NEXT:        %17 = arith.addf %arg7, %16 : f64
+// CHECK-NEXT:        llvm.store %17, %arg0 : f64, !llvm.ptr
+// CHECK-NEXT:        scf.yield %17 : f64
 // CHECK-NEXT:      } {enzyme.disable_mincut = true}
-// CHECK-NEXT:      %13 = arith.addi %arg4, %8 : index
-// CHECK-NEXT:      scf.yield %13, %12 : index, f64
+// CHECK-NEXT:      %12 = arith.addi %arg4, %7 : index
+// CHECK-NEXT:      scf.yield %12, %11 : index, f64
 // CHECK-NEXT:    } {enzyme.disable_mincut = true}
-// CHECK-NEXT:    %2 = arith.addf %arg2, %cst fastmath<fast> : f64
-// CHECK-NEXT:    %3 = llvm_ext.alloc %c10_i64 : (i64) -> !llvm.ptr
-// CHECK-NEXT:    llvm_ext.memcpy %3, %arg0, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
-// CHECK-NEXT:    %4:2 = scf.for %arg3 = %c0 to %c10 step %c1 iter_args(%arg4 = %c4, %arg5 = %2) -> (index, f64) {
-// CHECK-NEXT:      %5 = arith.subi %arg4, %c1 : index
-// CHECK-NEXT:      %6 = arith.subi %c10, %arg3 : index
-// CHECK-NEXT:      %7 = memref.load %alloc[%5] : memref<4xf64>
-// CHECK-NEXT:      %8 = memref.load %alloc_0[%5] : memref<4xindex>
-// CHECK-NEXT:      %9 = arith.index_cast %5 : index to i64
-// CHECK-NEXT:      %10 = arith.muli %9, %c10_i64 : i64
-// CHECK-NEXT:      %11 = llvm.getelementptr %0[%10] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-// CHECK-NEXT:      llvm_ext.memcpy %3, %11, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
-// CHECK-NEXT:      %12:3 = scf.while (%arg6 = %8, %arg7 = %5, %arg8 = %7) : (index, index, f64) -> (index, index, f64) {
-// CHECK-NEXT:        %26 = arith.addi %arg6, %c1 : index
-// CHECK-NEXT:        %27 = arith.cmpi slt, %26, %6 : index
-// CHECK-NEXT:        scf.condition(%27) %arg6, %arg7, %arg8 : index, index, f64
+// CHECK-NEXT:    %2 = llvm_ext.alloc %c10_i64 : (i64) -> !llvm.ptr
+// CHECK-NEXT:    llvm_ext.memcpy %2, %arg0, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
+// CHECK-NEXT:    %3:2 = scf.for %arg3 = %c0 to %c10 step %c1 iter_args(%arg4 = %c4, %arg5 = %arg2) -> (index, f64) {
+// CHECK-NEXT:      %4 = arith.subi %arg4, %c1 : index
+// CHECK-NEXT:      %5 = arith.subi %c10, %arg3 : index
+// CHECK-NEXT:      %6 = memref.load %alloc[%4] : memref<4xf64>
+// CHECK-NEXT:      %7 = memref.load %alloc_0[%4] : memref<4xindex>
+// CHECK-NEXT:      %8 = arith.index_cast %4 : index to i64
+// CHECK-NEXT:      %9 = arith.muli %8, %c10_i64 : i64
+// CHECK-NEXT:      %10 = llvm.getelementptr %0[%9] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+// CHECK-NEXT:      llvm_ext.memcpy %2, %10, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
+// CHECK-NEXT:      %11:3 = scf.while (%arg6 = %7, %arg7 = %4, %arg8 = %6) : (index, index, f64) -> (index, index, f64) {
+// CHECK-NEXT:        %22 = arith.addi %arg6, %c1 : index
+// CHECK-NEXT:        %23 = arith.cmpi slt, %22, %5 : index
+// CHECK-NEXT:        scf.condition(%23) %arg6, %arg7, %arg8 : index, index, f64
 // CHECK-NEXT:      } do {
 // CHECK-NEXT:      ^bb0(%arg6: index, %arg7: index, %arg8: f64):
-// CHECK-NEXT:        %26 = arith.subi %6, %arg6 : index
-// CHECK-NEXT:        %27 = arith.subi %c4, %arg7 : index
-// CHECK-NEXT:        %28 = arith.minui %27, %26 : index
-// CHECK-NEXT:        %29 = enzyme.binomial_progress %26, %28 : index
+// CHECK-NEXT:        %22 = arith.subi %5, %arg6 : index
+// CHECK-NEXT:        %23 = arith.subi %c4, %arg7 : index
+// CHECK-NEXT:        %24 = arith.minui %23, %22 : index
+// CHECK-NEXT:        %25 = enzyme.binomial_progress %22, %24 : index
 // CHECK-NEXT:        memref.store %arg8, %alloc[%arg7] : memref<4xf64>
 // CHECK-NEXT:        memref.store %arg6, %alloc_0[%arg7] : memref<4xindex>
-// CHECK-NEXT:        %30 = arith.index_cast %arg7 : index to i64
-// CHECK-NEXT:        %31 = arith.muli %30, %c10_i64 : i64
-// CHECK-NEXT:        %32 = llvm.getelementptr %0[%31] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-// CHECK-NEXT:        llvm_ext.memcpy %32, %3, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
-// CHECK-NEXT:        %33 = arith.addi %arg6, %29 : index
-// CHECK-NEXT:        %34 = arith.cmpi eq, %33, %6 : index
-// CHECK-NEXT:        %35 = arith.subi %33, %c1 : index
-// CHECK-NEXT:        %36 = arith.select %34, %35, %33 : index
-// CHECK-NEXT:        %37 = scf.for %arg9 = %arg6 to %36 step %c1 iter_args(%arg10 = %arg8) -> (f64) {
-// CHECK-NEXT:          %39 = arith.index_cast %arg9 : index to i64
-// CHECK-NEXT:          %40 = llvm.getelementptr inbounds %3[%39] : (!llvm.ptr, i64) -> !llvm.ptr, f64
-// CHECK-NEXT:          %41 = llvm.load %40 : !llvm.ptr -> f64
-// CHECK-NEXT:          %42 = arith.addf %arg10, %41 : f64
-// CHECK-NEXT:          llvm.store %42, %3 : f64, !llvm.ptr
-// CHECK-NEXT:          scf.yield %42 : f64
+// CHECK-NEXT:        %26 = arith.index_cast %arg7 : index to i64
+// CHECK-NEXT:        %27 = arith.muli %26, %c10_i64 : i64
+// CHECK-NEXT:        %28 = llvm.getelementptr %0[%27] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+// CHECK-NEXT:        llvm_ext.memcpy %28, %2, %c10_i64 : !llvm.ptr, !llvm.ptr, i64
+// CHECK-NEXT:        %29 = arith.addi %arg6, %25 : index
+// CHECK-NEXT:        %30 = arith.cmpi eq, %29, %5 : index
+// CHECK-NEXT:        %31 = arith.subi %29, %c1 : index
+// CHECK-NEXT:        %32 = arith.select %30, %31, %29 : index
+// CHECK-NEXT:        %33 = scf.for %arg9 = %arg6 to %32 step %c1 iter_args(%arg10 = %arg8) -> (f64) {
+// CHECK-NEXT:          %35 = arith.index_cast %arg9 : index to i64
+// CHECK-NEXT:          %36 = llvm.getelementptr inbounds %2[%35] : (!llvm.ptr, i64) -> !llvm.ptr, f64
+// CHECK-NEXT:          %37 = llvm.load %36 : !llvm.ptr -> f64
+// CHECK-NEXT:          %38 = arith.addf %arg10, %37 : f64
+// CHECK-NEXT:          llvm.store %38, %2 : f64, !llvm.ptr
+// CHECK-NEXT:          scf.yield %38 : f64
 // CHECK-NEXT:        } {enzyme.disable_mincut = true}
-// CHECK-NEXT:        %38 = arith.addi %arg7, %c1 : index
-// CHECK-NEXT:        scf.yield %33, %38, %37 : index, index, f64
+// CHECK-NEXT:        %34 = arith.addi %arg7, %c1 : index
+// CHECK-NEXT:        scf.yield %29, %34, %33 : index, index, f64
 // CHECK-NEXT:      }
-// CHECK-NEXT:      %13 = arith.subi %c9, %arg3 : index
-// CHECK-NEXT:      %14 = arith.index_cast %13 : index to i64
-// CHECK-NEXT:      %15 = llvm.getelementptr inbounds %arg1[%14] : (!llvm.ptr, i64) -> !llvm.ptr, f64
-// CHECK-NEXT:      %16 = llvm.getelementptr inbounds %3[%14] : (!llvm.ptr, i64) -> !llvm.ptr, f64
-// CHECK-NEXT:      %17 = llvm.load %16 : !llvm.ptr -> f64
-// CHECK-NEXT:      %18 = arith.addf %12#2, %17 : f64
-// CHECK-NEXT:      llvm.store %18, %3 : f64, !llvm.ptr
-// CHECK-NEXT:      %19 = arith.addf %arg5, %cst fastmath<fast> : f64
-// CHECK-NEXT:      %20 = llvm.load %arg1 : !llvm.ptr -> f64
-// CHECK-NEXT:      %21 = arith.addf %19, %20 fastmath<fast> : f64
+// CHECK-NEXT:      %12 = arith.subi %c9, %arg3 : index
+// CHECK-NEXT:      %13 = arith.index_cast %12 : index to i64
+// CHECK-NEXT:      %14 = llvm.getelementptr inbounds %arg1[%13] : (!llvm.ptr, i64) -> !llvm.ptr, f64
+// CHECK-NEXT:      %15 = llvm.getelementptr inbounds %2[%13] : (!llvm.ptr, i64) -> !llvm.ptr, f64
+// CHECK-NEXT:      %16 = llvm.load %15 : !llvm.ptr -> f64
+// CHECK-NEXT:      %17 = arith.addf %11#2, %16 : f64
+// CHECK-NEXT:      llvm.store %17, %2 : f64, !llvm.ptr
+// CHECK-NEXT:      %18 = llvm.load %arg1 : !llvm.ptr -> f64
+// CHECK-NEXT:      %19 = arith.addf %arg5, %18 fastmath<fast> : f64
 // CHECK-NEXT:      llvm.store %cst, %arg1 : f64, !llvm.ptr
-// CHECK-NEXT:      %22 = arith.addf %21, %cst fastmath<fast> : f64
-// CHECK-NEXT:      %23 = arith.addf %21, %cst fastmath<fast> : f64
-// CHECK-NEXT:      %24 = llvm.load %15 : !llvm.ptr -> f64
-// CHECK-NEXT:      %25 = arith.addf %24, %23 fastmath<fast> : f64
-// CHECK-NEXT:      llvm.store %25, %15 : f64, !llvm.ptr
-// CHECK-NEXT:      scf.yield %12#1, %22 : index, f64
+// CHECK-NEXT:      %20 = llvm.load %14 : !llvm.ptr -> f64
+// CHECK-NEXT:      %21 = arith.addf %20, %19 fastmath<fast> : f64
+// CHECK-NEXT:      llvm.store %21, %14 : f64, !llvm.ptr
+// CHECK-NEXT:      scf.yield %11#1, %19 : index, f64
 // CHECK-NEXT:    } {enzyme.disable_mincut = true}
 // CHECK-NEXT:    memref.dealloc %alloc : memref<4xf64>
 // CHECK-NEXT:    memref.dealloc %alloc_0 : memref<4xindex>
-// CHECK-NEXT:    llvm_ext.free %3 : !llvm.ptr
+// CHECK-NEXT:    llvm_ext.free %2 : !llvm.ptr
 // CHECK-NEXT:    llvm_ext.free %0 : !llvm.ptr
 // CHECK-NEXT:    return
 // CHECK-NEXT:  }
