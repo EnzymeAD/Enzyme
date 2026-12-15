@@ -23,6 +23,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "FunctionUtils.h"
+#include "DesulAtomics.h"
 
 #include "DiffeGradientUtils.h"
 #include "EnzymeLogic.h"
@@ -511,10 +512,8 @@ void RecursivelyReplaceAddressSpace(
                 getPointerType(StructType::get(SI->getContext(), {}), 10);
             auto FT = FunctionType::get(Type::getVoidTy(rep->getContext()),
                                         {JLT}, true);
-            auto wb = B.GetInsertBlock()
-                          ->getParent()
-                          ->getParent()
-                          ->getOrInsertFunction("julia.write_barrier", FT);
+            auto wb = getJuliaObjectWriteBarrier(
+                *B.GetInsertBlock()->getParent()->getParent(), FT);
             auto obj = getBaseObject(rep);
             assert(obj->getType() == JLT);
             subvals.insert(subvals.begin(), obj);
@@ -566,12 +565,7 @@ void RecursivelyReplaceAddressSpace(
     }
     if (auto CI = dyn_cast<CallInst>(inst)) {
       if (auto F = CI->getCalledFunction()) {
-        if (F->getName() == "julia.write_barrier" && legal) {
-          assert(CI);
-          toErase.push_back(CI);
-          continue;
-        }
-        if (F->getName() == "julia.write_barrier_binding" && legal) {
+        if (isJuliaWriteBarrier(F->getName()) && legal) {
           assert(CI);
           toErase.push_back(CI);
           continue;
@@ -762,51 +756,49 @@ UpgradeAllocasToMallocs(Function *NewF, DerivativeMode mode,
     AI->setName("");
 
 #if LLVM_VERSION_MAJOR >= 22
+    // Enzyme reads llvm.enzyme.lifetime_start/end as (size, ptr), like the
+    // lifetime markers before LLVM 22. Since LLVM 22 the markers have no size:
+    // the alloca implies it.
+    ConstantInt *Size = nullptr;
     for (auto U : llvm::make_early_inc_range(AI->users())) {
-      if (auto II = dyn_cast<IntrinsicInst>(U)) {
-        if (II->getIntrinsicID() == Intrinsic::lifetime_start) {
-          if (!start_lifetime) {
-            start_lifetime = cast<Function>(
-                NewF->getParent()
-                    ->getOrInsertFunction(
-                        "llvm.enzyme.lifetime_start",
-                        FunctionType::get(Type::getVoidTy(NewF->getContext()),
-                                          {}, true))
-                    .getCallee());
-          }
-          IRBuilder<> B(II);
-          SmallVector<Value *, 2> args(II->arg_size());
-          for (unsigned i = 0; i < II->arg_size(); ++i) {
-            args[i] = II->getArgOperand(i);
-          }
-          auto newI = B.CreateCall(start_lifetime, args);
-          newI->takeName(II);
-          newI->setDebugLoc(II->getDebugLoc());
-          II->eraseFromParent();
-          continue;
-        }
-        if (II->getIntrinsicID() == Intrinsic::lifetime_end) {
-          if (!end_lifetime) {
-            end_lifetime = cast<Function>(
-                NewF->getParent()
-                    ->getOrInsertFunction(
-                        "llvm.enzyme.lifetime_end",
-                        FunctionType::get(Type::getVoidTy(NewF->getContext()),
-                                          {}, true))
-                    .getCallee());
-          }
-          IRBuilder<> B(II);
-          SmallVector<Value *, 2> args(II->arg_size());
-          for (unsigned i = 0; i < II->arg_size(); ++i) {
-            args[i] = II->getArgOperand(i);
-          }
-          auto newI = B.CreateCall(end_lifetime, args);
-          newI->takeName(II);
-          newI->setDebugLoc(II->getDebugLoc());
-          II->eraseFromParent();
-          continue;
-        }
+      auto II = dyn_cast<IntrinsicInst>(U);
+      if (!II || (II->getIntrinsicID() != Intrinsic::lifetime_start &&
+                  II->getIntrinsicID() != Intrinsic::lifetime_end))
+        continue;
+      bool IsStart = II->getIntrinsicID() == Intrinsic::lifetime_start;
+      Function *&Marker = IsStart ? start_lifetime : end_lifetime;
+      if (!Marker) {
+        Marker = cast<Function>(
+            NewF->getParent()
+                ->getOrInsertFunction(
+                    IsStart ? "llvm.enzyme.lifetime_start"
+                            : "llvm.enzyme.lifetime_end",
+                    FunctionType::get(Type::getVoidTy(NewF->getContext()), {},
+                                      true))
+                .getCallee());
       }
+      Value *SizeArg;
+      if (II->arg_size() == 2) {
+        SizeArg = II->getArgOperand(0);
+      } else {
+        if (!Size) {
+          int64_t Bytes = -1;
+          if (auto AllocSize = AI->getAllocationSize(NewF->getDataLayout()))
+            if (!AllocSize->isScalable())
+              Bytes = AllocSize->getFixedValue();
+          Size = ConstantInt::getSigned(Type::getInt64Ty(NewF->getContext()),
+                                        Bytes);
+        }
+        SizeArg = Size;
+      }
+      IRBuilder<> B(II);
+      auto newI = B.CreateCall(
+          Marker, {SizeArg, II->getArgOperand(II->arg_size() - 1)});
+      // Like the lifetime intrinsic it replaces, the marker does not capture.
+      addCallSiteNoCapture(newI, 1);
+      newI->takeName(II);
+      newI->setDebugLoc(II->getDebugLoc());
+      II->eraseFromParent();
     }
 #endif
 
@@ -1204,15 +1196,17 @@ void PreProcessCache::LowerAllocAddr(Function *NewF) {
     }
 
     for (auto CB : Todo) {
-      if (!isa<AllocaInst>(CB->getArgOperand(1))) {
+      // The pointer is the last argument of a (size, ptr) call.
+      Value *Ptr = CB->getArgOperand(CB->arg_size() - 1);
+      if (!isa<AllocaInst>(Ptr)) {
         CB->eraseFromParent();
         continue;
       }
       IRBuilder<> B(CB);
       if (CB->getCalledFunction() == start_lifetime) {
-        B.CreateLifetimeStart(cast<ConstantInt>(CB->getArgOperand(0)));
+        B.CreateLifetimeStart(Ptr);
       } else {
-        B.CreateLifetimeEnd(cast<ConstantInt>(CB->getArgOperand(0)));
+        B.CreateLifetimeEnd(Ptr);
       }
       CB->eraseFromParent();
     }
@@ -1234,6 +1228,7 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
   }
 
   SmallVector<CallInst *, 4> ToConvert;
+  SmallVector<CallInst *, 4> RustToConvert;
   std::map<CallInst *, Value *> reallocSizes;
   IntegerType *T = nullptr;
 
@@ -1246,6 +1241,9 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
             IRBuilder<> B(CI->getNextNode());
             T = cast<IntegerType>(CI->getArgOperand(1)->getType());
             reallocSizes[CI] = B.CreatePHI(T, 0);
+          } else if (isRustReallocationFunction(F->getName()) &&
+                     CI->arg_size() == 4) {
+            RustToConvert.push_back(CI);
           }
         }
       }
@@ -1332,6 +1330,53 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
     CI->eraseFromParent();
   }
 
+  // __rust_realloc(ptr, old_size, align, new_size) is passed the size of the
+  // allocation it resizes, so it can be rewritten where it is called, without
+  // looking for the allocation or differentiating the allocator behind it:
+  //    void* next = __rust_alloc(new_size, align);
+  //    memcpy(next, ptr, min(old_size, new_size));
+  //    __rust_dealloc(ptr, old_size, align);
+  for (auto CI : RustToConvert) {
+    Module *M = NewF->getParent();
+    IRBuilder<> B(CI);
+
+    Value *p = CI->getArgOperand(0);
+    Value *old = CI->getArgOperand(1);
+    Value *align = CI->getArgOperand(2);
+    Value *req = CI->getArgOperand(3);
+
+    StringRef ReallocName = CI->getCalledFunction()->getName();
+    auto AllocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_alloc", *M),
+        FunctionType::get(CI->getType(), {req->getType(), align->getType()},
+                          /*isVarArg*/ false));
+    auto DeallocFunc = M->getOrInsertFunction(
+        getRustReallocationCounterpartName(ReallocName, "__rust_dealloc", *M),
+        FunctionType::get(Type::getVoidTy(M->getContext()),
+                          {p->getType(), old->getType(), align->getType()},
+                          /*isVarArg*/ false));
+
+    CallInst *next = B.CreateCall(AllocFunc, {req, align});
+    next->setCallingConv(CI->getCallingConv());
+    next->setDebugLoc(CI->getDebugLoc());
+
+    Value *copied = B.CreateSelect(B.CreateICmpULT(old, req), old, req);
+    Value *nargs[] = {next, p, copied, ConstantInt::getFalse(CI->getContext())};
+    Type *tys[] = {next->getType(), p->getType(), copied->getType()};
+    auto memcpyF = getIntrinsicDeclaration(M, Intrinsic::memcpy, tys);
+    auto mem = cast<CallInst>(B.CreateCall(memcpyF, nargs));
+    mem->setCallingConv(memcpyF->getCallingConv());
+    mem->setDebugLoc(CI->getDebugLoc());
+
+    CallInst *dealloc = B.CreateCall(DeallocFunc, {p, old, align});
+    dealloc->setCallingConv(CI->getCallingConv());
+    dealloc->setDebugLoc(CI->getDebugLoc());
+
+    next->takeName(CI);
+    CI->replaceAllUsesWith(next);
+    CI->eraseFromParent();
+  }
+
   PreservedAnalyses PA;
   FAM.invalidate(*NewF, PA);
 
@@ -1387,6 +1432,88 @@ Function *CreateMPIWrapper(Function *F) {
   B.CreateCall(F, args);
   B.CreateRet(B.CreateLoad(ReturnType, alloc));
   return W;
+}
+
+/// Lower calls to Desul's `host_atomic_fetch_oper` / `device_atomic_fetch_oper`
+/// with a linear `_add_fetch_operator` / `_sub_fetch_operator` on a scalar
+/// floating-point type to the equivalent `atomicrmw fadd` / `atomicrmw fsub`,
+/// whose derivative Enzyme already knows in every mode. Desul implements these
+/// as a compare-exchange loop (or, for types without a lock-free atomic, under
+/// an address lock), which Enzyme cannot differentiate as such; PreserveNVVM
+/// keeps the calls from being inlined before this point.
+///
+/// A call on a two-component floating-point aggregate (Kokkos::atomic_add /
+/// atomic_sub on complex<T>: the value passed as one <2 x T> vector or, for
+/// {double, double}, as two scalars) whose result is unused is lowered to one
+/// atomicrmw per component: the final contents of the destination are the
+/// same, only the old value returned by the call could differ (be torn
+/// between the components) under contention.
+static void LowerDesulAtomicFetchOper(Function &F) {
+  SmallVector<CallInst *, 4> ToLower;
+  for (auto &BB : F)
+    for (auto &I : BB)
+      if (auto *CI = dyn_cast<CallInst>(&I))
+        if (auto *Callee = CI->getCalledFunction())
+          if (desul_atomics::classifyLinearFetchOper(Callee->getName()) !=
+              desul_atomics::LinearFetchOp::None)
+            ToLower.push_back(CI);
+
+  const DataLayout &DL = F.getParent()->getDataLayout();
+  for (auto *CI : ToLower) {
+    // T fetch_oper(const Op &, T *dest, T val, MemoryOrder, MemoryScope)
+    Type *T = CI->getType();
+    if (CI->arg_size() < 3 || !CI->getArgOperand(1)->getType()->isPointerTy())
+      continue;
+    // The scalar components of the value and the type of each.
+    SmallVector<Value *, 2> Vals;
+    Type *ElemTy = T;
+    if (T->isFloatingPointTy() && CI->getArgOperand(2)->getType() == T) {
+      Vals.push_back(CI->getArgOperand(2));
+    } else if (CI->use_empty()) {
+      if (auto *VT = dyn_cast<FixedVectorType>(T)) {
+        if (VT->getNumElements() == 2 &&
+            VT->getElementType()->isFloatingPointTy() &&
+            CI->getArgOperand(2)->getType() == T) {
+          ElemTy = VT->getElementType();
+          IRBuilder<> B(CI);
+          for (unsigned c = 0; c < 2; ++c)
+            Vals.push_back(B.CreateExtractElement(CI->getArgOperand(2), c));
+        }
+      } else if (auto *ST = dyn_cast<StructType>(T)) {
+        if (ST->getNumElements() == 2 &&
+            ST->getElementType(0)->isFloatingPointTy() &&
+            ST->getElementType(0) == ST->getElementType(1) &&
+            CI->arg_size() >= 4 &&
+            CI->getArgOperand(2)->getType() == ST->getElementType(0) &&
+            CI->getArgOperand(3)->getType() == ST->getElementType(0)) {
+          ElemTy = ST->getElementType(0);
+          Vals = {CI->getArgOperand(2), CI->getArgOperand(3)};
+        }
+      }
+    }
+    if (Vals.empty())
+      continue;
+    StringRef Name = CI->getCalledFunction()->getName();
+    auto Op = desul_atomics::classifyLinearFetchOper(Name) ==
+                      desul_atomics::LinearFetchOp::Add
+                  ? AtomicRMWInst::FAdd
+                  : AtomicRMWInst::FSub;
+    IRBuilder<> B(CI);
+    for (unsigned c = 0; c < Vals.size(); ++c) {
+      Value *Dest = CI->getArgOperand(1);
+      if (c != 0)
+        Dest = B.CreateConstInBoundsGEP1_64(ElemTy, Dest, c);
+      auto *RMW = B.CreateAtomicRMW(
+          Op, Dest, Vals[c], DL.getABITypeAlign(ElemTy),
+          desul_atomics::memoryOrderOf(Name), SyncScope::System);
+      RMW->setDebugLoc(CI->getDebugLoc());
+      if (Vals.size() == 1) {
+        RMW->takeName(CI);
+        CI->replaceAllUsesWith(RMW);
+      }
+    }
+    CI->eraseFromParent();
+  }
 }
 
 static void SimplifyMPIQueries(Function &NewF, FunctionAnalysisManager &FAM) {
@@ -1519,10 +1646,8 @@ static void ForceRecursiveInlining(Function *NewF, size_t Limit) {
             continue;
           if (CI->getCalledFunction()->empty())
             continue;
-          if (startsWith(CI->getCalledFunction()->getName(),
-                         "_ZN3std2io5stdio6_print"))
-            continue;
-          if (startsWith(CI->getCalledFunction()->getName(), "_ZN4core3fmt"))
+          if (isRustPrintFunction(CI->getCalledFunction()->getName()) ||
+              isRustFmtFunction(CI->getCalledFunction()->getName()))
             continue;
           if (startsWith(CI->getCalledFunction()->getName(),
                          "enzyme_wrapmpi$$"))
@@ -1669,10 +1794,19 @@ PreProcessCache::PreProcessCache() {
     return AM;
   });
 
-  PassBuilder PB;
+  static LLVMContext AnalysisRegistrationCtx;
+  PassBuilder PB = makePassBuilder(AnalysisRegistrationCtx);
   PB.registerModuleAnalyses(MAM);
   PB.registerFunctionAnalyses(FAM);
   PB.registerLoopAnalyses(LAM);
+}
+
+llvm::PassBuilder makePassBuilder(LLVMContext &Ctx) {
+#if LLVM_VERSION_MAJOR >= 24
+  return PassBuilder(Ctx);
+#else
+  return PassBuilder();
+#endif
 }
 
 llvm::AAResults &
@@ -1765,11 +1899,7 @@ void SplitPHIs(llvm::Function &F) {
   }
 }
 
-// returns if newly changed, subject to the pending calls
-// Whether a parameter carries the function's result: an sret (also one still
-// marked for Enzyme.jl's calling-convention fixup), a Julia sret union, or the
-// roots of a returned value.
-static bool isReturnLikeParam(const Function &F, unsigned argno) {
+bool isReturnLikeParam(const Function &F, unsigned argno) {
   if (F.hasParamAttribute(argno, Attribute::StructRet))
     return true;
   for (auto name : {"enzyme_sret", "enzyme_sret_v", "enzymejl_returnRoots",
@@ -1778,6 +1908,24 @@ static bool isReturnLikeParam(const Function &F, unsigned argno) {
       return true;
   return false;
 }
+
+bool isReturnLikeParam(const CallBase &CB, unsigned argno) {
+  if (CB.paramHasAttr(argno, Attribute::StructRet))
+    return true;
+  for (auto name : {"enzyme_sret", "enzyme_sret_v", "enzymejl_returnRoots",
+                    "enzymejl_sret_union_bytes"})
+    if (CB.getAttributeAtIndex(argno + AttributeList::FirstArgIndex, name)
+            .isValid())
+      return true;
+  // Only trust the callee's attributes when the call matches its signature; a
+  // Julia call wrapping its arguments into an array does not.
+  if (auto F = getFunctionFromCall(&CB))
+    if (F->getCallingConv() == CB.getCallingConv() && argno < F->arg_size())
+      return isReturnLikeParam(*F, argno);
+  return false;
+}
+
+// returns if newly changed, subject to the pending calls
 
 // Whether a derivative of F comes from a custom rule rather than from F's
 // body: one registered by a frontend (Enzyme.jl marks the function
@@ -1882,7 +2030,7 @@ bool DetectPointerArgOfFn(llvm::Function &F,
 
           auto name = getFuncNameFromCall(CB);
 
-          if (name == "julia.write_barrier") {
+          if (isJuliaWriteBarrier(name)) {
             continue;
           }
 
@@ -2198,7 +2346,8 @@ bool ReadOnlyOrThrowDetector::isJuliaMemoryAllocation(Value *V) {
   return name == "jl_alloc_genericmemory" ||
          name == "ijl_alloc_genericmemory" ||
          name == "jl_alloc_genericmemory_unchecked" ||
-         name == "ijl_alloc_genericmemory_unchecked";
+         name == "ijl_alloc_genericmemory_unchecked" ||
+         name == "julia.gc_alloc_memory";
 }
 bool ReadOnlyOrThrowDetector::isJuliaArrayAllocation(Value *V) {
   auto CB = dyn_cast<CallBase>(V);
@@ -2312,9 +2461,10 @@ bool ReadOnlyOrThrowDetector::fieldOnlyHoldsFreshData(Instruction *Obj,
       }
       if (auto CB = dyn_cast<CallBase>(I)) {
         auto name = getFuncNameFromCall(CB);
-        if (name == "julia.write_barrier")
+        if (isJuliaWriteBarrier(name))
           continue;
-        if (CB->isLifetimeStartOrEnd())
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()))
           continue;
         for (unsigned i = 0; i < CB->arg_size(); ++i) {
           if (CB->getArgOperand(i) != V)
@@ -2632,9 +2782,11 @@ bool ReadOnlyOrThrowDetector::mayReachReturn(Value *Obj, bool Deep,
       if (auto CB = dyn_cast<CallBase>(I)) {
         if (CB->getCalledOperand() == V)
           return true;
-        if (CB->isLifetimeStartOrEnd() || isDeallocationCall(CB, TLI))
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
           continue;
-        if (getFuncNameFromCall(CB) == "julia.write_barrier")
+        if (isJuliaWriteBarrier(getFuncNameFromCall(CB)))
           continue;
         if (!mayHandBackPointer(CB))
           continue;
@@ -2733,10 +2885,12 @@ bool ReadOnlyOrThrowDetector::freshFieldMayReachReturn(Value *Base,
         continue;
       }
       if (auto CB = dyn_cast<CallBase>(I)) {
-        if (CB->isLifetimeStartOrEnd() || isDeallocationCall(CB, TLI))
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
           continue;
         auto name = getFuncNameFromCall(CB);
-        if (name == "julia.write_barrier")
+        if (isJuliaWriteBarrier(name))
           continue;
         // julia.gc_loaded(obj, ptr) returns ptr, keeping obj alive: passing
         // Base as the object hands back nothing loaded from it (a load of the
@@ -2770,6 +2924,18 @@ bool ReadOnlyOrThrowDetector::run() {
     for (auto &I : BB) {
       if (!I.mayWriteToMemory())
         continue;
+      if (auto CI = dyn_cast<CallBase>(&I)) {
+        if (isDebugFunction(CI->getCalledFunction()))
+          continue;
+      }
+      if (auto II = dyn_cast<IntrinsicInst>(&I)) {
+        if (II->getIntrinsicID() == Intrinsic::assume)
+          continue;
+#if LLVM_VERSION_MAJOR >= 13
+        if (II->getIntrinsicID() == Intrinsic::experimental_noalias_scope_decl)
+          continue;
+#endif
+      }
       if (hasMetadata(&I, "enzyme_ReadOnlyOrThrow"))
         continue;
       // A call marked local read-only-or-throw is handled like a call to a
@@ -2964,7 +3130,10 @@ bool ReadOnlyOrThrowDetector::run() {
         if (auto F2 = CI->getCalledFunction()) {
           if (isDebugFunction(F2))
             continue;
-          if (F2->getName() == "julia.write_barrier")
+          if (isMemFreeLibMFunction(getFuncNameFromCall(CI)))
+            continue;
+          if (isJuliaWriteBarrier(F2->getName()) ||
+              isRustNoAllocShimFunction(F2->getName()))
             continue;
           if (F2->getCallingConv() == CI->getCallingConv()) {
             if (F2 == &F)
@@ -3154,7 +3323,7 @@ bool DetectReadonlyOrThrow(Module &M) {
     }
   }
 
-  PassBuilder PB;
+  PassBuilder PB = makePassBuilder(M.getContext());
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
   CGSCCAnalysisManager CGAM;
@@ -3646,6 +3815,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
   }
   CloneOrigin[NewF] = F;
   NewF->setAttributes(F->getAttributes());
+  dropPreservedLinkage(NewF);
   if (EnzymeNoAlias)
     for (auto j = NewF->arg_begin(); j != NewF->arg_end(); j++) {
       if (j->getType()->isPointerTy()) {
@@ -3681,7 +3851,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
         break;
       }
       if (Level != OptimizationLevel::O0) {
-        PassBuilder PB;
+        PassBuilder PB = makePassBuilder(F->getContext());
         FunctionPassManager FPM = PB.buildFunctionSimplificationPipeline(
             Level, ThinOrFullLTOPhase::None);
         PA = FPM.run(*NewF, FAM);
@@ -3754,6 +3924,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
   }
 
   SimplifyMPIQueries(*NewF, FAM);
+  LowerDesulAtomicFetchOper(*NewF);
   {
     auto PA = PromotePass().run(*NewF, FAM);
     FAM.invalidate(*NewF, PA);
@@ -3840,7 +4011,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
                     F->getName() == "f90_pausea")) {
             continue;
           }
-          if (llvm::isModOrRefSet(AA2.getModRefInfo(CI, Loc))) {
+          if (llvm::isModOrRefSet(getModRefInfo(AA2, CI, Loc))) {
             llvm::errs() << " failed to inline global: " << g << " due to "
                          << *CI << "\n";
             activeCall = true;
@@ -3906,14 +4077,14 @@ Function *PreProcessCache::preprocessForClone(Function *F,
                   goto endCheck;
                 }
 
-                if (llvm::isModSet(AA2.getModRefInfo(CI, Loc))) {
+                if (llvm::isModSet(getModRefInfo(AA2, CI, Loc))) {
                   hasWrite = true;
                   goto endCheck;
                 }
               }
 
               else if (auto I = dyn_cast<Instruction>(u)) {
-                if (llvm::isModSet(AA2.getModRefInfo(I, Loc))) {
+                if (llvm::isModSet(getModRefInfo(AA2, I, Loc))) {
                   hasWrite = true;
                   goto endCheck;
                 }
@@ -4015,7 +4186,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
 
     auto Level = OptimizationLevel::O2;
 
-    PassBuilder PB;
+    PassBuilder PB = makePassBuilder(F->getContext());
     FunctionPassManager FPM =
         PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None);
     auto PA = FPM.run(*F, FAM);
@@ -4421,6 +4592,7 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                       Returns, "", nullptr);
     resetClonedGUID(NewF);
+    dropPreservedLinkage(NewF);
   }
   if (NewF->empty()) {
     auto entry = BasicBlock::Create(NewF->getContext(), "entry", NewF);
@@ -4822,7 +4994,7 @@ void PreProcessCache::optimizeIntermediate(Function *F) {
     break;
   }
   if (Level != OptimizationLevel::O0) {
-    PassBuilder PB;
+    PassBuilder PB = makePassBuilder(F->getContext());
     FunctionPassManager FPM =
         PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None);
     PA = FPM.run(*F, FAM);
@@ -7824,7 +7996,7 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
 
         Value *newIV = nullptr;
         {
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
           SCEVExpander Exp(SE, "sparseenzyme");
 #else
           SCEVExpander Exp(SE, DL, "sparseenzyme");
@@ -9852,7 +10024,7 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
 
       IRBuilder<> B(getFirstNonPHI(L->getHeader()));
       {
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
         SCEVExpander Exp(SE, "sparseenzyme");
 #else
         SCEVExpander Exp(SE, DL, "sparseenzyme");
@@ -10027,7 +10199,7 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
       auto off = en.index();
       auto &solutions = en.value().second;
       ConstraintContext ctx(SE, L, Assumptions, DT);
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
       SCEVExpander Exp(SE, "sparseenzyme", /*preservelcssa*/ false);
 #else
       SCEVExpander Exp(SE, DL, "sparseenzyme", /*preservelcssa*/ false);
@@ -10217,7 +10389,7 @@ void replaceToDense(llvm::CallBase *CI, bool replaceAll, llvm::Function *F,
         gep = B.CreateIntToPtr(gep, CI->getType());
       } else if (!allconst) {
         gep = B.CreateGEP(CI->getSourceElementType(), replacements[val], inds);
-        if (auto ge = cast<GetElementPtrInst>(gep))
+        if (auto ge = dyn_cast<GetElementPtrInst>(gep))
           ge->setIsInBounds(CI->isInBounds());
       } else {
         APInt ai(64, 0);
@@ -10382,7 +10554,7 @@ bool LowerSparsification(llvm::Function *F, bool replaceAll) {
   todo.clear();
 
   if (changed && EnzymeAutoSparsity) {
-    PassBuilder PB;
+    PassBuilder PB = makePassBuilder(F->getContext());
     LoopAnalysisManager LAM;
     FunctionAnalysisManager FAM;
     CGSCCAnalysisManager CGAM;

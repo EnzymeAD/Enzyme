@@ -92,13 +92,11 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 !27 = !{!14, !15, !9, !17}
 !28 = !{!12, !14, !15, !9, !17}
 
-; CHECK: define internal void @diffejulia_set_params_870({} addrspace(10)* nocapture readonly align 8 %arg, {} addrspace(10)* nocapture align 8 %"arg'", {} addrspace(10)* nocapture readonly align 8 %arg1, {} addrspace(10)* nocapture align 8 %"arg1'", i1 %arg2, i8* %tapeArg)
+; CHECK: define internal void @diffejulia_set_params_870({} addrspace(10)* nocapture readonly align 8 %arg, {} addrspace(10)* nocapture align 8 %"arg'", {} addrspace(10)* nocapture readonly align 8 %arg1, {} addrspace(10)* nocapture align 8 %"arg1'", i1 %arg2, i8* noalias nocapture dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { {} addrspace(10)*, {} addrspace(10)* }*
-; CHECK-NEXT:   %truetape = load { {} addrspace(10)*, {} addrspace(10)* }, { {} addrspace(10)*, {} addrspace(10)* }* %0, align 8, !enzyme_mustcache !
+; CHECK-NEXT:   %[[tape:.+]] = bitcast i8* %tapeArg to {} addrspace(10)**
+; CHECK-NEXT:   %"i90'ip_phi" = load {} addrspace(10)*, {} addrspace(10)** %[[tape]], align 8, !enzyme_mustcache !
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
-; CHECK-NEXT:   %i901 = extractvalue { {} addrspace(10)*, {} addrspace(10)* } %truetape, 0
-; CHECK-NEXT:   %"i90'ip_phi" = extractvalue { {} addrspace(10)*, {} addrspace(10)* } %truetape, 1
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(88) dereferenceable_or_null(88) i8* @malloc(i64 88)
 ; CHECK-NEXT:   %"i8'mi_malloccache" = bitcast i8* %malloccall to {} addrspace(10)**
 ; CHECK-NEXT:   br label %bb3
@@ -118,7 +116,7 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 ; CHECK-NEXT:   br label %bb12
 
 ; CHECK: bb12:                                             ; preds = %bb6, %bb3
-; CHECK-NEXT:   br i1 %i5, label %remat_enter, label %bb3
+; CHECK-NEXT:   br i1 %i5, label %invertbb12, label %bb3
 
 ; CHECK: invertbb:                                         ; preds = %invertbb12_phimerge
 ; CHECK-NEXT:   call void @diffef({} addrspace(10)* %arg1, {} addrspace(10)* {{(undef|poison)}})
@@ -127,42 +125,31 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 
 ; CHECK: incinvertbb3:                                     ; preds = %invertbb12_phimerge
 ; CHECK-NEXT:   %2 = add nsw i64 %"iv'ac.0", -1
-; CHECK-NEXT:   br label %remat_enter
+; CHECK-NEXT:   br label %invertbb12
 
-; CHECK: invertbb12_phirc:                                 ; preds = %remat_bb3_bb12
-; CHECK-NEXT:   %3 = getelementptr inbounds {} addrspace(10)*, {} addrspace(10)** %"i8'mi_malloccache", i64 %"iv'ac.0"
-; CHECK-NEXT:   %4 = load {} addrspace(10)*, {} addrspace(10)** %3, align 8
-; CHECK-NEXT:   br label %invertbb12_phimerge
-
-; CHECK: invertbb12_phimerge:                              ; preds = %remat_bb3_bb12, %invertbb12_phirc
-; CHECK-NEXT:   %5 = phi {} addrspace(10)* [ %4, %invertbb12_phirc ], [ %"arg1'", %remat_bb3_bb12 ]
-; CHECK-NEXT:   %"i14'ipc_unwrap" = addrspacecast {} addrspace(10)* %5 to {} addrspace(11)*
-; CHECK-NEXT:   %"i15'ipc_unwrap" = bitcast {} addrspace(11)* %"i14'ipc_unwrap" to double addrspace(13)* addrspace(11)*
-; CHECK-NEXT:   %"i16'il_phi_unwrap" = load double addrspace(13)*, double addrspace(13)* addrspace(11)* %"i15'ipc_unwrap", align 8
-; CHECK-NEXT:   %6 = load double, double addrspace(13)* %"i16'il_phi_unwrap", align 8
-; CHECK-NEXT:   %7 = fadd fast double %6, %9
-; CHECK-NEXT:   store double %7, double addrspace(13)* %"i16'il_phi_unwrap", align 8
-; CHECK-NEXT:   %8 = icmp eq i64 %"iv'ac.0", 0
-; CHECK-NEXT:   br i1 %8, label %invertbb, label %incinvertbb3
-
-; CHECK: remat_enter:                                      ; preds = %bb12, %incinvertbb3
-; CHECK-NEXT:   %i8_cache.0 = phi {} addrspace(10)* [ %i8_cache.1, %incinvertbb3 ], [ undef, %bb12 ]
+; CHECK: invertbb12:                                       ; preds = %bb12, %incinvertbb3
 ; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ %2, %incinvertbb3 ], [ 10, %bb12 ]
-; CHECK-NEXT:   br i1 %arg2, label %remat_bb3_bb6, label %remat_bb3_bb12
-
-; CHECK: remat_bb3_bb6:                                    ; preds = %remat_enter
-; CHECK-NEXT:   %remat_i8 = call noalias nonnull align 8 dereferenceable(24) {} addrspace(10)* @julia.gc_alloc_obj({}* null, i64 noundef 24, {} addrspace(10)* noundef addrspacecast ({}* inttoptr (i64 137917234968496 to {}*) to {} addrspace(10)*)) 
-; CHECK-NEXT:   %i9_unwrap = bitcast {} addrspace(10)* %remat_i8 to {} addrspace(10)* addrspace(10)*
-; CHECK-NEXT:   store {} addrspace(10)* %i901, {} addrspace(10)* addrspace(10)* %i9_unwrap, align 8
-; CHECK-NEXT:   br label %remat_bb3_bb12
-
-; CHECK: remat_bb3_bb12:                                   ; preds = %remat_bb3_bb6, %remat_enter
-; CHECK-NEXT:   %i8_cache.1 = phi {} addrspace(10)* [ %remat_i8, %remat_bb3_bb6 ], [ %i8_cache.0, %remat_enter ]
 ; CHECK-NEXT:   %"i17'ipc_unwrap" = bitcast {} addrspace(10)* %"arg'" to double addrspace(13)* addrspace(10)*
 ; CHECK-NEXT:   %"i18'il_phi_unwrap" = load double addrspace(13)*, double addrspace(13)* addrspace(10)* %"i17'ipc_unwrap", align 8
-; CHECK-NEXT:   %9 = load double, double addrspace(13)* %"i18'il_phi_unwrap", align 8
+; CHECK-NEXT:   %[[d18:.+]] = load double, double addrspace(13)* %"i18'il_phi_unwrap", align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double addrspace(13)* %"i18'il_phi_unwrap", align 8
 ; CHECK-NEXT:   br i1 %arg2, label %invertbb12_phirc, label %invertbb12_phimerge
+
+; CHECK: invertbb12_phirc:                                 ; preds = %invertbb12
+; CHECK-NEXT:   %[[gep:.+]] = getelementptr inbounds {} addrspace(10)*, {} addrspace(10)** %"i8'mi_malloccache", i64 %"iv'ac.0"
+; CHECK-NEXT:   %[[shadow:.+]] = load {} addrspace(10)*, {} addrspace(10)** %[[gep]], align 8
+; CHECK-NEXT:   br label %invertbb12_phimerge
+
+; CHECK: invertbb12_phimerge:                              ; preds = %invertbb12, %invertbb12_phirc
+; CHECK-NEXT:   %[[phi:.+]] = phi {} addrspace(10)* [ %[[shadow]], %invertbb12_phirc ], [ %"arg1'", %invertbb12 ]
+; CHECK-NEXT:   %"i14'ipc_unwrap" = addrspacecast {} addrspace(10)* %[[phi]] to {} addrspace(11)*
+; CHECK-NEXT:   %"i15'ipc_unwrap" = bitcast {} addrspace(11)* %"i14'ipc_unwrap" to double addrspace(13)* addrspace(11)*
+; CHECK-NEXT:   %"i16'il_phi_unwrap" = load double addrspace(13)*, double addrspace(13)* addrspace(11)* %"i15'ipc_unwrap", align 8
+; CHECK-NEXT:   %[[d16:.+]] = load double, double addrspace(13)* %"i16'il_phi_unwrap", align 8
+; CHECK-NEXT:   %[[add:.+]] = fadd fast double %[[d16]], %[[d18]]
+; CHECK-NEXT:   store double %[[add]], double addrspace(13)* %"i16'il_phi_unwrap", align 8
+; CHECK-NEXT:   %[[cmp:.+]] = icmp eq i64 %"iv'ac.0", 0
+; CHECK-NEXT:   br i1 %[[cmp]], label %invertbb, label %incinvertbb3
 ; CHECK-NEXT: }
 
 

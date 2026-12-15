@@ -69,6 +69,17 @@ struct LLVMStoreLike
   }
 };
 
+struct LLVMLoadLike
+    : public LoadLikeInterface::ExternalModel<LLVMLoadLike, LLVM::LoadOp> {
+  Value getLoadedPointer(Operation *op) const {
+    return cast<LLVM::LoadOp>(op).getAddr();
+  }
+};
+
+struct LLVMAllocaLike
+    : public AllocaLikeInterface::ExternalModel<LLVMAllocaLike,
+                                                LLVM::AllocaOp> {};
+
 struct InlineAsmActivityInterface
     : public ActivityOpInterface::ExternalModel<InlineAsmActivityInterface,
                                                 LLVM::InlineAsmOp> {
@@ -211,6 +222,17 @@ public:
                              /*isVolatile=*/false);
       return success();
     }
+    // A heap allocation says how many bytes it is. Only host memory can be
+    // cleared with a memset; device memory has no such store.
+    if (auto allocOp = val.getDefiningOp<llvm_ext::AllocOp>()) {
+      if (allocOp.getMemorySpace() != 0)
+        return failure();
+      Value zero =
+          LLVM::ConstantOp::create(builder, loc, builder.getI8IntegerAttr(0));
+      LLVM::MemsetOp::create(builder, loc, val, zero, allocOp.getSize(),
+                             /*isVolatile=*/false);
+      return success();
+    }
     return failure();
   }
 
@@ -327,69 +349,6 @@ struct MemsetForwardInterface
   }
 };
 
-struct GEPOpInterfaceReverse
-    : public ReverseAutoDiffOpInterface::ExternalModel<GEPOpInterfaceReverse,
-                                                       LLVM::GEPOp> {
-  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
-                                         MGradientUtilsReverse *gutils,
-                                         SmallVector<Value> caches) const {
-    return success();
-  }
-
-  SmallVector<Value> cacheValues(Operation *op,
-                                 MGradientUtilsReverse *gutils) const {
-    return {};
-  }
-
-  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
-                                   MGradientUtilsReverse *gutils) const {
-    auto gep = cast<LLVM::GEPOp>(op);
-    auto newGep = cast<LLVM::GEPOp>(gutils->getNewFromOriginal(op));
-    auto base = gep.getBase();
-    if (!gutils->isConstantValue(base)) {
-      auto baseShadow = gutils->invertPointerM(base, builder);
-      auto shadowGep = cast<LLVM::GEPOp>(builder.clone(*newGep));
-      shadowGep.getBaseMutable().assign(baseShadow);
-      gutils->setInvertedPointer(gep.getRes(), shadowGep->getResult(0));
-    }
-    return success();
-  }
-};
-
-// Renaming a pointer into another address space moves nothing, so there is no
-// adjoint to accumulate; the shadow is the same rename of the shadow pointer,
-// as for llvm.getelementptr above. Needed because these sit in front of active
-// memory: raise-llvm-ext emits one for a size hint that annotates the memory
-// space of a pointer whose type cannot name it.
-struct AddrSpaceCastOpInterfaceReverse
-    : public ReverseAutoDiffOpInterface::ExternalModel<
-          AddrSpaceCastOpInterfaceReverse, LLVM::AddrSpaceCastOp> {
-  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
-                                         MGradientUtilsReverse *gutils,
-                                         SmallVector<Value> caches) const {
-    return success();
-  }
-
-  SmallVector<Value> cacheValues(Operation *op,
-                                 MGradientUtilsReverse *gutils) const {
-    return {};
-  }
-
-  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
-                                   MGradientUtilsReverse *gutils) const {
-    auto asCast = cast<LLVM::AddrSpaceCastOp>(op);
-    auto arg = asCast.getArg();
-    if (gutils->isConstantValue(arg))
-      return success();
-
-    auto newCast = cast<LLVM::AddrSpaceCastOp>(gutils->getNewFromOriginal(op));
-    auto shadowCast = cast<LLVM::AddrSpaceCastOp>(builder.clone(*newCast));
-    shadowCast.getArgMutable().assign(gutils->invertPointerM(arg, builder));
-    gutils->setInvertedPointer(asCast.getRes(), shadowCast.getRes());
-    return success();
-  }
-};
-
 struct LoadOpInterfaceReverse
     : public ReverseAutoDiffOpInterface::ExternalModel<LoadOpInterfaceReverse,
                                                        LLVM::LoadOp> {
@@ -421,7 +380,10 @@ struct LoadOpInterfaceReverse
         } else {
           LLVM::AtomicRMWOp::create(builder, loadOp.getLoc(),
                                     LLVM::AtomicBinOp::fadd, addrGradient,
-                                    gradient, LLVM::AtomicOrdering::monotonic);
+                                    gradient, LLVM::AtomicOrdering::monotonic,
+                                    /*syncscope=*/StringRef(),
+                                    /*alignment=*/0, /*isVolatile=*/false,
+                                    /*ignoreDenormalMode=*/true);
         }
       }
     }
@@ -1121,15 +1083,14 @@ void mlir::enzyme::registerLLVMDialectAutoDiffInterface(
     LLVM::MemcpyOp::attachInterface<MemcpyForwardInterface>(*context);
     LLVM::SelectOp::attachInterface<SelectActivityInterface>(*context);
     LLVM::StoreOp::attachInterface<LLVMStoreLike>(*context);
+    LLVM::LoadOp::attachInterface<LLVMLoadLike>(*context);
+    LLVM::AllocaOp::attachInterface<LLVMAllocaLike>(*context);
     LLVM::LoadOp::attachInterface<LoadOpInterfaceReverse>(*context);
     LLVM::StoreOp::attachInterface<StoreOpInterfaceReverse>(*context);
-    LLVM::GEPOp::attachInterface<GEPOpInterfaceReverse>(*context);
     LLVM::GEPOp::attachInterface<GEPOpOffsetInterface>(*context);
     LLVM::BitcastOp::attachInterface<BitcastOpViewInterface>(*context);
     LLVM::BitcastOp::attachInterface<
         OffsetViewInterface::Model<LLVM::BitcastOp>>(*context);
-    LLVM::AddrSpaceCastOp::attachInterface<AddrSpaceCastOpInterfaceReverse>(
-        *context);
     LLVM::AddrSpaceCastOp::attachInterface<
         OffsetViewInterface::Model<LLVM::AddrSpaceCastOp>>(*context);
     LLVM::ExtractValueOp::attachInterface<ExtractValueOpInterfaceReverse>(

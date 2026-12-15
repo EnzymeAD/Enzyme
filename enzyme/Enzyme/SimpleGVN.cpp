@@ -297,6 +297,9 @@ collectMemoryOps(Value *Arg, const DataLayout &DL,
         // Casts don't change offset
         ToProcess.push_back({CI, CurrentOffset});
       } else if (auto *Call = dyn_cast<CallInst>(Usr)) {
+        // Calling a pointer does not capture it.
+        if (Call->isCallee(&U))
+          continue;
         // Get the argument index from the Use
         unsigned ArgIdx = U.getOperandNo();
         if (isNoCapture(Call, ArgIdx)) {

@@ -38,6 +38,7 @@
 #include "SCEV/ScalarEvolutionExpander.h"
 #endif
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -46,6 +47,7 @@
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/ValueMap.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
@@ -236,6 +238,37 @@ public:
   virtual void replaceAWithB(llvm::Value *A, llvm::Value *B,
                              bool storeInCache = false);
 
+  /// Whether PN is a placeholder standing in for a non-PHI instruction, and so
+  /// belongs to the body of its block rather than to its group of PHIs.
+  virtual bool isPlaceholderForNonPHI(const llvm::PHINode *PN) const {
+    return false;
+  }
+
+  /// The first instruction of BB that code may be inserted before without
+  /// splitting the block's PHIs: the first instruction that is neither a PHI,
+  /// an EH pad, nor a shadow PHI whose incoming values are still being filled
+  /// in. A placeholder for a non-PHI instruction ends the group, so that code
+  /// inserted here precedes whatever later replaces the placeholder.
+  llvm::Instruction *getFirstNonPHIOrPlaceholder(llvm::BasicBlock *BB) {
+    return getFirstNonPHIOrPlaceholder(&BB->front());
+  }
+
+  /// Like the BasicBlock overload, scanning forward from From itself. Returns
+  /// From unchanged when it is already outside the PHIs, and null for a null
+  /// From.
+  llvm::Instruction *getFirstNonPHIOrPlaceholder(llvm::Instruction *From) {
+    for (; From; From = From->getNextNode()) {
+      if (auto *PN = llvm::dyn_cast<llvm::PHINode>(From)) {
+        if (isPlaceholderForNonPHI(PN))
+          return From;
+        continue;
+      }
+      if (!From->isEHPad())
+        return From;
+    }
+    return nullptr;
+  }
+
   // Context information to request calculation of loop limit information
   struct LimitContext {
     // Whether the limit needs to be accessible for a reverse pass
@@ -300,11 +333,11 @@ private:
   /// used to describe loads/stores to the indexed pointer
   /// Note that the cache allocation should either be an allocainst (if in
   /// fwd/both) or an extraction from the tape
-  std::map<std::pair<llvm::Value *, int>, llvm::MDNode *>
+  llvm::ValueMap<const llvm::Value *, llvm::DenseMap<int, llvm::MDNode *>>
       CachePointerInvariantGroups;
   /// Given a value being cached, return the invariant metadata of any
   /// loads/stores to memory storing that value
-  std::map<llvm::Value *, llvm::MDNode *> ValueInvariantGroups;
+  llvm::ValueMap<const llvm::Value *, llvm::MDNode *> ValueInvariantGroups;
 
 protected:
   /// A map of values being cached to their underlying allocation/limit context

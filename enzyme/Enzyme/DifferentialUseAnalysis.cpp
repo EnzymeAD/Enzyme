@@ -81,7 +81,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   // Floating point numbers cannot be used as a shadow pointer/etc
   if (qtype == QueryType::ShadowByConstPrimal)
-    if (TR.query(const_cast<Value *>(val))[{-1}].isFloat())
+    if (TR.queryOrTrueType(const_cast<Value *>(val))[{-1}].isFloat())
       return false;
 
   if (!user) {
@@ -100,7 +100,9 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
       // We don't need any of the input operands to compute the adjoint of a
       // store instance The one exception to this is stores to the loop bounds.
-      if (SI->getValueOperand() == val) {
+      if (SI->getValueOperand() == val &&
+          !isa<ConstantPointerNull, UndefValue, PoisonValue>(
+              SI->getPointerOperand())) {
         for (auto U : SI->getPointerOperand()->users()) {
           if (auto CI = dyn_cast<CallInst>(U)) {
             if (auto F = CI->getCalledFunction()) {
@@ -155,7 +157,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     } else {
       bool backwardsShadow = false;
       bool forwardsShadow = true;
-      for (auto pair : gutils->backwardsOnlyShadows) {
+      for (const auto &pair : gutils->backwardsOnlyShadows) {
         if (pair.second.stores.count(SI) &&
             !gutils->isConstantValue(pair.first)) {
           backwardsShadow = true;
@@ -187,8 +189,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         // Likewise, if not rematerializing in reverse pass, you
         // don't need to keep the pointer operand for known pointers
 
-        auto ct = TR.query(const_cast<Value *>(SI->getValueOperand()))[{-1}];
-        if (ct == BaseType::Pointer || ct == BaseType::Integer) {
+        if (!TR.anyFloat(const_cast<StoreInst *>(SI))) {
 
           if (!((mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||
                 (mode == DerivativeMode::ReverseModeGradient &&
@@ -217,7 +218,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
   if (!shadow)
     if (auto LI = dyn_cast<LoadInst>(user)) {
       if (gutils->runtimeActivity) {
-        auto vd = TR.query(const_cast<llvm::Instruction *>(user));
+        auto vd = TR.queryOrTrueType(const_cast<llvm::Instruction *>(user));
         if (!vd.isKnown()) {
           auto ET = LI->getType();
           // It verbatim needs to replicate the same behavior as
@@ -253,7 +254,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     if (!shadow) {
       // Unless we're storing into a backwards only shadow store
       if (MTI->getArgOperand(1) == val || MTI->getArgOperand(2) == val) {
-        for (auto pair : gutils->backwardsOnlyShadows)
+        for (const auto &pair : gutils->backwardsOnlyShadows)
           if (pair.second.stores.count(MTI)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need direct primal of " << *val
@@ -293,7 +294,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
       // Preserve the primal of length of memsets of backward creation shadows,
       // or if float-like and non constant value.
       if (MS->getArgOperand(1) == val || MS->getArgOperand(2) == val) {
-        for (auto pair : gutils->backwardsOnlyShadows)
+        for (const auto &pair : gutils->backwardsOnlyShadows)
           if (pair.second.stores.count(MS)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need direct primal of " << *val
@@ -450,9 +451,47 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   if (ID != Intrinsic::not_intrinsic) {
     if (ID == Intrinsic::lifetime_start || ID == Intrinsic::lifetime_end ||
-        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore) {
+        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore
+#if LLVM_VERSION_MAJOR >= 20
+        || ID == Intrinsic::fake_use
+#endif
+    ) {
       return false;
     }
+#if LLVM_VERSION_MAJOR > 20
+    // Adjoint barriers replay the original barrier ID and thread count in the
+    // reverse pass even though the barrier instruction itself is inactive.
+    if (!shadow) {
+      const auto *CB = cast<CallBase>(user);
+      bool needed = false;
+      switch (ID) {
+      case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
+      case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
+      case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
+      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
+#endif
+        needed = (val == CB->getArgOperand(0));
+        break;
+      case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
+      case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
+      case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
+      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
+#endif
+        needed = (val == CB->getArgOperand(0) || val == CB->getArgOperand(1));
+        break;
+      default:
+        break;
+      }
+      if (needed) {
+        if (EnzymePrintDiffUse)
+          llvm::errs() << " Need direct primal of " << *val
+                       << " in reverse from barrier " << *user << '\n';
+        return true;
+      }
+    }
+#endif
   }
 
   if (!shadow)
@@ -615,8 +654,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         return true;
       }
 
-    if (funcName == "julia.write_barrier" ||
-        funcName == "julia.write_barrier_binding") {
+    if (isJuliaWriteBarrier(funcName)) {
       // Use in a write barrier requires the shadow in the forward, even
       // though the instruction is active.
       if (shadow && (mode != DerivativeMode::ReverseModeGradient &&
@@ -634,7 +672,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
           isStored |= val == CI->getArgOperand(i);
         bool rematerialized = false;
         if (isStored)
-          for (auto pair : gutils->backwardsOnlyShadows)
+          for (const auto &pair : gutils->backwardsOnlyShadows)
             if (pair.second.stores.count(CI) &&
                 !gutils->isConstantValue(pair.first)) {
               rematerialized = true;
@@ -855,7 +893,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         },
         gutils, V);
   }
-  for (auto pair : gutils->rematerializableAllocations) {
+  for (const auto &pair : gutils->rematerializableAllocations) {
     if (Intermediates.count(pair.first)) {
       for (LoadInst *L : pair.second.loads) {
         if (Intermediates.count(L)) {
@@ -933,6 +971,49 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
       }
   }
 
+  // The innermost loop for which caching V requires caching a distinct value
+  // per iteration. This is the loop containing V, except for allocations whose
+  // contents are only valid for an iteration of a loop which does not contain
+  // the allocation (e.g. a stack allocation in the entry block whose
+  // lifetime.start is within a loop). Caching such an allocation requires
+  // caching its contents for each iteration of that loop (see
+  // GradientUtils::getWholeAllocationCacheLoop).
+  auto getCacheLoop = [&](Value *V) {
+    auto found = gutils->rematerializableAllocations.find(V);
+    if (found != gutils->rematerializableAllocations.end())
+      if (auto L = found->second.LI)
+        if (!L->contains(cast<Instruction>(V)->getParent()))
+          return L;
+    return OrigLI.getLoopFor(cast<Instruction>(V)->getParent());
+  };
+
+  // The number of bits which must be cached per iteration of getCacheLoop(V) in
+  // order to cache V. This is the size of V, except for the allocations
+  // described above, for which the contents of the allocation must be cached
+  // rather than the pointer.
+  auto getCacheSizeInBits = [&](Value *V) -> uint64_t {
+    auto found = gutils->rematerializableAllocations.find(V);
+    if (found != gutils->rematerializableAllocations.end())
+      if (auto L = found->second.LI)
+        if (!L->contains(cast<Instruction>(V)->getParent())) {
+          SmallVector<Value *, 2> Counts;
+          uint64_t EltSize = 0;
+          MaybeAlign Alignment;
+          if (!gutils->getOrigAllocationSize(cast<Instruction>(V), Counts,
+                                             EltSize, Alignment))
+            return std::numeric_limits<uint64_t>::max();
+          uint64_t Size = 8 * EltSize;
+          for (auto Count : Counts) {
+            auto CI = dyn_cast<ConstantInt>(Count);
+            if (!CI)
+              return std::numeric_limits<uint64_t>::max();
+            Size *= CI->getLimitedValue();
+          }
+          return Size;
+        }
+    return DL.getTypeSizeInBits(V->getType());
+  };
+
   while (todo.size()) {
     auto V = todo.front();
     todo.remove(V);
@@ -961,9 +1042,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
             isa<PHINode>((*mp.begin()).V) &&
             OrigLI.isLoopHeader(cast<PHINode>((*mp.begin()).V)->getParent());
         int moreOuterLoop =
-            cmpLoopNest(OrigLI.getLoopFor(cast<Instruction>(V)->getParent()),
-                        OrigLI.getLoopFor(
-                            cast<Instruction>(((*mp.begin()).V))->getParent()));
+            cmpLoopNest(getCacheLoop(V), getCacheLoop((*mp.begin()).V));
         if (potentiallyRecursive)
           continue;
         if (moreOuterLoop == -1)
@@ -988,6 +1067,28 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         if (hasNoCache((*mp.begin()).V)) {
           continue;
         }
+        {
+          auto next = (*mp.begin()).V;
+          // A pointer into a rematerializable allocation cannot be cached:
+          // the reverse pass either recreates the allocation, which the
+          // cached pointer would not point into, or caches it whole, and
+          // derives the pointer from that. Keep caching V (for instance an
+          // index of the pointer).
+          if (!gutils->rematerializableAllocations.count(next) &&
+              next->getType()->isPointerTy() &&
+              gutils->rematerializableAllocations.count(getBaseObject(next)))
+            continue;
+          // V is an operand of a store into a rematerializable allocation
+          // (or is needed to compute one). Caching V lets the reverse pass
+          // recreate the allocation, whereas moving the cut onto the
+          // allocation keeps the allocation itself alive until the reverse
+          // pass, on top of caching the pointer to it. Only do so if that
+          // requires caching fewer times than V.
+          if (moreOuterLoop == 0 &&
+              gutils->rematerializableAllocations.count(next) &&
+              !gutils->rematerializableAllocations.count(V))
+            continue;
+        }
         // If an allocation call, we cannot cache any "capturing" users
         if (isAllocationCall(V, TLI) || isa<AllocaInst>(V)) {
           auto next = (*mp.begin()).V;
@@ -1011,8 +1112,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
 
         if (moreOuterLoop == 1 ||
             (moreOuterLoop == 0 &&
-             DL.getTypeSizeInBits(V->getType()) >=
-                 DL.getTypeSizeInBits((*mp.begin()).V->getType()))) {
+             getCacheSizeInBits(V) >= getCacheSizeInBits((*mp.begin()).V))) {
           MinReq.remove(V);
           auto nnode = (*mp.begin()).V;
           MinReq.insert(nnode);

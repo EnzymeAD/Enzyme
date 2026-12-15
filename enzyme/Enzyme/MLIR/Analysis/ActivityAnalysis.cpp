@@ -86,7 +86,9 @@ static const std::set<std::string> KnownInactiveFunctionInsts = {
     "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base",
     "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base",
     "jl_ptr_to_array",
-    "jl_ptr_to_array_1d"};
+    "jl_ptr_to_array_1d",
+    "ijl_ptr_to_array",
+    "ijl_ptr_to_array_1d"};
 
 static const std::set<std::string> KnownInactiveFunctions = {
     "abort",
@@ -221,7 +223,7 @@ const static unsigned constantIntrinsics[] = {
     llvm::Intrinsic::nvvm_barrier_cta_sync_aligned_all,
     llvm::Intrinsic::nvvm_barrier_cta_sync_aligned_count,
 #endif
-#if LLVM_VERSION_MAJOR < 22
+#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
     llvm::Intrinsic::nvvm_barrier0_popc,
     llvm::Intrinsic::nvvm_barrier0_and,
     llvm::Intrinsic::nvvm_barrier0_or,
@@ -245,6 +247,9 @@ const static unsigned constantIntrinsics[] = {
     // llvm::Intrinsic::dbg_addr,
     llvm::Intrinsic::dbg_declare,
     llvm::Intrinsic::dbg_value,
+#if LLVM_VERSION_MAJOR >= 20
+    llvm::Intrinsic::fake_use,
+#endif
     llvm::Intrinsic::invariant_start,
     llvm::Intrinsic::invariant_end,
     llvm::Intrinsic::var_annotation,
@@ -935,15 +940,17 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantOperation(MTypeResults const &TR,
     // Even if returning a pointer, this instruction is considered inactive
     // since the instruction doesn't prop gradients. Thus, so long as we don't
     // return an object containing a float, this instruction is inactive
-    // if (!TR.intType(1, I, /*errifNotFound*/ false).isPossibleFloat()) {
-    //   if (EnzymePrintActivity)
-    //     llvm::errs()
-    //         << " constant instruction from known non-float non-writing "
-    //            "instruction "
-    //         << *I << "\n";
-    //   InsertConstantInstruction(TR, I);
-    //   return true;
-    // }
+    if (I->getNumResults() != 0 && llvm::all_of(I->getResults(), [&](Value v) {
+          return !TR.intType(1, v, /*errIfNotFound*/ false).isPossibleFloat();
+        })) {
+      if (EnzymePrintActivity)
+        llvm::errs()
+            << " constant instruction from known non-float non-writing "
+               "instruction "
+            << *I << "\n";
+      InsertConstantOperation(TR, I);
+      return true;
+    }
 
     // If all returned values constant otherwise, the operation is inactive
     if (llvm::all_of(I->getResults(),
@@ -1058,6 +1065,14 @@ static bool isValuePotentiallyUsedAsPointer(Value val) {
       continue;
     seen.insert(cur);
     for (Operation *user : cur.getUsers()) {
+      if (user->getBlock()->getTerminator() == user) {
+        if (auto adIface = dyn_cast_if_present<ADDataFlowOpInterface>(
+                user->getParentOp())) {
+          for (Value post : adIface.getPotentialTerminatorUsers(user, cur))
+            todo.push_back(post);
+          continue;
+        }
+      }
       if (auto regionIface =
               dyn_cast<RegionBranchOpInterface>(user->getParentOp()))
         if (auto termIface =
@@ -1067,14 +1082,10 @@ static bool isValuePotentiallyUsedAsPointer(Value val) {
               SmallVector<Attribute>(termIface->getNumOperands(), Attribute()),
               successors);
 
-          auto parentOp = termIface->getParentOp();
           for (auto &successor : successors) {
             OperandRange operandRange =
                 termIface.getSuccessorOperands(successor);
-            ValueRange targetValues =
-                successor.isOperation()
-                    ? parentOp->getResults()
-                    : regionIface.getSuccessorInputs(successor);
+            ValueRange targetValues = regionIface.getSuccessorInputs(successor);
             assert(operandRange.size() == targetValues.size());
             for (auto &&[prev, post] : llvm::zip(operandRange, targetValues)) {
               if (prev == cur) {
@@ -1186,10 +1197,10 @@ getPotentialTerminatorUsers(Operation *op, Value parent) {
     for (auto &operand : op->getOpOperands())
       if (operand.get() == parent)
         if (auto blk =
-                iface.getSuccessorBlockArgument(operand.getOperandNumber())) {
+                iface.getSuccessorBlockArgument(operand.getOperandNumber()))
           results.push_back(*blk);
-          return std::move(results);
-        }
+    if (!results.empty())
+      return std::move(results);
   }
 
   // assume all terminator operands potentially flow into all op results
@@ -1526,12 +1537,12 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     return true;
 
   /// If we've already shown this value to be inactive
-  if (ConstantValues.find(Val) != ConstantValues.end()) {
+  if (ConstantValues.count(Val)) {
     return true;
   }
 
   /// If we've already shown this value to be active
-  if (ActiveValues.find(Val) != ActiveValues.end()) {
+  if (ActiveValues.count(Val)) {
     return false;
   }
 
@@ -1599,20 +1610,17 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     return true;
   }
 
-#if 0
-  // This value is certainly a pointer to an integer (and only and integer, not
+  // This value is certainly a pointer to an integer (and only an integer, not
   // a pointer or float). Therefore its value is constant
-  // TODO use typeInfo for more aggressive activity analysis
-  if (val->getType()->isPointerTy() &&
-      cast<PointerType>(val->getType())->isIntOrIntVectorTy() &&
-      TR.firstPointer(1, val, /*errifnotfound*/ false).isIntegral()) {
+  auto mutableTy = dyn_cast<AutoDiffTypeInterface>(Val.getType());
+  if (mutableTy && mutableTy.isMutable() &&
+      TR.firstPointer(1, Val, /*errIfNotFound*/ false).isIntegral()) {
     if (EnzymePrintActivity)
       llvm::errs() << " Value const as integral pointer" << (int)directions
-                   << " " << *val << "\n";
+                   << " " << Val << "\n";
     InsertConstantValue(TR, Val);
     return true;
   }
-#endif
 
   // TODO: since in MLIR globals are operations like others, this should be
   // handled via interfaces.
@@ -1897,14 +1905,14 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
             ReEvaluateValueIfInactiveValue[active].insert(TmpOrig);
           }
         }
-      } else if (auto LI = TmpOrig.getDefiningOp<LLVM::LoadOp>()) {
+      } else if (auto LI = TmpOrig.getDefiningOp<enzyme::LoadLikeInterface>()) {
         if (directions == UP) {
-          if (isConstantValue(TR, LI.getAddr())) {
+          if (isConstantValue(TR, LI.getLoadedPointer())) {
             InsertConstantValue(TR, Val);
             return true;
           }
         } else {
-          if (UpHypothesis->isConstantValue(TR, LI.getAddr())) {
+          if (UpHypothesis->isConstantValue(TR, LI.getLoadedPointer())) {
             InsertConstantValue(TR, Val);
             insertConstantsFrom(TR, *UpHypothesis);
             return true;
@@ -2082,7 +2090,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
             }
           }
         }
-      } else if (Val.getDefiningOp<LLVM::AllocaOp>()) {
+      } else if (Val.getDefiningOp<enzyme::AllocaLikeInterface>()) {
         // This pointer is inactive if it is either not actively stored to or
         // not actively loaded from and is nonescaping by definition of being
         // alloca OnlyStores is insufficient here since the loaded pointer can
@@ -2185,6 +2193,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     bool potentiallyActiveStore = false;
     bool potentialStore = false;
     bool potentiallyActiveLoad = false;
+    Operation *loadedPtrActiveReturn = nullptr;
 
     // Assume the value (not instruction) is itself active
     // In spite of that can we show that there are either no active stores
@@ -2332,10 +2341,11 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
 
       // If we haven't already shown a potentially active load
       // check if this loads the given value and is active
-      if (!potentiallyActiveLoad && isRefSet(modRef)) {
+      if ((!potentiallyActiveLoad || !potentiallyActiveStore) &&
+          isRefSet(modRef)) {
         if (EnzymePrintActivity)
           llvm::errs() << "potential active load: " << *op << "\n";
-        if (isa<memref::LoadOp, LLVM::LoadOp>(op)) {
+        if (isa<enzyme::LoadLikeInterface>(op)) {
           // TODO: this assumption should be built into the MLIR interface
           // verifier, or alternatively we should relax it.
           assert(op->getNumResults() == 1 &&
@@ -2351,11 +2361,38 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                   if (Seen.count(V))
                     return false;
                   Seen.insert(V);
-                  // TODO: in absence of MLIR type analysis, assume everything
-                  // is a possible pointer.
-                  //
-                  if (TR.query(V)[{-1}].isPossiblePointer()) {
+                  if (TR.anyPointer(V)) {
                     for (Operation *user : V.getUsers()) {
+                      if (notForAnalysis.count(user->getBlock()))
+                        continue;
+                      if (auto termUsers =
+                              getPotentialTerminatorUsers(user, V)) {
+                        for (Value target : *termUsers) {
+                          if (target != Val &&
+                              !Hypothesis->isConstantValue(TR, target)) {
+                            if (loadCheck(target, Seen))
+                              return true;
+                          }
+                        }
+                        continue;
+                      }
+                      if (isFunctionReturn(user)) {
+                        assert(user->getOperands().size() ==
+                               ActiveReturns.size());
+                        for (auto &&[retval, act] :
+                             llvm::zip(user->getOperands(), ActiveReturns)) {
+                          if (retval == V && act != DIFFE_TYPE::CONSTANT) {
+                            if (EnzymePrintActivity)
+                              llvm::errs() << "potential active return via "
+                                              "pointer in load: "
+                                           << *op << " of " << Val << " via "
+                                           << *user << '\n';
+                            loadedPtrActiveReturn = user;
+                            break;
+                          }
+                        }
+                        continue;
+                      }
                       if (mayWriteToMemory(user)) {
                         if (!Hypothesis->isConstantOperation(TR, user)) {
                           if (EnzymePrintActivity)
@@ -2441,7 +2478,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                   llvm::any_of(op->getResults(), [&](Value V) -> bool {
                     return !Hypothesis->DeducingPointers.count(V) &&
                            !Hypothesis->isConstantValue(TR, V) &&
-                           TR.query(V)[{-1}].isPossiblePointer();
+                           TR.anyPointer(V);
                   })) {
                 if (EnzymePrintActivity)
                   llvm::errs() << "potential active store via pointer in "
@@ -2511,10 +2548,8 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
       return WalkResult::advance();
     };
 
-    if (auto VI = Val.getDefiningOp<LLVM::AllocaOp>()) {
-      allFollowersOf(VI, checkActivityWrapper);
-    } else if (auto VI = Val.getDefiningOp<memref::AllocaOp>()) {
-      allFollowersOf(VI, checkActivityWrapper);
+    if (auto VI = Val.getDefiningOp<enzyme::AllocaLikeInterface>()) {
+      allFollowersOf(VI.getOperation(), checkActivityWrapper);
       // } else if (auto VI = dyn_cast<CallInst>(Val)) {
       //   if (VI->hasRetAttr(Attribute::NoAlias))
       //     allFollowersOf(VI, checkActivity);
@@ -2605,8 +2640,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
 
         if (getFunctionIfArgument(
                 TmpOrig) || /*isa<GlobalVariable>(TmpOrig) ||*/
-            TmpOrig.getDefiningOp<LLVM::AllocaOp>() ||
-            TmpOrig.getDefiningOp<memref::AllocaOp>() /*||
+            TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>() /*||
             isAllocationCall(TmpOrig, TLI)*/) {
           std::shared_ptr<mlir::enzyme::ActivityAnalyzer> DownHypothesis2 =
               std::shared_ptr<mlir::enzyme::ActivityAnalyzer>(
@@ -2654,6 +2688,12 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
       // investigate more]
       ActiveMemory |= ActiveDown;
 
+      // Similarly, if a pointer loaded from this memory is returned in an
+      // active return and this memory may be written (e.g., by an out-parameter
+      // call or store into the slot), keep this memory active so the writer
+      // maintains a shadow pointer instead of returning a constant one.
+      ActiveMemory |= (loadedPtrActiveReturn && potentialStore);
+
       // If we go to an active return and only load it, however, that doesnt
       // transfer derivatives and we can say this memory is inactive
 
@@ -2661,8 +2701,9 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         llvm::errs() << " @@MEMSEARCH" << (int)directions << ">" << Val
                      << " potentiallyActiveLoad=" << potentiallyActiveLoad
                      << " potentialStore=" << potentialStore
+                     << " loadedPtrActiveReturn=" << loadedPtrActiveReturn
                      << " ActiveUp=" << ActiveUp << " ActiveDown=" << ActiveDown
-                     << " ActiveMemory=" << ActiveMemory << "\n";
+                     << " ActiveMemory=" << ActiveMemory << '\n';
 
       if (ActiveMemory) {
         ActiveValues.insert(Val);
@@ -3046,32 +3087,45 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                  << " UA=" << (int)PUA << "\n";
 
   bool seenuse = false;
-  // user, predecessor
-  std::deque<std::tuple<Operation *, Value, UseActivity>> todo;
-  for (Operation *a : val.getUsers()) {
-    todo.push_back(std::make_tuple(a, val, PUA));
-  }
+  struct UserFrame {
+    Value parent;
+    UseActivity ua;
+    Value::user_iterator next;
+    Value::user_iterator end;
+  };
+  std::deque<UserFrame> queue;
+  auto pushUsers = [&](Value v, UseActivity u) {
+    if (!v.use_empty())
+      queue.push_back(UserFrame{v, u, v.user_begin(), v.user_end()});
+  };
+  pushUsers(val, PUA);
   llvm::DenseSet<std::tuple<Operation *, Value, UseActivity>> done;
 
   llvm::SmallPtrSet<Value, 1> AllocaSet;
 
-  if (val.getDefiningOp<LLVM::AllocaOp>())
+  if (val.getDefiningOp<enzyme::AllocaLikeInterface>())
     AllocaSet.insert(val);
 
   // if (PUA == UseActivity::None && isAllocationCall(val, TLI))
   //   AllocaSet.insert(val);
 
-  while (todo.size()) {
+  while (!queue.empty()) {
+    UserFrame &frame = queue.front();
+    if (frame.next == frame.end) {
+      queue.pop_front();
+      continue;
+    }
     Operation *a;
     Value parent;
     UseActivity UA;
-    auto tuple = todo.front();
-    todo.pop_front();
-    if (!done.insert(tuple).second)
+    a = *frame.next;
+    ++frame.next;
+    parent = frame.parent;
+    UA = frame.ua;
+    if (!done.insert(std::make_tuple(a, parent, UA)).second)
       continue;
-    std::tie(a, parent, UA) = tuple;
 
-    if (auto LI = dyn_cast<LLVM::LoadOp>(a)) {
+    if (auto LI = dyn_cast<enzyme::LoadLikeInterface>(a)) {
       if (UA == UseActivity::OnlyStores)
         continue;
       // if (UA == UseActivity::OnlyNonPointerStores ||
@@ -3129,7 +3183,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
             if (AllocaSet.count(TmpOrig)) {
               continue;
             }
-            if (TmpOrig.getDefiningOp<LLVM::AllocaOp>()) {
+            if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
               newAllocaSet.insert(TmpOrig);
               continue;
             }
@@ -3141,8 +3195,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                     TmpOrig.getDefiningOp())) {
               continue;
             }
-            if (auto LI = TmpOrig.getDefiningOp<LLVM::LoadOp>()) {
-              vtodo.push_back(LI.getAddr());
+            if (auto LI = TmpOrig.getDefiningOp<enzyme::LoadLikeInterface>()) {
+              vtodo.push_back(LI.getLoadedPointer());
               continue;
             }
             //
@@ -3188,12 +3242,10 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                            << " into:\n";
             done.insert(std::make_tuple(SI.getOperation(), SI.getValue(), UA));
             for (Value TmpOrig : newAllocaSet) {
-
-              for (Operation *a : TmpOrig.getUsers()) {
-                todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                if (EnzymePrintActivity)
-                  llvm::errs() << "         ** " << *a << "\n";
-              }
+              pushUsers(TmpOrig, UA);
+              if (EnzymePrintActivity)
+                for (Operation *u : TmpOrig.getUsers())
+                  llvm::errs() << "         ** " << *u << '\n';
               AllocaSet.insert(TmpOrig);
               shouldContinue = true;
             }
@@ -3211,18 +3263,16 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
             shouldContinue = true;
             break;
           }
-          if (TmpOrig.getDefiningOp<LLVM::AllocaOp>()) {
+          if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
             done.insert(std::make_tuple(SI.getOperation(), SI.getAddr(), UA));
-            for (const auto a : TmpOrig.getUsers()) {
-              todo.push_back(std::make_tuple(a, TmpOrig, UA));
-            }
+            pushUsers(TmpOrig, UA);
             AllocaSet.insert(TmpOrig);
             shouldContinue = true;
             break;
           }
           if (PUA == UseActivity::None) {
-            if (auto LI = TmpOrig.getDefiningOp<LLVM::LoadOp>()) {
-              TmpOrig = LI.getAddr();
+            if (auto LI = TmpOrig.getDefiningOp<enzyme::LoadLikeInterface>()) {
+              TmpOrig = LI.getLoadedPointer();
               continue;
             }
             // if (isAllocationCall(TmpOrig, TLI)) {
@@ -3291,7 +3341,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     //   return false;
     // }
 
-    if (isa<LLVM::AllocaOp>(a)) {
+    if (isa<enzyme::AllocaLikeInterface>(a)) {
       if (EnzymePrintActivity)
         llvm::errs() << "found constant(" << (int)directions
                      << ")  allocainst use:" << val << " user " << *a << "\n";
@@ -3325,11 +3375,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     // This use is only active if specified
     if (UA != UseActivity::AllStores) {
       if (auto termUsers = getPotentialTerminatorUsers(a, parent)) {
-        for (auto post : *termUsers) {
-          for (Operation *postUser : post.getUsers()) {
-            todo.push_back(std::make_tuple(postUser, post, UA));
-          }
-        }
+        for (auto post : *termUsers)
+          pushUsers(post, UA);
         continue;
       }
       if (isFunctionReturn(a)) {
@@ -3400,18 +3447,17 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                 shouldContinue = true;
                 break;
               }
-              if (TmpOrig.getDefiningOp<LLVM::AllocaOp>()) {
+              if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
                 done.insert(std::make_tuple(a, a->getOperand(arg), UA));
-                for (Operation *a : TmpOrig.getUsers()) {
-                  todo.push_back(std::make_tuple(a, TmpOrig, UA));
-                }
+                pushUsers(TmpOrig, UA);
                 AllocaSet.insert(TmpOrig);
                 shouldContinue = true;
                 break;
               }
               if (PUA == UseActivity::None) {
-                if (auto LI = TmpOrig.getDefiningOp<LLVM::LoadOp>()) {
-                  TmpOrig = LI.getAddr();
+                if (auto LI =
+                        TmpOrig.getDefiningOp<enzyme::LoadLikeInterface>()) {
+                  TmpOrig = LI.getLoadedPointer();
                   continue;
                 }
                 // if (isAllocationCall(TmpOrig, TLI)) {
@@ -3452,7 +3498,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
 
       if (Operation *F = getFunctionFromCall(call)) {
         if (UA == UseActivity::AllStores &&
-            cast<SymbolOpInterface>(F).getName() == "julia.write_barrier")
+            isJuliaWriteBarrier(cast<SymbolOpInterface>(F).getName()))
           continue;
 
       } else if (PUA == UseActivity::None || PUA == UseActivity::OnlyStores) {
@@ -3464,7 +3510,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
         assert(operand);
 
         bool toContinue = false;
-        if (operand.getDefiningOp<LLVM::LoadOp>()) {
+        if (operand.getDefiningOp<enzyme::LoadLikeInterface>()) {
           bool legal = true;
 
           for (unsigned i = 0; i < call.getArgOperands().size(); ++i) {
@@ -3600,11 +3646,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           }
         }
 
-        for (Value result : I->getResults()) {
-          for (Operation *u : result.getUsers()) {
-            todo.push_back(std::make_tuple(u, result, NU));
-          }
-        }
+        for (Value result : I->getResults())
+          pushUsers(result, NU);
         continue;
       }
 
@@ -3620,11 +3663,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           NU = UseActivity::None;
         }
 
-        for (Value result : I->getResults()) {
-          for (Operation *u : result.getUsers()) {
-            todo.push_back(std::make_tuple(u, result, NU));
-          }
-        }
+        for (Value result : I->getResults())
+          pushUsers(result, NU);
         continue;
       }
 
@@ -3666,11 +3706,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
   StoredOrReturnedCache[key] = false;
 
   for (Operation *a : val.getUsers()) {
-    if (isa<LLVM::AllocaOp>(a)) {
+    if (isa<enzyme::AllocaLikeInterface>(a)) {
       continue;
     }
     // Loading a value prevents its pointer from being captured
-    if (isa<LLVM::LoadOp>(a)) {
+    if (isa<enzyme::LoadLikeInterface>(a)) {
       continue;
     }
 

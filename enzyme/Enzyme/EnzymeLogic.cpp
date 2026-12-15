@@ -30,6 +30,7 @@
 #include "EnzymeLogic.h"
 #include "ActivityAnalysis.h"
 #include "AdjointGenerator.h"
+#include "CApi.h"
 #include "EnzymeLogic.h"
 #include "TypeAnalysis/TypeAnalysis.h"
 #include "llvm/IR/Constant.h"
@@ -149,20 +150,6 @@ static bool isUncapturedLocalOrNoaliasArgMemory(Value *obj,
 static bool
 writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
                                             TargetLibraryInfo &TLI) {
-  if (auto CB = dyn_cast<CallBase>(I)) {
-    if (!isLocalReadOnlyOrThrow(CB))
-      return false;
-    for (unsigned i = 0; i < CB->arg_size(); ++i) {
-      auto arg = CB->getArgOperand(i);
-      if (!arg->getType()->isPointerTy())
-        continue;
-      if (CB->onlyReadsMemory(i))
-        continue;
-      if (!isUncapturedLocalOrNoaliasArgMemory(getBaseObject(arg), TLI))
-        return false;
-    }
-    return true;
-  }
   Value *ptr = nullptr;
   if (auto SI = dyn_cast<StoreInst>(I)) {
     ptr = SI->getPointerOperand();
@@ -170,7 +157,15 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
     switch (II->getIntrinsicID()) {
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
-      // Marks the memory's lifetime without writing anything into it.
+    case Intrinsic::assume:
+#if LLVM_VERSION_MAJOR >= 20
+    case Intrinsic::fake_use:
+#endif
+#if LLVM_VERSION_MAJOR >= 13
+    case Intrinsic::experimental_noalias_scope_decl:
+#endif
+      // Marks the memory's lifetime or assumptions without writing anything
+      // into it.
       return true;
     case Intrinsic::memset:
     case Intrinsic::memcpy:
@@ -180,6 +175,21 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
     default:
       break;
     }
+  } else if (auto CB = dyn_cast<CallBase>(I)) {
+    if (isDebugFunction(CB->getCalledFunction()))
+      return true;
+    if (!isLocalReadOnlyOrThrow(CB))
+      return false;
+    for (unsigned i = 0; i < CB->arg_size(); ++i) {
+      auto arg = CB->getArgOperand(i);
+      if (!arg->getType()->isPointerTy())
+        continue;
+      if (isReadOnly(CB, i))
+        continue;
+      if (!isUncapturedLocalOrNoaliasArgMemory(getBaseObject(arg), TLI))
+        return false;
+    }
+    return true;
   }
   if (!ptr)
     return false;
@@ -187,24 +197,6 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
 }
 
 struct CacheAnalysis {
-
-  /// Whether I may modify the memory at loc. Unless it throws, a
-  /// LocalReadOnlyOrThrow call writes only memory it allocated, which cannot
-  /// be loc, and its sret-like arguments.
-  static bool mayModify(AAResults &AA, Instruction *I,
-                        const MemoryLocation &loc) {
-    auto CB = dyn_cast<CallBase>(I);
-    if (!CB || !isLocalReadOnlyOrThrow(CB))
-      return isModSet(AA.getModRefInfo(I, loc));
-    for (unsigned i = 0; i < CB->arg_size(); ++i) {
-      auto arg = CB->getArgOperand(i);
-      if (!arg->getType()->isPointerTy() || CB->onlyReadsMemory(i))
-        continue;
-      if (!AA.isNoAlias(loc, MemoryLocation::getBeforeOrAfter(arg)))
-        return true;
-    }
-    return false;
-  }
 
   const ValueMap<const CallInst *, SmallPtrSet<const CallInst *, 1>>
       &allocationsWithGuaranteedFree;
@@ -584,13 +576,10 @@ struct CacheAnalysis {
     if (funcName == "julia.gc_loaded")
       return {};
 
-    if (funcName == "julia.write_barrier")
+    if (isJuliaWriteBarrier(funcName))
       return {};
 
-    if (funcName == "julia.write_barrier_binding")
-      return {};
-
-    if (funcName == "julia.safepoint")
+    if (funcName == "julia.safepoint" || isRustNoAllocShimFunction(funcName))
       return {};
 
     if (funcName == "enzyme_zerotype")
@@ -638,8 +627,7 @@ struct CacheAnalysis {
 
       bool init_safe = !is_origin_overwritten(obj);
       if (!init_safe) {
-        auto CD = TR.query(obj)[{-1}];
-        if (CD == BaseType::Integer || CD.isFloat())
+        if (!TR.anyPointer(obj))
           init_safe = true;
       }
       if (!init_safe && !isa<UndefValue>(obj) && !isa<ConstantInt>(obj) &&
@@ -658,6 +646,14 @@ struct CacheAnalysis {
     // continuation of the
     //   callee inside the parent function.
     allFollowersOf(callsite_op, [&](Instruction *inst2) {
+      if (auto II = dyn_cast<IntrinsicInst>(inst2)) {
+        if (II->getIntrinsicID() == Intrinsic::assume)
+          return false;
+#if LLVM_VERSION_MAJOR >= 13
+        if (II->getIntrinsicID() == Intrinsic::experimental_noalias_scope_decl)
+          return false;
+#endif
+      }
       // Don't consider modref from malloc/free as a need to cache
       if (auto obj_op = dyn_cast<CallInst>(inst2)) {
         StringRef sfuncName = getFuncNameFromCall(obj_op);
@@ -670,7 +666,8 @@ struct CacheAnalysis {
           return false;
 
         if (isCertainPrint(sfuncName) || isAllocationFunction(sfuncName, TLI) ||
-            isDeallocationFunction(sfuncName, TLI)) {
+            isDeallocationFunction(sfuncName, TLI) ||
+            isRustNoAllocShimFunction(sfuncName)) {
           return false;
         }
 
@@ -712,13 +709,13 @@ struct CacheAnalysis {
         if (rematerializableAllocations.count(objs[i]))
           continue;
 
-        auto CD = TR.query(args[i])[{-1}];
-        if (CD == BaseType::Integer || CD.isFloat())
+        if (!TR.anyPointer(args[i]))
           continue;
 
         if (!callsite_op->getArgOperand(i)->getType()->isPointerTy() ||
-            mayModify(AA, inst2,
-                      MemoryLocation::getForArgument(callsite_op, i, TLI))) {
+            writesToMemoryReadBy(
+                AA, TLI, MemoryLocation::getForArgument(callsite_op, i, TLI),
+                inst2)) {
           if (!isa<ConstantInt>(callsite_op->getArgOperand(i)) &&
               !isa<UndefValue>(callsite_op->getArgOperand(i)))
             EmitWarning("UncacheableArg", *callsite_op, "Callsite ",
@@ -820,13 +817,17 @@ void calculateUnusedValuesInFunction(
     PrimalSeen = CacheResults;
   }
 
+  auto minCutMode = (mode == DerivativeMode::ReverseModePrimal)
+                        ? DerivativeMode::ReverseModeGradient
+                        : mode;
+
   for (const auto &pair : gutils->allocationsWithGuaranteedFree) {
     if (pair.second.size() == 0)
       continue;
 
     bool primalNeededInReverse =
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Primal>(
-            gutils, pair.first, mode, CacheResults, oldUnreachable);
+            gutils, pair.first, minCutMode, CacheResults, oldUnreachable);
 
     // If rematerializing a split or loop-level allocation, the primal
     // allocation is not needed in the reverse.
@@ -864,7 +865,7 @@ void calculateUnusedValuesInFunction(
 
     bool primalNeededInReverse =
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Primal>(
-            gutils, rmat.first, mode, CacheResults, oldUnreachable);
+            gutils, rmat.first, minCutMode, CacheResults, oldUnreachable);
     // If rematerializing a split or loop-level allocation, the primal
     // allocation is not needed in the reverse.
     if (gutils->needsCacheWholeAllocation(rmat.first)) {
@@ -934,10 +935,7 @@ void calculateUnusedValuesInFunction(
               todo.push_back(&*u);
               continue;
             } else if (auto CI = dyn_cast<CallInst>(u)) {
-              if (getFuncNameFromCall(CI) == "julia.write_barrier") {
-                continue;
-              }
-              if (getFuncNameFromCall(CI) == "julia.write_barrier_binding") {
+              if (isJuliaWriteBarrier(getFuncNameFromCall(CI))) {
                 continue;
               }
               bool writeOnlyNoCapture = true;
@@ -1199,9 +1197,8 @@ void calculateUnusedValuesInFunction(
           const Function *CF = CI ? getFunctionFromCall(CI) : nullptr;
           StringRef funcName = CF ? CF->getName() : "";
           if (isa<MemTransferInst>(inst) || isa<StoreInst>(inst) ||
-              isa<MemSetInst>(inst) || funcName == "julia.write_barrier" ||
-              funcName == "julia.write_barrier_binding") {
-            for (auto pair : gutils->rematerializableAllocations) {
+              isa<MemSetInst>(inst) || isJuliaWriteBarrier(funcName)) {
+            for (const auto &pair : gutils->rematerializableAllocations) {
               if (pair.second.stores.count(inst)) {
                 if (DifferentialUseAnalysis::is_value_needed_in_reverse<
                         QueryType::Primal>(gutils, pair.first, mode, PrimalSeen,
@@ -1642,8 +1639,7 @@ bool legalCombinedForwardReverse(
       }
       return;
     }
-    if (!I->getType()->isVoidTy() &&
-        gutils->TR.query(I)[{-1}].isPossiblePointer() &&
+    if (!I->getType()->isVoidTy() && gutils->TR.anyPointer(I) &&
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Shadow>(
             gutils, I, DerivativeMode::ReverseModeCombined, oldUnreachable)) {
       legal = false;
@@ -1957,31 +1953,31 @@ void restoreCache(
   // behavior and unwrap behavior for all replacements.
   SmallVector<std::pair<Value *, Value *>, 4> newIToNextI;
 
-  for (const auto &m : mapping) {
-    if (m.first.second == CacheType::Self &&
-        gutils->knownRecomputeHeuristic.count(m.first.first)) {
-      assert(gutils->knownRecomputeHeuristic.count(m.first.first));
-      if (!isa<CallInst>(m.first.first)) {
-        auto newi = gutils->getNewFromOriginal(m.first.first);
+  // Restore cached values in program order; mapping is ordered by Instruction*
+  // address.
+  for (auto &BB : *gutils->oldFunc)
+    for (auto &I : BB) {
+      auto found = mapping.find(std::make_pair(&I, CacheType::Self));
+      if (found == mapping.end() || !gutils->knownRecomputeHeuristic.count(&I))
+        continue;
+      if (!isa<CallInst>(&I)) {
+        auto newi = gutils->getNewFromOriginal(&I);
         if (auto PN = dyn_cast<PHINode>(newi))
           if (gutils->fictiousPHIs.count(PN)) {
-            assert(gutils->fictiousPHIs[PN] == m.first.first);
+            assert(gutils->fictiousPHIs[PN] == &I &&
+                   "fictitious PHI must map back to its original instruction");
             gutils->fictiousPHIs.erase(PN);
           }
-        IRBuilder<> BuilderZ(newi->getNextNode());
-        if (isa<PHINode>(m.first.first)) {
-          BuilderZ.SetInsertPoint(
-              getFirstNonPHI(cast<Instruction>(newi)->getParent()));
-        }
-        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, m.second,
+        IRBuilder<> BuilderZ(
+            gutils->getFirstNonPHIOrPlaceholder(newi->getNextNode()));
+        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, found->second,
                                                /*replace*/ false);
         newIToNextI.emplace_back(newi, nexti);
       } else {
-        auto newi = gutils->getNewFromOriginal((Value *)m.first.first);
+        auto newi = gutils->getNewFromOriginal(static_cast<Value *>(&I));
         newIToNextI.emplace_back(newi, newi);
       }
     }
-  }
 
   std::map<Value *, SmallVector<Instruction *, 4>> unwrapToOrig;
   for (auto pair : gutils->unwrappedLoads)
@@ -1999,10 +1995,21 @@ void restoreCache(
   // This most occur after all the replacements have been made
   // in the previous loop, lest a loop bound being unwrapped use
   // a value being replaced.
-  for (auto pair : newIToNextI) {
-    auto newi = pair.first;
-    auto nexti = pair.second;
-    for (auto V : unwrapToOrig[newi]) {
+  DenseMap<Instruction *, Value *> unwrappedToNext;
+  for (auto pair : newIToNextI)
+    for (auto V : unwrapToOrig[pair.first])
+      unwrappedToNext[V] = pair.second;
+
+  // Visit the unwrapped loads in program order. Values looked up while
+  // unwrapping are cached per block, so an earlier load must be replaced
+  // before a later one in the same block can reuse them.
+  for (auto &BB : *gutils->newFunc) {
+    for (auto &I : make_early_inc_range(BB)) {
+      auto found = unwrappedToNext.find(&I);
+      if (found == unwrappedToNext.end())
+        continue;
+      auto V = found->first;
+      auto nexti = found->second;
       ValueToValueMapTy available;
       if (auto MD = hasMetadata(V, "enzyme_available")) {
         for (auto &pair : MD->operands()) {
@@ -2299,11 +2306,17 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       else
         bb.CreateRet(cal);
 
+      // The wrapper has the signature of the call, so record the activity of
+      // the call, not the massaged activity given to the custom rule. The
+      // reverse pass of a split-mode caller compares the activity of the call
+      // with the one recorded here.
       return insert_or_assign<AugmentedCacheKey, AugmentedReturn>(
                  AugmentedCachedFunctions, tup,
                  AugmentedReturn(NewF, aug.tapeType, aug.tapeIndices,
                                  aug.returns, aug.overwritten_args_map,
-                                 aug.can_modref_map, next_constant_args,
+                                 aug.can_modref_map,
+                                 std::vector<DIFFE_TYPE>(constant_args.begin(),
+                                                         constant_args.end()),
                                  shadowReturnUsed))
           ->second;
     }
@@ -2743,11 +2756,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         if (found != gutils->knownRecomputeHeuristic.end()) {
           if (!found->second && !isa<CallInst>(&I)) {
             auto newi = gutils->getNewFromOriginal(&I);
-            IRBuilder<> BuilderZ(cast<Instruction>(newi)->getNextNode());
-            if (isa<PHINode>(newi)) {
-              BuilderZ.SetInsertPoint(
-                  getFirstNonPHI(cast<Instruction>(newi)->getParent()));
-            }
+            IRBuilder<> BuilderZ(gutils->getFirstNonPHIOrPlaceholder(
+                cast<Instruction>(newi)->getNextNode()));
             gutils->cacheForReverse(BuilderZ, newi,
                                     getIndex(&I, CacheType::Self, BuilderZ));
           }
@@ -2768,18 +2778,20 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           Value *invertri = nullptr;
           if (gutils->isConstantValue(orig_oldval)) {
             if (!gutils->runtimeActivity &&
-                gutils->TR.query(orig_oldval)[{-1}].isPossiblePointer()) {
+                gutils->TR.anyPointer(orig_oldval)) {
               if (!isa<UndefValue>(orig_oldval) &&
                   !isa<ConstantPointerNull>(orig_oldval)) {
                 std::string str;
                 raw_string_ostream ss(str);
                 ss << "Mismatched activity for: " << *ri
                    << " const val: " << *orig_oldval;
-                if (CustomErrorHandler)
+                if (CustomErrorHandler) {
+                  LLVMBuilderRef BR = startCallbackBuilder(BuilderZ);
                   invertri = unwrap(CustomErrorHandler(
                       str.c_str(), wrap(ri), ErrorType::MixedActivityError,
-                      gutils, wrap(orig_oldval), wrap(&BuilderZ)));
-                else
+                      gutils, wrap(orig_oldval), BR));
+                  finishCallbackBuilder(BR, BuilderZ);
+                } else
                   EmitWarningAlways("MixedActivityError", *ri, ss.str(),
                                     MixedActivityHint);
               }
@@ -2884,14 +2896,19 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   if (removeTapeStruct) {
     tapeType = MallocTypes[0];
 
-    for (auto &a : AugmentedCachedFunctions.find(tup)->second.tapeIndices) {
-      a.second = -1;
+    for (auto &entry : AugmentedCachedFunctions.find(tup)->second.tapeIndices) {
+      // Negative entries <= -2 encode uncached arguments rather than physical
+      // tape slots, so only rewrite physical slot index 0 to -1.
+      if (entry.second >= 0)
+        entry.second = -1;
     }
   }
 
+  // A large tape is kept in heap memory like the tape of a recursive function,
+  // so that the augmented function returns only a pointer to it.
   bool recursive =
       AugmentedCachedFunctions.find(tup)->second.fn->getNumUses() > 0 ||
-      forceAnonymousTape;
+      forceAnonymousTape || (!omp && isLargeTapeType(tapeType));
   bool noTape = MallocTypes.size() == 0 && !forceAnonymousTape;
 
   StructType *sty = cast<StructType>(gutils->newFunc->getReturnType());
@@ -3043,6 +3060,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   IRBuilder<> ib(getFirstNonPHI(&NewF->getEntryBlock()));
 
@@ -3074,8 +3092,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       assert(ret);
       Value *gep = ret;
       if (!removeStruct) {
-        gep = ib.CreateGEP(RetType, ret, Idxs, "");
-        cast<GetElementPtrInst>(gep)->setIsInBounds(true);
+        gep = ib.CreateInBoundsGEP(RetType, ret, Idxs, "");
       }
       auto storeinst = ib.CreateStore(memory, gep);
       PostCacheStore(storeinst, ib);
@@ -3093,8 +3110,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       };
       tapeMemory = ret;
       if (!removeStruct) {
-        tapeMemory = ib.CreateGEP(RetType, ret, Idxs, "");
-        cast<GetElementPtrInst>(tapeMemory)->setIsInBounds(true);
+        tapeMemory = ib.CreateInBoundsGEP(RetType, ret, Idxs, "");
       }
       if (EnzymeZeroCache) {
         ZeroMemory(ib, tapeType, tapeMemory,
@@ -3116,8 +3132,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         Value *Idxs[] = {ib.getInt32(0), ib.getInt32(i)};
         Value *gep = tapeMemory;
         if (!removeTapeStruct) {
-          gep = ib.CreateGEP(tapeType, tapeMemory, Idxs, "");
-          cast<GetElementPtrInst>(gep)->setIsInBounds(true);
+          gep = ib.CreateInBoundsGEP(tapeType, tapeMemory, Idxs, "");
         }
         auto storeinst = ib.CreateStore(VMap[v], gep);
         PostCacheStore(storeinst, ib);
@@ -3167,8 +3182,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       if (auto ggep = dyn_cast<GetElementPtrInst>(gep)) {
         ggep->setIsInBounds(true);
       }
-      if (EnzymeFixupReturn)
-        actualrv = unwrap(EnzymeFixupReturn(wrap(&ib), wrap(actualrv)));
+      if (EnzymeFixupReturn) {
+        LLVMBuilderRef BR = startCallbackBuilder(ib);
+        actualrv = unwrap(EnzymeFixupReturn(BR, wrap(actualrv)));
+        finishCallbackBuilder(BR, ib);
+      }
       auto storeinst = ib.CreateStore(actualrv, gep);
       PostCacheStore(storeinst, ib);
     }
@@ -3196,8 +3214,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           assert(found != VMap.end());
           shadowRV = found->second;
         }
-        if (EnzymeFixupReturn)
-          shadowRV = unwrap(EnzymeFixupReturn(wrap(&ib), wrap(shadowRV)));
+        if (EnzymeFixupReturn) {
+          LLVMBuilderRef BR = startCallbackBuilder(ib);
+          shadowRV = unwrap(EnzymeFixupReturn(BR, wrap(shadowRV)));
+          finishCallbackBuilder(BR, ib);
+        }
         auto storeinst = ib.CreateStore(shadowRV, gep);
         PostCacheStore(storeinst, ib);
       }
@@ -3361,18 +3382,19 @@ void createTerminator(DiffeGradientUtils *gutils, BasicBlock *oBB,
     bool floatLike = rt->isFPOrFPVectorTy();
     if (!floatLike && TR.getReturnAnalysis().Inner0().isPossiblePointer()) {
       if (gutils->isConstantValue(ret)) {
-        if (!gutils->runtimeActivity &&
-            TR.query(ret)[{-1}].isPossiblePointer()) {
+        if (!gutils->runtimeActivity && TR.anyPointer(ret)) {
           if (!isa<UndefValue>(ret) && !isa<ConstantPointerNull>(ret)) {
             std::string str;
             raw_string_ostream ss(str);
             ss << "Mismatched activity for: " << *inst
                << " const val: " << *ret;
-            if (CustomErrorHandler)
+            if (CustomErrorHandler) {
+              LLVMBuilderRef BR = startCallbackBuilder(nBuilder);
               invertedPtr = unwrap(CustomErrorHandler(
                   str.c_str(), wrap(inst), ErrorType::MixedActivityError,
-                  gutils, wrap(ret), wrap(&nBuilder)));
-            else
+                  gutils, wrap(ret), BR));
+              finishCallbackBuilder(BR, nBuilder);
+            } else
               EmitWarningAlways("MixedActivityError", *inst, ss.str(),
                                 MixedActivityHint);
           }
@@ -3505,7 +3527,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
 
   // PHINodes to replace that will contain true iff the predecessor was given
   // basicblock
-  std::map<BasicBlock *, PHINode *> replacePHIs;
+  MapVector<BasicBlock *, PHINode *> replacePHIs;
   SmallVector<SelectInst *, 4> selects;
 
   IRBuilder<> phibuilder(BB2);
@@ -3585,13 +3607,25 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
     if (activeUses.size() == 1 && inLoop &&
         gutils->getNewFromOriginal(orig->getParent()) == loopContext.header &&
         loopContext.exitBlocks.size() == 1) {
+      auto L = gutils->OrigLI->getLoopFor(orig->getParent());
       SmallVector<BasicBlock *, 1> Latches;
-      gutils->OrigLI->getLoopFor(orig->getParent())->getLoopLatches(Latches);
+      L->getLoopLatches(Latches);
       bool allIncoming = true;
       for (auto Latch : Latches) {
         if (activeUses[0] != orig->getIncomingValueForBlock(Latch)) {
           allIncoming = false;
           break;
+        }
+      }
+      if (allIncoming) {
+        for (auto u : activeUses[0]->users()) {
+          auto UI = cast<Instruction>(u);
+          if (UI != orig && L->contains(UI) &&
+              (!gutils->isConstantInstruction(UI) ||
+               (retType == DIFFE_TYPE::OUT_DIFF && isa<ReturnInst>(UI)))) {
+            allIncoming = false;
+            break;
+          }
         }
       }
       if (allIncoming) {
@@ -3779,7 +3813,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
         targetToPreds.begin()->first);
 
   } else {
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         phiTargetToPreds;
     for (auto pair : replacePHIs) {
       phiTargetToPreds[pair.first].emplace_back(pair.first, BB);
@@ -3795,7 +3829,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
     gutils->branchToCorrespondingTarget(BB, phibuilder, phiTargetToPreds,
                                         &replacePHIs);
 
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         targetToPreds;
     for (auto pred : predecessors(BB)) {
       targetToPreds[gutils->getReverseOrLatchMerge(pred, BB)].emplace_back(pred,
@@ -3861,8 +3895,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       return prevFunction;
   }
 
-  if (key.returnUsed)
-    assert(key.mode == DerivativeMode::ReverseModeCombined);
+  if (key.returnUsed) {
+    assert(key.mode == DerivativeMode::ReverseModeCombined &&
+           "primal return is only supported in combined reverse mode");
+    assert(!key.todiff->getReturnType()->isVoidTy() &&
+           "cannot return primal result of void-returning function");
+  }
 
   TargetLibraryInfo &TLI =
       PPC.FAM.getResult<TargetLibraryAnalysis>(*key.todiff);
@@ -4108,9 +4146,48 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         }
       }
 
-      FunctionType *FTy =
-          FunctionType::get(revfn->getReturnType(), dupargs,
-                            revfn->getFunctionType()->isVarArg());
+      // A constant floating-point argument is massaged to OUT_DIFF, so the
+      // custom reverse pass also returns its adjoint. The caller does not
+      // expect an adjoint for a constant argument, so only return the
+      // adjoints of the arguments that are OUT_DIFF in the call.
+      Type *RetTy = revfn->getReturnType();
+      SmallVector<unsigned, 2> keptAdjoints;
+      bool dropAdjoints = false;
+      {
+        unsigned idx = 0;
+        for (size_t act_idx = 0; act_idx < key.constant_args.size();
+             act_idx++) {
+          if (next_constant_args[act_idx] != DIFFE_TYPE::OUT_DIFF)
+            continue;
+          if (key.constant_args[act_idx] == DIFFE_TYPE::OUT_DIFF)
+            keptAdjoints.push_back(idx);
+          else
+            dropAdjoints = true;
+          idx++;
+        }
+        if (dropAdjoints) {
+          auto ST = dyn_cast<StructType>(RetTy);
+          if (!ST || ST->getNumElements() != idx) {
+            std::string s;
+            llvm::raw_string_ostream ss(s);
+            ss << "Unexpected return type of custom reverse pass for function "
+               << key.todiff->getName() << ": " << *RetTy << ", expected "
+               << idx << " adjoints\n";
+            if (context.req)
+              ss << " at context: " << *context.req;
+            EmitNoDerivativeError(ss.str(), key.todiff, context);
+            dropAdjoints = false;
+          } else {
+            SmallVector<Type *, 2> keptTys;
+            for (auto kept : keptAdjoints)
+              keptTys.push_back(ST->getElementType(kept));
+            RetTy = StructType::get(ST->getContext(), keptTys);
+          }
+        }
+      }
+
+      FunctionType *FTy = FunctionType::get(
+          RetTy, dupargs, revfn->getFunctionType()->isVarArg());
       Function *NewF = Function::Create(
           FTy, Function::LinkageTypes::InternalLinkage,
           "fixgradient_" + key.todiff->getName(), key.todiff->getParent());
@@ -4160,7 +4237,14 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         bb.CreateRet(UndefValue::get(NewF->getReturnType()));
       else if (NewF->getReturnType()->isVoidTy())
         bb.CreateRetVoid();
-      else
+      else if (dropAdjoints) {
+        Value *res = UndefValue::get(NewF->getReturnType());
+        for (auto en : llvm::enumerate(keptAdjoints))
+          res = bb.CreateInsertValue(res,
+                                     bb.CreateExtractValue(cal, {en.value()}),
+                                     {(unsigned)en.index()});
+        bb.CreateRet(res);
+      } else
         bb.CreateRet(cal);
 
       return insert_or_assign2<ReverseCacheKey, Function *>(
@@ -4494,6 +4578,31 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
     // TODO VERIFY THIS
     if (augmenteddata->tapeType && (omp || key.forceAnonymousTape)) {
+      if (!omp && key.forceAnonymousTape) {
+        auto *tapeArg = cast<Argument>(additionalValue);
+        unsigned tapeArgNo = tapeArg->getArgNo();
+        const DataLayout &DL = gutils->newFunc->getParent()->getDataLayout();
+        uint64_t tapeSize =
+            DL.getTypeAllocSize(augmenteddata->tapeType).getKnownMinValue();
+        gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoAlias);
+        if (!gutils->FreeMemory || !CustomDeallocator)
+          addFunctionNoCapture(gutils->newFunc, tapeArgNo);
+        if (!gutils->FreeMemory) {
+          gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoFree);
+          if (!augmenteddata->tapeType->isEmptyTy())
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadOnly);
+          else
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadNone);
+        }
+        if (tapeSize != 0) {
+#if LLVM_VERSION_MAJOR >= 14
+          gutils->newFunc->addDereferenceableParamAttr(tapeArgNo, tapeSize);
+#else
+          gutils->newFunc->addDereferenceableAttr(
+              tapeArgNo + AttributeList::FirstArgIndex, tapeSize);
+#endif
+        }
+      }
       IRBuilder<> BuilderZ(gutils->inversionAllocs);
       if (!augmenteddata->tapeType->isEmptyTy()) {
         auto tapep = BuilderZ.CreatePointerCast(
@@ -4695,9 +4804,33 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
   if (key.mode == DerivativeMode::ReverseModeCombined) {
+    // Only the shared-memory shadows this derivative can reach are zeroed:
+    // each one it stores to counts towards its kernel's static shared memory.
+    SmallPtrSet<const Value *, 16> reachable;
+    bool indirectCall = false;
+    SmallVector<const Value *, 16> todo;
+    if (isGPUArch(TT))
+      todo.push_back(gutils->newFunc);
+    while (!todo.empty()) {
+      const Value *cur = todo.pop_back_val();
+      if (!reachable.insert(cur).second)
+        continue;
+      if (auto *F = dyn_cast<Function>(cur))
+        for (const Instruction &I : instructions(F))
+          todo.push_back(&I);
+      if (auto *CB = dyn_cast<CallBase>(cur))
+        indirectCall |= !CB->isInlineAsm() && !getFunctionFromCall(CB);
+      if (auto *U = dyn_cast<User>(cur))
+        for (const Value *op : U->operand_values())
+          todo.push_back(op);
+    }
     BasicBlock *sharedBlock = nullptr;
     for (auto &g : gutils->newFunc->getParent()->globals()) {
       if (hasMetadata(&g, "enzyme_internalshadowglobal")) {
+        if (isGPUArch(TT) &&
+            g.getType()->getAddressSpace() == SharedAddrSpace &&
+            !indirectCall && !reachable.count(&g))
+          continue;
         IRBuilder<> entryBuilder(gutils->inversionAllocs,
                                  gutils->inversionAllocs->begin());
 
@@ -5540,8 +5673,10 @@ public:
     ss << "cannot handle unknown instruction\n" << I;
     if (CustomErrorHandler) {
       IRBuilder<> Builder2(getNewFromOriginal(&I));
+      LLVMBuilderRef BR = startCallbackBuilder(Builder2);
       CustomErrorHandler(ss.str().c_str(), wrap(&I), ErrorType::NoTruncate,
-                         this, nullptr, wrap(&Builder2));
+                         this, nullptr, BR);
+      finishCallbackBuilder(BR, Builder2);
       return;
     } else {
       EmitFailure("NoTruncate", I.getDebugLoc(), &I, ss.str());
@@ -5923,9 +6058,12 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
       ss << *totrunc << "\n";
     }
     if (CustomErrorHandler) {
+      LLVMBuilderRef BR =
+          context.ip ? startCallbackBuilder(*context.ip) : nullptr;
       CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(totrunc),
-                         wrap(context.ip));
+                         ErrorType::NoDerivative, nullptr, wrap(totrunc), BR);
+      if (BR)
+        finishCallbackBuilder(BR, *context.ip);
       return NewF;
     }
     if (context.req) {
@@ -5953,6 +6091,7 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6013,9 +6152,12 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
       ss << *tobatch << "\n";
     }
     if (CustomErrorHandler) {
+      LLVMBuilderRef BR =
+          context.ip ? startCallbackBuilder(*context.ip) : nullptr;
       CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(tobatch),
-                         wrap(context.ip));
+                         ErrorType::NoDerivative, nullptr, wrap(tobatch), BR);
+      if (BR)
+        finishCallbackBuilder(BR, *context.ip);
       return NewF;
     }
     if (context.req) {
@@ -6061,6 +6203,7 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6309,9 +6452,12 @@ EnzymeLogic::CreateTrace(RequestContext context, llvm::Function *totrace,
       ss << *totrace << "\n";
     }
     if (CustomErrorHandler) {
+      LLVMBuilderRef BR =
+          context.ip ? startCallbackBuilder(*context.ip) : nullptr;
       CustomErrorHandler(ss.str().c_str(), wrap(toshow),
-                         ErrorType::NoDerivative, nullptr, wrap(totrace),
-                         wrap(context.ip));
+                         ErrorType::NoDerivative, nullptr, wrap(totrace), BR);
+      if (BR)
+        finishCallbackBuilder(BR, *context.ip);
       auto newFunc = tutils->newFunc;
       delete tracer;
       delete tutils;
@@ -6572,7 +6718,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
 
   TargetLibraryInfo &TLI = PPC.FAM.getResult<TargetLibraryAnalysis>(*F);
 
-  if (isAllocationFunction(F->getName(), TLI))
+  StringRef funcName = getFuncName(F);
+  if (isAllocationFunction(funcName, TLI))
     return F;
 
   // clang-format off
@@ -6794,8 +6941,24 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
                         "fprintf",
                         "fputc",
                          "memchr",
+                         "memrchr",
+                         "memcmp",
+                         "bcmp",
+                         "strcmp",
+                         "strncmp",
+                         "strcoll",
+                         "strcasecmp",
+                         "strncasecmp",
+                         "strspn",
+                         "strcspn",
+                         "strchr",
+                         "strrchr",
+                         "strstr",
+                         "strpbrk",
                          "time",
                          "strlen",
+                         "strnlen",
+                         "wcslen",
                          "__cxa_begin_catch",
                          "__cxa_guard_acquire",
                          "__cxa_guard_release",
@@ -6813,10 +6976,24 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
                         "llvm.enzyme.lifetime_end",
 			"__cudaPushCallConfiguration",
 			"__cudaPopCallConfiguration",
+                        "strtol",
+                        "strtoul",
+                        "strtoll",
+                        "strtoull",
+                        "__isoc23_strtol",
+                        "__isoc23_strtoul",
+                        "__isoc23_strtoll",
+                        "__isoc23_strtoull",
+                        "open",
+                        "open64",
+                        "read",
+                        "close",
+                        "sched_getaffinity",
   };
   // clang-format on
 
-  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()))
+  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()) ||
+      NoFrees.count(funcName))
     return F;
 
   std::string demangledName = llvm::demangle(F->getName().str());
@@ -6835,12 +7012,16 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   // These LLVM flang runtime functions do not free memory of the program.
   // They are not marked nofree, since the I/O runtime frees its own I/O
   // statement state.
-  if (isFlangRuntimeNoFree(F->getName()))
+  if (isFlangRuntimeNoFree(funcName) ||
+      isRustInactiveRuntimeFunction(funcName) || isRustPrintFunction(funcName))
     return F;
 
   switch (F->getIntrinsicID()) {
   case Intrinsic::lifetime_start:
   case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR >= 20
+  case Intrinsic::fake_use:
+#endif
   case Intrinsic::memcpy:
   case Intrinsic::memmove:
   case Intrinsic::memset:
@@ -6912,6 +7093,7 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setVisibility(llvm::GlobalValue::DefaultVisibility);
   NewF->setLinkage(llvm::GlobalValue::InternalLinkage);
@@ -6937,7 +7119,12 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
       }
       if (isDeallocationFunction(funcName, TLI))
         toErase.push_back(&I);
-      else {
+      else if (startsWith(funcName, "julia.atomicmodify.")) {
+        if (auto CI = dyn_cast<CallBase>(&I)) {
+          if (CI->arg_size() >= 2)
+            CI->setArgOperand(1, CreateNoFree(context, CI->getArgOperand(1)));
+        }
+      } else {
         if (auto CI = dyn_cast<CallInst>(&I)) {
           auto callval = CI->getCalledOperand();
           CI->setCalledOperand(CreateNoFree(context, callval));
@@ -6964,8 +7151,36 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   return NewF;
 }
 
+void EnzymeLogic::replaceLocalGlobalShadows(GlobalVariable *Global,
+                                            ArrayRef<Constant *> Shadows) {
+  auto Found = LocalGlobalShadows.find(Global);
+  if (Found == LocalGlobalShadows.end())
+    return;
+  for (LocalGlobalShadow &Local : Found->second) {
+    assert(Local.Lane < Shadows.size() &&
+           "a local shadow lane has no shadow global");
+    // The shadow global accumulates derivatives across functions and calls,
+    // so it must not be zeroed where the local shadow was.
+    if (auto *Init =
+            dyn_cast_or_null<CallInst>(static_cast<Value *>(Local.Init))) {
+      Value *Dest = Init->getArgOperand(0);
+      Init->eraseFromParent();
+      if (auto *Cast = dyn_cast<BitCastInst>(Dest))
+        if (Cast->use_empty())
+          Cast->eraseFromParent();
+    }
+    // The alloca itself is left for later cleanup, since its function may
+    // still be being differentiated.
+    if (auto *Alloca =
+            dyn_cast_or_null<AllocaInst>(static_cast<Value *>(Local.Shadow)))
+      Alloca->replaceAllUsesWith(Shadows[Local.Lane]);
+  }
+  LocalGlobalShadows.erase(Found);
+}
+
 void EnzymeLogic::clear() {
   PPC.clear();
+  LocalGlobalShadows.clear();
   AugmentedCachedFunctions.clear();
   ReverseCachedFunctions.clear();
   NoFreeCachedFunctions.clear();

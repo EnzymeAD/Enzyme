@@ -402,7 +402,7 @@ public:
 
         for (auto &&[active, operand] :
              llvm::zip_equal(operandsActive, term->getOperands())) {
-          if (active) {
+          if (active && !gutils->isConstantValue(operand)) {
             // Zero the diffe at the start of each iteration because it should
             // not accumulate across iterations. The new gradient is passed as
             // an iter_arg in the reverse for.
@@ -416,7 +416,9 @@ public:
           if (active) {
             // If the same value is yielded multiple times in the original, the
             // gradients must be accumulated.
-            gutils->addToDiffe(operand, revBB.getArgument(argIdx), bodyBuilder);
+            if (!gutils->isConstantValue(operand))
+              gutils->addToDiffe(operand, revBB.getArgument(argIdx),
+                                 bodyBuilder);
             argIdx++;
           }
         }
@@ -453,10 +455,11 @@ public:
     for (auto &&[active, arg] :
          llvm::zip_equal(operandsActive, forOp.getInitArgs())) {
       if (active) {
-        if (!gutils->isConstantValue(arg)) {
+        // Every active carried value has a result in the reverse loop, so
+        // advance the index even when the init itself is constant.
+        if (!gutils->isConstantValue(arg))
           gutils->addToDiffe(arg, repFor.getResult(resIdx), builder);
-          resIdx++;
-        }
+        resIdx++;
       }
     }
 
@@ -976,9 +979,7 @@ struct ParallelOpADDataFlow
   }
   SmallVector<Value> getPotentialIncomingValuesArg(Operation *op,
                                                    BlockArgument arg) const {
-    // TO DO:  do we need this?
-    assert(0);
-    return SmallVector<Value>();
+    return {};
   }
   SmallVector<Value> getPotentialTerminatorUsers(Operation *op, Operation *term,
                                                  Value val) const {
@@ -1149,7 +1150,7 @@ public:
     }
     Operation *new_terminator_op = term_builder.create(state);
     gutils->erase(replTerminator);
-    gutils->originalToNewFnOps[origTerminator] = new_terminator_op;
+    gutils->originalToNewFn.map(origTerminator, new_terminator_op);
 
     return success();
   }

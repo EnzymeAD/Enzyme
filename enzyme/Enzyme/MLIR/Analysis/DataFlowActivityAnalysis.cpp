@@ -32,6 +32,7 @@
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 
 // TODO: Don't depend on specific dialects
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -144,6 +145,32 @@ void enzyme::SparseForwardActivityAnalysis::visitExternalCall(
   transfer(call, operands, results);
 }
 
+void enzyme::SparseForwardActivityAnalysis::visitNonControlFlowArguments(
+    Operation *op, const RegionSuccessor &successor,
+    ValueRange nonSuccessorInputs,
+    ArrayRef<enzyme::ForwardValueActivity *> nonSuccessorInputLattices,
+    GetLatticeFn getLattice) {
+  auto iface = dyn_cast<ADDataFlowOpInterface>(op);
+  if (!iface) {
+    setAllToEntryStates(nonSuccessorInputLattices);
+    return;
+  }
+
+  for (auto [input, lattice] :
+       llvm::zip_equal(nonSuccessorInputs, nonSuccessorInputLattices)) {
+    SmallVector<Value> incoming =
+        successor.isOperation()
+            ? iface.getPotentialIncomingValuesRes(cast<OpResult>(input))
+            : iface.getPotentialIncomingValuesArg(cast<BlockArgument>(input));
+    if (incoming.empty()) {
+      setToEntryState(lattice);
+      continue;
+    }
+    for (Value val : incoming)
+      join(lattice, *getLattice(val));
+  }
+}
+
 void enzyme::SparseForwardActivityAnalysis::transfer(
     Operation *op, ArrayRef<const enzyme::ForwardValueActivity *> operands,
     ArrayRef<enzyme::ForwardValueActivity *> results) {
@@ -171,6 +198,21 @@ void enzyme::SparseForwardActivityAnalysis::transfer(
 //===----------------------------------------------------------------------===//
 // SparseBackwardActivityAnalysis
 //===----------------------------------------------------------------------===//
+
+void enzyme::SparseBackwardActivityAnalysis::visitBranchOperand(
+    OpOperand &operand) {
+  Operation *owner = operand.getOwner();
+  // Skip non-terminator branch operands (e.g., nested loop bounds).
+  if (!isa<RegionBranchTerminatorOpInterface>(owner))
+    return;
+  if (auto iface =
+          dyn_cast_if_present<ADDataFlowOpInterface>(owner->getParentOp())) {
+    for (Value outVal : iface.getPotentialTerminatorUsers(owner, operand.get()))
+      meet(getLatticeElement(operand.get()),
+           *getOrCreateFor<BackwardValueActivity>(getProgramPointAfter(owner),
+                                                  outVal));
+  }
+}
 
 void enzyme::SparseBackwardActivityAnalysis::transfer(
     Operation *op, ArrayRef<enzyme::BackwardValueActivity *> operands,

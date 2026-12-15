@@ -577,7 +577,7 @@ void RemoveRedundantIVs(
 
     // This scope is necessary to ensure scevexpander cleans up before we erase
     // things
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
     SCEVExpander Exp(SE, "enzyme");
 #else
     SCEVExpander Exp(SE, Header->getParent()->getParent()->getDataLayout(),
@@ -875,14 +875,24 @@ std::pair<const SCEV *, const SCEV *> CacheUtility::computeLoopLimit(Loop *L) {
       }
     }
     if (seenHeaders) {
+      // An exit whose exact count is unknown, such as a convergence check
+      // combined with an iteration bound, may still bound the loop through
+      // the constant maximum of the exit limit.
+      const SCEV *ExitBound = EL.ExactNotTaken;
+      if (ExitBound == SE.getCouldNotCompute())
+#if LLVM_VERSION_MAJOR >= 16
+        ExitBound = EL.ConstantMaxNotTaken;
+#else
+        ExitBound = EL.MaxNotTaken;
+#endif
       if (MaxIterations == nullptr ||
           MaxIterations == SE.getCouldNotCompute()) {
-        MaxIterations = EL.ExactNotTaken;
+        MaxIterations = ExitBound;
       }
       if (MaxIterations != SE.getCouldNotCompute()) {
-        if (EL.ExactNotTaken != SE.getCouldNotCompute()) {
+        if (ExitBound != SE.getCouldNotCompute()) {
           MaxIterations =
-              SE.getUMaxFromMismatchedTypes(MaxIterations, EL.ExactNotTaken);
+              SE.getUMaxFromMismatchedTypes(MaxIterations, ExitBound);
         }
       }
 
@@ -931,7 +941,7 @@ bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
     llvm::errs() << "L: " << *L << "\n";
   }
   assert(loopContexts[L].preheader && "loop must have preheader");
-  getExitBlocks(L, loopContexts[L].exitBlocks);
+  getExitBlocks(L, loopContexts[L].exitBlocks, SE.GuaranteedUnreachable);
 
   loopContexts[L].offset = nullptr;
   loopContexts[L].allocLimit = nullptr;
@@ -1074,7 +1084,7 @@ bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
       }
     }
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
     SCEVExpander Exp(SE, "enzyme");
 #else
     SCEVExpander Exp(SE, BB->getParent()->getParent()->getDataLayout(),
@@ -1115,7 +1125,7 @@ bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
       MaxIterations =
           SE.getZeroExtendExpr(MaxIterations, CanonicalIV->getType());
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
     SCEVExpander Exp(SE, "enzyme");
 #else
     SCEVExpander Exp(SE, BB->getParent()->getParent()->getDataLayout(),
@@ -1289,15 +1299,10 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 
         // Mark the store as invariant since the allocation is static and
         // will not be changed
-        if (CachePointerInvariantGroups.find(std::make_pair(
-                (Value *)alloc, i)) == CachePointerInvariantGroups.end()) {
-          MDNode *invgroup = MDNode::getDistinct(alloc->getContext(), {});
-          CachePointerInvariantGroups[std::make_pair((Value *)alloc, i)] =
-              invgroup;
-        }
-        storealloc->setMetadata(
-            LLVMContext::MD_invariant_group,
-            CachePointerInvariantGroups[std::make_pair((Value *)alloc, i)]);
+        MDNode *&invgroup = CachePointerInvariantGroups[alloc][i];
+        if (!invgroup)
+          invgroup = MDNode::getDistinct(alloc->getContext(), {});
+        storealloc->setMetadata(LLVMContext::MD_invariant_group, invgroup);
         scopeInstructions[alloc].push_back(storealloc);
         for (auto post : PostCacheStore(storealloc, allocationBuilder)) {
           scopeInstructions[alloc].push_back(post);
@@ -1358,17 +1363,13 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 
     // Free the memory, if requested
     if (shouldFree) {
-      if (CachePointerInvariantGroups.find(std::make_pair((Value *)alloc, i)) ==
-          CachePointerInvariantGroups.end()) {
-        MDNode *invgroup = MDNode::getDistinct(alloc->getContext(), {});
-        CachePointerInvariantGroups[std::make_pair((Value *)alloc, i)] =
-            invgroup;
-      }
+      MDNode *&invgroup = CachePointerInvariantGroups[alloc][i];
+      if (!invgroup)
+        invgroup = MDNode::getDistinct(alloc->getContext(), {});
       Type *nextType = types[i + 1];
-      auto freecall = freeCache(
-          containedloops.back().first.preheader, sublimits, i, alloc, nextType,
-          byteSizeOfType, storeInto,
-          CachePointerInvariantGroups[std::make_pair((Value *)alloc, i)]);
+      auto freecall =
+          freeCache(containedloops.back().first.preheader, sublimits, i, alloc,
+                    nextType, byteSizeOfType, storeInto, invgroup);
       if (freecall) {
         auto ident =
             MDNode::getDistinct(freecall->getContext(),
@@ -1400,8 +1401,7 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 
       storeInto = v.CreateLoad(types[i + 1], storeInto);
       cast<LoadInst>(storeInto)->setAlignment(Align(alignSize));
-      storeInto = v.CreateGEP(types[i], storeInto, idx);
-      cast<GetElementPtrInst>(storeInto)->setIsInBounds(true);
+      storeInto = v.CreateInBoundsGEP(types[i], storeInto, idx);
     }
   }
   return alloc;
@@ -1623,6 +1623,31 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         }
       }
 
+      bool canSkipLoop = false;
+      if (allocationPreheaders[i] != contexts[i].preheader) {
+        for (int k = i; (unsigned)(k + 1) < contexts.size() &&
+                        allocationPreheaders[k] != contexts[k].preheader;
+             ++k) {
+          BasicBlock *cur = contexts[k].preheader;
+          while (cur != contexts[k + 1].header) {
+            if (cur->getTerminator()->getNumSuccessors() != 1) {
+              canSkipLoop = true;
+              break;
+            }
+            cur = cur->getSinglePredecessor();
+            if (!cur) {
+              canSkipLoop = true;
+              break;
+            }
+          }
+          if (cur && cur->getTerminator()->getNumSuccessors() != 1) {
+            canSkipLoop = true;
+          }
+          if (canSkipLoop)
+            break;
+        }
+      }
+
       // We now need to compute the actual limit as opposed to the limit
       // minus one.
       if (inForwardPass) {
@@ -1634,9 +1659,14 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         if (found != map.end() && found->second != nullptr) {
           limits[i] = found->second;
         } else {
-          limits[i] = map[allocationPreheaders[i]] =
-              allocationBuilder.CreateNSWAdd(
-                  limitMinus1, ConstantInt::get(limitMinus1->getType(), 1));
+          Value *add = allocationBuilder.CreateNSWAdd(
+              limitMinus1, ConstantInt::get(limitMinus1->getType(), 1));
+          if (canSkipLoop) {
+            auto zero = ConstantInt::get(limitMinus1->getType(), 0);
+            add = allocationBuilder.CreateSelect(
+                allocationBuilder.CreateICmpSLT(add, zero), zero, add);
+          }
+          limits[i] = map[allocationPreheaders[i]] = add;
         }
       } else {
         Value *lim = unwrapM(limitMinus1, *RB, reverseMap,
@@ -1647,7 +1677,12 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
           llvm::errs() << *limitMinus1 << "\n";
         }
         assert(lim);
-        limits[i] = RB->CreateNSWAdd(lim, ConstantInt::get(lim->getType(), 1));
+        Value *add = RB->CreateNSWAdd(lim, ConstantInt::get(lim->getType(), 1));
+        if (canSkipLoop) {
+          auto zero = ConstantInt::get(lim->getType(), 0);
+          add = RB->CreateSelect(RB->CreateICmpSLT(add, zero), zero, add);
+        }
+        limits[i] = add;
       }
     }
   }
@@ -1790,12 +1825,10 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
   // If the value stored doesnt change (per efficient bool cache),
   // mark it as invariant
   if (tostore == val) {
-    if (ValueInvariantGroups.find(cache) == ValueInvariantGroups.end()) {
-      MDNode *invgroup = MDNode::getDistinct(cache->getContext(), {});
-      ValueInvariantGroups[cache] = invgroup;
-    }
-    storeinst->setMetadata(LLVMContext::MD_invariant_group,
-                           ValueInvariantGroups[cache]);
+    MDNode *&invgroup = ValueInvariantGroups[cache];
+    if (!invgroup)
+      invgroup = MDNode::getDistinct(cache->getContext(), {});
+    storeinst->setMetadata(LLVMContext::MD_invariant_group, invgroup);
   }
 
   // Set alignment
@@ -1830,11 +1863,9 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
   // If this is a PHINode, we need to store after all phinodes,
   // otherwise just after inst sufficies
   if (&*inst->getParent()->rbegin() != inst) {
-    auto pn = dyn_cast<PHINode>(inst);
-    Instruction *putafter = (pn && pn->getNumIncomingValues() > 0)
-                                ? (getFirstNonPHI(inst->getParent()))
-                                : getNextNonDebugInstruction(inst);
-    assert(putafter);
+    Instruction *putafter =
+        getFirstNonPHIOrPlaceholder(getNextNonDebugInstruction(inst));
+    assert(putafter && "expected an instruction after the cached value");
     v.SetInsertPoint(putafter);
   }
   v.setFastMathFlags(getFast());
@@ -1900,14 +1931,11 @@ Value *CacheUtility::getCachePointer(llvm::Type *T, bool inForwardPass,
     }
 
     // Set appropriate invairant lookup flags
-    if (CachePointerInvariantGroups.find(std::make_pair(cache, i)) ==
-        CachePointerInvariantGroups.end()) {
-      MDNode *invgroup = MDNode::getDistinct(cache->getContext(), {});
-      CachePointerInvariantGroups[std::make_pair(cache, i)] = invgroup;
-    }
-    cast<LoadInst>(next)->setMetadata(
-        LLVMContext::MD_invariant_group,
-        CachePointerInvariantGroups[std::make_pair(cache, i)]);
+    MDNode *&invgroup = CachePointerInvariantGroups[cache][i];
+    if (!invgroup)
+      invgroup = MDNode::getDistinct(cache->getContext(), {});
+    cast<LoadInst>(next)->setMetadata(LLVMContext::MD_invariant_group,
+                                      invgroup);
 
     // Set dereferenceable and alignment flags
     ConstantInt *byteSizeOfType = ConstantInt::get(
@@ -1937,8 +1965,7 @@ Value *CacheUtility::getCachePointer(llvm::Type *T, bool inForwardPass,
         assert(es);
         idx = BuilderM.CreateMul(idx, es, "", /*NUW*/ true, /*NSW*/ true);
       }
-      next = BuilderM.CreateGEP(types[i], next, idx);
-      cast<GetElementPtrInst>(next)->setIsInBounds(true);
+      next = BuilderM.CreateInBoundsGEP(types[i], next, idx);
       if (storeInInstructionsMap && isa<AllocaInst>(cache))
         scopeInstructions[cast<AllocaInst>(cache)].push_back(
             cast<Instruction>(next));
@@ -1958,13 +1985,11 @@ llvm::Value *CacheUtility::loadFromCachePointer(Type *T,
   auto result = BuilderM.CreateLoad(T, cptr);
 
   // Apply requisite invariant, alignment, etc
-  if (ValueInvariantGroups.find(cache) == ValueInvariantGroups.end()) {
-    MDNode *invgroup = MDNode::getDistinct(cache->getContext(), {});
-    ValueInvariantGroups[cache] = invgroup;
-  }
+  MDNode *&invgroup = ValueInvariantGroups[cache];
+  if (!invgroup)
+    invgroup = MDNode::getDistinct(cache->getContext(), {});
   CacheLookups.insert(result);
-  result->setMetadata(LLVMContext::MD_invariant_group,
-                      ValueInvariantGroups[cache]);
+  result->setMetadata(LLVMContext::MD_invariant_group, invgroup);
   ConstantInt *byteSizeOfType = ConstantInt::get(
       Type::getInt64Ty(cache->getContext()),
       newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
@@ -1989,8 +2014,7 @@ Value *CacheUtility::lookupValueFromCache(
 
   // Optionally apply the additional offset
   if (extraOffset) {
-    cptr = BuilderM.CreateGEP(T, cptr, extraOffset);
-    cast<GetElementPtrInst>(cptr)->setIsInBounds(true);
+    cptr = BuilderM.CreateInBoundsGEP(T, cptr, extraOffset);
   }
 
   Value *result = loadFromCachePointer(T, BuilderM, cptr, cache);

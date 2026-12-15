@@ -212,12 +212,19 @@ public:
   /// The TypeTree of a particular Value
   const TypeTree &query(llvm::Value *val) const;
 
+  /// Return the TypeTree from `!enzyme_truetype` metadata on `val` if present,
+  /// otherwise fall back to `query(val)`.
+  TypeTree queryOrTrueType(llvm::Value *val) const;
+
   /// Whether any part of the top level register can contain a float
   ///   e.g. { i64, float } can contain a  float, but { i64, i8* } would not.
   //    Of course, here we compute with type analysis rather than llvm type
   // The flag `anythingIsFloat` specifies whether an anything should
   // be considered a float.
   bool anyFloat(llvm::Value *val, bool anythingIsFloat = true) const;
+
+  /// Whether any part of the data written by a store can contain a float.
+  bool anyFloat(llvm::StoreInst *SI, bool anythingIsFloat = true) const;
 
   /// Whether all of the top level register is known to contain float data
   bool allFloat(llvm::Value *val) const;
@@ -281,7 +288,7 @@ public:
   /// This will only be set when direction != Both, erring otherwise
   bool Invalid;
 
-  bool PHIRecur;
+  llvm::PHINode *PHIRecur;
 
   // propagate from instruction to operand
   static constexpr uint8_t UP = 1;
@@ -309,15 +316,13 @@ public:
   TypeAnalyzer(const FnTypeInfo &fn, TypeAnalysis &TA,
                const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &notForAnalysis,
                const TypeAnalyzer &Prev, uint8_t direction = BOTH,
-               bool PHIRecur = false);
+               llvm::PHINode *PHIRecur = nullptr);
 
   /// Get the current results for a given value
   const TypeTree &getAnalysis(llvm::Value *Val);
 
   /// Add additional information to the Type info of val, readding it to the
   /// work queue as necessary
-  void updateAnalysis(llvm::Value *val, BaseType data, llvm::Value *origin);
-  void updateAnalysis(llvm::Value *val, ConcreteType data, llvm::Value *origin);
   void updateAnalysis(llvm::Value *val, TypeTree data, llvm::Value *origin);
 
   /// Analyze type info given by the arguments, possibly adding to work queue
@@ -332,6 +337,12 @@ public:
   /// Hypothesize that undefined phi's are integers and try to prove
   /// that they are really integral
   void runPHIHypotheses();
+
+  /// During a PHI hypothesis run (\c PHIRecur), check whether \p Ptr,
+  /// dereferenced (or freed) by \p I, has \c PHIRecur as its base pointer and a
+  /// concrete non-pointer type. If so, set \c Invalid and return false to skip
+  /// the operation; otherwise return true.
+  bool checkHypothesisPointerOperand(llvm::Value *Ptr, llvm::Instruction *I);
 
   void visitValue(llvm::Value &val);
 
@@ -394,6 +405,7 @@ public:
   void visitInsertValueInst(llvm::InsertValueInst &I);
 
   void visitAtomicRMWInst(llvm::AtomicRMWInst &I);
+  void visitAtomicCmpXchgInst(llvm::AtomicCmpXchgInst &I);
 
   void visitBinaryOperator(llvm::BinaryOperator &I);
   void visitBinaryOperation(const llvm::DataLayout &DL, llvm::Type *T,

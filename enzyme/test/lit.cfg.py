@@ -1,5 +1,6 @@
 # -*clang- Python -*-
 
+import inspect
 import os
 import platform
 import re
@@ -19,12 +20,14 @@ config.name = 'Enzyme'
 #
 # For now we require '&&' between commands, until they get globally killed and
 # the test runner updated.
-LLVM_VERSION_MAJOR = lit.__versioninfo__[0]
 execute_external = platform.system() != 'Windows'
-if LLVM_VERSION_MAJOR >= 23:
+_shtest_params = inspect.signature(lit.formats.ShTest.__init__).parameters
+if 'force_execute_external' in _shtest_params:
     config.test_format = lit.formats.ShTest(execute_external, force_execute_external=True)
-else:
+elif 'execute_external' in _shtest_params:
     config.test_format = lit.formats.ShTest(execute_external)
+else:
+    config.test_format = lit.formats.ShTest()
 
 # suffixes: A list of file extensions to treat as test files.
 config.suffixes = ['.mlir', '.ll', '.c', '.cpp', '.cu', '.f90']

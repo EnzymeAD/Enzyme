@@ -6,7 +6,8 @@
 // RUN: if [ %llvmver -ge 20 ]; then %clang -std=c11 -O2 -flto %loadClangEnzyme -c %s -S -emit-llvm -o - | FileCheck %s --check-prefix=PRELINK; fi
 // RUN: if [ %llvmver -ge 20 ]; then %clang -std=c11 -O2 -flto=thin %loadClangEnzyme -c %s -S -emit-llvm -o - | FileCheck %s --check-prefix=PRELINK; fi
 
-// PRELINK: @llvm.compiler.used = appending global [2 x ptr] [ptr @square_, ptr @dsquare_]
+// ThinLTO also keeps the anchor that requests the registry of other modules.
+// PRELINK: @llvm.compiler.used = appending global [{{2|3}} x ptr] [ptr @square_, ptr @dsquare_{{(, ptr @enzyme.thinlto.imports)?}}]
 // PRELINK-DAG: define internal void @square_(
 // PRELINK-DAG: call double @__enzyme_fwddiff(
 // PRELINK-DAG: define internal void @dsquare_(

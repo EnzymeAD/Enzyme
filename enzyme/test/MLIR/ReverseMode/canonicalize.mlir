@@ -94,4 +94,21 @@ module {
     // INLINE-NEXT: } <activity = [#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], fn = "square2"> : (f32, f32, f32) -> (f32, f32, f32, f32)
     return %r#0,%r#1,%r#2,%r#3 : f32,f32,f32,f32
   }
+
+  // Test 6: activenoneed -> constnoneed for ret_activity (iff seed is 0). The
+  // dropped zero seed must also change the return's activity; keeping
+  // enzyme_activenoneed leaves the op a seed short ("Too few arguments to
+  // autodiff op"). The unused gradient of %x makes the pattern rewrite the op
+  // regardless.
+  func.func @test6(%x: f32, %y: f32, %dr1: f32) -> f32 {
+    %cst = arith.constant 0.0000e+00 : f32
+    %r:2 = enzyme.autodiff @square2(%x,%y,%cst,%dr1) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>, #enzyme.activity<enzyme_activenoneed>] }> : (f32,f32,f32,f32) -> (f32,f32)
+    // CHECK-LABEL: func.func @test6
+    // CHECK: enzyme.autodiff @square2(%arg0, %arg1, %arg2){{.*}}activity = [#enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_active>]{{.*}}ret_activity = [#enzyme.activity<enzyme_constnoneed>, #enzyme.activity<enzyme_activenoneed>]{{.*}}
+
+    // INLINE-LABEL: func.func @test6
+    // INLINE: enzyme.autodiff_region(%arg0, %arg1, %arg2)
+    // INLINE: } <activity = [#enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_constnoneed>, #enzyme.activity<enzyme_activenoneed>]{{.*}}
+    return %r#1 : f32
+  }
 } 

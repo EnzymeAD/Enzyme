@@ -82,7 +82,7 @@ declare void @__enzyme_reverse(...)
 ; conditions; the start value's adjoint is taken when that index is 0, and its
 ; primal is never read.
 
-; CHECK: define internal void @diffemaxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'", ptr %tapeArg)
+; CHECK: define internal void @diffemaxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %truetape = load ptr, ptr %tapeArg, align 8, !enzyme_mustcache
 ; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %tapeArg)

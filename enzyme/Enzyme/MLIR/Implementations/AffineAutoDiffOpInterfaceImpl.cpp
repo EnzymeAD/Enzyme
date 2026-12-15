@@ -594,13 +594,13 @@ struct AffineForOpInterfaceReverse
     }
 
     SmallVector<bool> operandsActive;
-    for (auto [operand, result] : llvm::zip_equal(
-             op->getOperands().slice(forOp.getNumControlOperands(),
-                                     forOp->getNumOperands() -
-                                         forOp.getNumControlOperands()),
-             op->getResults())) {
+    for (auto [operand, result, iterArg, yielded] : llvm::zip_equal(
+             forOp.getInits(), op->getResults(), forOp.getRegionIterArgs(),
+             forOp.getBody()->getTerminator()->getOperands())) {
       operandsActive.push_back(!gutils->isConstantValue(operand) ||
-                               !gutils->isConstantValue(result));
+                               !gutils->isConstantValue(result) ||
+                               !gutils->isConstantValue(iterArg) ||
+                               !gutils->isConstantValue(yielded));
     }
 
     // Checkpointing dispatch happens before touching `caches` at all: the
@@ -684,14 +684,25 @@ struct AffineForOpInterfaceReverse
 
         auto term = oBB.getTerminator();
 
+        for (auto &&[active, operand] :
+             llvm::zip_equal(operandsActive, term->getOperands())) {
+          if (active && !gutils->isConstantValue(operand)) {
+            // Zero the diffe at the start of each iteration because it should
+            // not accumulate across iterations. The new gradient is passed as
+            // an iter_arg in the reverse for.
+            gutils->zeroDiffe(operand, bodyBuilder);
+          }
+        }
+
         unsigned argIdx = 1; // Skip over the reversed IV
         for (auto &&[active, operand] :
              llvm::zip_equal(operandsActive, term->getOperands())) {
           if (active) {
-            // Set diffe here, not add because it should not accumulate across
-            // iterations. Instead the new gradient for this operand is passed
-            // in the return of the reverse for body.
-            gutils->setDiffe(operand, revBB.getArgument(argIdx), bodyBuilder);
+            // If the same value is yielded multiple times in the original, the
+            // gradients must be accumulated.
+            if (!gutils->isConstantValue(operand))
+              gutils->addToDiffe(operand, revBB.getArgument(argIdx),
+                                 bodyBuilder);
             argIdx++;
           }
         }
@@ -728,10 +739,11 @@ struct AffineForOpInterfaceReverse
     for (auto &&[active, arg] :
          llvm::zip_equal(operandsActive, forOp.getInits())) {
       if (active) {
-        if (!gutils->isConstantValue(arg)) {
+        // Every active carried value has a result in the reverse loop, so
+        // advance the index even when the init itself is constant.
+        if (!gutils->isConstantValue(arg))
           gutils->addToDiffe(arg, revFor.getResult(resIdx), builder);
-          resIdx++;
-        }
+        resIdx++;
       }
     }
 
@@ -977,65 +989,11 @@ struct AffineParallelOpEnzymeOpsRemover
   }
 };
 
-struct AffineParallelRegionBranchOpInterface
-    : public mlir::RegionBranchOpInterface::FallbackModel<
-          AffineParallelRegionBranchOpInterface> {
-  OperandRange getEntrySuccessorOperands(Operation *op,
-                                         RegionSuccessor successor) const {
-    return cast<AffineParallelOp>(op).getInits();
-  }
-
-  void getEntrySuccessorRegions(
-      Operation *op, ::llvm::ArrayRef<::mlir::Attribute> operands,
-      ::llvm::SmallVectorImpl<::mlir::RegionSuccessor> &regions) const {
-    getSuccessorRegions(op, RegionBranchPoint::parent(), regions);
-  }
-
-  void getSuccessorRegions(
-      Operation *op, RegionBranchPoint point,
-      ::llvm::SmallVectorImpl<::mlir::RegionSuccessor> &regions) const {
-    // Both the operation itself and the region may be branching into the body
-    // or back into the operation itself. It is possible for the loop to not
-    // enter the body.
-    regions.push_back(RegionSuccessor(&cast<AffineParallelOp>(op).getRegion()));
-    regions.push_back(RegionSuccessor(op));
-  }
-
-  void getSuccessorRegions(
-      Operation *op, ::mlir::Region &region,
-      ::llvm::SmallVectorImpl<::mlir::RegionSuccessor> &regions) const {
-    for (::mlir::Block &block : region) {
-      if (block.empty())
-        continue;
-      if (auto terminator =
-              dyn_cast<RegionBranchTerminatorOpInterface>(block.back()))
-        getSuccessorRegions(op, RegionBranchPoint(terminator), regions);
-    }
-  }
-
-  void getRegionInvocationBounds(
-      Operation *op, ArrayRef<Attribute> operands,
-      SmallVectorImpl<InvocationBounds> &invocationBounds) const {
-    invocationBounds.append(op->getNumRegions(),
-                            InvocationBounds::getUnknown());
-  }
-
-  bool areTypesCompatible(Operation *op, Type lhs, Type rhs) const {
-    return lhs == rhs;
-  }
-
-  ValueRange getSuccessorInputs(Operation *op,
-                                RegionSuccessor successor) const {
-    auto parOp = cast<affine::AffineParallelOp>(op);
-    return successor.isOperation() ? ValueRange(parOp.getResults())
-                                   : ValueRange(parOp.getRegionIterArgs());
-  }
-
-  void getPredecessorValues(Operation *op, RegionSuccessor successor, int index,
-                            SmallVectorImpl<Value> &predecessorValues) const {}
-
-  void getPredecessors(Operation *op, RegionSuccessor successor,
-                       SmallVectorImpl<RegionBranchPoint> &predecessors) const {
+struct AffineLoadLike
+    : public LoadLikeInterface::ExternalModel<AffineLoadLike,
+                                              affine::AffineLoadOp> {
+  Value getLoadedPointer(Operation *op) const {
+    return cast<affine::AffineLoadOp>(op).getMemref();
   }
 };
 
@@ -1108,13 +1066,15 @@ struct AffineLoadOpInterfaceReverse
             setDerivativeFastMath(enzyme::AtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
-                memrefGradient, indices, alignAttr));
+                memrefGradient, indices, alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           } else {
             setDerivativeFastMath(enzyme::AffineAtomicRMWOp::create(
                 builder, loadOp.getLoc(), gradient.getType(),
                 arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
                 memrefGradient, retrievedArguments, loadOp.getAffineMap(),
-                alignAttr));
+                alignAttr, arith::FastMathFlags::none,
+                /*ignore_denormal_mode=*/true));
           }
         }
       }
@@ -1329,6 +1289,32 @@ struct AffineStoreOpInterfaceReverse
   }
 };
 
+struct AffineParallelOpADDataFlow
+    : public ADDataFlowOpInterface::ExternalModel<AffineParallelOpADDataFlow,
+                                                  affine::AffineParallelOp> {
+  SmallVector<Value> getPotentialIncomingValuesRes(Operation *op,
+                                                   OpResult res) const {
+    auto parOp = cast<affine::AffineParallelOp>(op);
+    return {
+        parOp.getBody()->getTerminator()->getOperand(res.getResultNumber())};
+  }
+  SmallVector<Value> getPotentialIncomingValuesArg(Operation *op,
+                                                   BlockArgument arg) const {
+    return {};
+  }
+  SmallVector<Value> getPotentialTerminatorUsers(Operation *op, Operation *term,
+                                                 Value val) const {
+    auto parOp = cast<affine::AffineParallelOp>(op);
+    SmallVector<Value> users;
+    for (auto &&[res, operand] :
+         llvm::zip_equal(parOp->getResults(), term->getOperands())) {
+      if (operand == val)
+        users.push_back(res);
+    }
+    return users;
+  }
+};
+
 struct AffineForOpADDataFlow
     : public ADDataFlowOpInterface::ExternalModel<AffineForOpADDataFlow,
                                                   affine::AffineForOp> {
@@ -1519,6 +1505,7 @@ void mlir::enzyme::registerAffineDialectAutoDiffInterface(
     // declared it as a dependent dialect.
     context->getOrLoadDialect<scf::SCFDialect>();
     registerInterfaces(context);
+    affine::AffineLoadOp::attachInterface<AffineLoadLike>(*context);
     affine::AffineLoadOp::attachInterface<AffineLoadOpInterfaceReverse>(
         *context);
     affine::AffineStoreOp::attachInterface<AffineStoreLike>(*context);
@@ -1531,8 +1518,8 @@ void mlir::enzyme::registerAffineDialectAutoDiffInterface(
         *context);
     affine::AffineParallelOp::attachInterface<AffineParallelOpEnzymeOpsRemover>(
         *context);
-    affine::AffineParallelOp::attachInterface<
-        AffineParallelRegionBranchOpInterface>(*context);
+    affine::AffineParallelOp::attachInterface<AffineParallelOpADDataFlow>(
+        *context);
     affine::AffineIfOp::attachInterface<AffineIfOpInterfaceReverse>(*context);
     affine::AffineIfOp::attachInterface<AffineIfOpEnzymeOpsRemover>(*context);
   });

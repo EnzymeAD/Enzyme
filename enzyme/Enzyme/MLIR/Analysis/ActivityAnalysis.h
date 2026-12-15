@@ -1,6 +1,7 @@
 #ifndef ENZYME_MLIR_ANALYSIS_ACTIVITYANALYSIS_H
 #define ENZYME_MLIR_ANALYSIS_ACTIVITYANALYSIS_H
 
+#include "../../ScopedPtrSet.h"
 #include "../../Utils.h"
 #include "Analysis/ActivityAnnotations.h"
 #include "mlir/IR/Block.h"
@@ -83,17 +84,17 @@ private:
   /// Operations that don't propagate adjoints
   /// These operations could return an active pointer, but
   /// do not propagate adjoints themselves
-  llvm::SmallPtrSet<Operation *, 4> ConstantOperations;
+  ScopedPtrSet<Operation *, 4> ConstantOperations;
 
   /// Operations that could propagate adjoints
-  llvm::SmallPtrSet<Operation *, 20> ActiveOperations;
+  ScopedPtrSet<Operation *, 20> ActiveOperations;
 
   /// Values that do not contain derivative information, either
   /// directly or as a pointer to
-  llvm::SmallPtrSet<Value, 4> ConstantValues;
+  ScopedPtrSet<Value, 4> ConstantValues;
 
   /// Values that may contain derivative information
-  llvm::SmallPtrSet<Value, 2> ActiveValues;
+  ScopedPtrSet<Value, 2> ActiveValues;
 
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
@@ -156,10 +157,15 @@ private:
   /// Import known constants from an existing analyzer
   void insertConstantsFrom(MTypeResults const &TR,
                            ActivityAnalyzer &Hypothesis) {
-    for (auto I : Hypothesis.ConstantOperations) {
+    llvm::SmallPtrSet<Operation *, 8> NewConstOps;
+    ConstantOperations.collectDiffFrom(Hypothesis.ConstantOperations,
+                                       NewConstOps);
+    for (Operation *I : NewConstOps) {
       InsertConstantOperation(TR, I);
     }
-    for (auto V : Hypothesis.ConstantValues) {
+    llvm::SmallPtrSet<Value, 8> NewConstVals;
+    ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, NewConstVals);
+    for (Value V : NewConstVals) {
       InsertConstantValue(TR, V);
     }
   }
@@ -168,14 +174,18 @@ private:
   void insertAllFrom(MTypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      Value Orig) {
     insertConstantsFrom(TR, Hypothesis);
-    for (auto I : Hypothesis.ActiveOperations) {
-      bool inserted = ActiveOperations.insert(I).second;
+    llvm::SmallPtrSet<Operation *, 8> NewActiveOps;
+    ActiveOperations.collectDiffFrom(Hypothesis.ActiveOperations, NewActiveOps);
+    for (Operation *I : NewActiveOps) {
+      bool inserted = ActiveOperations.insert(I);
       if (inserted && directions == 3) {
         ReEvaluateOpIfInactiveValue[Orig].insert(I);
       }
     }
-    for (auto V : Hypothesis.ActiveValues) {
-      bool inserted = ActiveValues.insert(V).second;
+    llvm::SmallPtrSet<Value, 8> NewActiveVals;
+    ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, NewActiveVals);
+    for (Value V : NewActiveVals) {
+      bool inserted = ActiveValues.insert(V);
       if (inserted && directions == 3) {
         ReEvaluateValueIfInactiveValue[Orig].insert(V);
       }

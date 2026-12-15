@@ -45,6 +45,7 @@
 #endif
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -200,6 +201,13 @@ public:
       llvm::IRBuilder<> &Builder2, bool lookup,
       const llvm::ValueToValueMapTy &available = llvm::ValueToValueMapTy());
 
+  /// The Julia allocation zeroing bundles (julia.gc_alloc_ptr_offsets,
+  /// julia.gc_alloc_zeroinit[_indirect]) of orig, for use on a shadow
+  /// allocation of the same size.
+  llvm::SmallVector<llvm::OperandBundleDef, 1>
+  getAllocationZeroingBundles(llvm::CallInst *orig, llvm::IRBuilder<> &Builder2,
+                              bool lookup);
+
   bool usedInRooting(const llvm::CallBase *orig,
                      llvm::ArrayRef<ValueType> types, const llvm::Value *val,
                      bool shadow) const;
@@ -229,6 +237,8 @@ public:
   llvm::BasicBlock *getNewFromOriginal(const llvm::BasicBlock *newinst) const;
 
   llvm::Value *hasUninverted(const llvm::Value *inverted) const;
+
+  bool isPlaceholderForNonPHI(const llvm::PHINode *PN) const override;
 
   llvm::BasicBlock *getOriginalFromNew(const llvm::BasicBlock *newinst) const;
 
@@ -309,6 +319,15 @@ public:
   llvm::ValueMap<llvm::Value *, Rematerializer> rematerializableAllocations;
   llvm::SmallPtrSet<llvm::Value *, 4> allocationsToBeRematerialized;
 
+  /// Allocations which are cached in their entirety, but whose contents are
+  /// only valid for a single iteration of a loop which does not contain the
+  /// allocation itself (see getWholeAllocationCacheLoop). Maps the original
+  /// allocation to the (new function) value containing the pointer to the
+  /// snapshot of the allocation's contents at the end of a given iteration of
+  /// that loop. This is a vector to ensure a deterministic iteration order.
+  llvm::SmallVector<std::pair<llvm::Instruction *, llvm::Value *>, 1>
+      loopCachedAllocations;
+
   /// Only loaded from and stored to (not captured), mapped to the stores (and
   /// memset). Boolean denotes whether the primal initializes the shadow as well
   /// (for use) as a structure which carries data.
@@ -321,6 +340,10 @@ public:
 private:
   llvm::SmallVector<llvm::WeakTrackingVH, 4> addedTapeVals;
   unsigned tapeidx;
+  /// Most recently inserted `tapeIndices` slot during the augmented primal
+  /// pass, allowing `cacheForReverse` to rewrite the slot in place when no
+  /// physical tape storage is needed.
+  int *lastTapeIndex = nullptr;
   llvm::Value *tape;
 
   std::map<llvm::BasicBlock *,
@@ -355,12 +378,23 @@ public:
                       bool legalRecomputeCache = true) const;
 
   std::map<const llvm::Value *, bool> knownRecomputeHeuristic;
+  /// Allocations which needsCacheWholeAllocation has already checked against
+  /// the current contents of knownRecomputeHeuristic.
+  mutable llvm::SmallPtrSet<const llvm::Value *, 1>
+      verifiedNoCacheWholeAllocation;
   bool shouldRecompute(const llvm::Value *val,
                        const llvm::ValueToValueMapTy &available,
                        llvm::IRBuilder<> *BuilderM);
 
   llvm::ValueMap<const llvm::Instruction *, AssertingReplacingVH>
       unwrappedLoads;
+
+  /// Caches of loads that were hoisted out of the loop their address is a
+  /// recurrence of, and are indexed by its induction variable. Maps the cache
+  /// to the number of iterations of that loop and that induction variable.
+  llvm::ValueMap<llvm::AllocaInst *,
+                 std::pair<llvm::WeakTrackingVH, llvm::WeakTrackingVH>>
+      hoistedLoadCaches;
 
   void replaceAWithB(llvm::Value *A, llvm::Value *B,
                      bool storeInCache = false) override;
@@ -493,6 +527,14 @@ private:
   //! Otherwise it will return nullptr.
   llvm::BasicBlock *prepRematerializedLoopEntry(LoopContext &lc);
 
+  //! Given a loop `lc` whose reverse is about to (re)enter an iteration by
+  //! branching to `resume`, restore the contents of any allocations cached
+  //! per iteration of that loop (see cacheWholeAllocationInLoop). This
+  //! function will return the block to branch to instead of `resume`, which
+  //! is `resume` itself if there is nothing to restore.
+  llvm::BasicBlock *restoreLoopCachedAllocations(LoopContext &lc,
+                                                 llvm::BasicBlock *resume);
+
 public:
   void forceContexts();
 
@@ -560,13 +602,15 @@ public:
       TypeAnalysis &TA, llvm::Function *F, DerivativeMode mode,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd);
 
+  // Target and PHI maps use MapVector so code emission follows insertion order.
   void branchToCorrespondingTarget(
       llvm::BasicBlock *ctx, llvm::IRBuilder<> &BuilderM,
-      const std::map<llvm::BasicBlock *,
-                     std::vector<std::pair</*pred*/ llvm::BasicBlock *,
-                                           /*successor*/ llvm::BasicBlock *>>>
+      const llvm::MapVector<
+          llvm::BasicBlock *,
+          std::vector<std::pair</*pred*/ llvm::BasicBlock *,
+                                /*successor*/ llvm::BasicBlock *>>>
           &targetToPreds,
-      const std::map<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
+      const llvm::MapVector<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
           nullptr);
 
   void getReverseBuilder(llvm::IRBuilder<> &Builder2, bool original = true);
@@ -689,6 +733,35 @@ public:
   }
 
   bool needsCacheWholeAllocation(const llvm::Value *V) const;
+
+  /// If V is an allocation which is cached in its entirety (as determined by
+  /// needsCacheWholeAllocation), but whose contents are only known to be valid
+  /// for the duration of one iteration of a loop L that does not contain the
+  /// allocation (e.g. a stack allocation in the entry block whose
+  /// lifetime.start is within L), return L. As the same memory is overwritten
+  /// by each iteration of L, preserving the pointer alone is insufficient and
+  /// the contents of the allocation must be cached for every iteration of L.
+  /// Returns nullptr otherwise.
+  llvm::Loop *getWholeAllocationCacheLoop(const llvm::Value *V) const;
+
+  /// Given an original allocation, set Counts to the original values whose
+  /// product, multiplied by EltSize, is the number of bytes allocated, and set
+  /// Alignment to the known alignment of the allocation. Returns false if the
+  /// size of the allocation is not known.
+  bool getOrigAllocationSize(llvm::Instruction *orig,
+                             llvm::SmallVectorImpl<llvm::Value *> &Counts,
+                             uint64_t &EltSize,
+                             llvm::MaybeAlign &Alignment) const;
+
+  /// Given an original allocation `orig` for which
+  /// getWholeAllocationCacheLoop returns the loop `L`, cache the contents of
+  /// the allocation for each iteration of L. In the forward pass, this
+  /// snapshots the contents of the allocation whenever an iteration of L
+  /// completes. The snapshot is then restored prior to running the reverse of
+  /// the corresponding iteration (see restoreLoopCachedAllocations). `idx` is
+  /// the tape index to use for the snapshot (unused in combined mode).
+  void cacheWholeAllocationInLoop(llvm::Instruction *orig, llvm::Loop *L,
+                                  int idx);
 };
 
 void SubTransferHelper(GradientUtils *gutils, DerivativeMode Mode,

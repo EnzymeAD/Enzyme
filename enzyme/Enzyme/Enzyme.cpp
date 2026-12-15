@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
 #undef DEBUG_TYPE
@@ -389,6 +390,11 @@ static bool ReplaceOriginalCall(IRBuilder<> &Builder, Value *ret,
 class EnzymeBase {
 public:
   EnzymeLogic Logic;
+  // Functions whose Enzyme calls have been lowered, so postopt may inline
+  // them into their callers.
+  SmallPtrSet<Function *, 16> lowered;
+  // Functions already visited when preparing nested request targets.
+  SmallPtrSet<Function *, 16> prepared;
   EnzymeBase(bool PostOpt)
       : Logic(EnzymePostOpt.getNumOccurrences() ? EnzymePostOpt : PostOpt) {
     // initializeLowerAutodiffIntrinsicPass(*PassRegistry::getPassRegistry());
@@ -924,6 +930,25 @@ public:
                  : ((interleaved == -1) ? whatType(PTy, mode) : last_ty);
       last_ty = ty;
 
+      // enzyme_out asks for the derivative of a value to be returned, which
+      // only makes sense for an argument passed by value. A pointer (or C++
+      // reference) parameter holds memory that must be shadowed with
+      // enzyme_dup instead; a byval pointer is a struct passed by value and
+      // is fine. Reject the misuse here, rather than failing later with an
+      // unrelated error from inside the derivative.
+      if (ty == DIFFE_TYPE::OUT_DIFF && PTy->isPointerTy() &&
+          !fn->hasParamAttribute(truei, Attribute::ByVal)) {
+        StringRef fnName = fn->getName();
+        EmitFailure(
+            "IllegalOutDiffPointer", CI->getDebugLoc(), CI,
+            "enzyme_out applied to argument ", truei, " of ", fnName,
+            ", which is a pointer (or reference) rather than a value passed by "
+            "value. Pass the pointer with enzyme_dup followed by a shadow "
+            "pointer that receives the derivative, or with enzyme_const if "
+            "it is inactive");
+        return {};
+      }
+
       constants.push_back(ty);
 
       assert(truei < FT->getNumParams());
@@ -1377,8 +1402,12 @@ public:
     if (!newFunc)
       return false;
 
-    Value *batch =
+    CallInst *batchCall =
         Builder.CreateCall(newFunc->getFunctionType(), newFunc, args);
+    batchCall->setDebugLoc(CI->getDebugLoc());
+    if (CI->hasFnAttr(Attribute::NoInline))
+      batchCall->addFnAttr(Attribute::NoInline);
+    Value *batch = batchCall;
 
     batch = adaptReturnedVector(CI, batch, Builder, width);
 
@@ -1438,16 +1467,24 @@ public:
         EmitFailure("PrimalRetOfVoid", CI->getDebugLoc(), CI,
                     "Requested primal result of void-returning function type ",
                     *fn->getFunctionType(), " ", fnname, " ", *CI);
-      } else
-        newFunc = Logic.CreateForwardDiff(
-            context, fn, retType, constants, TA,
-            /*should return*/ primalReturn, mode, freeMemory,
-            options.runtimeActivity, options.strongZero, width,
-            /*addedType*/ nullptr, type_args, subsequent_calls_may_write,
-            overwritten_args,
-            /*augmented*/ nullptr);
+        return false;
+      }
+      newFunc = Logic.CreateForwardDiff(
+          context, fn, retType, constants, TA,
+          /*should return*/ primalReturn, mode, freeMemory,
+          options.runtimeActivity, options.strongZero, width,
+          /*addedType*/ nullptr, type_args, subsequent_calls_may_write,
+          overwritten_args,
+          /*augmented*/ nullptr);
       break;
     case DerivativeMode::ForwardModeSplit: {
+      if (primalReturn && fn->getReturnType()->isVoidTy()) {
+        auto fnname = fn->getName();
+        EmitFailure("PrimalRetOfVoid", CI->getDebugLoc(), CI,
+                    "Requested primal result of void-returning function type ",
+                    *fn->getFunctionType(), " ", fnname, " ", *CI);
+        return false;
+      }
       bool forceAnonymousTape = !sizeOnly && allocatedTapeSize == -1;
       aug = &Logic.CreateAugmentedPrimal(
           context, fn, retType, constants, TA,
@@ -1457,7 +1494,8 @@ public:
           width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1497,6 +1535,13 @@ public:
     }
     case DerivativeMode::ReverseModeCombined:
       assert(freeMemory);
+      if (primalReturn && fn->getReturnType()->isVoidTy()) {
+        auto fnname = fn->getName();
+        EmitFailure("PrimalRetOfVoid", CI->getDebugLoc(), CI,
+                    "Requested primal result of void-returning function type ",
+                    *fn->getFunctionType(), " ", fnname, " ", *CI);
+        return false;
+      }
       newFunc = Logic.CreatePrimalAndGradient(
           context,
           (ReverseCacheKey){.todiff = fn,
@@ -1535,7 +1580,8 @@ public:
           options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1583,7 +1629,8 @@ public:
                               .freeMemory = freeMemory,
                               .AtomicAdd = AtomicAdd,
                               .additionalType = tapeType,
-                              .forceAnonymousTape = forceAnonymousTape,
+                              .forceAnonymousTape = forceAnonymousTape ||
+                                                    aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
                               .strongZero = options.strongZero},
@@ -1691,6 +1738,11 @@ public:
     CallInst *diffretc = cast<CallInst>(Builder.CreateCall(newFunc, args));
     diffretc->setCallingConv(CallingConv);
     diffretc->setDebugLoc(CI->getDebugLoc());
+    // A call-site noinline is the only thing that keeps a call without a
+    // !dbg location legal inside a function that has debug info.
+    if (auto *originalCall = dyn_cast<CallBase>(CI))
+      if (originalCall->hasFnAttr(Attribute::NoInline))
+        diffretc->addFnAttr(Attribute::NoInline);
 
     for (auto &&[attr, ty] : byVal) {
       diffretc->addParamAttr(
@@ -2070,14 +2122,18 @@ public:
     MapVector<CallInst *, DerivativeMode> toLower;
     MapVector<CallInst *, DerivativeMode> toVirtual;
     MapVector<CallInst *, DerivativeMode> toSize;
-    SmallVector<CallInst *, 4> toBatch;
-    SmallVector<CallInst *, 4> toTruncateFuncMem;
-    SmallVector<CallInst *, 4> toTruncateFuncOp;
-    SmallVector<CallInst *, 4> toTruncateValue;
-    SmallVector<CallInst *, 4> toExpandValue;
+    // Splitting a select-based call target below restarts the scan from
+    // `retry`, which revisits every call already recorded; sets keep each
+    // request lowered exactly once rather than touching a call that an
+    // earlier lowering of the same entry has erased.
+    SetVector<CallInst *> toBatch;
+    SetVector<CallInst *> toTruncateFuncMem;
+    SetVector<CallInst *> toTruncateFuncOp;
+    SetVector<CallInst *> toTruncateValue;
+    SetVector<CallInst *> toExpandValue;
     MapVector<CallInst *, ProbProgMode> toProbProg;
     SetVector<CallInst *> InactiveCalls;
-    SetVector<CallInst *> IterCalls;
+    SetVector<Function *> nestedTargets;
   retry:;
     for (BasicBlock &BB : F) {
       for (Instruction &I : BB) {
@@ -2115,7 +2171,10 @@ public:
           CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadNone);
 #endif
         }
-        if (Fn->getName().contains("__enzyme_float")) {
+        if (Fn->getName().contains("__enzyme_float") ||
+            Fn->getName().contains("__enzyme_integer") ||
+            Fn->getName().contains("__enzyme_double") ||
+            Fn->getName().contains("__enzyme_pointer")) {
 #if LLVM_VERSION_MAJOR >= 16
           CI->setOnlyReadsMemory();
           CI->setOnlyWritesMemory();
@@ -2124,48 +2183,8 @@ public:
 #endif
           for (size_t i = 0; i < num_args; ++i) {
             if (CI->getArgOperand(i)->getType()->isPointerTy()) {
-              CI->addParamAttr(i, Attribute::ReadNone);
-              addCallSiteNoCapture(CI, i);
-            }
-          }
-        }
-        if (Fn->getName().contains("__enzyme_integer")) {
-#if LLVM_VERSION_MAJOR >= 16
-          CI->setOnlyReadsMemory();
-          CI->setOnlyWritesMemory();
-#else
-          CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadNone);
-#endif
-          for (size_t i = 0; i < num_args; ++i) {
-            if (CI->getArgOperand(i)->getType()->isPointerTy()) {
-              CI->addParamAttr(i, Attribute::ReadNone);
-              addCallSiteNoCapture(CI, i);
-            }
-          }
-        }
-        if (Fn->getName().contains("__enzyme_double")) {
-#if LLVM_VERSION_MAJOR >= 16
-          CI->setOnlyReadsMemory();
-          CI->setOnlyWritesMemory();
-#else
-          CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadNone);
-#endif
-          for (size_t i = 0; i < num_args; ++i) {
-            if (CI->getArgOperand(i)->getType()->isPointerTy()) {
-              CI->addParamAttr(i, Attribute::ReadNone);
-              addCallSiteNoCapture(CI, i);
-            }
-          }
-        }
-        if (Fn->getName().contains("__enzyme_pointer")) {
-#if LLVM_VERSION_MAJOR >= 16
-          CI->setOnlyReadsMemory();
-          CI->setOnlyWritesMemory();
-#else
-          CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadNone);
-#endif
-          for (size_t i = 0; i < num_args; ++i) {
-            if (CI->getArgOperand(i)->getType()->isPointerTy()) {
+              CI->removeParamAttr(i, Attribute::ReadOnly);
+              CI->removeParamAttr(i, Attribute::WriteOnly);
               CI->addParamAttr(i, Attribute::ReadNone);
               addCallSiteNoCapture(CI, i);
             }
@@ -2240,8 +2259,10 @@ public:
 #endif
         }
         if (getFuncName(Fn) == "strcmp") {
-          Fn->addParamAttr(0, Attribute::ReadOnly);
-          Fn->addParamAttr(1, Attribute::ReadOnly);
+          auto *FT = Fn->getFunctionType();
+          for (unsigned i = 0; i < 2 && i < FT->getNumParams(); ++i)
+            if (FT->getParamType(i)->isPointerTy())
+              Fn->addParamAttr(i, Attribute::ReadOnly);
 #if LLVM_VERSION_MAJOR >= 16
           Fn->setOnlyReadsMemory();
           CI->setOnlyReadsMemory();
@@ -2249,6 +2270,8 @@ public:
           Fn->addFnAttr(Attribute::ReadOnly);
           CI->addAttribute(AttributeList::FunctionIndex, Attribute::ReadOnly);
 #endif
+          Fn->addFnAttr(Attribute::NoFree);
+          CI->addAttribute(AttributeList::FunctionIndex, Attribute::NoFree);
         }
         if (Fn->getName() == "f90io_fmtw_end" ||
             Fn->getName() == "f90io_unf_end") {
@@ -2481,9 +2504,9 @@ public:
             if (CI->getNumUses() != 0) {
               IRBuilder<> P(getFirstNonPHI(post));
               auto merge = P.CreatePHI(CI->getType(), 2);
+              CI->replaceAllUsesWith(merge);
               merge->addIncoming(cloned, sel1);
               merge->addIncoming(CI, sel2);
-              CI->replaceAllUsesWith(merge);
             }
             goto retry;
           }
@@ -2492,30 +2515,48 @@ public:
           else if (sizeOnly)
             toSize[CI] = derivativeMode;
           else if (batch)
-            toBatch.push_back(CI);
+            toBatch.insert(CI);
           else if (truncateFuncOp)
-            toTruncateFuncOp.push_back(CI);
+            toTruncateFuncOp.insert(CI);
           else if (truncateFuncMem)
-            toTruncateFuncMem.push_back(CI);
+            toTruncateFuncMem.insert(CI);
           else if (truncateValue)
-            toTruncateValue.push_back(CI);
+            toTruncateValue.insert(CI);
           else if (expandValue)
-            toExpandValue.push_back(CI);
+            toExpandValue.insert(CI);
           else if (probProg) {
             toProbProg[CI] = probProgMode;
           } else
             toLower[CI] = derivativeMode;
 
-          if (auto dc = dyn_cast<Function>(fn)) {
-            // Force postopt on any inner functions in the nested
-            // AD case.
-            bool tmp = Logic.PostOpt;
-            Logic.PostOpt = true;
-            Changed |= lowerEnzymeCalls(*dc, done);
-            Logic.PostOpt = tmp;
-          }
+          if (auto dc = dyn_cast<Function>(fn))
+            nestedTargets.insert(dc);
         }
       }
+    }
+
+    // Differentiating a target also differentiates its callees, so first lower
+    // requests in every function reachable from the targets by direct calls.
+    // Done after the scan, since lowering with postopt may inline into F.
+    if (!nestedTargets.empty()) {
+      // Force postopt on any inner functions in the nested AD case.
+      bool tmp = Logic.PostOpt;
+      Logic.PostOpt = true;
+      SmallVector<Function *, 4> todo(nestedTargets.rbegin(),
+                                      nestedTargets.rend());
+      while (!todo.empty()) {
+        Function *cur = todo.pop_back_val();
+        if (!prepared.insert(cur).second)
+          continue;
+        for (BasicBlock &CBB : *cur)
+          for (Instruction &I : CBB)
+            if (auto CB = dyn_cast<CallBase>(&I))
+              if (auto called = getFunctionFromCall(CB))
+                if (!called->empty() && !prepared.count(called))
+                  todo.push_back(called);
+        Changed |= lowerEnzymeCalls(*cur, done);
+      }
+      Logic.PostOpt = tmp;
     }
 
     for (auto CI : InactiveCalls) {
@@ -2604,8 +2645,14 @@ public:
       HandleProbProg(call, mode, calls);
     }
 
+    lowered.insert(&F);
+
     if (Logic.PostOpt) {
+#if LLVM_VERSION_MAJOR >= 24
+      auto Params = llvm::getInlineParams(F.getContext());
+#else
       auto Params = llvm::getInlineParams();
+#endif
 
       llvm::SetVector<CallInst *> Q;
       for (auto call : calls)
@@ -2644,9 +2691,12 @@ public:
               InlineResult IR = InlineFunction(*cur, IFI);
               if (IR.isSuccess()) {
                 LowerSparsification(outerFunc, /*replaceAll*/ false);
+                // Copying outerFunc into its callers before its own Enzyme
+                // calls are lowered would leave the copies unlowered.
                 for (auto U : outerFunc->users()) {
                   if (auto CI = dyn_cast<CallInst>(U)) {
-                    if (CI->getCalledFunction() == outerFunc) {
+                    if (CI->getCalledFunction() == outerFunc &&
+                        lowered.count(outerFunc)) {
                       Q.insert(CI);
                     }
                   }
@@ -2663,7 +2713,7 @@ public:
       // dead internal functions, which invalidates Enzyme's cache
       // code left here to re-enable upon Attributor patch
 
-#if !defined(FLANG) && !defined(ROCM)
+#if !defined(FLANG)
 
       AnalysisGetter AG(Logic.PPC.FAM);
       SetVector<Function *> Functions;
@@ -2676,6 +2726,16 @@ public:
       InformationCache InfoCache(*F.getParent(), AG, Allocator,
                                  /* CGSCC */ nullptr);
 
+#if LLVM_VERSION_MAJOR >= 24
+      static constexpr AAKindSet Allowed =
+          AAKindSet::get<AAHeapToStack, AANoCapture, AAMemoryBehavior,
+                         AAMemoryLocation, AANoUnwind, AANoSync, AANoRecurse,
+                         AAWillReturn, AANoReturn, AANonNull, AANoAlias,
+                         AADereferenceable, AAAlign, AANoFree, AANoUndef>();
+
+      AttributorConfig aconfig(CGUpdater);
+      aconfig.Allowed = Allowed;
+#else
       DenseSet<const char *> Allowed = {
         &AAHeapToStack::ID,
         &AANoCapture::ID,
@@ -2706,6 +2766,7 @@ public:
 
       AttributorConfig aconfig(CGUpdater);
       aconfig.Allowed = &Allowed;
+#endif
       aconfig.DeleteFns = false;
       Attributor A(Functions, InfoCache, aconfig);
       for (Function *F : Functions) {
@@ -2775,6 +2836,8 @@ public:
     }
 
     std::set<Function *> done;
+    lowered.clear();
+    prepared.clear();
     for (Function &F : M) {
       if (F.empty())
         continue;
@@ -2960,7 +3023,7 @@ public:
     if (changed && Logic.PostOpt) {
       TimeTraceScope timeScope("Enzyme PostOpt", M.getName());
 
-      PassBuilder PB;
+      PassBuilder PB = makePassBuilder(M.getContext());
       LoopAnalysisManager LAM;
       FunctionAnalysisManager FAM;
       CGSCCAnalysisManager CGAM;
@@ -3026,7 +3089,7 @@ extern "C" void AddEnzymePass(LLVMPassManagerRef PM) {
   unwrap(PM)->add(createEnzymePass(/*PostOpt*/ false));
 }
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
 #include "llvm/Plugins/PassPlugin.h"
 #else
 #include "llvm/Passes/PassPlugin.h"
@@ -3081,6 +3144,7 @@ AnalysisKey EnzymeNewPM::Key;
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 // #include "llvm/Transforms/IPO/MemProfContextDisambiguation.h"
+#include "llvm/CodeGen/UnreachableBlockElim.h"
 #include "llvm/Transforms/IPO/ArgumentPromotion.h"
 #include "llvm/Transforms/Scalar/ConstraintElimination.h"
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
@@ -3096,10 +3160,17 @@ AnalysisKey EnzymeNewPM::Key;
 #include "llvm/Transforms/Scalar/LoopFlatten.h"
 #include "llvm/Transforms/Scalar/MergedLoadStoreMotion.h"
 
-static InlineParams getInlineParamsFromOptLevel(OptimizationLevel Level) {
-#if LLVM_VERSION_MAJOR >= 23
+static InlineParams getInlineParamsFromOptLevel(const PassBuilder &PB,
+                                                OptimizationLevel Level) {
+#if LLVM_VERSION_MAJOR >= 24
+  // The inliner thresholds are read from the LLVMContext's library options.
+  return llvm::getInlineParamsFromOptLevel(PB.getContext(),
+                                           static_cast<unsigned>(Level));
+#elif LLVM_VERSION_MAJOR >= 23
+  (void)PB;
   return getInlineParamsFromOptLevel(static_cast<unsigned>(Level));
 #else
+  (void)PB;
   return getInlineParams(Level.getSpeedupLevel(), Level.getSizeLevel());
 #endif
 }
@@ -3107,16 +3178,8 @@ static InlineParams getInlineParamsFromOptLevel(OptimizationLevel Level) {
 #include "llvm/Transforms/Scalar/LowerConstantIntrinsics.h"
 #include "llvm/Transforms/Scalar/LowerMatrixIntrinsics.h"
 namespace llvm {
-#if LLVM_VERSION_MAJOR >= 24
-// LLVM 24 replaced the exported -licm-mssa-* cl::opt globals with accessors;
-// a null LibraryOptionsContext returns the global (command-line) value.
-static unsigned EnzymeLicmMssaOptCap() {
-  return getLicmMssaOptCap(/*LibraryOptions=*/nullptr);
-}
-static unsigned EnzymeLicmMssaNoAccForPromotionCap() {
-  return getLicmMssaNoAccForPromotionCap(/*LibraryOptions=*/nullptr);
-}
-#else
+#if LLVM_VERSION_MAJOR < 24
+// Before LLVM 24, the -licm-mssa-* options were exported cl::opt globals.
 extern cl::opt<unsigned> SetLicmMssaNoAccForPromotionCap;
 extern cl::opt<unsigned> SetLicmMssaOptCap;
 static unsigned EnzymeLicmMssaOptCap() { return SetLicmMssaOptCap; }
@@ -3176,6 +3239,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   auto loadPass = [prePass](ModulePassManager &MPM, OptimizationLevel Level)
 #endif
   {
+#if LLVM_VERSION_MAJOR >= 24
+    // The ThinLTO post-link run differentiates at ThinLinkTimeOptimizationEarly
+    // instead.
+    if (!EnzymeLTOPreLink && Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
+      return;
+#endif
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
 
     if (!EnzymeEnable)
@@ -3191,20 +3260,30 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // linkage PreserveNVVM changed so the bitcode exports nothing new, while
     // still keeping the relevant functions alive until then.
     //
-    // A ThinLTO post-link pipeline at O0 invokes no callbacks at all, so that
-    // run would never come. The pre-link run cannot know the post-link level,
-    // but the driver passes the compile -O level on to the linker, so an O0
-    // ThinLTO compile still differentiates here.
+    // Before LLVM 24, a ThinLTO post-link pipeline at O0 invokes no callbacks
+    // at all, so that run would never come. The pre-link run cannot know the
+    // post-link level, but the driver passes the compile -O level on to the
+    // linker, so an O0 ThinLTO compile still differentiates here. From LLVM 24
+    // on, the post-link run happens at ThinLinkTimeOptimizationEarly, which
+    // every level invokes.
     //
     // This requires the plugin to be loaded by the linker as well, e.g.
     // -Wl,--load-pass-plugin=LLDEnzyme-<N>.so. Pass -enzyme-lto-prelink=1 to
     // restore the old behaviour when that is not possible.
-    if (!EnzymeLTOPreLink && (Phase == ThinOrFullLTOPhase::FullLTOPreLink ||
-                              (Phase == ThinOrFullLTOPhase::ThinLTOPreLink &&
-                               Level != OptimizationLevel::O0))) {
+    if (!EnzymeLTOPreLink &&
+        (Phase == ThinOrFullLTOPhase::FullLTOPreLink ||
+         (Phase == ThinOrFullLTOPhase::ThinLTOPreLink &&
+          (LLVM_VERSION_MAJOR >= 24 || Level != OptimizationLevel::O0)))) {
       MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false,
                                     /*PreserveCustomRuleLinkage*/ true,
                                     /*LTOPreLink*/ true));
+      // A ThinLTO backend only sees the functions imported into its module,
+      // and the importer follows calls, not the function an __enzyme_* call
+      // takes. Ask for those explicitly; the post-link pipeline then keeps
+      // the imported bodies around until Enzyme runs (see below).
+      if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::RequestImports));
       return;
     }
 #endif
@@ -3221,6 +3300,9 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     OptimizerPM.addPass(llvm::GVNPass());
     OptimizerPM.addPass(llvm::SROAPass());
 #endif
+    // Type analysis runs on the original functions, where a block unreachable
+    // from the entry may hold an instruction that uses itself.
+    OptimizerPM.addPass(UnreachableBlockElimPass());
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizerPM)));
     MPM.addPass(EnzymeNewPM(/*PostOpt=*/true));
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
@@ -3242,7 +3324,7 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // TODO need for perf reasons to move Enzyme pass to the pre vectorization.
   PB.registerOptimizerEarlyEPCallback(loadPass);
 
-  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel) {
+  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel, auto...) {
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
   };
 
@@ -3250,9 +3332,53 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // that requires a functionpass, and we have a modulepass.
   // PB.registerVectorizerStartEPCallback(loadPass);
   PB.registerPipelineStartEPCallback(loadNVVM);
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
+#if LLVM_VERSION_MAJOR >= 20
+  // ThinLTO post-link pipelines do not invoke PipelineStart or
+  // FullLinkTimeOptimizationEarly callbacks. The import has to run after
+  // PreserveNVVM, which loadNVVM registered first on this extension point.
+  PB.registerPipelineEarlySimplificationEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel Level,
+         ThinOrFullLTOPhase Phase) {
+        // Pack the registry before the simplification pipeline can fold or
+        // drop the registration globals PreserveNVVM left in place. Before
+        // LLVM 24, an O0 pre-link differentiates on its own (see loadPass).
+        if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink && EnzymeEnable &&
+            (LLVM_VERSION_MAJOR >= 24 || Level != OptimizationLevel::O0) &&
+            !EnzymeLTOPreLink)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
+#if LLVM_VERSION_MAJOR < 24
+        if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
+          return;
+        // The optimization pipeline drops the bodies of the functions ThinLTO
+        // imported before the OptimizerEarly callback that differentiates.
+        MPM.addPass(EnzymeThinLTOImportPass(
+            EnzymeThinLTOImportPass::Step::LocalizeImports));
+#endif
+      });
+#if LLVM_VERSION_MAJOR >= 24
+  // The ThinLTO post-link run. ThinLinkTimeOptimizationEarly starts the
+  // post-link pipeline at every level, O0 included, and comes before
+  // EliminateAvailableExternally, so the bodies ThinLTO imported for the
+  // __enzyme_* calls are still there to differentiate.
+  PB.registerThinLinkTimeOptimizationEarlyEPCallback(
+      [loadPass](ModulePassManager &MPM, OptimizationLevel Level) {
+        if (EnzymeLTOPreLink)
+          return;
+        MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
+        if (EnzymeEnable)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::UnpackRegistry));
+        loadPass(MPM, Level, ThinOrFullLTOPhase::None);
+      });
+#endif
+#else
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
+#endif
 
-  auto preLTOPass = [](ModulePassManager &MPM, OptimizationLevel Level) {
+  auto preLTOPass = [&PB](ModulePassManager &MPM, OptimizationLevel Level) {
     // Create a function that performs CFI checks for cross-DSO calls with
     // targets in the current module.
     MPM.addPass(CrossDSOCFIPass());
@@ -3371,12 +3497,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // isn't clear this is valuable as the inliner doesn't currently care
     // whether it is inlining an invoke or a call. Run the inliner now.
     if (EnableModuleInliner) {
-      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(Level),
+      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(PB, Level),
                                     UseInlineAdvisor,
                                     ThinOrFullLTOPhase::FullLTOPostLink));
     } else {
       MPM.addPass(ModuleInlinerWrapperPass(
-          getInlineParamsFromOptLevel(Level),
+          getInlineParamsFromOptLevel(PB, Level),
           /* MandatoryFirst */ true,
           InlineContext{ThinOrFullLTOPhase::FullLTOPostLink,
                         InlinePass::CGSCCInliner}));
@@ -3470,7 +3596,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
         createModuleToFunctionPassAdaptor(InvalidateAnalysisPass<AAManager>()));
 
     FunctionPassManager MainFPM;
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 24
+    // Unset LICMOptions caps take the -licm-mssa-* values of the loop's
+    // LLVMContext; AllowSpeculation defaults to true.
+    MainFPM.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()),
+                                                    /*USeMemorySSA=*/true));
+#elif LLVM_VERSION_MAJOR >= 22
     MainFPM.addPass(createFunctionToLoopPassAdaptor(
         LICMPass(EnzymeLicmMssaOptCap(), EnzymeLicmMssaNoAccForPromotionCap(),
                  /*AllowSpeculation=*/true),
@@ -3542,6 +3673,23 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
           MPM.addPass(PreserveNVVMNewPM(/*Begin*/ false));
           return true;
         }
+#if LLVM_VERSION_MAJOR >= 20
+        if (Name == "enzyme-thinlto-pack") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PackRegistry));
+          return true;
+        }
+        if (Name == "enzyme-thinlto-postlink") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::LocalizeImports));
+          return true;
+        }
+        if (Name == "enzyme-thinlto-unpack") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::UnpackRegistry));
+          return true;
+        }
+#endif
         if (Name == "print-type-analysis") {
           MPM.addPass(TypeAnalysisPrinterNewPM());
           return true;

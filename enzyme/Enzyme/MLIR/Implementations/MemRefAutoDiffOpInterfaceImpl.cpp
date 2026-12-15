@@ -58,6 +58,21 @@ struct MemRefStoreLike
   }
 };
 
+struct MemRefLoadLike
+    : public LoadLikeInterface::ExternalModel<MemRefLoadLike, memref::LoadOp> {
+  Value getLoadedPointer(Operation *op) const {
+    return cast<memref::LoadOp>(op).getMemref();
+  }
+};
+
+struct MemRefAllocaLike
+    : public AllocaLikeInterface::ExternalModel<MemRefAllocaLike,
+                                                memref::AllocaOp> {};
+
+struct MemRefMallocLike
+    : public MallocLikeInterface::ExternalModel<MemRefMallocLike,
+                                                memref::AllocOp> {};
+
 struct LoadOpInterfaceReverse
     : public ReverseAutoDiffOpInterface::ExternalModel<LoadOpInterfaceReverse,
                                                        memref::LoadOp> {
@@ -97,7 +112,8 @@ struct LoadOpInterfaceReverse
           setDerivativeFastMath(enzyme::AtomicRMWOp::create(
               builder, loadOp.getLoc(), gradient.getType(),
               arith::AtomicRMWKind::addf, Ordering::monotonic, gradient,
-              memrefGradient, retrievedArguments, loadOp.getAlignmentAttr()));
+              memrefGradient, retrievedArguments, loadOp.getAlignmentAttr(),
+              arith::FastMathFlags::none, /*ignore_denormal_mode=*/true));
         }
       }
     }
@@ -265,36 +281,6 @@ struct StoreOpInterfaceReverse
     auto shadowOp = cast<memref::StoreOp>(builder.clone(*newOp));
     shadowOp.getValueMutable().assign(valShadow);
     shadowOp.getMemrefMutable().assign(memrefShadow);
-    return success();
-  }
-};
-
-struct SubViewOpInterfaceReverse
-    : public ReverseAutoDiffOpInterface::ExternalModel<
-          SubViewOpInterfaceReverse, memref::SubViewOp> {
-  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
-                                         MGradientUtilsReverse *gutils,
-                                         SmallVector<Value> caches) const {
-    return success();
-  }
-
-  SmallVector<Value> cacheValues(Operation *op,
-                                 MGradientUtilsReverse *gutils) const {
-    return SmallVector<Value>();
-  }
-
-  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
-                                   MGradientUtilsReverse *gutils) const {
-    auto subviewOp = cast<memref::SubViewOp>(op);
-    auto newSubviewOp = cast<memref::SubViewOp>(gutils->getNewFromOriginal(op));
-    if (!gutils->isConstantValue(subviewOp.getSource())) {
-      Value shadow = memref::SubViewOp::create(
-          builder, op->getLoc(), newSubviewOp.getType(),
-          gutils->invertPointerM(subviewOp.getSource(), builder),
-          newSubviewOp.getMixedOffsets(), newSubviewOp.getMixedSizes(),
-          newSubviewOp.getMixedStrides());
-      gutils->setInvertedPointer(subviewOp, shadow);
-    }
     return success();
   }
 };
@@ -492,9 +478,11 @@ void mlir::enzyme::registerMemRefDialectAutoDiffInterface(
     MemRefType::attachInterface<MemRefClonableTypeInterface>(*context);
 
     memref::StoreOp::attachInterface<MemRefStoreLike>(*context);
+    memref::LoadOp::attachInterface<MemRefLoadLike>(*context);
     memref::LoadOp::attachInterface<LoadOpInterfaceReverse>(*context);
+    memref::AllocaOp::attachInterface<MemRefAllocaLike>(*context);
+    memref::AllocOp::attachInterface<MemRefMallocLike>(*context);
     memref::StoreOp::attachInterface<StoreOpInterfaceReverse>(*context);
-    memref::SubViewOp::attachInterface<SubViewOpInterfaceReverse>(*context);
     memref::AllocOp::attachInterface<MemRefAllocOpInterface>(*context);
 
     memref::CastOp::attachInterface<OffsetViewInterface::Model<memref::CastOp>>(
