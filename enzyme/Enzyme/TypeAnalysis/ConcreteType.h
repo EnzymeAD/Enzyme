@@ -83,10 +83,16 @@ template <> struct ConcreteTypeTraits<llvm::Type *> {
       return llvm::Type::getFP128Ty(C);
     if (SubName == "ppc128")
       return llvm::Type::getPPC_FP128Ty(C);
-    llvm_unreachable("unknown data SubType");
+    std::string Str;
+    llvm::raw_string_ostream SS(Str);
+    SS << "Unknown ConcreteType float subtype: " << SubName;
+    reportInternalError(SS.str());
+    return nullptr;
   }
 
   static bool less(llvm::Type *A, llvm::Type *B) { return A < B; }
+
+  static void reportInternalError(llvm::StringRef Msg);
 };
 
 /// Concrete SubType of a given value. Consists of a category `BaseType` and the
@@ -125,12 +131,28 @@ public:
   GenericConcreteType(llvm::StringRef Str, ContextT &C) {
     auto Sep = Str.find('@');
     if (Sep != llvm::StringRef::npos) {
+      if (Str.substr(0, Sep) != "Float") {
+        std::string Msg;
+        llvm::raw_string_ostream SS(Msg);
+        SS << "Invalid ConcreteType string: " << Str;
+        Traits::reportInternalError(SS.str());
+        SubTypeEnum = BaseType::Unknown;
+        SubType = SubTypeT();
+        return;
+      }
       SubTypeEnum = BaseType::Float;
-      assert(Str.substr(0, Sep) == "Float");
       SubType = Traits::parseFloat(Str.substr(Sep + 1), C);
+      if (!SubType)
+        SubTypeEnum = BaseType::Unknown;
     } else {
       SubType = SubTypeT();
-      SubTypeEnum = parseBaseType(Str);
+      if (!tryParseBaseType(Str, SubTypeEnum)) {
+        std::string Msg;
+        llvm::raw_string_ostream SS(Msg);
+        SS << "Unknown BaseType string: " << Str;
+        Traits::reportInternalError(SS.str());
+        SubTypeEnum = BaseType::Unknown;
+      }
     }
   }
 
@@ -171,10 +193,9 @@ public:
   /// This cannot be called with BaseType::Float as it lacks information
   bool operator==(const BaseType BT) const {
     if (BT == BaseType::Float) {
-      assert(0 &&
-             "Cannot do comparision between ConcreteType and BaseType::Float");
-      llvm_unreachable(
-          "Cannot do comparision between ConcreteType and BaseType::Float");
+      Traits::reportInternalError(
+          "Cannot do comparison between ConcreteType and BaseType::Float");
+      return false;
     }
     return SubTypeEnum == BT;
   }
@@ -183,10 +204,9 @@ public:
   /// This cannot be called with BaseType::Float as it lacks information
   bool operator!=(const BaseType BT) const {
     if (BT == BaseType::Float) {
-      assert(0 &&
-             "Cannot do comparision between ConcreteType and BaseType::Float");
-      llvm_unreachable(
-          "Cannot do comparision between ConcreteType and BaseType::Float");
+      Traits::reportInternalError(
+          "Cannot do comparison between ConcreteType and BaseType::Float");
+      return false;
     }
     return SubTypeEnum != BT;
   }
@@ -215,7 +235,11 @@ public:
   /// Set this to the given BaseType, returning true if
   /// this ConcreteType has changed
   bool operator=(const BaseType BT) {
-    assert(BT != BaseType::Float);
+    if (BT == BaseType::Float) {
+      Traits::reportInternalError(
+          "Cannot assign BaseType::Float without a floating-point type");
+      return false;
+    }
     return GenericConcreteType::operator=(GenericConcreteType(BT));
   }
 
@@ -264,10 +288,11 @@ public:
     bool Legal = true;
     bool Result = checkedOrIn(CT, PointerIntSame, Legal);
     if (!Legal) {
-      llvm::errs() << "Illegal orIn: " << str() << " right: " << CT.str()
-                   << " PointerIntSame=" << PointerIntSame << "\n";
-      assert(0 && "Performed illegal ConcreteType::orIn");
-      llvm_unreachable("Performed illegal ConcreteType::orIn");
+      std::string Str;
+      llvm::raw_string_ostream SS(Str);
+      SS << "Illegal ConcreteType::orIn: " << str() << " right: " << CT.str()
+         << " PointerIntSame=" << PointerIntSame;
+      Traits::reportInternalError(SS.str());
     }
     return Result;
   }
