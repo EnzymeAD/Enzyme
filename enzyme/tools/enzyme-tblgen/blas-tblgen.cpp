@@ -2539,8 +2539,20 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
         extraCond = "!active_A";
       }
     }
+    if (pattern.getName() == "trsm" && name == "B") {
+      // TriSolveAdjA already updates dB in place when A is active.
+      extraCond = "(!active_A || gutils->runtimeActivity)";
+    }
 
     emit_if_rule_condition(pattern, ruleDag, name, "      ", os, extraCond);
+    if (pattern.getName() == "trsm" && name == "B") {
+      os << "        Value *saved_rt_inactive_B = rt_inactive_B;\n"
+         << "        if (gutils->runtimeActivity && active_A && cacheMode &&\n"
+         << "            rt_inactive_A)\n"
+         << "          rt_inactive_B = Builder2.CreateOr(\n"
+         << "              rt_inactive_B, Builder2.CreateNot(rt_inactive_A),\n"
+         << "              \"rt.skip.B\");\n";
+    }
     os << "        Value *toadd = nullptr;\n";
     StringMap<Twine> vars;
     emit_dag(/*forward*/ false, "toadd", ruleDag, "args1", os, name, actArg,
@@ -2569,6 +2581,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
          << "          }\n"
          << "        }\n";
     }
+    if (pattern.getName() == "trsm" && name == "B")
+      os << "        rt_inactive_B = saved_rt_inactive_B;\n";
     os << "      }\n";
   }
   if (hasDiffeRetVal) {

@@ -2099,21 +2099,15 @@ static void trsmTests() {
 
               inDerivative = true;
 
-              assert(foundCalls[1].type == CallType::COPY);
-              double *W = (double *)foundCalls[1].pout_arg1;
-              inputs[3] = BlasInfo(W, layout, M, N, inner);
-              for (int j = 0; j < outer; j++)
-                cblas_dcopy(inner, &dB[j * incB], 1, &W[j * inner], 1);
-
               cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
-                          N, 1.0, A, lda, W, inner);
+                          N, 1.0, A, lda, dB, incB);
 
-              assert(foundCalls[1 + outer + 1].type == CallType::GEMM);
-              double *tri = (double *)foundCalls[1 + outer + 1].pout_arg1;
+              assert(foundCalls[2].type == CallType::GEMM);
+              double *tri = (double *)foundCalls[2].pout_arg1;
               inputs[4] = BlasInfo(tri, layout, K, K, K);
-              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0, wFirst ? W : B,
-                          wFirst ? inner : incB, wFirst ? B : W,
-                          wFirst ? incB : inner, 0.0, tri, K);
+              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0,
+                          wFirst ? dB : B, incB, wFirst ? B : dB, incB, 0.0,
+                          tri, K);
 
               for (int t = 0; t < effK; t++) {
                 int col = startsAtDiag ? t : (t + diagShift);
@@ -2123,8 +2117,8 @@ static void trsmTests() {
                             &dA[shift + col * lda], 1);
               }
 
-              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
-                          N, alpha, A, lda, dB, incB);
+              for (int j = 0; j < outer; j++)
+                cblas_dscal(inner, alpha, &dB[j * incB], 1);
 
               checkTest(Test);
               checkMemoryTrace(inputs, "Expected " + Test, calls);
@@ -2206,19 +2200,14 @@ static void trsmTests() {
 
               cblas_dscal(1, 0.0, dA, lda);
 
-              assert(foundCalls[5].type == CallType::COPY);
-              double *W = (double *)foundCalls[5].pout_arg1;
-              for (int j = 0; j < outer; j++)
-                cblas_dcopy(inner, &dB[j * incB], 1, &W[j * inner], 1);
-
               cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
-                          N, 1.0, cacheA, K, W, inner);
+                          N, 1.0, cacheA, K, dB, incB);
 
-              assert(foundCalls[5 + outer + 1].type == CallType::GEMM);
-              double *tri = (double *)foundCalls[5 + outer + 1].pout_arg1;
+              assert(foundCalls[6].type == CallType::GEMM);
+              double *tri = (double *)foundCalls[6].pout_arg1;
               cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0,
-                          wFirst ? W : cacheB, wFirst ? inner : M,
-                          wFirst ? cacheB : W, wFirst ? M : inner, 0.0, tri, K);
+                          wFirst ? dB : cacheB, wFirst ? incB : M,
+                          wFirst ? cacheB : dB, wFirst ? M : incB, 0.0, tri, K);
 
               for (int t = 0; t < effK; t++) {
                 int col = startsAtDiag ? t : (t + diagShift);
@@ -2228,8 +2217,8 @@ static void trsmTests() {
                             &dA[shift + col * lda], 1);
               }
 
-              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
-                          N, alpha, cacheA, K, dB, incB);
+              for (int j = 0; j < outer; j++)
+                cblas_dscal(inner, alpha, &dB[j * incB], 1);
 
               checkTest(Test);
             }

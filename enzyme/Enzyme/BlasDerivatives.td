@@ -231,12 +231,13 @@ class TriMatAxpby<string _tmp> {
   string unused = _tmp;
 }
 
-// (TriSolveAdjA $layout, $side, $uplo, $transa, transaT, $diag, $m, $n,
+// (TriSolveAdjA $layout, $side, $uplo, $transa, transaT, $diag, $m, $n, $alpha,
 //               A, lda, X, ldx, dB, dA):
-// Reverse-mode adjoint w.r.t. A for op(A) X = alpha B (left) or
-// X op(A) = alpha B (right). Solves W = op(A)^{-T} dB (or dB op(A)^{-T}) and
-// accumulates dA -= tri(W X^T) (and transposed/right variants) into the uplo
-// triangle of dA, skipping the diagonal if diag is unit.
+// Reverse-mode adjoint w.r.t. A and B for op(A) X = alpha B (left) or
+// X op(A) = alpha B (right). Solves dB := op(A)^{-T} dB (or dB op(A)^{-T}) in
+// place, accumulates dA -= tri(dB X^T) (and transposed/right variants) into the
+// uplo triangle of dA (skipping the diagonal if diag is unit), and scales dB
+// by alpha.
 class TriSolveAdjA<string _tmp> {
   string unused = _tmp;
 }
@@ -851,7 +852,7 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /* alpha */ (AssertingInactiveArg),
-                    /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
+                    /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
                     /* B     */ (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
                   ],
                   // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
