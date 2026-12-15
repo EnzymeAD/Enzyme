@@ -173,7 +173,11 @@ private:
   /// Import known data from an existing analyzer
   void insertAllFrom(MTypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      Value Orig) {
-    insertConstantsFrom(TR, Hypothesis);
+    // Record what the hypothesis found active before importing its constants.
+    // Importing a constant re-evaluates whatever was waiting on it, but only
+    // if that is already recorded as active. In the other order, a value the
+    // hypothesis found active is recorded as active after the constant it was
+    // waiting on has been imported, and is never re-evaluated.
     llvm::SmallPtrSet<Operation *, 8> NewActiveOps;
     ActiveOperations.collectDiffFrom(Hypothesis.ActiveOperations, NewActiveOps);
     for (Operation *I : NewActiveOps) {
@@ -190,6 +194,7 @@ private:
         ReEvaluateValueIfInactiveValue[Orig].insert(V);
       }
     }
+    insertConstantsFrom(TR, Hypothesis);
   }
 
   /// Is the use of value val as an argument of call CI known to be inactive
