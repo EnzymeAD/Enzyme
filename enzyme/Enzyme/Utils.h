@@ -1000,7 +1000,8 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 /// Emit an inline helper scaling a general or triangular CBLAS matrix.
 void callLasclHelper(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                      llvm::ArrayRef<llvm::Value *> args,
-                     llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
 
 void callSPMVDiagUpdate(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                         llvm::IntegerType *IT, llvm::Type *BlasCT,
@@ -2645,7 +2646,8 @@ void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,
                   llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Emit dB += alpha * op(tri(dA)) * B if side is left, and
 /// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
@@ -2656,7 +2658,8 @@ void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *blasFPType,
                       llvm::Type *blasIntType, llvm::Type *vecType,
                       llvm::ArrayRef<llvm::Value *> args,
-                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
 
 /// Emit dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA that
 /// uplo selects, without its diagonal if diag is unit.
@@ -2666,7 +2669,8 @@ void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *blasFPType,
                       llvm::Type *blasIntType, llvm::Type *vecType,
                       llvm::ArrayRef<llvm::Value *> args,
-                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
 
 /// Emit dA += alpha * tri(u * v^T) if trans is normal, and
 /// dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
@@ -2677,7 +2681,8 @@ void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::StringRef calledName, llvm::Type *blasFPType,
                         llvm::Type *blasIntType, llvm::Type *vecType,
                         llvm::ArrayRef<llvm::Value *> args,
-                        llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
 
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by
@@ -2688,7 +2693,8 @@ void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::StringRef calledName, llvm::Type *blasFPType,
                      llvm::Type *blasIntType, llvm::Type *vecType,
                      llvm::ArrayRef<llvm::Value *> args,
-                     llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
 
 /// Reverse-mode adjoint with respect to A and B for trsm:
 /// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
@@ -2701,7 +2707,8 @@ void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *blasFPType,
                       llvm::Type *blasIntType, llvm::Type *vecType,
                       llvm::ArrayRef<llvm::Value *> args,
-                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
 
 /// Blocked triangular rank-k update for reverse-mode trmm/trtrs/trsm adjoints
 /// w.r.t. A: accumulates alpha * op1 * op2 into the uplo triangle of dA
@@ -2713,7 +2720,8 @@ void callTriRankKUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::StringRef calledName, llvm::Type *blasFPType,
                         llvm::Type *blasIntType, llvm::Type *vecType,
                         llvm::ArrayRef<llvm::Value *> args,
-                        llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
 
 /// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
 /// (potrs): F F^T X = B (F = L or U^T), using post-primal X. Uses a 5 n^2 r
@@ -2725,7 +2733,8 @@ void callPotrsRev(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,
                   llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Forward-mode tangent for potrs (F F^H X = B, F = L for 'L' or U^H for 'U'),
 /// called after the primal overwrites B with X:
@@ -2736,7 +2745,8 @@ void callPotrsFwd(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,
                   llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Forward-mode tangent for Cholesky factorization (potrf): A = L L^H or U^H U.
 /// Updates the uplo triangle of dA in place using a blocked Murray (2016)
@@ -2746,7 +2756,8 @@ void callPotrfFwd(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,
                   llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Reverse-mode adjoint for real Cholesky factorization (potrf): A = L L^T or
 /// U^T U. Updates the uplo triangle of dA in place using a blocked Murray
@@ -2756,7 +2767,8 @@ void callPotrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,
                   llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
@@ -2780,15 +2792,54 @@ llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val);
 llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
                            llvm::Value *val, double c);
 
-/// Emit a call to \p callee guarded by an AlwaysInline helper that skips the
-/// call when \p alpha (and, if non-null, \p dalpha) equals zero. Using an
-/// internal helper avoids splitting the caller's basic block mid-forward-pass.
-void callIfBlasFPNonZero(llvm::IRBuilder<> &B, llvm::FunctionCallee callee,
-                         llvm::StringRef tag, llvm::Type *fpType,
-                         llvm::Type *blasFPType, llvm::Value *alpha,
-                         llvm::Value *dalpha,
-                         llvm::ArrayRef<llvm::Value *> args,
-                         llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+static inline bool isKnownFalse(llvm::Value *V) {
+  auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
+  return CI && CI->isZero();
+}
+
+static inline bool isKnownTrue(llvm::Value *V) {
+  auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
+  return CI && CI->isOne();
+}
+
+static inline llvm::Value *andCond(llvm::IRBuilder<> &B, llvm::Value *A,
+                                   llvm::Value *BVal) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return CA->isOne() ? BVal : A;
+  if (auto *CB = llvm::dyn_cast<llvm::ConstantInt>(BVal))
+    return CB->isOne() ? A : BVal;
+  return A == BVal ? A : B.CreateAnd(A, BVal);
+}
+
+static inline llvm::Value *orCond(llvm::IRBuilder<> &B, llvm::Value *A,
+                                  llvm::Value *BVal) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return CA->isOne() ? A : BVal;
+  if (auto *CB = llvm::dyn_cast<llvm::ConstantInt>(BVal))
+    return CB->isOne() ? BVal : A;
+  return A == BVal ? A : B.CreateOr(A, BVal);
+}
+
+static inline llvm::Value *notCond(llvm::IRBuilder<> &B, llvm::Value *A) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return B.getInt1(CA->isZero());
+  return B.CreateNot(A);
+}
+
+/// Emit a call to \p callee guarded by an AlwaysInline helper when \p cond is a
+/// non-constant i1, avoiding splitting the caller's basic block mid-forward-
+/// pass. Returns the call result (or null/zero when \p cond is false for
+/// non-void callees). Emits a direct call when \p cond is null or constant 1.
+llvm::Value *callIfBlasCond(llvm::IRBuilder<> &B, llvm::Value *cond,
+                            llvm::FunctionCallee callee, llvm::StringRef tag,
+                            llvm::ArrayRef<llvm::Value *> args,
+                            llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Return an i1 that is true unless \p alpha (and, if non-null, \p dalpha)
+/// equals zero (preserving IEEE NaN comparisons without fast-math flags).
+llvm::Value *isBlasFPNonZero(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                             llvm::Type *blasFPType, llvm::Value *alpha,
+                             llvm::Value *dalpha);
 
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
