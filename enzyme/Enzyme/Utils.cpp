@@ -2669,8 +2669,9 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       Value *col = WB.CreateSelect(lower, t, WB.CreateAdd(t, diagShift), "col");
       Value *shift =
           WB.CreateSelect(lower, WB.CreateAdd(t, diagShift), zero, "shift");
-      Value *len = WB.CreateSelect(lower, WB.CreateSub(effN, t),
-                                   WB.CreateAdd(t, one), "len");
+      Value *lenLower = WB.CreateSub(effN, t);
+      Value *lenUpper = WB.CreateAdd(t, one);
+      Value *len = WB.CreateSelect(lower, lenLower, lenUpper, "len");
       Value *blasLen = abi.intArg(WB, len, "len");
       Value *src =
           lookup_with_layout(WB, fpType, nullptr, tmp.arg, nVal, shift, col);
@@ -2718,8 +2719,9 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         WB.CreateSelect(startsAtDiag, t, WB.CreateAdd(t, diagShift), "col");
     Value *shift = WB.CreateSelect(startsAtDiag, WB.CreateAdd(t, diagShift),
                                    zero, "shift");
-    Value *len = WB.CreateSelect(startsAtDiag, WB.CreateSub(effN, t),
-                                 WB.CreateAdd(t, one), "len");
+    Value *lenFromDiag = WB.CreateSub(effN, t);
+    Value *lenToDiag = WB.CreateAdd(t, one);
+    Value *len = WB.CreateSelect(startsAtDiag, lenFromDiag, lenToDiag, "len");
     Value *qOff = WB.CreateAdd(qBase, WB.CreateMul(col, incqVal));
     Value *qPtr =
         lookup_with_layout(WB, fpType, nullptr, q, one, qOff, nullptr);
@@ -2899,8 +2901,8 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *effOuterB = outer;
   Value *blasEffInnerB = blasInner;
   if (!abi.onDevice()) {
-    Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
-                                           outer);
+    Value *smul =
+        WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
     Value *total = WB.CreateExtractValue(smul, 0);
     Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
     Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
@@ -2981,8 +2983,9 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         WB.CreateSelect(startsAtDiag, t, WB.CreateAdd(t, diagShift), "col");
     Value *shift = WB.CreateSelect(startsAtDiag, WB.CreateAdd(t, diagShift),
                                    zero, "shift");
-    Value *len = WB.CreateSelect(startsAtDiag, WB.CreateSub(effK, t),
-                                 WB.CreateAdd(t, one), "len");
+    Value *lenFromDiag = WB.CreateSub(effK, t);
+    Value *lenToDiag = WB.CreateAdd(t, one);
+    Value *len = WB.CreateSelect(startsAtDiag, lenFromDiag, lenToDiag, "len");
     Value *blasLen = abi.intArg(WB, len, "len");
     Value *src =
         lookup_with_layout(WB, fpType, nullptr, tri.arg, kVal, shift, col);
