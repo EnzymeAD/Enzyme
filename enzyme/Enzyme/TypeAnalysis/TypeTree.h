@@ -886,8 +886,11 @@ public:
     }
     return flt;
   }
-  bool anyFloat(llvm::Value *val, const llvm::DataLayout &dl) const {
+  bool anyFloat(llvm::Value *val, const llvm::DataLayout &dl,
+                bool anythingIsFloat = true) const {
     auto dt = operator[]({-1});
+    if (!anythingIsFloat && dt == BaseType::Anything)
+      return false;
     if (dt != BaseType::Anything && dt != BaseType::Unknown)
       return dt.isFloat();
 
@@ -897,7 +900,8 @@ public:
     size_t ObjSize = (dl.getTypeSizeInBits(val->getType()) + 7) / 8;
     for (size_t i = 0; i < ObjSize;) {
       dt = operator[]({(int)i});
-      if (dt == BaseType::Integer) {
+      if (dt == BaseType::Integer ||
+          (!anythingIsFloat && dt == BaseType::Anything)) {
         i++;
         continue;
       }

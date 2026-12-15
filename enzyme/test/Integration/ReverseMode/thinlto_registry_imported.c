@@ -10,8 +10,8 @@
 // RUN: if [ %llvmver -ge 20 ]; then %clang -O2 -flto=thin %linkLLDEnzyme -Wl,--save-temps %t.main.o %t.g.o %t.reg.o -o %t && %t | FileCheck %s; fi
 // RUN: if [ %llvmver -ge 20 ]; then llvm-dis %t.main.o.3.import.bc -o - | FileCheck %s --check-prefix=IMPORT; fi
 // CHECK: 13.000000
-// IMPORT: define available_externally {{.*}}void @g(
-// IMPORT: define available_externally {{.*}}void @__enzyme_thinlto_registry()
+// IMPORT-DAG: define available_externally {{.*}}void @g(
+// IMPORT-DAG: define available_externally {{.*}}void @__enzyme_thinlto_registry()
 
 #if defined(DEFINE_G)
 void g(const double *src, double *dest) { *dest = *src * *src; }

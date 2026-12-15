@@ -66,7 +66,7 @@ entry:
 !40 = !{!41, !41, i64 0}
 !41 = !{!"jtbaa_arraybuf", !18, i64 0}
 
-; CHECK: define internal void @diffe2tester(i64 addrspace(12)* %i2, [2 x i64 addrspace(12)*] %"i2'", i64 addrspace(13)* %i7, [2 x i64 addrspace(13)*] %"i7'", i8* %tapeArg)
+; CHECK: define internal void @diffe2tester(i64 addrspace(12)* %i2, [2 x i64 addrspace(12)*] %"i2'", i64 addrspace(13)* %i7, [2 x i64 addrspace(13)*] %"i7'", i8* noalias nocapture %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"i3'de" = alloca [2 x i64]
@@ -101,7 +101,7 @@ entry:
 ; CHECK-NEXT:   %[[i24:.+]] = bitcast i64 %[[i23]] to double
 ; CHECK-NEXT:   %[[i25:.+]] = extractvalue [2 x i64] %[[i18]], 1
 ; CHECK-NEXT:   %[[i26:.+]] = bitcast i64 %[[i25]] to double
-; CHECK-NEXT:   %[[i27:.+]] = atomicrmw fadd double addrspace(12)* %[[i20]], double %[[i24]] monotonic
-; CHECK-NEXT:   %[[i28:.+]] = atomicrmw fadd double addrspace(12)* %[[i22]], double %[[i26]] monotonic
+; CHECK-NEXT:   %[[i27:.+]] = atomicrmw fadd double addrspace(12)* %[[i20]], double %[[i24]] syncscope("device") monotonic
+; CHECK-NEXT:   %[[i28:.+]] = atomicrmw fadd double addrspace(12)* %[[i22]], double %[[i26]] syncscope("device") monotonic
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

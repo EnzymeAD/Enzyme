@@ -133,7 +133,6 @@ entry:
 ; RUNTIME: %[[CX:.*]] = load { i64, i1 }, ptr
 ; RUNTIME-NEXT: call i32 @puts(
 ; RUNTIME-NEXT: call void @exit(i32 1)
-; RUNTIME-NEXT: %prev = extractvalue { i64, i1 } %[[CX]], 0
 ; RUNTIME-NEXT: %ok = extractvalue { i64, i1 } %[[CX]], 1
 
 ; RUNTIME-LABEL: define internal {{.*}}@augmented_helper_same_bb(

@@ -90,7 +90,8 @@ struct AffineAtomicRMWOpInterfaceReverse
       setDerivativeFastMath(enzyme::AffineAtomicRMWOp::create(
           builder, rmwOp.getLoc(), gradient.getType(),
           arith::AtomicRMWKind::addf, rmwOp.getOrdering(), gradient,
-          memrefGradient, retrievedArguments, rmwOp.getMap(), alignAttr));
+          memrefGradient, retrievedArguments, rmwOp.getMap(), alignAttr,
+          arith::FastMathFlags::none, rmwOp.getIgnoreDenormalMode()));
     }
 
     return success();
@@ -162,6 +163,7 @@ struct AffineAtomicRMWOpForwardInterface
         arith::AtomicRMWKind::addf, rmwOp.getOrdering(), shadowVal,
         shadowMemref, shadowIndices, rmwOp.getMap(), rmwOp.getAlignmentAttr());
     shadowOp->setAttr("fastmath", newOp.getFastmathAttr());
+    shadowOp.setIgnoreDenormalMode(rmwOp.getIgnoreDenormalMode());
     if (!gutils->isConstantValue(rmwOp.getResult()))
       gutils->setDiffe(rmwOp.getResult(), shadowOp.getResult(), builder);
     return success();

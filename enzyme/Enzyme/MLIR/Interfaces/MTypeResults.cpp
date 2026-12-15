@@ -15,6 +15,7 @@
 #include "EnzymeLogic.h"
 
 #include "Dialect/Ops.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 
 using namespace mlir;
 using namespace mlir::enzyme;
@@ -43,6 +44,36 @@ MConcreteType MTypeResults::firstPointer(size_t num, Value val,
     llvm_unreachable("MTypeResults::firstPointer: could not deduce the pointee "
                      "type of the value from its MLIR type");
   return BaseType::Unknown;
+}
+
+/// Returns whether a value of `type` may be or contain a pointer.
+static bool typeMayContainPointer(Type type) {
+  if (isa<FloatType, IntegerType, IndexType, NoneType, TokenType,
+          LLVM::LLVMVoidType>(type))
+    return false;
+  if (auto complexTy = dyn_cast<ComplexType>(type))
+    return typeMayContainPointer(complexTy.getElementType());
+  if (auto vecTy = dyn_cast<VectorType>(type))
+    return typeMayContainPointer(vecTy.getElementType());
+  if (auto tensorTy = dyn_cast<TensorType>(type))
+    return typeMayContainPointer(tensorTy.getElementType());
+  if (auto arrTy = dyn_cast<LLVM::LLVMArrayType>(type))
+    return typeMayContainPointer(arrTy.getElementType());
+  if (auto structTy = dyn_cast<LLVM::LLVMStructType>(type)) {
+    if (structTy.isOpaque())
+      return true;
+    return llvm::any_of(structTy.getBody(), typeMayContainPointer);
+  }
+  if (auto tupleTy = dyn_cast<TupleType>(type))
+    return llvm::any_of(tupleTy.getTypes(), typeMayContainPointer);
+  return true;
+}
+
+bool MTypeResults::anyPointer(Value val) const {
+  MConcreteType dt = query(val)[{-1}];
+  if (dt != BaseType::Anything && dt != BaseType::Unknown)
+    return dt == BaseType::Pointer;
+  return typeMayContainPointer(val.getType());
 }
 
 /// Builds the node of the entries in [begin, end), which share their first

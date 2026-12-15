@@ -30,7 +30,7 @@ entry:
   ret i8* %call
 }
 
-; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* %tapeArg)
+; CHECK: define internal { double } @diffesquare(double %x, double %differeturn, i8* noalias nocapture dereferenceable(32) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { { i8*, i8* }, i8*, double }*
 ; CHECK-NEXT:   %truetape = load { { i8*, i8* }, i8*, double }, { { i8*, i8* }, i8*, double }* %0

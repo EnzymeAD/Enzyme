@@ -6,6 +6,10 @@
 // RUN: if [ %llvmver -ge 20 ]; then %clang -std=c11 -O2 -flto=thin %loadClangEnzyme -DREGISTER -c %s -S -emit-llvm -o - | FileCheck %s --check-prefix=PRELINK; fi
 // PRELINK: @llvm.used = {{.*}}@__enzyme_thinlto_registry
 // PRELINK: define void @__enzyme_thinlto_registry()
+// PRELINK-NEXT: call void @g(ptr null, ptr null)
+// PRELINK-NEXT: call ptr @aug_g(ptr null, ptr null, ptr null, ptr null)
+// PRELINK-NEXT: call void @rev_g(ptr null, ptr null, ptr null, ptr null, ptr null)
+// PRELINK-NEXT: call void @h(ptr null)
 // PRELINK-NEXT: call void (...) @__enzyme_thinlto_global.__enzyme_register_gradient_g([3 x ptr] [ptr @g, ptr @aug_g, ptr @rev_g])
 // PRELINK-NEXT: call void (...) @__enzyme_thinlto_global.__enzyme_inactivefn_h(ptr {{.*}}@h)
 // PRELINK-NEXT: call void (...) @__enzyme_thinlto_global.__enzyme_nofree_h(ptr {{.*}}@h)

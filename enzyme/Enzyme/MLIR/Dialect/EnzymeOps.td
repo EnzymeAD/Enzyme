@@ -570,6 +570,8 @@ def AtomicRMWOp : Enzyme_Op<"atomic_rmw", [
     ]> {
   let summary = "atomic rmw operation with ordering";
   let description = [{
+    `ignore_denormal_mode` allows a floating-point operation to ignore the
+    denormal mode, as on `llvm.atomicrmw`.
   }];
 
   let results = (outs AnyType:$result);
@@ -582,12 +584,14 @@ def AtomicRMWOp : Enzyme_Op<"atomic_rmw", [
       Variadic<Index>:$indices,
       OptionalAttr<IntValidAlignment<I64Attr>>:$alignment,
       DefaultValuedAttr<Arith_FastMathAttr,
-                        "::mlir::arith::FastMathFlags::none">:$fastmath);
+                        "::mlir::arith::FastMathFlags::none">:$fastmath,
+      UnitAttr:$ignore_denormal_mode);
 
   let assemblyFormat = [{
     $kind $value `,` $memref `[` $indices `]` $ordering
-    (`fastmath` `` $fastmath^)? prop-dict attr-dict `:` `(` type($value) `,`
-    type($memref) `)` `->` type($result)
+    (`ignore_denormal_mode` $ignore_denormal_mode^)? (`fastmath` `` $fastmath^)?
+    prop-dict attr-dict `:` `(` type($value) `,` type($memref) `)` `->`
+    type($result)
   }];
 
   let hasCanonicalizeMethod = 1;
@@ -605,6 +609,8 @@ def AffineAtomicRMWOp : Enzyme_Op<"affine_atomic_rmw", [
     ]> {
   let summary = "affine atomic rmw operation";
   let description = [{
+    `ignore_denormal_mode` allows a floating-point operation to ignore the
+    denormal mode, as on `llvm.atomicrmw`.
   }];
 
   let results = (outs AnyType:$result);
@@ -615,12 +621,14 @@ def AffineAtomicRMWOp : Enzyme_Op<"affine_atomic_rmw", [
       Variadic<Index>:$indices, AffineMapAttr:$map,
       OptionalAttr<IntValidAlignment<I64Attr>>:$alignment,
       DefaultValuedAttr<Arith_FastMathAttr,
-                        "::mlir::arith::FastMathFlags::none">:$fastmath);
+                        "::mlir::arith::FastMathFlags::none">:$fastmath,
+      UnitAttr:$ignore_denormal_mode);
 
   let assemblyFormat = [{
     $kind $value `,` $memref `,` `(` $map `)` `[` $indices `]` $ordering
-    (`fastmath` `` $fastmath^)? prop-dict attr-dict `:` `(` type($value) `,`
-    type($memref) `)` `->` type($result)
+    (`ignore_denormal_mode` $ignore_denormal_mode^)? (`fastmath` `` $fastmath^)?
+    prop-dict attr-dict `:` `(` type($value) `,` type($memref) `)` `->`
+    type($result)
   }];
 
   let hasCanonicalizeMethod = 1;

@@ -231,6 +231,7 @@ extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
+extern llvm::cl::opt<bool> EnzymeRuntimeError;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -446,6 +447,17 @@ void EmitNoTypeError(const std::string &, llvm::Value &val,
 /// As above, reported at the location of inst.
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
+
+/// Report that a shadow value could not be found for val. val need not be an
+/// instruction (e.g. it may be an argument, global variable, or constant), and
+/// Loc is where to report the error, in the function of val if it is an
+/// instruction and the one gutils is differentiating otherwise. Returns the
+/// shadow value supplied by a custom error handler, or nullptr if none was
+/// supplied.
+llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
+                               const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                               llvm::IRBuilder<> &B,
+                               llvm::StringRef RemarkName = "NoShadow");
 
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();
@@ -935,6 +947,26 @@ llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length);
 
 bool isAtomic(llvm::Value *origptr, bool AtomicAdd, llvm::Function *newFunc);
+
+/// Returns the synchronization scope for Enzyme-synthesized atomic adjoint
+/// accumulations on the target of \p M. On GPU architectures, adjoint
+/// accumulations only synchronize threads on the same device, avoiding
+/// system-scope atomics that are slower or unsupported on platforms without
+/// host-native atomics (e.g., NVPTX before sm_60, Pascal GPUs under
+/// Windows/WDDM, and Tegra before sm_72).
+static inline llvm::SyncScope::ID getAtomicSyncScope(const llvm::Module &M) {
+  auto &Ctx = M.getContext();
+  auto TT = llvm::Triple(M.getTargetTriple());
+  auto Arch = TT.getArch();
+  if (TT.isNVPTX() || TT.isSPIR() || TT.isSPIRV() ||
+      startsWith(TT.getArchName(), "air64")) {
+    return Ctx.getOrInsertSyncScopeID("device");
+  }
+  if (Arch == llvm::Triple::amd_target) {
+    return Ctx.getOrInsertSyncScopeID("agent");
+  }
+  return llvm::SyncScope::System;
+}
 
 /// Create function for type that performs the derivative memcpy on floating
 /// point memory
@@ -2074,6 +2106,40 @@ static inline llvm::ModRefInfo getModRefInfo(llvm::AAResults &AA,
     res = llvm::intersectModRef(
         res, AA.getModRefInfo(I, llvm::MemoryLocation::getBeforeOrAfter(base)));
 #endif
+    if (llvm::isNoModRef(res))
+      return res;
+  }
+  // Prior to LLVM 23 (llvm-project#205010), BasicAA::aliasGEP gives up with
+  // MayAlias when both accesses have unknown size and the other pointer is not
+  // a GEP (e.g., gep(phi(...)) vs an allocation with beforeOrAfterPointer()).
+  // Also strip Enzyme-specific pointer wrappers (via getBaseObject) from the
+  // instruction's pointer operand.
+  if (loc.Ptr) {
+    if (auto iloc = llvm::MemoryLocation::getOrNone(I); iloc && iloc->Ptr) {
+      bool hasSyncEffects = false;
+      if (I->isAtomic()) {
+        if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(LI->getOrdering());
+        else if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(SI->getOrdering());
+        else if (auto *RMW = llvm::dyn_cast<llvm::AtomicRMWInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(RMW->getOrdering());
+        else if (auto *CX = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(I))
+          hasSyncEffects =
+              llvm::isStrongerThanMonotonic(CX->getMergedOrdering());
+      }
+      if (!hasSyncEffects) {
+        const llvm::Value *ibase = getBaseObject(iloc->Ptr);
+        if (ibase && ibase != iloc->Ptr && ibase->getType()->isPointerTy()) {
+          auto ibaseLoc = llvm::MemoryLocation::getBeforeOrAfter(ibase);
+          if (AA.isNoAlias(ibaseLoc, loc) ||
+              (base && base != loc.Ptr && base->getType()->isPointerTy() &&
+               AA.isNoAlias(ibaseLoc,
+                            llvm::MemoryLocation::getBeforeOrAfter(base))))
+            return llvm::ModRefInfo::NoModRef;
+        }
+      }
+    }
   }
   return res;
 }
@@ -2568,6 +2634,63 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          BlasInfo blas, bool byRef, llvm::Value *layout,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
+
+/// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
+/// library called by \p calledName.
+/// \p args are [layout or handle,] m, n, [alpha, X, ldx,] [beta,] Y, ldy
+/// [, Z, ldz], where Y is only scaled if X is left out, and Y is not scaled
+/// if beta is left out. With the cuBLAS C API the result is stored to Z rather
+/// than to Y if Z is given.
+void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dB += alpha * op(tri(dA)) * B if side is left, and
+/// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+/// that uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, trans, diag, m, n, alpha, dA,
+/// lda, B, ldb, dB, lddb.
+void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA that uplo
+/// selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, dA, lda, x, incx, dx,
+/// incdx.
+void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
+/// uplo of the n x n matrices X and Y, for the BLAS library called by
+/// \p calledName.
+/// \p args are [layout or handle,] uplo, n, alpha, X, ldx, [beta,] Y, ldy,
+/// where Y is not scaled if beta is left out.
+void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Reverse-mode adjoint with respect to A for trsm:
+/// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
+/// Solves W = op(A)^{-T} * dB (or dB * op(A)^{-T}) into a temporary and
+/// accumulates dA -= tri(W * X^T) (and transposed/right variants) into the
+/// uplo triangle of dA, skipping the diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, transa, transaT, diag, m, n,
+/// A, lda, X, ldx, dB, lddb, dA, ldda.
+void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
@@ -3168,5 +3291,12 @@ static bool hasTerminator(llvm::BasicBlock *BB) {
 const llvm::SCEV *evaluateAtIterationWithoutExt(const llvm::SCEVAddRecExpr *AR,
                                                 const llvm::SCEV *It,
                                                 llvm::ScalarEvolution &SE);
+
+/// The initializer of the shadow of \p GV when this module defines \p GV with
+/// external linkage and that shadow is not all zero: \p GV has a nonzero
+/// initializer whose every byte the `enzyme_type` metadata of \p GV types as
+/// non-pointer data. Floating-point bytes become zero and integer bytes keep
+/// their value. Returns nullptr otherwise.
+llvm::Constant *getInitializedGlobalShadowInit(llvm::GlobalVariable &GV);
 
 #endif // ENZYME_UTILS_H

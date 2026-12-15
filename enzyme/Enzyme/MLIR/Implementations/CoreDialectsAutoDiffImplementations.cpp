@@ -329,6 +329,50 @@ LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
   return success();
 }
 
+LogicalResult mlir::enzyme::detail::memoryViewIdentityShadowHandler(
+    Operation *orig, OpBuilder &builder, MGradientUtilsReverse *gutils,
+    ArrayRef<int> ptrArgs) {
+  bool needsShadow = false;
+  for (Value v : orig->getResults()) {
+    if (gutils->isConstantValue(v))
+      continue;
+    // An immutable result has an adjoint to propagate, which a view rule does
+    // not provide.
+    auto iface = dyn_cast<AutoDiffTypeInterface>(v.getType());
+    if (!iface || !iface.isMutable())
+      return orig->emitError()
+             << "active result of a memory view op is not of a mutable type "
+             << *orig;
+    needsShadow = true;
+  }
+  if (!needsShadow)
+    return success();
+
+  bool allPtrArgs = contains(ptrArgs, -1);
+  SmallVector<Value> newOperands;
+  newOperands.reserve(orig->getNumOperands());
+  for (OpOperand &operand : orig->getOpOperands()) {
+    if (!allPtrArgs && !contains(ptrArgs, (int)operand.getOperandNumber())) {
+      newOperands.push_back(gutils->getNewFromOriginal(operand.get()));
+      continue;
+    }
+    if (gutils->isConstantValue(operand.get()))
+      return orig->emitError()
+             << "active result of a memory view op has a constant source "
+                "operand (opidx="
+             << operand.getOperandNumber() << ") " << *orig;
+    newOperands.push_back(gutils->invertPointerM(operand.get(), builder));
+  }
+
+  Operation *shadow = builder.clone(*gutils->getNewFromOriginal(orig));
+  shadow->setOperands(newOperands);
+  for (auto [oval, sval] :
+       llvm::zip_equal(orig->getResults(), shadow->getResults()))
+    if (!gutils->isConstantValue(oval))
+      gutils->setInvertedPointer(oval, sval);
+  return success();
+}
+
 LogicalResult mlir::enzyme::detail::allocationForwardHandler(
     Operation *orig, OpBuilder &builder, MGradientUtils *gutils, bool zero) {
   // An inactive allocation has no shadow.
@@ -388,6 +432,7 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
   auto termIface = dyn_cast<RegionBranchTerminatorOpInterface>(origTerminator);
   auto regionBranchOp =
       dyn_cast<RegionBranchOpInterface>(origTerminator->getParentOp());
+  bool hasForwardedOperands = false;
   if (termIface && regionBranchOp) {
 
     SmallVector<RegionSuccessor> successors;
@@ -397,6 +442,9 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
 
     for (auto &successor : successors) {
       OperandRange operandRange = termIface.getSuccessorOperands(successor);
+      if (operandRange.empty())
+        continue;
+      hasForwardedOperands = true;
       ValueRange targetValues =
           successor.isOperation()
               ? parentOp->getResults()
@@ -411,10 +459,11 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
           operandsToShadow.insert(operandRange.getBeginOperandIndex() + i);
       }
     }
-  } else {
-    // The parent may carry more results than its terminator forwards (a gpu
-    // wrapper's token-like result has no yield operand); only the paired
-    // results can be shadowed.
+  }
+  if (!hasForwardedOperands) {
+    // Reductions (e.g., affine.parallel) and non-RegionBranch ops do not expose
+    // yielded operands as forwarded successor operands; pair the common prefix
+    // with the parent's results positionally.
     size_t numPaired = std::min<size_t>(parentOp->getNumResults(),
                                         origTerminator->getNumOperands());
     for (auto res : parentOp->getResults().take_front(numPaired)) {
@@ -468,6 +517,8 @@ LogicalResult mlir::enzyme::detail::controlFlowForwardHandler(
 
     OperandRange operandRange =
         iface.getSuccessorOperands(regionBranchOp, successor);
+    if (operandRange.empty())
+      continue;
 
     ValueRange targetValues =
         successor.isOperation() ? op->getResults()

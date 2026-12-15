@@ -107,6 +107,22 @@ static void checkBlasCalls(const RecordKeeper &RK,
   }
 }
 
+static bool hasActiveRevRule(const TGPattern &pattern) {
+  for (Rule rule : pattern.getRules()) {
+    const auto Def = cast<DefInit>(rule.getRuleDag()->getOperator())->getDef();
+    if (Def->getName() != "InactiveArgSpec" &&
+        !Def->isSubClassOf("InactiveArgSpec"))
+      return true;
+  }
+  return false;
+}
+
+static bool hasActiveFwdRule(const TGPattern &pattern) {
+  const auto Def = cast<DefInit>(pattern.getDuals()->getOperator())->getDef();
+  return Def->getName() != "InactiveArgSpec" &&
+         !Def->isSubClassOf("InactiveArgSpec");
+}
+
 // handleBLAS is called in the AdjointGenerator.h
 void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
   os << "bool handleBLAS(llvm::CallInst &call, llvm::Function *called,"
@@ -117,22 +133,19 @@ void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
      << "    Type *fpType = blas.fpType(call.getContext());                 \n";
   bool first = true;
   for (auto &&pattern : blasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : pattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    bool hasRev = hasActiveRevRule(pattern);
+    if (!hasRev && !hasActiveFwdRule(pattern))
       continue;
     auto name = pattern.getName();
     os << "    " << ((first) ? "" : "} else ") << " if (blas.function == \""
-       << name << "\") {                           \n"
-       << "      result = handle_" << name
+       << name << "\") {                           \n";
+    // Without a reverse mode rule the function is only handled here in
+    // forward mode, and left to the general handling of calls otherwise.
+    if (!hasRev)
+      os << "      if (Mode != DerivativeMode::ForwardMode &&\n"
+         << "          Mode != DerivativeMode::ForwardModeSplit)\n"
+         << "        return false;\n";
+    os << "      result = handle_" << name
        << "(blas, call, called, overwritten_args, fpType);                 \n";
     first = false;
   }
@@ -767,9 +780,9 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
       os << "    if (byRefFloat) {\n";
       extract_scalar(name, "fpType", os);
       os << "    }\n";
-    } else if (ty == ArgType::trans) {
-      // we are in the byRef branch and trans only exist in lv23.
-      // So just unconditionally asume that no layout exist and use i-1
+    } else if (ty == ArgType::trans || ty == ArgType::uplo ||
+               ty == ArgType::diag || ty == ArgType::side) {
+      // we are in the byRef branch and char flags only exist in lv23.
       os << "    if (byRef) {\n";
       extract_scalar(name, "charType", os);
       os << "    }\n";
@@ -1449,8 +1462,9 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
          << val << "\")}";
     } else if (Def->isSubClassOf("transpose")) {
       auto name = Def->getValueAsString("name");
-      os << "{(arg_transposed_" << name << " = arg_transposed_" << name
-         << " ? arg_transposed_" << name << " : "
+      os << "{(arg_transposed_" << name
+         << " = (!gutils->runtimeActivity && arg_transposed_" << name
+         << ") ? arg_transposed_" << name << " : "
          << "transpose(blas.floatType, Builder2, arg_" << name
          << ", byRef, cublas, charType, allocationBuilder, \"" << name
          << "\"))}";
@@ -1971,8 +1985,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
        << "cublasv2 ? Type::getVoidTy(fpType->getContext()) : " << dfnc_ret_ty
        << ", tys, false);\n";
 
+    // trmm_oop is the trmm of the cuBLAS C API.
     os << "    auto str_" << dfnc_name << " = blas.prefix + blas.floatType + \""
-       << dfnc_name << "\" + ";
+       << (dfnc_name == "trmm_oop" ? "trmm" : dfnc_name) << "\" + ";
     if (dfnc_name == "copy")
       os << "(cublasv2 ? \"\" : blas.suffix);\n";
     else
@@ -2165,6 +2180,44 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "        }\n";
     return;
   }
+  // Derivatives emitted by a helper function in Utils.cpp,
+  // which is given the arguments of the rule.
+  const char *helper = nullptr;
+  if (Def->isSubClassOf("MatAxpby"))
+    helper = "callMatAxpby";
+  if (Def->isSubClassOf("TriMatMulAdd"))
+    helper = "callTriMatMulAdd";
+  if (Def->isSubClassOf("TriVecMulAdd"))
+    helper = "callTriVecMulAdd";
+  if (Def->isSubClassOf("TriMatAxpby"))
+    helper = "callTriMatAxpby";
+  if (Def->isSubClassOf("TriSolveAdjA"))
+    helper = "callTriSolveAdjA";
+  if (helper) {
+    if (forward)
+      emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
+    os << "        {\n";
+    os << "      // " << helper << "\n";
+    if (!forward && !runtimeChecked)
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", false,
+                             os);
+    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ArgType::len,
+                  vars);
+    os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
+       << ValueType_helper(pattern, actArg, ruleDag)
+       << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
+    os << "        " << helper
+       << "(Builder2, blas, called->getName(), blasFPType, blasIntType, "
+          "type_vec_like, ArrayRef<Value *>("
+       << argPrefix << "), Defs);\n";
+    if (!forward && !runtimeChecked)
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", false,
+                            os);
+    os << "        }\n";
+    if (forward)
+      os << "        }\n";
+    return;
+  }
   if (Def->isSubClassOf("MemcpyMatAdd")) {
 
     assert(!forward);
@@ -2214,6 +2267,54 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
              runtimeChecked, vars);
     os << "        }\n";
+    if (ruleDag->getNumArgs() == 2) {
+      os << "        else {\n";
+      emit_dag(forward, resultVarName, cast<DagInit>(ruleDag->getArg(1)),
+               argName + "_" + std::to_string(1), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+      os << "        }\n";
+    }
+    os << "        }\n";
+    return;
+  }
+
+  if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+    assert(forward && "only implemented for forward mode");
+    os << "        {\n";
+    // An outlined root already calls the helper after the primal. Keep its
+    // body in the helper instead of moving it back into the caller.
+    if (!pattern.getRecord()->getValueAsBit("outline") ||
+        ruleDag != pattern.getDuals()) {
+      os << "      // AfterPrimal\n";
+      os << "      IRBuilder<>::InsertPointGuard guard(Builder2);\n";
+      os << "      Builder2.SetInsertPoint(afterPrimal);\n";
+    }
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+    os << "        }\n";
+    return;
+  }
+
+  if (Def->isSubClassOf("GuardedSeq")) {
+    assert(forward && "only implemented for forward mode");
+    os << "        {\n";
+    os << "      // GuardedSeq\n";
+    os << "      if (";
+    const auto req = Def->getValueAsListOfStrings("req");
+    for (size_t i = 0; i < req.size(); i++)
+      os << (i ? " && " : "") << "d_" << req[i];
+    os << ") {\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+    os << "      }\n";
     os << "        }\n";
     return;
   }
@@ -2449,6 +2550,17 @@ void emit_outline_end(raw_ostream &os) {
   os << "} Builder2.CreateCall(ruleFunction, ruleArgs); }\n";
 }
 
+static bool containsDef(const DagInit *dag, StringRef name) {
+  auto *Def = cast<DefInit>(dag->getOperator())->getDef();
+  if (Def->getName() == name || Def->isSubClassOf(name))
+    return true;
+  for (size_t i = 0; i < dag->getNumArgs(); i++)
+    if (auto *sub = dyn_cast<DagInit>(dag->getArg(i)))
+      if (containsDef(sub, name))
+        return true;
+  return false;
+}
+
 void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   os << "  /* fwd-rewrite */                                 \n"
      << "  if (Mode == DerivativeMode::ForwardMode ||        \n"
@@ -2488,10 +2600,11 @@ void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   auto duals = pattern.getDuals();
   const auto Def = cast<DefInit>(duals->getOperator())->getDef();
 
-  if (Def->isSubClassOf("Seq")) {
-    if (!Def->getValueAsBit("start")) {
-      os << "Builder2.SetInsertPoint(gutils->getNewFromOriginal(&call)->"
-            "getNextNode());\n";
+  if (containsDef(duals, "AfterPrimal")) {
+    os << "    Instruction *afterPrimal = "
+          "gutils->getNewFromOriginal(&call)->getNextNode();\n";
+    if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+      os << "    Builder2.SetInsertPoint(afterPrimal);\n";
     }
   }
 
@@ -2949,17 +3062,7 @@ llvm::Function *blasCacheCopy(llvm::Module &M, llvm::Type *Elem, llvm::IntegerTy
 )cpp";
 
   for (auto &&newPattern : newBlasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : newPattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    if (!hasActiveRevRule(newPattern) && !hasActiveFwdRule(newPattern))
       continue;
 
     emit_beginning(newPattern, os);

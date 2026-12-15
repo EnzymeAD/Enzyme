@@ -2986,6 +2986,13 @@ static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
         os << "  " << dialect << "::" << opName << "::attachInterface<"
            << opName << "RevDerivative>(*context);\n";
       }
+      if (pattern->isSubClassOf("MemoryViewIdentityOp")) {
+        os << "  registerAutoDiffUsingMemoryViewIdentityInterface<" << dialect
+           << "::" << opName;
+        for (auto ptrarg : pattern->getValueAsListOfInts("ptrargs"))
+          os << ", " << ptrarg;
+        os << ">(*context);\n";
+      }
     }
     for (const Record *pattern : brpatterns) {
       auto opName = pattern->getValueAsString("opName");

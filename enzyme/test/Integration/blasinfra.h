@@ -2373,7 +2373,7 @@ BlasInfo pointer_to_index(void *v, BlasInfo inputs[6]) {
   void* ptrs[3][2] = {
     {A, dA},
     {B, dB},
-    {C, dB}
+    {C, dC}
   };
 
   for (int i = 0; i < 3; i++) {

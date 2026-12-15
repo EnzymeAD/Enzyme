@@ -103,6 +103,6 @@ module {
 
 // CHECK-LABEL: func.func private @diffeload_elem_0(
 // CHECK-SAME:    %{{.+}}: memref<4xf32>, %[[ADMEM:.+]]: memref<4xf32>, %[[AIDX:.+]]: index, %[[ADOUT:.+]]: f32) {
-// CHECK:         enzyme.atomic_rmw addf %[[ADOUT]], %[[ADMEM]][%[[AIDX]]] monotonic fastmath<fast> : (f32, memref<4xf32>) -> f32
+// CHECK:         enzyme.atomic_rmw addf %[[ADOUT]], %[[ADMEM]][%[[AIDX]]] monotonic ignore_denormal_mode fastmath<fast> : (f32, memref<4xf32>) -> f32
 // CHECK-NEXT:    return
 // CHECK-NEXT:  }

@@ -45,6 +45,7 @@
 #endif
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -377,6 +378,10 @@ public:
                       bool legalRecomputeCache = true) const;
 
   std::map<const llvm::Value *, bool> knownRecomputeHeuristic;
+  /// Allocations which needsCacheWholeAllocation has already checked against
+  /// the current contents of knownRecomputeHeuristic.
+  mutable llvm::SmallPtrSet<const llvm::Value *, 1>
+      verifiedNoCacheWholeAllocation;
   bool shouldRecompute(const llvm::Value *val,
                        const llvm::ValueToValueMapTy &available,
                        llvm::IRBuilder<> *BuilderM);
@@ -597,13 +602,15 @@ public:
       TypeAnalysis &TA, llvm::Function *F, DerivativeMode mode,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd);
 
+  // Target and PHI maps use MapVector so code emission follows insertion order.
   void branchToCorrespondingTarget(
       llvm::BasicBlock *ctx, llvm::IRBuilder<> &BuilderM,
-      const std::map<llvm::BasicBlock *,
-                     std::vector<std::pair</*pred*/ llvm::BasicBlock *,
-                                           /*successor*/ llvm::BasicBlock *>>>
+      const llvm::MapVector<
+          llvm::BasicBlock *,
+          std::vector<std::pair</*pred*/ llvm::BasicBlock *,
+                                /*successor*/ llvm::BasicBlock *>>>
           &targetToPreds,
-      const std::map<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
+      const llvm::MapVector<llvm::BasicBlock *, llvm::PHINode *> *replacePHIs =
           nullptr);
 
   void getReverseBuilder(llvm::IRBuilder<> &Builder2, bool original = true);

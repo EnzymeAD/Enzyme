@@ -265,7 +265,7 @@ public:
                            bool &forwardsShadow, bool &backwardsShadow) {
     backwardsShadow = false;
     forwardsShadow = true;
-    for (auto pair : gutils->backwardsOnlyShadows) {
+    for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&I)) {
         backwardsShadow = true;
         forwardsShadow = pair.second.primalInitialize;
@@ -730,12 +730,7 @@ public:
     auto noscope = MDNode::get(I.getContext(), MDs);
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
-    auto vd = TR.query(&I);
-    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
-      auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
-      if (TT.isKnown())
-        vd = TT;
-    }
+    auto vd = TR.queryOrTrueType(&I);
 
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
@@ -817,7 +812,7 @@ public:
 
     //! Store inverted pointer loads that need to be cached for use in reverse
     //! pass
-    if (vd[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(&I)) {
       auto found = gutils->invertedPointers.find(&I);
       if (found != gutils->invertedPointers.end()) {
         Instruction *placeholder = cast<Instruction>(&*found->second);
@@ -1561,7 +1556,7 @@ public:
         // Bytes of the destination that nothing else types (e.g. the zero
         // lanes of a constant vector, which type analysis leaves as Anything
         // and does not propagate to memory) take the stored value's own type.
-        TypeTree valTT = TR.query(orig_val);
+        TypeTree valTT = TR.queryOrTrueType(orig_val);
         for (size_t i = 0; i < storeSize;) {
           ConcreteType ct = vd[{(int)i}];
           if (!ct.isKnown())
@@ -1947,7 +1942,6 @@ public:
         return;
 
       Value *orig_op0 = I.getOperand(0);
-      Value *op0 = gutils->getNewFromOriginal(orig_op0);
 
       IRBuilder<> Builder2(&I);
       getReverseBuilder(Builder2);
@@ -2003,28 +1997,29 @@ public:
           auto rule = [&](Value *dif) {
             if (I.getOpcode() == CastInst::CastOps::FPTrunc ||
                 I.getOpcode() == CastInst::CastOps::FPExt) {
-              return Builder2.CreateFPCast(dif, op0->getType());
+              return Builder2.CreateFPCast(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::BitCast) {
-              return Builder2.CreateBitCast(dif, op0->getType());
+              return Builder2.CreateBitCast(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::Trunc) {
               // TODO CHECK THIS
-              return Builder2.CreateZExt(dif, op0->getType());
+              return Builder2.CreateZExt(dif, orig_op0->getType());
             } else if (I.getOpcode() == CastInst::CastOps::ZExt) {
               // The extended bits are zero and carry no derivative (e.g. a
               // float widened to be packed into a larger integer)
-              return Builder2.CreateTrunc(dif, op0->getType());
+              return Builder2.CreateTrunc(dif, orig_op0->getType());
             } else {
               std::string s;
               llvm::raw_string_ostream ss(s);
               ss << *I.getParent()->getParent() << "\n";
               ss << "cannot handle above cast " << I << "\n";
               EmitNoDerivativeError(ss.str(), I, gutils, Builder2);
-              return (llvm::Value *)UndefValue::get(op0->getType());
+              return (llvm::Value *)UndefValue::get(orig_op0->getType());
             }
           };
 
           Value *dif = diffe(&I, Builder2);
-          Value *diff = applyChainRule(op0->getType(), Builder2, rule, dif);
+          Value *diff =
+              applyChainRule(orig_op0->getType(), Builder2, rule, dif);
 
           addToDiffe(orig_op0, diff, Builder2, FT);
         }
@@ -2073,9 +2068,7 @@ public:
 
     Value *op0 = gutils->getNewFromOriginal(SI.getOperand(0));
     Value *orig_op1 = SI.getOperand(1);
-    Value *op1 = gutils->getNewFromOriginal(orig_op1);
     Value *orig_op2 = SI.getOperand(2);
-    Value *op2 = gutils->getNewFromOriginal(orig_op2);
 
     // TODO fix all the reverse builders
     IRBuilder<> Builder2(&SI);
@@ -2149,8 +2142,8 @@ public:
                     Builder2.CreateICmpEQ(gutils->lookupM(index, EB), inc);
                 Value *dif =
                     CreateSelect(Builder2, isSelected, difSI,
-                                 Constant::getNullValue(
-                                     gutils->getShadowType(op1->getType())));
+                                 Constant::getNullValue(gutils->getShadowType(
+                                     orig_op1->getType())));
                 addToDiffe(SI.getOperand(2 - i), dif, Builder2, addingType);
               }
             }
@@ -2162,13 +2155,13 @@ public:
     if (!gutils->isConstantValue(orig_op1))
       dif1 = CreateSelect(
           Builder2, lookup(op0, Builder2), diffe(&SI, Builder2),
-          Constant::getNullValue(gutils->getShadowType(op1->getType())),
-          "diffe" + op1->getName());
+          Constant::getNullValue(gutils->getShadowType(orig_op1->getType())),
+          "diffe" + orig_op1->getName());
     if (!gutils->isConstantValue(orig_op2))
       dif2 = CreateSelect(
           Builder2, lookup(op0, Builder2),
-          Constant::getNullValue(gutils->getShadowType(op2->getType())),
-          diffe(&SI, Builder2), "diffe" + op2->getName());
+          Constant::getNullValue(gutils->getShadowType(orig_op2->getType())),
+          diffe(&SI, Builder2), "diffe" + orig_op2->getName());
 
     setDiffe(&SI, Constant::getNullValue(gutils->getShadowType(SI.getType())),
              Builder2);
@@ -2268,7 +2261,6 @@ public:
 
       Value *orig_op0 = IEI.getOperand(0);
       Value *orig_op1 = IEI.getOperand(1);
-      Value *op1 = gutils->getNewFromOriginal(orig_op1);
       Value *op2 = gutils->getNewFromOriginal(IEI.getOperand(2));
 
       size_t size0 = 1;
@@ -2288,13 +2280,13 @@ public:
 
       if (!gutils->isConstantValue(orig_op0)) {
         if (gutils->getWidth() == 1) {
-          addToDiffe(
-              orig_op0,
-              Builder2.CreateInsertElement(
-                  dif1,
-                  Constant::getNullValue(gutils->getShadowType(op1->getType())),
-                  lookup(op2, Builder2)),
-              Builder2, TR.addingType(size0, orig_op0));
+          addToDiffe(orig_op0,
+                     Builder2.CreateInsertElement(
+                         dif1,
+                         Constant::getNullValue(
+                             gutils->getShadowType(orig_op1->getType())),
+                         lookup(op2, Builder2)),
+                     Builder2, TR.addingType(size0, orig_op0));
         } else {
           for (size_t i = 0; i < gutils->getWidth(); i++) {
             Value *sv[] = {ConstantInt::get(op2->getType(), i)};
@@ -2302,7 +2294,7 @@ public:
                 ->addToDiffe(orig_op0,
                              Builder2.CreateInsertElement(
                                  gutils->extractMeta(Builder2, dif1, i),
-                                 Constant::getNullValue(op1->getType()),
+                                 Constant::getNullValue(orig_op1->getType()),
                                  lookup(op2, Builder2)),
                              Builder2, TR.addingType(size0, orig_op0), sv);
           }
@@ -2462,7 +2454,7 @@ public:
               8;
 
         unsigned start = 0;
-        const auto &vd = TR.query(&EVI);
+        auto vd = TR.queryOrTrueType(&EVI);
 
         while (1) {
           unsigned nextStart = storeSize;
@@ -2628,7 +2620,7 @@ public:
             8;
 
       if (!gutils->isConstantValue(orig_inserted)) {
-        const auto &TT = TR.query(orig_inserted);
+        auto TT = TR.queryOrTrueType(orig_inserted);
 
         unsigned start = 0;
         Value *dindex = nullptr;
@@ -2716,7 +2708,7 @@ public:
         if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
           TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
         else
-          TT = TR.query(orig_agg);
+          TT = TR.queryOrTrueType(orig_agg);
 
         unsigned start = 0;
 
@@ -3884,6 +3876,14 @@ public:
               }
             }
           }
+      }
+
+      if (!vd.isKnownPastPointer()) {
+        // All-ones bytes are a NaN in every floating point type, so a memset
+        // of them does not write floating point data to differentiate.
+        if (auto CI = dyn_cast<ConstantInt>(MS.getOperand(1)))
+          if (CI->isMinusOne())
+            vd = TypeTree(BaseType::Integer).Only(-1, &MS);
       }
 
       if (!vd.isKnownPastPointer()) {
@@ -5599,6 +5599,7 @@ public:
 
             MaybeAlign align;
             AtomicRMWInst::BinOp op = AtomicRMWInst::FAdd;
+            auto syncScope = getAtomicSyncScope(*F->getParent());
             if (auto vt = dyn_cast<VectorType>(dif->getType())) {
               assert(!vt->getElementCount().isScalable());
               size_t numElems = vt->getElementCount().getKnownMinValue();
@@ -5609,11 +5610,11 @@ public:
                     ConstantInt::get(Type::getInt32Ty(vt->getContext()), i)};
                 auto vptr = B.CreateInBoundsGEP(vt, ptr, Idxs);
                 B.CreateAtomicRMW(op, vptr, vdif, align,
-                                  AtomicOrdering::Monotonic, SyncScope::System);
+                                  AtomicOrdering::Monotonic, syncScope);
               }
             } else {
               B.CreateAtomicRMW(op, ptr, dif, align, AtomicOrdering::Monotonic,
-                                SyncScope::System);
+                                syncScope);
             }
           }
           B.CreateRetVoid();
@@ -6402,6 +6403,10 @@ public:
     // Whether the subcall's heap tape is passed to its reverse pass as a
     // pointer, rather than being loaded here.
     bool tapeByRef = false;
+    // If non-null, loading and freeing the heap-allocated subcall tape is
+    // deferred to Builder2 so only the tape pointer is cached across
+    // forward->reverse.
+    Type *deferredTapeType = nullptr;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6848,23 +6853,28 @@ public:
         // loads and frees it, so that it is never passed by value.
         tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
                     isLargeTapeType(fnandtapetype->tapeType);
-      }
-      if (fnandtapetype && fnandtapetype->tapeType &&
-          (Mode == DerivativeMode::ReverseModeCombined ||
-           Mode == DerivativeMode::ReverseModeGradient ||
-           Mode == DerivativeMode::ForwardModeSplit) &&
-          shouldFree() && !tapeByRef) {
-        auto tapep = BuilderZ.CreatePointerCast(
-            tape, getPointerType(
-                      fnandtapetype->tapeType,
-                      cast<PointerType>(tape->getType())->getAddressSpace()));
-        auto truetape =
-            BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
-        truetape->setMetadata("enzyme_mustcache",
-                              MDNode::get(truetape->getContext(), {}));
+        if (!tapeByRef) {
+          if (Mode == DerivativeMode::ForwardModeSplit) {
+            auto tapep = BuilderZ.CreatePointerCast(
+                tape,
+                getPointerType(
+                    fnandtapetype->tapeType,
+                    cast<PointerType>(tape->getType())->getAddressSpace()));
+            auto truetape =
+                BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
+            truetape->setMetadata("enzyme_mustcache",
+                                  MDNode::get(truetape->getContext(), {}));
 
-        CreateDealloc(BuilderZ, tape);
-        tape = truetape;
+            CreateDealloc(BuilderZ, tape);
+            tape = truetape;
+          } else {
+            // Defer loading and freeing the heap-allocated tape until the
+            // reverse call site (Builder2) so that only the tape pointer is
+            // carried across the forward-to-reverse boundary, avoiding caching
+            // or spilling the full tape struct value.
+            deferredTapeType = fnandtapetype->tapeType;
+          }
+        }
       }
     } else {
       auto ifound = gutils->invertedPointers.find(&call);
@@ -6945,7 +6955,9 @@ public:
               .width = gutils->getWidth(),
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
-              .additionalType = tape ? tape->getType() : nullptr,
+              .additionalType =
+                  tape ? (deferredTapeType ? deferredTapeType : tape->getType())
+                       : nullptr,
               .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
@@ -7000,6 +7012,15 @@ public:
       auto ntape = gutils->lookupM(tape, Builder2);
       assert(ntape);
       assert(ntape->getType());
+      if (deferredTapeType) {
+        auto tapep = Builder2.CreatePointerCast(
+            ntape, getPointerType(
+                       deferredTapeType,
+                       cast<PointerType>(ntape->getType())->getAddressSpace()));
+        auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
+        CreateDealloc(Builder2, ntape);
+        ntape = truetape;
+      }
       args.push_back(ntape);
     }
 
@@ -7546,7 +7567,7 @@ public:
           if (EnzymeJuliaAddrLoad && isSpecialPtr(a->getType()))
             continue;
           // if could not be a pointer, it cannot be freed
-          if (!TR.query(a)[{-1}].isPossiblePointer())
+          if (!TR.anyPointer(a))
             continue;
           // if active value, we need to do memory preservation
           if (!gutils->isConstantValue(a)) {

@@ -1440,6 +1440,17 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
             }
           }
         }
+
+        // A constant GEP of the GEP U may be analyzed relative to Val, of
+        // which it is not a user.
+        if (auto GU = dyn_cast<GEPOperator>(U)) {
+          for (User *U2 : GU->users()) {
+            auto G2 = dyn_cast<GEPOperator>(U2);
+            if (G2 && G2 != Origin && G2->getPointerOperand() == GU &&
+                G2->hasAllConstantIndices())
+              addToWorkList(G2);
+          }
+        }
       }
     }
 
@@ -1537,6 +1548,11 @@ void TypeAnalyzer::considerTBAA() {
             updateAnalysis(Ptr, PT.Only(-1, &I), &I);
             updateAnalysis(Val, TT, &I);
           }
+        }
+      } else if (isa<ExtractValueInst>(I)) {
+        if (auto MD = I.getMetadata("enzyme_truetype")) {
+          size_t Size = (DL.getTypeSizeInBits(I.getType()) + 7) / 8;
+          updateAnalysis(&I, TypeTree::fromTrueTypeMD(MD, Size, DL), &I);
         }
       }
 
@@ -2349,22 +2365,19 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   // If one of these is known to be a pointer, propagate it if either in bounds,
   // the pointer is a provably non-null allocated object, or all operands are
   // integral/unknown
-  bool pointerPropagate = gep.isInBounds() || isNonNullObjectPtr;
-  if (!pointerPropagate) {
-    bool allIntegral = true;
-    for (auto I = gep.idx_begin(), E = gep.idx_end(); I != E; I++) {
-      auto ind = I->get();
-      auto CT = getAnalysis(ind).Inner0();
-      if (CT != BaseType::Integer && CT != BaseType::Anything) {
-        allIntegral = false;
-        break;
-      }
+  auto canPropagatePointer = [&](GEPOperator &G) {
+    if (G.isInBounds() ||
+        isProvablyNonNullObject(G.getPointerOperand(), fntypeinfo.Function))
+      return true;
+    for (auto I = G.idx_begin(), E = G.idx_end(); I != E; I++) {
+      auto CT = getAnalysis(I->get()).Inner0();
+      if (CT != BaseType::Integer && CT != BaseType::Anything)
+        return false;
     }
-    if (allIntegral)
-      pointerPropagate = true;
-  }
+    return true;
+  };
 
-  if (!pointerPropagate)
+  if (!canPropagatePointer(gep))
     return;
 
   if (direction & DOWN) {
@@ -2397,11 +2410,6 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
 
   TypeTree gepData0;
   TypeTree pointerData0;
-  if (direction & UP)
-    gepData0 = getAnalysis(&gep).Data0();
-  if (direction & DOWN)
-    pointerData0 = pointerAnalysis.Data0();
-
   auto BitWidth = DL.getIndexSizeInBits(gep.getPointerAddressSpace());
 
   APInt constOffset(BitWidth, 0);
@@ -2416,11 +2424,33 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   (void)legalOffset;
   assert(legalOffset);
 
+  // A type tree has no negative offsets, so a GEP that only steps back by a
+  // constant, as for &a[i - 1] in
+  //   %hi = getelementptr [4 x i8], ptr %a, i64 %i
+  //   %e  = getelementptr i8, ptr %hi, i64 -4
+  // is related to the base of the GEP it steps back from.
+  Value *base = gep.getPointerOperand();
+  bool rebased = false;
+  if (VariableOffsets.empty() && constOffset.isNegative())
+    if (auto prev = dyn_cast<GEPOperator>(base))
+      if (prev->getNumIndices() != 0 &&
+          prev->getPointerAddressSpace() == gep.getPointerAddressSpace() &&
+          canPropagatePointer(*prev) &&
+          collectOffset(prev, DL, BitWidth, VariableOffsets, constOffset)) {
+        base = prev->getPointerOperand();
+        rebased = true;
+      }
+
+  if (direction & UP)
+    gepData0 = getAnalysis(&gep).Data0();
+  if (direction & DOWN)
+    pointerData0 = getAnalysis(base).Data0();
+
   SmallVector<std::set<int>, 4> idnext;
 
   SmallPtrSet<BasicBlock *, 1> previousLoopInductionHeaders;
   {
-    Value *ptr = gep.getPointerOperand();
+    Value *ptr = base;
     while (true) {
       if (auto gepop = dyn_cast<GEPOperator>(ptr)) {
         for (auto I = gepop->idx_begin(), E = gepop->idx_end(); I != E; I++) {
@@ -2469,11 +2499,11 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   }
 
   // Stores pair ([whether first offset is zero], offset)
-  std::vector<std::pair<bool, int>> offsets;
+  std::vector<std::pair<bool, int64_t>> offsets;
   Value *firstIdx = *gep.idx_begin();
   if (VariableOffsets.size() == 0) {
     bool firstIsZero = cast<ConstantInt>(firstIdx)->getLimitedValue() == 0;
-    offsets.emplace_back(firstIsZero, (int)constOffset.getLimitedValue());
+    offsets.emplace_back(firstIsZero, constOffset.getSExtValue());
   } else {
     bool firstIsZero = false;
     if (auto CI = dyn_cast<ConstantInt>(firstIdx))
@@ -2485,26 +2515,32 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
         if (varpair.first == firstIdx)
           firstIsZero = const_value == 0;
       }
-      offsets.emplace_back(firstIsZero, (int)nextOffset.getLimitedValue());
+      offsets.emplace_back(firstIsZero, nextOffset.getSExtValue());
     }
   }
 
   bool seenIdx = false;
 
   for (auto [firstIsZero, off] : offsets) {
-    // TODO also allow negative offsets
-    if (off < 0)
+    // Type trees are indexed by int.
+    if (off > std::numeric_limits<int>::max() ||
+        off < -(int64_t)std::numeric_limits<int>::max())
       continue;
+    // For a negative `off`, byte 0 of `base` is byte `-off` of `gep`.
+    int baseStart = std::max<int64_t>(off, 0);
+    int gepStart = std::max<int64_t>(-off, 0);
 
     int maxSize = -1;
-    if (firstIsZero && gep.getNumIndices() > 1) {
+    if (firstIsZero && !rebased && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
+      if (off < 0)
+        maxSize = std::max<int64_t>(maxSize + off, 0);
     }
 
     if (direction & DOWN) {
-      auto shft =
-          pointerData0.ShiftIndices(DL, /*init offset*/ off,
-                                    /*max size*/ maxSize, /*newoffset*/ 0);
+      auto shft = pointerData0.ShiftIndices(DL, /*init offset*/ baseStart,
+                                            /*max size*/ maxSize,
+                                            /*newoffset*/ gepStart);
       if (seenIdx)
         downTree &= shft;
       else
@@ -2512,8 +2548,9 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
     }
 
     if (direction & UP) {
-      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ 0, /*max size*/ -1,
-                                        /*new offset*/ off);
+      auto shft = gepData0.ShiftIndices(DL, /*init offset*/ gepStart,
+                                        /*max size*/ -1,
+                                        /*new offset*/ baseStart);
       if (seenIdx)
         upTree |= shft;
       else
@@ -2524,7 +2561,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
   if (direction & DOWN)
     updateAnalysis(&gep, downTree.Only(-1, inst), &gep);
   if (direction & UP)
-    updateAnalysis(gep.getPointerOperand(), upTree.Only(-1, inst), &gep);
+    updateAnalysis(base, upTree.Only(-1, inst), &gep);
 }
 
 void TypeAnalyzer::visitPHINode(PHINode &phi) {
@@ -2547,9 +2584,18 @@ void TypeAnalyzer::visitPHINode(PHINode &phi) {
     if (EnzymeStrictAliasing || seen) {
       auto L = LI.getLoopFor(phi.getParent());
       bool isHeader = L && L->getHeader() == phi.getParent();
+      TypeTree flatUp;
+      if (isHeader) {
+        for (const auto &pair : upVal.getMapping()) {
+          if (pair.first.size() == 1)
+            flatUp.insert(pair.first, pair.second);
+        }
+      }
       for (size_t i = 0, end = phi.getNumIncomingValues(); i < end; ++i) {
         if (!isHeader || !L->contains(phi.getIncomingBlock(i))) {
           updateAnalysis(phi.getIncomingValue(i), upVal, &phi);
+        } else {
+          updateAnalysis(phi.getIncomingValue(i), flatUp, &phi);
         }
       }
     } else {
@@ -6573,18 +6619,66 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
                      TypeTree(BaseType::Integer).Only(-1, &call), &call);
       return;
     }
-    if (funcName == "strlen") {
+    if (funcName == "strlen" || funcName == "wcslen") {
       updateAnalysis(&call, TypeTree(BaseType::Integer).Only(-1, &call), &call);
-      updateAnalysis(call.getOperand(0),
-                     TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
       return;
     }
-    if (funcName == "strcmp") {
+    if (funcName == "strnlen") {
       updateAnalysis(&call, TypeTree(BaseType::Integer).Only(-1, &call), &call);
-      updateAnalysis(call.getOperand(0),
-                     TypeTree(BaseType::Pointer).Only(-1, &call), &call);
-      updateAnalysis(call.getOperand(1),
-                     TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 2)
+        updateAnalysis(call.getArgOperand(1),
+                       TypeTree(BaseType::Integer).Only(-1, &call), &call);
+      return;
+    }
+    if (funcName == "strcmp" || funcName == "strcoll" ||
+        funcName == "strcasecmp" || funcName == "strspn" ||
+        funcName == "strcspn") {
+      updateAnalysis(&call, TypeTree(BaseType::Integer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 2)
+        updateAnalysis(call.getArgOperand(1),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      return;
+    }
+    if (funcName == "strncmp" || funcName == "strncasecmp") {
+      updateAnalysis(&call, TypeTree(BaseType::Integer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 2)
+        updateAnalysis(call.getArgOperand(1),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 3)
+        updateAnalysis(call.getArgOperand(2),
+                       TypeTree(BaseType::Integer).Only(-1, &call), &call);
+      return;
+    }
+    if (funcName == "strchr" || funcName == "strrchr") {
+      updateAnalysis(&call, TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 2)
+        updateAnalysis(call.getArgOperand(1),
+                       TypeTree(BaseType::Integer).Only(-1, &call), &call);
+      return;
+    }
+    if (funcName == "strstr" || funcName == "strpbrk") {
+      updateAnalysis(&call, TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 1)
+        updateAnalysis(call.getArgOperand(0),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
+      if (call.arg_size() >= 2)
+        updateAnalysis(call.getArgOperand(1),
+                       TypeTree(BaseType::Pointer).Only(-1, &call), &call);
       return;
     }
     if (funcName == "bcmp") {
@@ -7311,6 +7405,19 @@ const TypeTree &TypeResults::query(Value *val) const {
   return analyzer->getAnalysis(val);
 }
 
+TypeTree TypeResults::queryOrTrueType(Value *val) const {
+  if (auto *I = dyn_cast<Instruction>(val)) {
+    if (auto MD = hasMetadata(I, "enzyme_truetype")) {
+      if (val->getType()->isSized()) {
+        auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+        size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+        return TypeTree::fromTrueTypeMD(MD, size, DL);
+      }
+    }
+  }
+  return query(val);
+}
+
 // Returns last non-padding/alignment location of the corresponding subtype T.
 size_t skippedBytes(SmallSet<size_t, 8> &offs, Type *T, const DataLayout &DL,
                     size_t offset = 0) {
@@ -7334,12 +7441,12 @@ size_t skippedBytes(SmallSet<size_t, 8> &offs, Type *T, const DataLayout &DL,
 bool TypeResults::allFloat(Value *val) const {
   assert(val);
   assert(val->getType());
-  const auto &q = query(val);
+  auto q = queryOrTrueType(val);
   auto dt = q[{-1}];
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt.isFloat();
 
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
   SmallSet<size_t, 8> offs;
@@ -7363,14 +7470,14 @@ bool TypeResults::allFloat(Value *val) const {
 bool TypeResults::anyFloat(Value *val, bool anythingIsFloat) const {
   assert(val);
   assert(val->getType());
-  const auto &q = query(val);
+  auto q = queryOrTrueType(val);
   auto dt = q[{-1}];
   if (!anythingIsFloat && dt == BaseType::Anything)
     return false;
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt.isFloat();
 
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
   SmallSet<size_t, 8> offs;
@@ -7399,14 +7506,26 @@ bool TypeResults::anyFloat(Value *val, bool anythingIsFloat) const {
   return false;
 }
 
+bool TypeResults::anyFloat(StoreInst *SI, bool anythingIsFloat) const {
+  assert(SI && "StoreInst must not be null");
+  auto *sval = SI->getValueOperand();
+  if (auto *MD = hasMetadata(SI, "enzyme_truetype")) {
+    auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+    size_t size = (dl.getTypeSizeInBits(sval->getType()) + 7) / 8;
+    return TypeTree::fromTrueTypeMD(MD, size, dl)
+        .anyFloat(sval, dl, anythingIsFloat);
+  }
+  return anyFloat(sval, anythingIsFloat);
+}
+
 bool TypeResults::anyPointer(Value *val) const {
   assert(val);
   assert(val->getType());
-  const auto &q = query(val);
+  auto q = queryOrTrueType(val);
   auto dt = q[{-1}];
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt == BaseType::Pointer;
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
 
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
@@ -7440,7 +7559,7 @@ ConcreteType TypeResults::intType(size_t num, Value *val, llvm::Instruction *I,
                                   bool pointerIntSame) const {
   assert(val);
   assert(val->getType());
-  const auto &q = query(val);
+  auto q = queryOrTrueType(val);
   auto dt = q[{0}];
   /*
   size_t ObjSize = 1;
@@ -7467,7 +7586,7 @@ ConcreteType TypeResults::intType(size_t num, Value *val, llvm::Instruction *I,
 Type *TypeResults::addingType(size_t num, Value *val, size_t start) const {
   assert(val);
   assert(val->getType());
-  const auto &q = query(val);
+  auto q = queryOrTrueType(val);
   Type *ty = q[{-1}].isFloat();
   for (size_t i = start; i < num; ++i) {
     auto ty2 = q[{(int)i}].isFloat();

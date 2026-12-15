@@ -154,6 +154,12 @@ public:
                     ArrayRef<const enzyme::ForwardValueActivity *> operands,
                     ArrayRef<enzyme::ForwardValueActivity *> results) override;
 
+  void visitNonControlFlowArguments(
+      Operation *op, const RegionSuccessor &successor,
+      ValueRange nonSuccessorInputs,
+      ArrayRef<enzyme::ForwardValueActivity *> nonSuccessorInputLattices,
+      GetLatticeFn getLattice) override;
+
   void transfer(Operation *op,
                 ArrayRef<const enzyme::ForwardValueActivity *> operands,
                 ArrayRef<enzyme::ForwardValueActivity *> results);
@@ -168,7 +174,7 @@ public:
     // llvm::errs() << "backward sparse setting to exit state\n";
   }
 
-  void visitBranchOperand(OpOperand &operand) override {}
+  void visitBranchOperand(OpOperand &operand) override;
 
   void visitCallOperand(OpOperand &operand) override {}
 

@@ -61,7 +61,7 @@ entry:
 ; CHECK-NEXT:   br label %julia_foo_1762.inner.exit
 
 ; CHECK: julia_foo_1762.inner.exit:                        ; preds = %L13.i, %L9.i, %L6.i
-; CHECK-NEXT:   %_cache.0 = phi i8 [ [[a2:.+]], %L13.i ], [ [[a1:.+]], %L9.i ], [ [[a0:.+]], %L6.i ]
+; CHECK-NEXT:   %_cache.0 = phi i8 [ 0, %L13.i ], [ 1, %L9.i ], [ 2, %L6.i ]
 ; CHECK-NEXT:   br label %invertjulia_foo_1762.inner.exit
 
 ; CHECK: invertentry:                                      ; preds = %invertL9.i, %invertL6.i
@@ -81,8 +81,8 @@ entry:
 
 ; NOTE this needs to be a cache rather than attempting to merge an uncomputable condition
 ; CHECK: invertjulia_foo_1762.inner.exit:
-; CHECK-NEXT:   switch i8 %_cache.0, label %invertL{{[1-9]+}}.i [
-; CHECK-DAG:     i8 {{[0-1]}}, label %invertL{{[1-9]+}}.i
-; CHECK-DAG:     i8 {{[0-1]}}, label %invertL{{[1-9]+}}.i
+; CHECK-NEXT:   switch i8 %_cache.0, label %invertL6.i [
+; CHECK-NEXT:     i8 0, label %invertL13.i
+; CHECK-NEXT:     i8 1, label %invertL9.i
 ; CHECK-NEXT:   ]
 ; CHECK-NEXT: }
