@@ -2079,6 +2079,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     helper = "callTriMatAxpby";
   if (Def->isSubClassOf("TriSolveAdjA"))
     helper = "callTriSolveAdjA";
+  if (Def->isSubClassOf("TriRankKUpdate"))
+    helper = "callTriRankKUpdate";
   if (helper) {
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);

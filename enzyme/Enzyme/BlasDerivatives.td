@@ -250,6 +250,16 @@ class TriSolveAdjA<string _tmp> {
   string unused = _tmp;
 }
 
+// (TriRankKUpdate $layout, side, $uplo, $transa, $diag, $m, $n, alpha,
+//                 dB, B, ldb, dA):
+// Accumulates alpha * op1 * op2 into the uplo triangle of dA (skipping the
+// diagonal if diag is unit), where (op1, op2) is:
+//   (L, N): (dB, B^T)   (L, T): (B, dB^T)
+//   (R, N): (B^T, dB)   (R, T): (dB^T, B)
+class TriRankKUpdate<string _tmp> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -488,37 +498,7 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /*alpha*/ (AssertingInactiveArg),
-                    /* A      */  (For<"i", 1> (Sub (ISelect (is_left $side), $m, $n), (ISelect (is_lower $uplo), (is_diag_int $diag), ConstantInt<0>)),
-                    (BlasCall<"gemv">
-                    $layout,
-                    (side_to_trans $side),
-                    (ISelect (is_left $side),
-                        (Concat 
-                            (ISelect (is_lower $uplo),
-                                     (Sub $m, (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>)),
-                                     (Sub $i, (is_diag_int $diag))),
-                          $n),
-                        (Concat $m,
-                            (ISelect (is_lower $uplo),
-                                     (Sub $n, (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>)),
-                                     (Sub $i, (is_diag_int $diag)))
-                        )
-                    ),
-                    $alpha,
-                    (Lookup $layout, (ISelect (BXor (is_left $side), (Not (Rows $transa))), (Shadow $B), (Concat input<"B">, $m)),
-                        (ISelect (BAnd (is_left $side), (is_lower $uplo)), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>),
-                        (ISelect (BAnd (Not (is_left $side)), (is_lower $uplo)), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>)),
-                    (First (Lookup $layout, (ISelect (BXor (is_left $side), (Not (Rows $transa))), (Concat input<"B">, $m), (Shadow $B)),
-                        (ISelect (is_left $side), (Sub $i, ConstantInt<1>), ConstantInt<0>),
-                        (ISelect (is_left $side), ConstantInt<0>, (Sub $i, ConstantInt<1>)))),
-                    (ISelect (is_left $side), (ISelect (BXor (is_left $side), (Not (Rows $transa))), $m, $ldb), ConstantInt<1>),
-                    Constant<"1">,
-                    (First (Lookup $layout, (Shadow $A),
-                        (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>),
-                        (Sub $i, ConstantInt<1>))),
-                    ConstantInt<1>
-                    )
-                    ),
+                    /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, $m, (Shadow $A)),
                     /* B   */ (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
                   ],
                   // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
@@ -784,34 +764,8 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   ["B"],
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
-                  /* a     */ 
-                    (Seq<["tri", "triangular", "n"], []>
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, (Shadow $A), use<"tri">, $n),
-                      (BlasCall<"gemm">
-                        $layout,
-                        Char<"N">,
-                        Char<"C">,
-                        $n,
-                        $n,
-                        $nrhs,
-                        Constant<"-1">,
-                        (Rows $trans,
-                          (Shadow $B),
-                          (Concat $B, (ld $B, Char<"N">, $ldb, $n, $n))),
-                        (Rows $trans,
-                          (Concat $B, (ld $B, Char<"N">, $ldb, $n, $n)),
-                          (Shadow $B)),
-                        Constant<"1">,
-                        use<"tri">, $n),
-
-                      (BlasCall<"copy"> 
-                          (ISelect (is_nonunit $diag), ConstantInt<0>, $n),
-                          (First (Shadow $A)), (Add $lda, ConstantInt<1>),
-                          use<"tri">, (Add $n, ConstantInt<1>)),
-
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"tri">, $n, (Shadow $A))
-                      ),
-                  /* b     */ (BlasCall<"trtrs"> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>),
+                  /* a     */ (TriRankKUpdate<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $A)),
+                  /* b     */ (BlasCall<"trsm"> $layout, Char<"L">, $uplo, transpose<"trans">, $diag, $n, $nrhs, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
                   ],
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal

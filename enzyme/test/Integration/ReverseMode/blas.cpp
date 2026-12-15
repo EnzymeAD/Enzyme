@@ -950,6 +950,50 @@ static void trmvTests() {
   REALCOPY = false;
 }
 
+static void expectTriRankK(char layout, bool left, char uplo, char transA,
+                           char diag, int M, int N, double alpha, double *dB,
+                           int lddb, double *B, int ldb, double *dA, int ldda,
+                           size_t gemmIdx, BlasInfo *triSlot) {
+  bool rowMajor = (layout == CblasRowMajor);
+  bool lower = (uplo == 'L' || uplo == 'l');
+  int d = (diag == 'U' || diag == 'u') ? 1 : 0;
+  int K = left ? M : N;
+  int P = left ? N : M;
+  int effK = K - d;
+  if (effK <= 0 || P <= 0)
+    return;
+  bool startsAtDiag = (lower != rowMajor);
+  int rowShift = lower ? d : 0;
+  int colShift = lower ? 0 : d;
+  bool wFirst = (left == is_normal((CBLAS_TRANSPOSE)transA));
+  double *op1 = wFirst ? dB : B;
+  int ld1 = wFirst ? lddb : ldb;
+  double *op2 = wFirst ? B : dB;
+  int ld2 = wFirst ? ldb : lddb;
+  auto off = [&](int ld, int r, int c) {
+    return r * (rowMajor ? ld : 1) + c * (rowMajor ? 1 : ld);
+  };
+  double *dASub = dA + off(ldda, rowShift, colShift);
+  double *op1Sub = op1 + off(ld1, left ? rowShift : 0, left ? 0 : rowShift);
+  double *op2Sub = op2 + off(ld2, left ? colShift : 0, left ? 0 : colShift);
+  char trans1 = left ? 'N' : 'T';
+  char trans2 = left ? 'T' : 'N';
+  assert(effK <= 64 && P > 1);
+  assert(foundCalls.size() > gemmIdx);
+  assert(foundCalls[gemmIdx].type == CallType::GEMM);
+  double *tri = (double *)foundCalls[gemmIdx].pout_arg1;
+  if (triSlot)
+    *triSlot = BlasInfo(tri, layout, effK, effK, effK);
+  cblas_dgemm(layout, trans1, trans2, effK, effK, P, alpha, op1Sub, ld1, op2Sub,
+              ld2, 0.0, tri, effK);
+  for (int t = 0; t < effK; t++) {
+    int shift = startsAtDiag ? t : 0;
+    int len = startsAtDiag ? (effK - t) : (t + 1);
+    cblas_daxpy(len, 1.0, &tri[shift + t * effK], 1, &dASub[shift + t * ldda],
+                1);
+  }
+}
+
 static void trmmTests() {
   // N means normal matrix, T means transposed
   // TODO: row major is presently an exepcted failure. We should re-enable.
@@ -1038,86 +1082,8 @@ static void trmmTests() {
         assert(foundCalls[0].type == CallType::LACPY);
         inDerivative = true;
 
-        auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-
-    #define B0(r,c) cacheB[(r-1)*(layout == CblasRowMajor ? M : 1) + (c-1)*(layout == CblasRowMajor ? 1 : M) ]
-    #define Ba(r,c) dB[(r-1)*(layout == CblasRowMajor ? incB : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : incB) ]
-    #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-    auto ldb = incB;
-
-    char toTrans;
-    if (side == 'l')
-        toTrans = 'n';
-    else if (side == 'L')
-        toTrans = 'N';
-    else if (side == 'r')
-        toTrans = 't';
-    else if (side == 'R')
-        toTrans = 'T';
-
-    if (side == 'l' || side == 'L') {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*A*B0
-        // RMD operation
-        // Aa += alpha*Ba*B0'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,dB,incB,&B0(i, 1),M,1.0,&Aa(1, i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&Ba(i+d,1),ldb,&B0(i,1),M,1.0, &Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*A'*B0
-        // RMD operation
-        // Aa += alpha*B*Ba'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,&B0(1,1),M,&Ba(i,1),ldb,1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&B0(i+d,1),M,&Ba(i,1),ldb,1.0, &Aa(i+d,i),1);
-        }
-      }
-    } else {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*B0*A
-        // RMD operation
-        // Aa += alpha*B0'*Ba
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&B0(1,1),M,&Ba(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&B0(1,i+d),M,&Ba(1,i),1, 1.0, &
-                Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*B0*A'
-        // RMD operation
-        // Aa += alpha*Ba'*B0
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&Ba(1,1),ldb,&B0(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&Ba(1,i+d),ldb,&B0(1,i),1, 1.0, &Aa(i+d,i),1);
-        }
-      }
-    }
+        expectTriRankK(layout, is_left(side), uplo, (char)transA, diag, M, N,
+                       alpha, dB, incB, cacheB, M, dA, lda, 2, &inputs[3]);
 
         cblas_dtrmm(layout, side, uplo, (char)transpose(transA), diag, M, N, alpha, A, lda, dB, incB);
 
@@ -1189,86 +1155,8 @@ static void trmmTests() {
         assert(foundCalls[0].type == CallType::LACPY);
         inDerivative = true;
 
-        auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-
-    #define B0(r,c) cacheB[(r-1)*(layout == CblasRowMajor ? M : 1) + (c-1)*(layout == CblasRowMajor ? 1 : M) ]
-    #define Ba(r,c) dB[(r-1)*(layout == CblasRowMajor ? incB : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : incB) ]
-    #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-    auto ldb = incB;
-
-    char toTrans;
-    if (side == 'l')
-        toTrans = 'n';
-    else if (side == 'L')
-        toTrans = 'N';
-    else if (side == 'r')
-        toTrans = 't';
-    else if (side == 'R')
-        toTrans = 'T';
-
-    if (side == 'l' || side == 'L') {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*A*B0
-        // RMD operation
-        // Aa += alpha*Ba*B0'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,dB,incB,&B0(i, 1),M,1.0,&Aa(1, i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&Ba(i+d,1),ldb,&B0(i,1),M,1.0, &Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*A'*B0
-        // RMD operation
-        // Aa += alpha*B*Ba'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,&B0(1,1),M,&Ba(i,1),ldb,1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&B0(i+d,1),M,&Ba(i,1),ldb,1.0, &Aa(i+d,i),1);
-        }
-      }
-    } else {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*B0*A
-        // RMD operation
-        // Aa += alpha*B0'*Ba
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&B0(1,1),M,&Ba(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&B0(1,i+d),M,&Ba(1,i),1, 1.0, &
-                Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*B0*A'
-        // RMD operation
-        // Aa += alpha*Ba'*B0
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&Ba(1,1),ldb,&B0(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&Ba(1,i+d),ldb,&B0(1,i),1, 1.0, &Aa(i+d,i),1);
-        }
-      }
-    }
+        expectTriRankK(layout, is_left(side), uplo, (char)transA, diag, M, N,
+                       alpha, dB, incB, cacheB, M, dA, lda, 3, &inputs[3]);
 
         cblas_dtrmm(layout, side, uplo, (char)transpose(transA), diag, M, N, alpha, cacheA, is_left(side) ? M : N, dB, incB);
 
@@ -1799,7 +1687,7 @@ static void potrsTests() {
 
 static void trtrsTests() {
   int N = 17;
-  int Nrhs = M;
+  int Nrhs = 11;
   // N means normal matrix, T means transposed
   for (char layout : {CblasColMajor, CblasRowMajor}) {
     for (auto uplo : {'U', 'u', 'L', 'l'})
@@ -1860,24 +1748,12 @@ static void trtrsTests() {
 
             inDerivative = true;
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         A, lda, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, A, lda, dB, incB);
 
-            assert(foundCalls[2].type == CallType::LACPY);
-            double *tri = (double *)foundCalls[2].pout_arg1;
-            inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-            cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-            cblas_dgemm(
-                layout, 'N', 'T', N, N, Nrhs, -1.0, is_normal(transA) ? dB : B,
-                is_normal(transA) ? incB : incB, is_normal(transA) ? B : dB,
-                is_normal(transA) ? incB : incB, 1.0, tri, N);
-
-            cblas_dcopy((diag == 'U' || diag == 'u') ? N : 0, dA, lda + 1, tri,
-                        N + 1);
-
-            cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
+            expectTriRankK(layout, /*left=*/true, uplo, (char)transA, diag, N,
+                           Nrhs, -1.0, dB, incB, B, incB, dA, lda, 2,
+                           &inputs[3]);
 
             checkTest(Test);
 
@@ -1908,8 +1784,8 @@ static void trtrsTests() {
 
             inDerivative = true;
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         A, lda, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, A, lda, dB, incB);
 
             // Check memory of primal of expected derivative
             checkMemoryTrace(inputs, "Expected " + Test, calls);
@@ -1975,25 +1851,12 @@ static void trtrsTests() {
 
             cblas_dscal(1, 0.0, dA, lda);
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         cacheA, N, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, cacheA, N, dB, incB);
 
-            assert(foundCalls[6].type == CallType::LACPY);
-            double *tri = (double *)foundCalls[6].pout_arg1;
-            inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-            cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-            cblas_dgemm(layout, 'N', 'T', N, N, Nrhs, -1.0,
-                        is_normal(transA) ? dB : cacheB,
-                        is_normal(transA) ? incB : N,
-                        is_normal(transA) ? cacheB : dB,
-                        is_normal(transA) ? N : incB, 1.0, tri, N);
-
-            cblas_dcopy((diag == 'U' || diag == 'u') ? N : 0, dA, lda + 1, tri,
-                        N + 1);
-
-            cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
+            expectTriRankK(layout, /*left=*/true, uplo, (char)transA, diag, N,
+                           Nrhs, -1.0, dB, incB, cacheB, N, dA, lda, 6,
+                           &inputs[3]);
 
             checkTest(Test);
 
@@ -2090,20 +1953,8 @@ static void trsmTests() {
               cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
                           N, 1.0, A, lda, dB, incB);
 
-              assert(foundCalls[2].type == CallType::GEMM);
-              double *tri = (double *)foundCalls[2].pout_arg1;
-              inputs[4] = BlasInfo(tri, layout, K, K, K);
-              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0,
-                          wFirst ? dB : B, incB, wFirst ? B : dB, incB, 0.0,
-                          tri, K);
-
-              for (int t = 0; t < effK; t++) {
-                int col = startsAtDiag ? t : (t + diagShift);
-                int shift = startsAtDiag ? (t + diagShift) : 0;
-                int len = startsAtDiag ? (effK - t) : (t + 1);
-                cblas_daxpy(len, 1.0, &tri[shift + col * K], 1,
-                            &dA[shift + col * lda], 1);
-              }
+              expectTriRankK(layout, left, uplo, (char)transA, diag, M, N, -1.0,
+                             dB, incB, B, incB, dA, lda, 2, &inputs[4]);
 
               for (int j = 0; j < outer; j++)
                 cblas_dscal(inner, alpha, &dB[j * incB], 1);
@@ -2191,19 +2042,8 @@ static void trsmTests() {
               cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
                           N, 1.0, cacheA, K, dB, incB);
 
-              assert(foundCalls[6].type == CallType::GEMM);
-              double *tri = (double *)foundCalls[6].pout_arg1;
-              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0,
-                          wFirst ? dB : cacheB, wFirst ? incB : M,
-                          wFirst ? cacheB : dB, wFirst ? M : incB, 0.0, tri, K);
-
-              for (int t = 0; t < effK; t++) {
-                int col = startsAtDiag ? t : (t + diagShift);
-                int shift = startsAtDiag ? (t + diagShift) : 0;
-                int len = startsAtDiag ? (effK - t) : (t + 1);
-                cblas_daxpy(len, 1.0, &tri[shift + col * K], 1,
-                            &dA[shift + col * lda], 1);
-              }
+              expectTriRankK(layout, left, uplo, (char)transA, diag, M, N, -1.0,
+                             dB, incB, cacheB, M, dA, lda, 6, nullptr);
 
               for (int j = 0; j < outer; j++)
                 cblas_dscal(inner, alpha, &dB[j * incB], 1);
