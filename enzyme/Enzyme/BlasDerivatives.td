@@ -816,7 +816,7 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal
                     (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
-                    (BlasCall<"trtrs"> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                    (BlasCall<"trsm"> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"1.0">, $A, $lda, (Shadow $B))
                   )
                   >;
 
