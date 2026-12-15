@@ -192,7 +192,7 @@ int main(void) {
   const int diags[2] = {CblasNonUnit, CblasUnit};
   const int sides[2] = {CblasLeft, CblasRight};
 
-  // trmv with CBLAS i32 enums (exercises is_diag_int + transpose(113)).
+  // trmv with CBLAS i32 enums (exercises transpose(113)).
   for (int iu = 0; iu < 2; iu++)
     for (int it = 0; it < 3; it++)
       for (int id = 0; id < 2; id++) {
