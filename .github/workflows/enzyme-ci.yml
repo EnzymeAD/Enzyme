@@ -23,7 +23,7 @@ jobs:
       matrix:
         llvm: ["15", "16"]
         build: ["Release", "Debug"] # "RelWithDebInfo"
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
   
     timeout-minutes: 30 
 
