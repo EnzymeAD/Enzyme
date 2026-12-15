@@ -6405,12 +6405,9 @@ llvm::Value *transpose(std::string floatType, IRBuilder<> &B, llvm::Value *V,
                        bool cublas) {
   llvm::Type *T = V->getType();
   if (cublas) {
-    auto isT1 = B.CreateICmpEQ(V, ConstantInt::get(T, 1));
+    // CUBLAS_OP_N = 0, CUBLAS_OP_T = 1, CUBLAS_OP_C = 2.
     auto isT0 = B.CreateICmpEQ(V, ConstantInt::get(T, 0));
-    return B.CreateSelect(isT1, ConstantInt::get(V->getType(), 0),
-                          B.CreateSelect(isT0,
-                                         ConstantInt::get(V->getType(), 1),
-                                         ConstantInt::get(V->getType(), 42)));
+    return B.CreateSelect(isT0, ConstantInt::get(T, 1), ConstantInt::get(T, 0));
   } else if (T->isIntegerTy(8)) {
     if (floatType == "z" || floatType == "c") {
       auto isn = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'n'));
@@ -6446,11 +6443,11 @@ llvm::Value *transpose(std::string floatType, IRBuilder<> &B, llvm::Value *V,
     }
 
   } else if (T->isIntegerTy(32)) {
-    auto is111 = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 111));
-    auto sel1 = B.CreateSelect(
-        B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 112)),
-        ConstantInt::get(V->getType(), 111), ConstantInt::get(V->getType(), 0));
-    return B.CreateSelect(is111, ConstantInt::get(V->getType(), 112), sel1);
+    // Map CblasNoTrans (111) -> CblasTrans (112); CblasTrans/CblasConjTrans ->
+    // CblasNoTrans (111), matching the i8 real case above.
+    auto is111 = B.CreateICmpEQ(V, ConstantInt::get(T, 111));
+    return B.CreateSelect(is111, ConstantInt::get(T, 112),
+                          ConstantInt::get(T, 111));
   } else {
     std::string s;
     llvm::raw_string_ostream ss(s);

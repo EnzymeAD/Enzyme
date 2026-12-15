@@ -93,17 +93,8 @@ class IntMatchers<string _inty, string _outty, list<string> _before, list<string
   list<string> after = _after;
 }
 
-def side_to_trans : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'R'", "'r'"],
-    ["'n'", "'N'", "'T'", "'t'"]
-    >;
-
-def is_diag_int : IntMatchers<
-    "charType", "intType",
-    ["'u'", "'U'", "'N'", "'n'"],
-    ["1", "1", "0", "0"]
-    >;
+def side_to_trans : MagicInst;
+def is_diag_int : MagicInst;
 
 def is_left : MagicInst;
 def is_lower : MagicInst;
