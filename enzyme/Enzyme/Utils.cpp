@@ -2019,6 +2019,20 @@ struct BlasHelperABI {
                                AllocaB, name);
   }
 
+  /// Passes a real scalar constant \p val (e.g. beta of her2k, which is real
+  /// even for complex BLAS types).
+  Value *realFpArg(IRBuilder<> &B, double val, const Twine &name) const {
+    Type *realTy = fpType->getScalarType();
+    Value *c = ConstantFP::get(realTy, val);
+    if (!byRef() && !cublas())
+      return c;
+    Function *F = B.GetInsertBlock()->getParent();
+    IRBuilder<> AllocaB(&F->getEntryBlock().front());
+    AllocaInst *slot = AllocaB.CreateAlloca(realTy, nullptr, "byref." + name);
+    B.CreateStore(c, slot);
+    return castToBlasType(B, slot, blasFPType);
+  }
+
   /// Passes a non-unit diagonal flag, given the type \p diagTy of the diag
   /// argument of the differentiated call.
   Value *nonUnitDiagArg(IRBuilder<> &B, Type *diagTy) const {
@@ -2056,23 +2070,27 @@ struct BlasHelperABI {
     return ConstantInt::get(flagTy, isLeft ? 'L' : 'R');
   }
 
-  /// Passes a transpose flag ('N' or 'T'), given the type \p transTy of a
+  /// Passes a transpose flag ('N', 'T', or 'C'), given the type \p transTy of a
   /// transpose argument of the differentiated call.
-  Value *transArg(IRBuilder<> &B, Type *transTy, bool isTrans) const {
+  Value *transCharArg(IRBuilder<> &B, Type *transTy, char op) const {
     if (byRef()) {
       Function *F = B.GetInsertBlock()->getParent();
       IRBuilder<> AllocaB(&F->getEntryBlock().front());
-      Value *C = ConstantInt::get(Type::getInt8Ty(B.getContext()),
-                                  isTrans ? 'T' : 'N');
+      Value *C = ConstantInt::get(Type::getInt8Ty(B.getContext()), op);
       Value *arg = to_blas_callconv(B, C, /*byRef=*/true, cublas(), nullptr,
-                                    AllocaB, isTrans ? "trans.T" : "trans.N");
+                                    AllocaB, Twine("trans.") + Twine(op));
       return castToBlasType(B, arg, transTy);
     }
     if (cublas())
-      return ConstantInt::get(transTy, isTrans ? 1 : 0); // CUBLAS_OP_T / N
+      return ConstantInt::get(transTy, op == 'N' ? 0 : (op == 'T' ? 1 : 2));
     if (transTy->isIntegerTy(32))
-      return ConstantInt::get(transTy, isTrans ? 112 : 111); // CblasTrans / No
-    return ConstantInt::get(transTy, isTrans ? 'T' : 'N');
+      return ConstantInt::get(transTy,
+                              op == 'N' ? 111 : (op == 'T' ? 112 : 113));
+    return ConstantInt::get(transTy, op);
+  }
+
+  Value *transArg(IRBuilder<> &B, Type *transTy, bool isTrans) const {
+    return transCharArg(B, transTy, isTrans ? 'T' : 'N');
   }
 
   /// Calls the routine \p func of the BLAS library. \p lead is the CBLAS
@@ -3856,6 +3874,261 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
            {sideL, uplo, transFH, diagN, n, nrhs, fpOne, A, lda, dB, lddb});
 
   abi.freeTmp(WB, tmp);
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_fwd", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  Type *realTy = fpType->getScalarType();
+  const bool isComplex = isa<FixedVectorType>(fpType);
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(F->arg_size() == off + 7 &&
+         "PotrfFwd expects [layout/handle,] uplo, n, A, lda, dA, ldda, info");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  Value *layout = abi.cblas() ? lead : nullptr;
+  Value *uplo = F->getArg(off);
+  Value *n = F->getArg(off + 1);
+  Value *A = F->getArg(off + 2);
+  Value *lda = F->getArg(off + 3);
+  Value *dA = F->getArg(off + 4);
+  Value *ldda = F->getArg(off + 5);
+  Value *info = F->getArg(off + 6);
+
+  constexpr int64_t kNB = 32;
+  LLVMContext &Ctx = F->getContext();
+  const DataLayout &DL = F->getParent()->getDataLayout();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *checkInfo = BasicBlock::Create(Ctx, "check.info", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+  Value *nbConst = ConstantInt::get(intType, kNB);
+  Value *twoReal = ConstantFP::get(realTy, 2.0);
+  Value *zeroReal = ConstantFP::get(realTy, 0.0);
+
+  IRBuilder<> EB(entry);
+  AllocaInst *panel = EB.CreateAlloca(ArrayType::get(fpType, kNB * kNB),
+                                      nullptr, "potrf.panel");
+  panel->setAlignment(Align(16));
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *empty = EB.CreateICmpSLE(nVal, zero);
+  BasicBlock *nonEmpty = BasicBlock::Create(Ctx, "nonempty", F);
+  EB.CreateCondBr(empty, exit, nonEmpty);
+
+  EB.SetInsertPoint(nonEmpty);
+  Value *infoNonNull =
+      info->getType()->isPointerTy()
+          ? EB.CreateICmpNE(info, ConstantPointerNull::get(
+                                      cast<PointerType>(info->getType())))
+          : EB.CreateICmpNE(info, ConstantInt::get(info->getType(), 0));
+  EB.CreateCondBr(infoNonNull, checkInfo, work);
+
+  IRBuilder<> CB(checkInfo);
+  Value *infoVal =
+      load_if_ref(CB, intType, info, info->getType()->isPointerTy() || byRef);
+  CB.CreateCondBr(CB.CreateICmpNE(infoVal, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Value *ldaVal = load_if_ref(WB, intType, lda, byRef);
+  Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
+  Value *panelArg = castToBlasType(WB, panel, vecType);
+  Value *blasNB = abi.intArg(WB, nbConst, "nb");
+  Type *flagTy = uplo->getType();
+  Value *sideL = abi.sideArg(WB, flagTy, /*isLeft=*/true);
+  Value *sideR = abi.sideArg(WB, flagTy, /*isLeft=*/false);
+  Value *transN = abi.transCharArg(WB, flagTy, 'N');
+  Value *transH = abi.transCharArg(WB, flagTy, isComplex ? 'C' : 'T');
+  Value *diagN = abi.nonUnitDiagArg(WB, flagTy);
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
+  Value *realOne = isComplex ? abi.realFpArg(WB, 1.0, "real.one") : fpOne;
+
+  auto elemPtr = [&](IRBuilder<> &B, Value *base, Value *ld, Value *r,
+                     Value *c) {
+    return asBlasElemPtr(
+        B, lookup_with_layout(B, fpType, layout, base, ld, r, c), fpType);
+  };
+  auto creal = [&](IRBuilder<> &B, Value *z) {
+    return isComplex ? B.CreateExtractElement(z, uint64_t(0)) : z;
+  };
+  auto cimag = [&](IRBuilder<> &B, Value *z) {
+    return isComplex ? B.CreateExtractElement(z, uint64_t(1)) : zeroReal;
+  };
+  auto cmake = [&](IRBuilder<> &B, Value *r, Value *im) {
+    Value *v = B.CreateInsertElement(UndefValue::get(fpType), r, uint64_t(0));
+    return B.CreateInsertElement(v, im, uint64_t(1));
+  };
+  auto cfromReal = [&](IRBuilder<> &B, Value *r) {
+    return isComplex ? cmake(B, r, zeroReal) : r;
+  };
+  auto cscaleReal = [&](IRBuilder<> &B, Value *z, Value *s) {
+    if (!isComplex)
+      return B.CreateFMul(z, s);
+    Value *re = B.CreateFMul(creal(B, z), s);
+    Value *im = B.CreateFMul(cimag(B, z), s);
+    return cmake(B, re, im);
+  };
+  auto cdivReal = [&](IRBuilder<> &B, Value *z, Value *s) {
+    if (!isComplex)
+      return B.CreateFDiv(z, s);
+    Value *re = B.CreateFDiv(creal(B, z), s);
+    Value *im = B.CreateFDiv(cimag(B, z), s);
+    return cmake(B, re, im);
+  };
+  auto cmulConj = [&](IRBuilder<> &B, Value *a, Value *b) {
+    if (!isComplex)
+      return B.CreateFMul(a, b);
+    Value *ar = creal(B, a), *ai = cimag(B, a);
+    Value *br = creal(B, b), *bi = cimag(B, b);
+    Value *arbr = B.CreateFMul(ar, br);
+    Value *aibi = B.CreateFMul(ai, bi);
+    Value *re = B.CreateFAdd(arbr, aibi);
+    Value *aibr = B.CreateFMul(ai, br);
+    Value *arbi = B.CreateFMul(ar, bi);
+    Value *im = B.CreateFSub(aibr, arbi);
+    return cmake(B, re, im);
+  };
+
+  uint64_t elemSize = DL.getTypeAllocSize(fpType);
+  Type *sizeTy = DL.getIntPtrType(Ctx);
+  Value *panelBytes = ConstantInt::get(sizeTy, kNB * kNB * elemSize);
+
+  // Blocked forward-mode Cholesky (Murray 2016) with panel width kNB.
+  emitBlasFor(WB, zero, nVal, kNB, "blk", [&](Value *k) {
+    Value *avail = WB.CreateSub(nVal, k);
+    Value *nb =
+        WB.CreateSelect(WB.CreateICmpSLT(avail, nbConst), avail, nbConst, "nb");
+    Value *k1 = WB.CreateAdd(k, nb);
+    Value *rem = WB.CreateSub(nVal, k1, "rem");
+
+    // Unblocked diagonal panel: A[k:k1, k:k1].
+    emitBlasFor(WB, zero, nb, 1, "diag", [&](Value *p) {
+      Value *gp = WB.CreateAdd(k, p);
+      Value *app = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gp, gp));
+      Value *lpp = creal(WB, app);
+      Value *dAppPtr = elemPtr(WB, dA, lddaVal, gp, gp);
+      Value *dApp = WB.CreateLoad(fpType, dAppPtr);
+      Value *dAppRe = creal(WB, dApp);
+      Value *denom = WB.CreateFMul(twoReal, lpp);
+      Value *dpp = WB.CreateFDiv(dAppRe, denom);
+      WB.CreateStore(cfromReal(WB, dpp), dAppPtr);
+
+      Value *p1 = WB.CreateAdd(p, one);
+      emitBlasFor(WB, p1, nb, 1, "col", [&](Value *i) {
+        Value *gi = WB.CreateAdd(k, i);
+        Value *r = WB.CreateSelect(lower, gi, gp);
+        Value *c = WB.CreateSelect(lower, gp, gi);
+        Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, r, c));
+        Value *dviPtr = elemPtr(WB, dA, lddaVal, r, c);
+        Value *dvi = WB.CreateLoad(fpType, dviPtr);
+        Value *upd =
+            cdivReal(WB, WB.CreateFSub(dvi, cscaleReal(WB, vi, dpp)), lpp);
+        WB.CreateStore(upd, dviPtr);
+      });
+      emitBlasFor(WB, p1, nb, 1, "rj", [&](Value *j) {
+        Value *gj = WB.CreateAdd(k, j);
+        Value *rj = WB.CreateSelect(lower, gj, gp);
+        Value *cj = WB.CreateSelect(lower, gp, gj);
+        Value *vj = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, rj, cj));
+        Value *dvj = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, rj, cj));
+        emitBlasFor(WB, j, nb, 1, "ri", [&](Value *i) {
+          Value *gi = WB.CreateAdd(k, i);
+          Value *ri = WB.CreateSelect(lower, gi, gp);
+          Value *ci = WB.CreateSelect(lower, gp, gi);
+          Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, ri, ci));
+          Value *dvi = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, ri, ci));
+          Value *tr = WB.CreateSelect(lower, gi, gj);
+          Value *tc = WB.CreateSelect(lower, gj, gi);
+          Value *dstPtr = elemPtr(WB, dA, lddaVal, tr, tc);
+          Value *cur = WB.CreateLoad(fpType, dstPtr);
+          Value *t1 = cmulConj(WB, dvi, vj);
+          Value *t2 = cmulConj(WB, vi, dvj);
+          Value *delta = WB.CreateFAdd(t1, t2);
+          WB.CreateStore(WB.CreateFSub(cur, delta), dstPtr);
+        });
+      });
+    });
+
+    BasicBlock *trailBB = BasicBlock::Create(Ctx, "trail", F);
+    BasicBlock *nextBlk = BasicBlock::Create(Ctx, "blk.cont", F);
+    WB.CreateCondBr(WB.CreateICmpSGT(rem, zero), trailBB, nextBlk);
+
+    WB.SetInsertPoint(trailBB);
+    // rem > 0 guarantees nb == kNB. Copy uplo triangle of dA[k:k1, k:k1] into
+    // zeroed stack panel so gemm never reads the opposite triangle.
+    Value *panelI8 = asBlasElemPtr(WB, panel, Type::getInt8Ty(Ctx));
+    Type *mTys[] = {panelI8->getType(), sizeTy};
+    WB.CreateCall(
+        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, mTys),
+        {panelI8, ConstantInt::get(Type::getInt8Ty(Ctx), 0), panelBytes,
+         WB.getFalse()});
+    emitBlasFor(WB, zero, nb, 1, "pi", [&](Value *i) {
+      Value *i1 = WB.CreateAdd(i, one);
+      emitBlasFor(WB, zero, i1, 1, "pj", [&](Value *j) {
+        Value *r = WB.CreateSelect(lower, i, j);
+        Value *c = WB.CreateSelect(lower, j, i);
+        Value *gr = WB.CreateAdd(k, r);
+        Value *gc = WB.CreateAdd(k, c);
+        Value *val = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gr, gc));
+        WB.CreateStore(val, elemPtr(WB, panelArg, nbConst, r, c));
+      });
+    });
+
+    Value *blasRem = abi.intArg(WB, rem, "rem");
+    Value *A00 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k, k);
+    Value *dA11 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k1, k1);
+    StringRef r2k = isComplex ? "her2k" : "syr2k";
+    BasicBlock *loBB = BasicBlock::Create(Ctx, "trail.lo", F);
+    BasicBlock *upBB = BasicBlock::Create(Ctx, "trail.up", F);
+    WB.CreateCondBr(lower, loBB, upBB);
+
+    WB.SetInsertPoint(loBB);
+    Value *A10 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k1, k);
+    Value *dA10 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k1, k);
+    abi.call(WB, "gemm", 2, lead,
+             {transN, transH, blasRem, blasNB, blasNB, fpNegOne, A10, lda,
+              panelArg, blasNB, fpOne, dA10, ldda});
+    abi.call(WB, "trsm", 4, lead,
+             {sideR, uplo, transH, diagN, blasRem, blasNB, fpOne, A00, lda,
+              dA10, ldda});
+    abi.call(WB, r2k, 2, lead,
+             {uplo, transN, blasRem, blasNB, fpNegOne, A10, lda, dA10, ldda,
+              realOne, dA11, ldda});
+    WB.CreateBr(nextBlk);
+
+    WB.SetInsertPoint(upBB);
+    Value *A01 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k, k1);
+    Value *dA01 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k, k1);
+    abi.call(WB, "gemm", 2, lead,
+             {transH, transN, blasNB, blasRem, blasNB, fpNegOne, panelArg,
+              blasNB, A01, lda, fpOne, dA01, ldda});
+    abi.call(WB, "trsm", 4, lead,
+             {sideL, uplo, transH, diagN, blasNB, blasRem, fpOne, A00, lda,
+              dA01, ldda});
+    abi.call(WB, r2k, 2, lead,
+             {uplo, transH, blasRem, blasNB, fpNegOne, A01, lda, dA01, ldda,
+              realOne, dA11, ldda});
+    WB.CreateBr(nextBlk);
+
+    WB.SetInsertPoint(nextBlk);
+  });
+
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
