@@ -1579,70 +1579,45 @@ static void potrsTests() {
         foundCalls = calls;
         init();
 
-        assert(foundCalls[0].type == CallType::LACPY);
-        double *inpB = (double *)foundCalls[0].pout_arg1;
-        inputs[3] = BlasInfo(inpB, layout, N, Nrhs, N);
-        cblas_dlacpy(layout, '\0', N, Nrhs, B, incB, inpB, N);
-
         my_potrs(layout, uplo, N, Nrhs, A, lda, B, incB);
 
         inDerivative = true;
 
-        assert(foundCalls[2].type == CallType::SYR2K);
-        double *tri = (double *)foundCalls[2].pout_arg1;
+        bool rowMajor = (layout == CblasRowMajor);
+        bool is_lower = uplo == 'L' || uplo == 'l';
+        bool startsAtDiag = (is_lower != rowMajor);
+        char transF = is_lower ? 'N' : 'T';
+        char transFT = is_lower ? 'T' : 'N';
+        cblas_dtrsm(layout, 'L', uplo, transF, 'N', N, Nrhs, 1.0, A, lda, dB,
+                    incB);
+        cblas_dtrsm(layout, 'L', uplo, transFT, 'N', N, Nrhs, 1.0, A, lda, dB,
+                    incB);
+
+        assert(foundCalls.size() > 3);
+        assert(foundCalls[3].type == CallType::SYR2K);
+        double *tri = (double *)foundCalls[3].pout_arg1;
         inputs[4] = BlasInfo(tri, layout, N, N, N);
-        cblas_dsyr2k(layout, 'U', 'N', N, Nrhs, 1.0, inpB, N, dB, incB, 0.0,
+        cblas_dsyr2k(layout, uplo, 'N', N, Nrhs, -1.0, B, incB, dB, incB, 0.0,
                      tri, N);
 
-#define triv(r, c)                                                               \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        bool is_lower = uplo == 'L' || uplo == 'l';
-        int upperinc = (&triv(0, 1) - &triv(0,0));
-        int lowerinc = (&triv(1, 0) - &triv(0,0));
-        if (layout == CblasColMajor) {
-            assert(upperinc == N);
-            assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
-        }
-          for (int i = 0; i < N - 1; i++) {
-            cblas_dcopy(N - i - 1, &triv(i, i + 1), upperinc, &triv(i + 1, i),
-                        lowerinc);
-          }
-
-          cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'T', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-          
-          cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'N', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-          
-          cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-
-
-#define Av(r, c)                                                               \
-  dA[(r) * (layout == CblasRowMajor ? lda : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : lda)]
-        
-        int Aupperinc = (&Av(0, 1) - &Av(0,0));
-        int Alowerinc = (&Av(1, 0) - &Av(0,0));
-        if (layout == CblasColMajor) {
-            assert(Aupperinc == lda);
-            assert(Alowerinc == 1);
-        } else {
-          assert(Aupperinc == 1);
-          assert(Alowerinc == lda);
+        for (int i = 0; i < N - 1; i++) {
+          int len = N - 1 - i;
+          double *pContig = &tri[(i + 1) + i * N];
+          double *pStrided = &tri[i + (i + 1) * N];
+          cblas_dcopy(len, startsAtDiag ? pContig : pStrided,
+                      startsAtDiag ? 1 : N, startsAtDiag ? pStrided : pContig,
+                      startsAtDiag ? N : 1);
         }
 
-        for (int i = 0; i < N; i++) {
-          cblas_daxpy(N - i, -1.0, &triv(i, i), is_lower ? lowerinc : upperinc,
-                      &Av(i, i), is_lower ? Alowerinc : Aupperinc);
-        }
+        cblas_dtrmm(layout, is_lower ? 'R' : 'L', uplo, 'N', 'N', N, N, 1.0, A,
+                    lda, tri, N);
 
-        cblas_dpotrs(layout, uplo, N, Nrhs, A, lda, dB, incB, nullptr);
+        for (int t = 0; t < N; t++) {
+          int shift = startsAtDiag ? t : 0;
+          int len = startsAtDiag ? (N - t) : (t + 1);
+          cblas_daxpy(len, 1.0, &tri[shift + t * N], 1, &dA[shift + t * lda],
+                      1);
+        }
 
         checkTest(Test);
 
