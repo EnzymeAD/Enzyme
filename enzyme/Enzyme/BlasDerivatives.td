@@ -273,6 +273,14 @@ class PotrsRev<string _tmp> : BlasHelper<"callPotrsRev", ["B"]> {
   string unused = _tmp;
 }
 
+// (PotrsFwd $layout, $uplo, $n, $nrhs, A, lda, dA, X, ldx, dB):
+// Forward-mode tangent for potrs with F F^H X = B (F = L if uplo is 'L',
+// F = U^H if uplo is 'U'), called after the primal overwrites B with X:
+// dX = F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X), written in place to dB.
+class PotrsFwd<string _tmp> : BlasHelper<"callPotrsFwd"> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -979,5 +987,17 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                   [
                     /* A */ (PotrsRev<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $B), (Shadow $A)),
                     /* B */ (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
-                  ]
+                  ],
+                  // FWD, after the primal (with F = L for 'L', F = U^H for 'U'):
+                  // dX = F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X)
+                  (AfterPrimal
+                    (Seq<[], ["solved"]>
+                      (GuardedSeq<["A", "B"]>
+                        (PotrsFwd<""> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $A), $B, $ldb, (FirstUse<"solved"> (Shadow $B), (Shadow $B)))
+                      ),
+                      (FirstUse<"solved">
+                        (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                      )
+                    )
+                  )
                   >;
