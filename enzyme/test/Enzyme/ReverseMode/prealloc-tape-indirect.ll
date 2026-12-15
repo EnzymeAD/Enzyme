@@ -33,4 +33,4 @@ entry:
 
 declare double @__enzyme_autodiff(...)
 
-; CHECK: Enzyme: cannot preallocate a loop cache of diffeprod: its size is not a function of the arguments alone, it depends on   %n = load i64, ptr %np
+; CHECK: Enzyme: cannot preallocate memory of diffeprod: its size is not a function of the arguments alone, it depends on   %n = load i64, ptr %np

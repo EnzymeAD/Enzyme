@@ -36,7 +36,9 @@
 #endif
 
 #include "TypeAnalysis/TBAA.h"
+#include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Dominators.h"
@@ -1254,30 +1256,99 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
   DenseMap<Value *, Value *> done;
   auto sameArg = [](Argument *A) -> Value * { return A; };
 
-  // The offset of each cache in the buffer, and the size of the buffer.
-  SmallVector<Value *, 4> offsets;
+  // Loops that contain an allocation, for their trip counts.
+  std::unique_ptr<TargetLibraryInfoImpl> TLII;
+  std::unique_ptr<TargetLibraryInfo> TLI;
+  std::unique_ptr<AssumptionCache> AC;
+  std::unique_ptr<ScalarEvolution> SE;
+  auto getSE = [&]() -> ScalarEvolution & {
+    if (!SE) {
+      TLII =
+          std::make_unique<TargetLibraryInfoImpl>(Triple(M.getTargetTriple()));
+      TLI = std::make_unique<TargetLibraryInfo>(*TLII);
+      AC = std::make_unique<AssumptionCache>(F);
+      SE = std::make_unique<ScalarEvolution>(F, *TLI, *AC, DT, LI);
+    }
+    return *SE;
+  };
+
+  // The number of iterations of L as a value in the entry block, or nullptr
+  // (with the reason in why) if it is not a function of the arguments.
+  DenseMap<Loop *, Value *> tripCounts;
+  auto tripCount = [&](Loop *L, std::string &why) -> Value * {
+    auto found = tripCounts.find(L);
+    if (found != tripCounts.end())
+      return found->second;
+    auto preheader = L->getLoopPreheader();
+    if (!preheader) {
+      why = "an enclosing loop has no preheader";
+      return nullptr;
+    }
+    auto &SEV = getSE();
+    auto BTC = SEV.getBackedgeTakenCount(L);
+    if (isa<SCEVCouldNotCompute>(BTC) || !BTC->getType()->isIntegerTy()) {
+      why = "the trip count of an enclosing loop is not known before the "
+            "loop runs";
+      return nullptr;
+    }
+    SCEVExpander Exp(SEV, M.getDataLayout(), "tapetrip");
+    auto inLoop =
+        Exp.expandCodeFor(BTC, BTC->getType(), preheader->getTerminator());
+    Value *blocker = nullptr;
+    auto atEntry = recreateFromArguments(inLoop, B, done, sameArg, blocker);
+    if (!atEntry) {
+      raw_string_ostream ss(why);
+      ss << "the trip count of an enclosing loop is not a function of the "
+            "arguments alone, it depends on "
+         << *blocker;
+      return nullptr;
+    }
+    // One more than the number of backedges taken. A guarded loop that does
+    // not run can give a negative count.
+    Value *count = B.CreateAdd(B.CreateSExtOrTrunc(atEntry, i64),
+                               ConstantInt::get(i64, 1));
+    count = B.CreateSelect(B.CreateICmpSLT(count, ConstantInt::get(i64, 0)),
+                           ConstantInt::get(i64, 0), count, "tapetrips");
+    tripCounts[L] = count;
+    return count;
+  };
+
+  // The number of the current iteration of L, counting from zero.
+  auto iteration = [&](Loop *L) -> Value * {
+    if (auto iv = L->getCanonicalInductionVariable())
+      if (iv->getType()->isIntegerTy())
+        return iv;
+    auto header = L->getHeader();
+    IRBuilder<> HB(&*header->begin());
+    auto iv = HB.CreatePHI(i64, 2, "tapeiv");
+    HB.SetInsertPoint(&*header->getFirstInsertionPt());
+    auto next = HB.CreateNUWAdd(iv, ConstantInt::get(i64, 1), "tapeiv.next");
+    for (auto pred : predecessors(header))
+      iv->addIncoming(L->contains(pred) ? (Value *)next
+                                        : (Value *)ConstantInt::get(i64, 0),
+                      pred);
+    return iv;
+  };
+
+  // The offset of each allocation in the buffer, and the size of the buffer.
+  // An allocation in a loop has one slot per iteration: `stride` bytes apart,
+  // selected by `slot`.
+  struct Placement {
+    Value *offset;
+    Value *stride;
+    SmallVector<std::pair<Loop *, Value *>, 2> nest;
+  };
+  SmallVector<Placement, 4> placements;
   Value *total = ConstantInt::get(i64, 0);
   bool failed = false;
   for (auto CI : allocs) {
-    if (LI.getLoopFor(CI->getParent())) {
-      std::string str;
-      raw_string_ostream ss(str);
-      ss << "cannot preallocate a loop cache of " << fnName
-         << ": it is allocated once per iteration of an enclosing loop, as "
-            "the trip count of the cached loop is not known before the "
-            "enclosing loop runs: "
-         << *CI;
-      EmitPreallocatedTapeFailure(CI, ss.str());
-      failed = true;
-      continue;
-    }
     Value *blocker = nullptr;
     auto bytes =
         recreateFromArguments(CI->getArgOperand(0), B, done, sameArg, blocker);
     if (!bytes) {
       std::string str;
       raw_string_ostream ss(str);
-      ss << "cannot preallocate a loop cache of " << fnName
+      ss << "cannot preallocate memory of " << fnName
          << ": its size is not a function of the arguments alone, it "
             "depends on "
          << *blocker;
@@ -1285,11 +1356,39 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
       failed = true;
       continue;
     }
-    // Round up, so that every cache is aligned.
+    // Round up, so that every allocation is aligned.
     bytes = B.CreateAnd(
         B.CreateAdd(bytes, ConstantInt::get(i64, PreallocatedTapeAlign - 1)),
         ConstantInt::get(i64, ~(PreallocatedTapeAlign - 1)));
-    offsets.push_back(total);
+
+    // The enclosing loops, outermost first.
+    Placement P{total, bytes, {}};
+    Value *slots = nullptr;
+    std::string why;
+    SmallVector<Loop *, 2> loops;
+    for (auto L = LI.getLoopFor(CI->getParent()); L; L = L->getParentLoop())
+      loops.insert(loops.begin(), L);
+    for (auto L : loops) {
+      auto count = tripCount(L, why);
+      if (!count)
+        break;
+      P.nest.push_back({L, count});
+      slots = slots ? B.CreateMul(slots, count, "", /*NUW*/ true, /*NSW*/ true)
+                    : count;
+    }
+    if (!why.empty()) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "cannot preallocate memory of " << fnName
+         << " that is allocated once per iteration of a loop: " << why << ": "
+         << *CI;
+      EmitPreallocatedTapeFailure(CI, ss.str());
+      failed = true;
+      continue;
+    }
+    if (slots)
+      bytes = B.CreateMul(bytes, slots, "", /*NUW*/ true, /*NSW*/ true);
+    placements.push_back(P);
     total = B.CreateAdd(total, bytes, "tapesize");
   }
   if (failed)
@@ -1303,7 +1402,20 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
 
   for (size_t i = 0; i < allocs.size(); i++) {
     auto CI = allocs[i];
-    Value *cache = B.CreateInBoundsGEP(i8, buffer, offsets[i]);
+    auto &P = placements[i];
+    Value *cache;
+    if (P.nest.empty()) {
+      cache = B.CreateInBoundsGEP(i8, buffer, P.offset);
+    } else {
+      IRBuilder<> LB(CI);
+      Value *slot = nullptr;
+      for (auto &pair : P.nest) {
+        Value *iv = LB.CreateZExtOrTrunc(iteration(pair.first), i64);
+        slot = slot ? LB.CreateAdd(LB.CreateMul(slot, pair.second), iv) : iv;
+      }
+      cache = LB.CreateInBoundsGEP(
+          i8, buffer, LB.CreateAdd(P.offset, LB.CreateMul(slot, P.stride)));
+    }
     cache->takeName(CI);
     CI->replaceAllUsesWith(cache);
     CI->eraseFromParent();

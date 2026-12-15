@@ -39,4 +39,4 @@ entry:
 
 declare double @__enzyme_autodiff(...)
 
-; CHECK: Enzyme: cannot preallocate a loop cache of diffetri: it is allocated once per iteration of an enclosing loop
+; CHECK: Enzyme: cannot preallocate memory of diffetri: its size is not a function of the arguments alone, it depends on %iv = phi
