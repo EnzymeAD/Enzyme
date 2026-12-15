@@ -1,8 +1,10 @@
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O1 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O3 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme -mllvm -enzyme-inline=1 | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o -
+// %loadClangEnzyme | %lli - ; fi RUN: if [ %llvmver -ge 12 ]; then %clang -O1
+// %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi RUN: if [ %llvmver -ge
+// 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O3 %s -S -emit-llvm -o -
+// %loadClangEnzyme | %lli - ; fi RUN: if [ %llvmver -ge 12 ]; then %clang -O2
+// %s -S -emit-llvm -o - %loadClangEnzyme -mllvm -enzyme-inline=1 | %lli - ; fi
 
 #define ENZ_HEADERS 1
 #include "../test_utils.h"
@@ -130,6 +132,12 @@ static void ref_dtrmm_impl(int colMajor, int left, int lower, int trans,
                            const double *A, int lda, double *B, int ldb) {
   if (m <= 0 || n <= 0)
     return;
+  if (alpha == 0.0) {
+    for (int i = 0; i < m; i++)
+      for (int j = 0; j < n; j++)
+        B[colMajor ? (i + j * ldb) : (i * ldb + j)] = 0.0;
+    return;
+  }
   double *tmp = (double *)malloc(sizeof(double) * (size_t)(m * n));
   for (int i = 0; i < m; i++)
     for (int j = 0; j < n; j++)
@@ -2572,6 +2580,118 @@ static void test_large_and_zero_alpha(void) {
     free(x_exp);
     free(dx_exp);
   }
+
+  // alpha == 0.0 must not read A (singular or NaN) or dA (NaN) unless dalpha
+  // != 0 (in which case only dA is skipped for both trmm and trsm).
+  for (int is = 0; is < 2; is++)
+    for (int id = 0; id < 2; id++)
+      for (int contig = 0; contig < 2; contig++) {
+        char side = is == 0 ? 'L' : 'R';
+        char diag = id == 0 ? 'N' : 'U';
+        int left = (side == 'L'), unit = (diag == 'U');
+        int m = 4, n = 3, k = left ? m : n;
+        int lda = k + 1, ldb = contig ? m : (m + 2);
+        double A_nan[25], A_zero[25], dA_nan[25], A_ok[25];
+        double B0[18], dB0[18], B[18], dB[18], B_exp[18], dB_exp[18];
+        for (int i = 0; i < 25; i++) {
+          A_nan[i] = NAN;
+          A_zero[i] = 0.0;
+          dA_nan[i] = NAN;
+        }
+        fill_tri_real(A_ok, k, lda, 1, 1, unit, 11 + is + id, 4.0, 0.25);
+        fill_rect_real(B0, m, n, ldb, 1, 23 + contig, sentinel);
+        fill_rect_real(dB0, m, n, ldb, 1, 41 + contig, sentinel);
+
+        double alpha = 0.0, dalpha0 = 0.0, dalpha2 = 2.0;
+        const double *badAs[2] = {A_nan, A_zero};
+        for (int ba = 0; ba < 2; ba++) {
+          // dtrsm_: const alpha == 0, active A (NaN) + B
+          memcpy(B, B0, sizeof(double) * (size_t)(ldb * n));
+          memcpy(dB, dB0, sizeof(double) * (size_t)(ldb * n));
+          __enzyme_fwddiff((void *)call_dtrsm_f, enzyme_const, side,
+                           enzyme_const, 'L', enzyme_const, 'N', enzyme_const,
+                           diag, enzyme_const, m, enzyme_const, n, enzyme_const,
+                           &alpha, enzyme_dup, badAs[ba], dA_nan, enzyme_const,
+                           lda, enzyme_dup, B, dB, enzyme_const, ldb);
+          for (int j = 0; j < n; j++)
+            for (int i = 0; i < ldb; i++) {
+              double expv = i < m ? 0.0 : sentinel;
+              APPROX_EQ(B[i + j * ldb], expv, 0.0);
+              APPROX_EQ(dB[i + j * ldb], expv, 0.0);
+            }
+
+          // dtrsm_: active alpha == 0, dalpha == 0, active A (NaN) + B
+          memcpy(B, B0, sizeof(double) * (size_t)(ldb * n));
+          memcpy(dB, dB0, sizeof(double) * (size_t)(ldb * n));
+          __enzyme_fwddiff((void *)call_dtrsm_f, enzyme_const, side,
+                           enzyme_const, 'L', enzyme_const, 'N', enzyme_const,
+                           diag, enzyme_const, m, enzyme_const, n, enzyme_dup,
+                           &alpha, &dalpha0, enzyme_dup, badAs[ba], dA_nan,
+                           enzyme_const, lda, enzyme_dup, B, dB, enzyme_const,
+                           ldb);
+          for (int j = 0; j < n; j++)
+            for (int i = 0; i < ldb; i++) {
+              double expv = i < m ? 0.0 : sentinel;
+              APPROX_EQ(B[i + j * ldb], expv, 0.0);
+              APPROX_EQ(dB[i + j * ldb], expv, 0.0);
+            }
+
+          // dtrmm_: const alpha == 0 and active (0, 0) with NaN A and dA
+          for (int act_a = 0; act_a < 2; act_a++) {
+            memcpy(B, B0, sizeof(double) * (size_t)(ldb * n));
+            memcpy(dB, dB0, sizeof(double) * (size_t)(ldb * n));
+            if (act_a == 0)
+              __enzyme_fwddiff((void *)call_dtrmm_f, enzyme_const, side,
+                               enzyme_const, 'L', enzyme_const, 'N',
+                               enzyme_const, diag, enzyme_const, m,
+                               enzyme_const, n, enzyme_const, &alpha,
+                               enzyme_dup, badAs[ba], dA_nan, enzyme_const, lda,
+                               enzyme_dup, B, dB, enzyme_const, ldb);
+            else
+              __enzyme_fwddiff((void *)call_dtrmm_f, enzyme_const, side,
+                               enzyme_const, 'L', enzyme_const, 'N',
+                               enzyme_const, diag, enzyme_const, m,
+                               enzyme_const, n, enzyme_dup, &alpha, &dalpha0,
+                               enzyme_dup, badAs[ba], dA_nan, enzyme_const, lda,
+                               enzyme_dup, B, dB, enzyme_const, ldb);
+            for (int j = 0; j < n; j++)
+              for (int i = 0; i < ldb; i++) {
+                double expv = i < m ? 0.0 : sentinel;
+                APPROX_EQ(B[i + j * ldb], expv, 0.0);
+                APPROX_EQ(dB[i + j * ldb], expv, 0.0);
+              }
+          }
+        }
+
+        // alpha == 0, dalpha == 2 with valid A and NaN dA
+        memcpy(B, B0, sizeof(double) * (size_t)(ldb * n));
+        memcpy(dB, dB0, sizeof(double) * (size_t)(ldb * n));
+        expected_trsm_fwd(1, left, 1, 0, unit, m, n, alpha, dalpha2, A_ok, NULL,
+                          lda, B0, dB0, ldb, B_exp, dB_exp);
+        __enzyme_fwddiff((void *)call_dtrsm_f, enzyme_const, side, enzyme_const,
+                         'L', enzyme_const, 'N', enzyme_const, diag,
+                         enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                         &dalpha2, enzyme_dup, A_ok, dA_nan, enzyme_const, lda,
+                         enzyme_dup, B, dB, enzyme_const, ldb);
+        for (int idx = 0; idx < ldb * n; idx++) {
+          APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+          APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+        }
+
+        memcpy(B, B0, sizeof(double) * (size_t)(ldb * n));
+        memcpy(dB, dB0, sizeof(double) * (size_t)(ldb * n));
+        expected_trmm_fwd(1, left, 1, 0, unit, m, n, alpha, dalpha2, A_ok, NULL,
+                          lda, B0, dB0, ldb, B_exp, dB_exp);
+        __enzyme_fwddiff((void *)call_dtrmm_f, enzyme_const, side, enzyme_const,
+                         'L', enzyme_const, 'N', enzyme_const, diag,
+                         enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                         &dalpha2, enzyme_dup, A_ok, dA_nan, enzyme_const, lda,
+                         enzyme_dup, B, dB, enzyme_const, ldb);
+        for (int idx = 0; idx < ldb * n; idx++) {
+          APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+          APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+        }
+      }
 }
 
 static void test_cublas_v2(void) {

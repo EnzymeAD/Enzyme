@@ -175,8 +175,8 @@ entry:
 ; CHECK: call void @dscal_64_(
 ; CHECK: call void @daxpy_64_(
 ; CHECK: store double 1.000000e+00, ptr %[[ONE_AB:.+]], align 8
-; CHECK-NEXT: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ONE_AB]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK-NEXT: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ONE_AB]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
 ; Active alpha + A + B: MatAxpby, dtrmm_64_(1.0), TriMatMulAdd(alpha), primal.
@@ -184,7 +184,7 @@ entry:
 ; CHECK: call void @dscal_64_(
 ; CHECK: call void @daxpy_64_(
 ; CHECK: store double 1.000000e+00, ptr %[[ONE_AAB:.+]], align 8
-; CHECK-NEXT: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ONE_AAB]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ONE_AAB]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call void @dcopy_64_(
 ; CHECK: call void @dtrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.m.eff{{[^,]*}}, ptr %byref.n.eff{{[^,]*}}, ptr %alpha,
 ; CHECK: call void @daxpy_64_(
@@ -213,7 +213,7 @@ entry:
 ; CHECK: call void @zscal_64_(
 ; CHECK: call void @zaxpy_64_(
 ; CHECK: store <2 x double> <double 1.000000e+00, double 0.000000e+00>, ptr %[[ZONE:.+]], align 16
-; CHECK-NEXT: call void @ztrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ZONE]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @ztrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %[[ZONE]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: store <2 x double> <double 1.000000e+00, double 0.000000e+00>, ptr %byref.fp.one{{[^,]*}}, align 16
 ; CHECK: call void @zcopy_64_(
 ; CHECK: call void @ztrmm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.m.eff{{[^,]*}}, ptr %byref.n.eff{{[^,]*}}, ptr %alpha,

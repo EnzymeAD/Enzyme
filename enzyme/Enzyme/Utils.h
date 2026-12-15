@@ -2732,6 +2732,21 @@ llvm::Value *to_blas_fp_callconv(llvm::IRBuilder<> &B, llvm::Value *V,
 /// `val + val*im`. Here the real lane holds `val` and the imaginary lane zero.
 llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val);
 
+/// Return an i1 checking whether BLAS scalar value \p val of type \p fpType
+/// equals the real constant \p c (with imaginary part 0 for `<2 x fp>`).
+llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                           llvm::Value *val, double c);
+
+/// Emit a call to \p callee guarded by an AlwaysInline helper that skips the
+/// call when \p alpha (and, if non-null, \p dalpha) equals zero. Using an
+/// internal helper avoids splitting the caller's basic block mid-forward-pass.
+void callIfBlasFPNonZero(llvm::IRBuilder<> &B, llvm::FunctionCallee callee,
+                         llvm::StringRef tag, llvm::Type *fpType,
+                         llvm::Type *blasFPType, llvm::Value *alpha,
+                         llvm::Value *dalpha,
+                         llvm::ArrayRef<llvm::Value *> args,
+                         llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
                                   llvm::Value *arg_ld, llvm::Value *dim_1,
