@@ -2256,6 +2256,19 @@ static void emitBlasFor(IRBuilder<> &B, Value *start, Value *end, int64_t step,
   B.SetInsertPoint(doneBB);
 }
 
+static Value *isBlasFPConst(IRBuilder<> &B, Type *fpType, Value *val,
+                            double c) {
+  if (auto *VT = dyn_cast<FixedVectorType>(fpType)) {
+    Type *eltTy = VT->getElementType();
+    Value *re = B.CreateExtractElement(val, uint64_t(0));
+    Value *im = B.CreateExtractElement(val, uint64_t(1));
+    Value *reEq = B.CreateFCmpOEQ(re, ConstantFP::get(eltTy, c));
+    Value *imEq = B.CreateFCmpOEQ(im, ConstantFP::get(eltTy, 0.0));
+    return B.CreateAnd(reEq, imEq);
+  }
+  return B.CreateFCmpOEQ(val, ConstantFP::get(fpType, c));
+}
+
 void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
                   ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
@@ -2333,17 +2346,99 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
   Value *ldxVal = hasX ? load_if_ref(WB, intType, ldx, byRef) : nullptr;
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
-  Value *blasInner = abi.intArg(WB, inner, "inner");
-  Value *blasOne = abi.intArg(WB, ConstantInt::get(intType, 1), "one");
-  emitBlasLoop(WB, outer, "loop", [&](Value *j) {
-    Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
-    if (hasBeta)
-      abi.call(WB, "scal", 0, lead, {blasInner, beta, Yj, blasOne});
-    if (!hasX)
-      return;
-    Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
-    abi.call(WB, "axpy", 0, lead, {blasInner, alpha, Xj, blasOne, Yj, blasOne});
-  });
+  Value *one = ConstantInt::get(intType, 1);
+  Value *smul =
+      WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
+  Value *total = WB.CreateExtractValue(smul, 0);
+  Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+  Value *contigY = WB.CreateAnd(fits, WB.CreateICmpEQ(ldyVal, inner));
+  Value *contig =
+      hasX ? WB.CreateAnd(contigY, WB.CreateICmpEQ(ldxVal, inner)) : contigY;
+  Value *effInner = WB.CreateSelect(contig, total, inner, "eff.inner");
+  Value *effOuter = WB.CreateSelect(contig, one, outer, "eff.outer");
+  Value *effInnerY = WB.CreateSelect(contigY, total, inner, "eff.inner.y");
+  Value *effOuterY = WB.CreateSelect(contigY, one, outer, "eff.outer.y");
+  Value *blasEffInner = abi.intArg(WB, effInner, "eff.inner");
+  Value *blasOne = abi.intArg(WB, one, "one");
+  auto emitAxpyLoop = [&](StringRef name) {
+    Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+    Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+    BasicBlock *doAxpy = BasicBlock::Create(Ctx, name + ".axpy", F);
+    WB.CreateCondBr(alphaZero, exit, doAxpy);
+    WB.SetInsertPoint(doAxpy);
+    emitBlasLoop(WB, effOuter, name, [&](Value *j) {
+      Value *Yj =
+          lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+      Value *Xj =
+          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
+      abi.call(WB, "axpy", 0, lead,
+               {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
+    });
+  };
+  if (!hasBeta) {
+    emitAxpyLoop("loop");
+  } else {
+    // When beta == 0, zero Y with memset so NaNs in Y are not propagated by
+    // scal(0, Y). When beta == 1, skip scaling altogether. Otherwise keep scal
+    // and axpy interleaved per column/row.
+    Value *betaVal = load_if_ref(WB, fpType, beta, abi.blasFPType != fpType);
+    Value *isZero = isBlasFPConst(WB, fpType, betaVal, 0.0);
+    BasicBlock *zeroBB = BasicBlock::Create(Ctx, "beta.zero", F);
+    BasicBlock *nonZeroBB = BasicBlock::Create(Ctx, "beta.nonzero", F);
+    BasicBlock *oneBB = hasX ? BasicBlock::Create(Ctx, "beta.one", F) : exit;
+    BasicBlock *genBB = BasicBlock::Create(Ctx, "beta.gen", F);
+    WB.CreateCondBr(isZero, zeroBB, nonZeroBB);
+
+    WB.SetInsertPoint(zeroBB);
+    Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
+    uint64_t elemSize =
+        F->getParent()->getDataLayout().getTypeAllocSize(fpType);
+    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerY, sizeTy),
+                                   ConstantInt::get(sizeTy, elemSize));
+    Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
+    emitBlasLoop(WB, effOuterY, "zero", [&](Value *j) {
+      Value *Yj =
+          lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+      Value *dst =
+          Yj->getType()->isIntegerTy()
+              ? WB.CreateIntToPtr(Yj, getInt8PtrTy(Ctx))
+              : castToBlasType(
+                    WB, Yj,
+                    getInt8PtrTy(
+                        Ctx,
+                        cast<PointerType>(Yj->getType())->getAddressSpace()));
+      Type *tys[] = {dst->getType(), rowBytes->getType()};
+      WB.CreateCall(
+          getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+          {dst, zeroByte, rowBytes, WB.getFalse()});
+    });
+    if (hasX)
+      emitAxpyLoop("zero.add");
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(nonZeroBB);
+    Value *isOne = isBlasFPConst(WB, fpType, betaVal, 1.0);
+    WB.CreateCondBr(isOne, oneBB, genBB);
+
+    if (hasX) {
+      WB.SetInsertPoint(oneBB);
+      emitAxpyLoop("one.loop");
+      WB.CreateBr(exit);
+    }
+
+    WB.SetInsertPoint(genBB);
+    emitBlasLoop(WB, effOuter, "loop", [&](Value *j) {
+      Value *Yj =
+          lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+      abi.call(WB, "scal", 0, lead, {blasEffInner, beta, Yj, blasOne});
+      if (!hasX)
+        return;
+      Value *Xj =
+          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
+      abi.call(WB, "axpy", 0, lead,
+               {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
+    });
+  }
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
