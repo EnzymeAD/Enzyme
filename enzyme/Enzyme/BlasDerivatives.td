@@ -177,6 +177,12 @@ class FirstUse<string var_> {
 // Forward mode only: emits its operands after the call being differentiated.
 def AfterPrimal;
 
+// Forward mode only: emits its operands if all of the arguments named in req
+// are active.
+class GuardedSeq<list<string> _req> {
+  list<string> req = _req;
+}
+
 class use<string _name> {
   string name = _name;
 }
@@ -193,6 +199,8 @@ class DiagUpdateSPMV<string _tmp> {
 // Y = beta * Y + alpha * X for m x n matrices.
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, Y):
 // Y += alpha * X for m x n matrices.
+// (MatAxpby $layout, $m, $n, beta, Y):
+// Y = beta * Y
 class MatAxpby<string _tmp> {
   string unused = _tmp;
 }
@@ -809,7 +817,23 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                     /* alpha */ (AssertingInactiveArg),
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
                     /* B     */ (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
-                  ]
+                  ],
+                  // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
+                  // (and divided from the right for side 'R'). B is scaled
+                  // before the call overwrites it with X. If only B is active
+                  // the scaling is left to the solve.
+                  (Seq<[], ["scaled"]>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B)),
+                    (FirstUse<"scaled">
+                      (GuardedSeq<["A", "B"]>
+                        (MatAxpby<""> $layout, $m, $n, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B))
+                      )
+                    ),
+                    (AfterPrimal
+                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                      (BlasCall<"trsm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
+                    )
+                  )
                   >;
 
 def uplo_to_normal : IntMatchers<

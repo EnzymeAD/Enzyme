@@ -2097,6 +2097,26 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     return;
   }
 
+  if (Def->isSubClassOf("GuardedSeq")) {
+    assert(forward && "only implemented for forward mode");
+    os << "        {\n";
+    os << "      // GuardedSeq\n";
+    os << "      if (";
+    const auto req = Def->getValueAsListOfStrings("req");
+    for (size_t i = 0; i < req.size(); i++)
+      os << (i ? " && " : "") << "d_" << req[i];
+    os << ") {\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+    os << "      }\n";
+    os << "        }\n";
+    return;
+  }
+
   if (Def->isSubClassOf("FAdd")) {
     assert(forward);
 

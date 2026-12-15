@@ -2203,17 +2203,20 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool byRef = abi.byRef();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  // Without beta this accumulates alpha * X into Y without scaling Y.
-  const bool hasBeta = F->arg_size() != off + 7;
-  assert((!hasBeta || F->arg_size() == off + 8) &&
-         "MatAxpby expects [layout/handle,] m, n, alpha, X, ldx, [beta,] Y, "
-         "ldy");
+  // Without alpha, X, and ldx this scales Y; without beta it accumulates
+  // alpha * X into Y without scaling Y.
+  const size_t nArgs = F->arg_size() - off;
+  const bool hasX = nArgs != 5;
+  const bool hasBeta = nArgs != 7;
+  assert((nArgs == 5 || nArgs == 7 || nArgs == 8) &&
+         "MatAxpby expects [layout/handle,] m, n, [alpha, X, ldx,] [beta,] "
+         "Y, ldy");
   unsigned idx = off;
   Value *m = F->getArg(idx++);
   Value *n = F->getArg(idx++);
-  Value *alpha = F->getArg(idx++);
-  Value *X = F->getArg(idx++);
-  Value *ldx = F->getArg(idx++);
+  Value *alpha = hasX ? F->getArg(idx++) : nullptr;
+  Value *X = hasX ? F->getArg(idx++) : nullptr;
+  Value *ldx = hasX ? F->getArg(idx++) : nullptr;
   Value *beta = hasBeta ? F->getArg(idx++) : nullptr;
   Value *Y = F->getArg(idx++);
   Value *ldy = F->getArg(idx++);
@@ -2241,7 +2244,7 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
           : WB.getFalse();
   Value *inner = WB.CreateSelect(rowMajor, nVal, mVal, "inner");
   Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
-  Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
+  Value *ldxVal = hasX ? load_if_ref(WB, intType, ldx, byRef) : nullptr;
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
   Value *blasInner = abi.intArg(WB, inner, "inner");
   Value *blasOne = abi.intArg(WB, ConstantInt::get(intType, 1), "one");
@@ -2249,6 +2252,8 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
     if (hasBeta)
       abi.call(WB, "scal", 0, lead, {blasInner, beta, Yj, blasOne});
+    if (!hasX)
+      return;
     Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
     abi.call(WB, "axpy", 0, lead, {blasInner, alpha, Xj, blasOne, Yj, blasOne});
   });
