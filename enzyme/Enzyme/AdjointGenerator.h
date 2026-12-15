@@ -6404,10 +6404,6 @@ public:
     // pointer, rather than being loaded here.
     bool tapeByRef = false;
     bool callerFreesTape = false;
-    // If non-null, loading and freeing the heap-allocated subcall tape is
-    // deferred to Builder2 so only the tape pointer is cached across
-    // forward->reverse.
-    Type *deferredTapeType = nullptr;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6847,39 +6843,30 @@ public:
       if (fnandtapetype && fnandtapetype->tapeType &&
           (Mode == DerivativeMode::ReverseModeCombined ||
            Mode == DerivativeMode::ReverseModeGradient ||
-           Mode == DerivativeMode::ForwardModeSplit) &&
-          shouldFree()) {
-        assert(tape);
-        // A large tape stays in memory: the reverse pass of the subcall
-        // loads it, so that it is never passed by value.
-        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
-                    isLargeTapeType(fnandtapetype->tapeType);
-        callerFreesTape =
-            tapeByRef && EnzymeCallerFreeTape &&
-            gutils->newFunc->getParent()
-                    ->getDataLayout()
-                    .getTypeAllocSizeInBits(fnandtapetype->tapeType) != 0;
-        if (!tapeByRef) {
-          if (Mode == DerivativeMode::ForwardModeSplit) {
-            auto tapep = BuilderZ.CreatePointerCast(
-                tape,
-                getPointerType(
-                    fnandtapetype->tapeType,
-                    cast<PointerType>(tape->getType())->getAddressSpace()));
-            auto truetape =
-                BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
-            truetape->setMetadata("enzyme_mustcache",
-                                  MDNode::get(truetape->getContext(), {}));
+           Mode == DerivativeMode::ForwardModeSplit)) {
+        assert(tape && "expected heap tape pointer for subcall");
+        auto size = gutils->newFunc->getParent()
+                        ->getDataLayout()
+                        .getTypeAllocSizeInBits(fnandtapetype->tapeType);
+        if (Mode != DerivativeMode::ForwardModeSplit) {
+          // Keep heap-allocated subcall tapes in memory: pass the tape pointer
+          // to the reverse pass (which lazily loads individual fields) and
+          // deallocate it in the caller after the reverse call returns.
+          tapeByRef = true;
+          callerFreesTape = EnzymeCallerFreeTape && shouldFree() && size != 0;
+        } else if (shouldFree()) {
+          auto tapep = BuilderZ.CreatePointerCast(
+              tape, getPointerType(
+                        fnandtapetype->tapeType,
+                        cast<PointerType>(tape->getType())->getAddressSpace()));
+          auto truetape =
+              BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
+          truetape->setMetadata("enzyme_mustcache",
+                                MDNode::get(truetape->getContext(), {}));
 
+          if (size != 0)
             CreateDealloc(BuilderZ, tape);
-            tape = truetape;
-          } else {
-            // Defer loading and freeing the heap-allocated tape until the
-            // reverse call site (Builder2) so that only the tape pointer is
-            // carried across the forward-to-reverse boundary, avoiding caching
-            // or spilling the full tape struct value.
-            deferredTapeType = fnandtapetype->tapeType;
-          }
+          tape = truetape;
         }
       }
     } else {
@@ -6961,9 +6948,7 @@ public:
               .width = gutils->getWidth(),
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
-              .additionalType =
-                  tape ? (deferredTapeType ? deferredTapeType : tape->getType())
-                       : nullptr,
+              .additionalType = tape ? tape->getType() : nullptr,
               .forceAnonymousTape = tapeByRef,
               .callerFreesTape = callerFreesTape,
               .typeInfo = nextTypeInfo,
@@ -7022,15 +7007,6 @@ public:
       auto ntape = gutils->lookupM(tape, Builder2);
       assert(ntape);
       assert(ntape->getType());
-      if (deferredTapeType) {
-        auto tapep = Builder2.CreatePointerCast(
-            ntape, getPointerType(
-                       deferredTapeType,
-                       cast<PointerType>(ntape->getType())->getAddressSpace()));
-        auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
-        CreateDealloc(Builder2, ntape);
-        ntape = truetape;
-      }
       args.push_back(ntape);
       if (callerFreesTape)
         tapeToFree = ntape;
