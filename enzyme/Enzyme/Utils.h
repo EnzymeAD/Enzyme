@@ -2635,6 +2635,63 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
 
+/// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
+/// library called by \p calledName.
+/// \p args are [layout or handle,] m, n, [alpha, X, ldx,] [beta,] Y, ldy
+/// [, Z, ldz], where Y is only scaled if X is left out, and Y is not scaled
+/// if beta is left out. With the cuBLAS C API the result is stored to Z rather
+/// than to Y if Z is given.
+void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dB += alpha * op(tri(dA)) * B if side is left, and
+/// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+/// that uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, trans, diag, m, n, alpha, dA,
+/// lda, B, ldb, dB, lddb.
+void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA that uplo
+/// selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, dA, lda, x, incx, dx,
+/// incdx.
+void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
+/// uplo of the n x n matrices X and Y, for the BLAS library called by
+/// \p calledName.
+/// \p args are [layout or handle,] uplo, n, alpha, X, ldx, [beta,] Y, ldy,
+/// where Y is not scaled if beta is left out.
+void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Reverse-mode adjoint with respect to A for trsm:
+/// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
+/// Solves W = op(A)^{-T} * dB (or dB * op(A)^{-T}) into a temporary and
+/// accumulates dA -= tri(W * X^T) (and transposed/right variants) into the
+/// uplo triangle of dA, skipping the diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, transa, transaT, diag, m, n,
+/// A, lda, X, ldx, dB, lddb, dA, ldda.
+void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

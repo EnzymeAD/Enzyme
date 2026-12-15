@@ -67,7 +67,7 @@ entry:
 ; CHECK-NEXT:   ret i8* %malloccall
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffeindirect(double* nocapture readonly %x, double* nocapture %"x'", double* %dxdt, double* %"dxdt'", double %t, i8* %tapeArg)
+; CHECK: define internal { double } @diffeindirect(double* nocapture readonly %x, double* nocapture %"x'", double* %dxdt, double* %"dxdt'", double %t, i8* noalias nocapture dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[elt1:.+]] = bitcast i8* %tapeArg to double**
 ; CHECK-NEXT:   %[[unpack:.+]] = load double*, double** %[[elt1]]

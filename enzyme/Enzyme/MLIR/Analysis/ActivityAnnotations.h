@@ -83,6 +83,12 @@ public:
                          ArrayRef<const ForwardOriginsLattice *> operands,
                          ArrayRef<ForwardOriginsLattice *> results) override;
 
+  void visitNonControlFlowArguments(
+      Operation *op, const RegionSuccessor &successor,
+      ValueRange nonSuccessorInputs,
+      ArrayRef<ForwardOriginsLattice *> nonSuccessorInputLattices,
+      GetLatticeFn getLattice) override;
+
 private:
   void processMemoryRead(Operation *op, Value address,
                          ArrayRef<ForwardOriginsLattice *> results);
@@ -105,7 +111,7 @@ public:
     assert(!solver.getConfig().isInterprocedural());
   }
 
-  void visitBranchOperand(OpOperand &operand) override {}
+  void visitBranchOperand(OpOperand &operand) override;
 
   void visitCallOperand(OpOperand &operand) override {}
 

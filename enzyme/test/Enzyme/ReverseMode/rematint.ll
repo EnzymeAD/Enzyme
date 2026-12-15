@@ -52,7 +52,7 @@ bb:
 
 ; The stored value is cached rather than the allocation it is stored into,
 ; which the reverse pass recreates.
-; CHECK: define internal void @diffef(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'", i8* %tapeArg) 
+; CHECK: define internal void @diffef(i64* %arg, i64* %"arg'", {} addrspace(10)* %arg1, {} addrspace(10)* %"arg1'", i8* noalias nocapture dereferenceable(8) %tapeArg) 
 ; CHECK-NEXT: bb:
 ; CHECK-NEXT:   [[TAPE:%.+]] = bitcast i8* %tapeArg to i64*
 ; CHECK-NEXT:   %i6 = load i64, i64* [[TAPE]]

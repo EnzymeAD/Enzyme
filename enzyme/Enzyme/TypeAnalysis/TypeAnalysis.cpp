@@ -7408,9 +7408,11 @@ const TypeTree &TypeResults::query(Value *val) const {
 TypeTree TypeResults::queryOrTrueType(Value *val) const {
   if (auto *I = dyn_cast<Instruction>(val)) {
     if (auto MD = hasMetadata(I, "enzyme_truetype")) {
-      auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
-      size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
-      return TypeTree::fromTrueTypeMD(MD, size, DL);
+      if (val->getType()->isSized()) {
+        auto &DL = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
+        size_t size = (DL.getTypeSizeInBits(val->getType()) + 7) / 8;
+        return TypeTree::fromTrueTypeMD(MD, size, DL);
+      }
     }
   }
   return query(val);
@@ -7444,7 +7446,7 @@ bool TypeResults::allFloat(Value *val) const {
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt.isFloat();
 
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
   SmallSet<size_t, 8> offs;
@@ -7475,7 +7477,7 @@ bool TypeResults::anyFloat(Value *val, bool anythingIsFloat) const {
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt.isFloat();
 
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
   SmallSet<size_t, 8> offs;
@@ -7523,7 +7525,7 @@ bool TypeResults::anyPointer(Value *val) const {
   auto dt = q[{-1}];
   if (dt != BaseType::Anything && dt != BaseType::Unknown)
     return dt == BaseType::Pointer;
-  if (val->getType()->isTokenTy() || val->getType()->isVoidTy())
+  if (!val->getType()->isSized())
     return false;
 
   auto &dl = analyzer->fntypeinfo.Function->getParent()->getDataLayout();
