@@ -345,6 +345,9 @@ private:
   /// physical tape storage is needed.
   int *lastTapeIndex = nullptr;
   llvm::Value *tape;
+  /// If set, `tape` is a pointer to a tape of this type which stays in memory,
+  /// rather than the tape itself.
+  llvm::Type *tapeElemType = nullptr;
 
   std::map<llvm::BasicBlock *,
            llvm::ValueMap<llvm::Value *,
@@ -407,7 +410,25 @@ public:
 
   // TODO consider invariant group and/or valueInvariant group
 
-  void setTape(llvm::Value *newtape);
+  /// Set the tape of the reverse pass. If \p elemType is given, \p newtape
+  /// is a pointer to a tape of that type, whose values are loaded when needed.
+  void setTape(llvm::Value *newtape, llvm::Type *elemType = nullptr);
+
+  /// The value at index \p idx of the tape, or the whole tape if \p idx is
+  /// negative.
+  llvm::Value *loadFromTape(llvm::IRBuilder<> &B, int idx);
+
+  /// Whether \p V is a load from a tape which is kept in memory. Such a load
+  /// can be redone anywhere in the reverse pass.
+  bool isTapeLoad(const llvm::Value *V) const;
+
+  /// Re-emit a load from the in-memory tape at \p B.
+  llvm::LoadInst *reloadFromTape(llvm::IRBuilder<> &B, llvm::LoadInst *LI,
+                                 const llvm::Twine &name = "");
+
+  /// Sink loads from the in-memory tape from forward blocks to their reverse
+  /// uses so fields are only loaded on paths that need them.
+  void sinkTapeLoads();
 
   void dumpPointers();
 

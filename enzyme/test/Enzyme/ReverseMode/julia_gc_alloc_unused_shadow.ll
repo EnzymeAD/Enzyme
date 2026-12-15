@@ -89,8 +89,11 @@ attributes #0 = { allocsize(1) }
 
 ; CHECK-LABEL: define internal void @diffeunused(
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %v = load double, ptr %tapeArg, align 8
 ; CHECK-NOT:    julia.gc_alloc_obj
+; CHECK-NOT:    @free(
+; CHECK:        %v{{[0-9]*}} = load double, ptr %tapeArg, align 8
+; CHECK-NOT:    julia.gc_alloc_obj
+; CHECK-NOT:    @free(
 ; CHECK:        ret void
 
 ; The tape holds the shadow of %box and %v.
@@ -109,10 +112,11 @@ attributes #0 = { allocsize(1) }
 
 ; CHECK-LABEL: define internal void @diffeused(
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %truetape = load { ptr addrspace(10), double }, ptr %tapeArg, align 8
-; CHECK-NEXT:   %"box'mi" = extractvalue { ptr addrspace(10), double } %truetape, 0
-; CHECK:        %{{.+}} = load double, ptr addrspace(10) %"box'mi", align 8
-; CHECK-NEXT:   store double 0.000000e+00, ptr addrspace(10) %"box'mi", align 8
+; CHECK-NEXT:   %[[box:.+]] = load ptr addrspace(10), ptr %tapeArg, align 8
+; CHECK-NEXT:   %{{.+}} = load double, ptr addrspace(10) %[[box]], align 8
+; CHECK-NEXT:   store double 0.000000e+00, ptr addrspace(10) %[[box]], align 8
+; CHECK-NOT:    @free(
+; CHECK:        ret void
 
 ; No cache of the shadows of %box for the reverse pass.
 ; CHECK-LABEL: define internal void @diffeunused_loop(

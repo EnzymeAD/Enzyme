@@ -44,16 +44,18 @@ bb:
 
 ; CHECK: define internal void @diffewat({} addrspace(10)* align 16 %arg2, {} addrspace(10)* align 16 %"arg2'", i8* noalias nocapture nofree readonly dereferenceable(16) %tapeArg) 
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i8*, i8* }*
-; CHECK-NEXT:   %truetape = load { i8*, i8* }, { i8*, i8* }* %0, align 8
 ; CHECK-NEXT:   %outp = alloca {} addrspace(10)*, i64 1, align 8
-; CHECK-NEXT:   %"malloccall'mi" = extractvalue { i8*, i8* } %truetape, 0
-; CHECK-NEXT:   %malloccall = extractvalue { i8*, i8* } %truetape, 1
+; CHECK-NEXT:   %[[BC0:.+]] = bitcast i8* %tapeArg to { i8*, i8* }*
+; CHECK-NEXT:   %[[GEP0:.+]] = getelementptr inbounds { i8*, i8* }, { i8*, i8* }* %[[BC0]], i32 0, i32 0
+; CHECK-NEXT:   %"malloccall'mi" = load i8*, i8** %[[GEP0]], align 8
+; CHECK-NEXT:   %[[BC1:.+]] = bitcast i8* %tapeArg to { i8*, i8* }*
+; CHECK-NEXT:   %[[GEP1:.+]] = getelementptr inbounds { i8*, i8* }, { i8*, i8* }* %[[BC1]], i32 0, i32 1
+; CHECK-NEXT:   %malloccall = load i8*, i8** %[[GEP1]], align 8
 ; CHECK-NEXT:   %"stacked'ipc" = bitcast i8* %"malloccall'mi" to {} addrspace(10)**
 ; CHECK-NEXT:   %stacked = bitcast i8* %malloccall to {} addrspace(10)**
 ; CHECK-NEXT:   %"outp'ai" = alloca {} addrspace(10)*, i64 1, align 8
-; CHECK-NEXT:   %1 = bitcast {} addrspace(10)** %"outp'ai" to i8*
-; CHECK-NEXT:   call void @llvm.memset.p0i8.i64(i8* nonnull dereferenceable(8) dereferenceable_or_null(8) %1, i8 0, i64 8, i1 false)
+; CHECK-NEXT:   %[[OUTCAST:.+]] = bitcast {} addrspace(10)** %"outp'ai" to i8*
+; CHECK-NEXT:   call void @llvm.memset.p0i8.i64(i8* nonnull dereferenceable(8) dereferenceable_or_null(8) %[[OUTCAST]], i8 0, i64 8, i1 false)
 ; CHECK-NEXT:   %"getvalue'ipl" = load {} addrspace(10)*, {} addrspace(10)** %"stacked'ipc", align 8
 ; CHECK-NEXT:   %getvalue = load {} addrspace(10)*, {} addrspace(10)** %stacked, align 8
 ; CHECK-NEXT:   store {} addrspace(10)* %"getvalue'ipl", {} addrspace(10)** %"outp'ai", align 8
