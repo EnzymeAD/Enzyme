@@ -425,7 +425,6 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
 
   IRMapping originalToNew;
 
-  SmallPtrSet<mlir::Value, 1> returnvals;
   SmallPtrSet<mlir::Value, 1> constant_values;
   SmallPtrSet<mlir::Value, 1> nonconstant_values;
   for (auto &&[arg, act] :
