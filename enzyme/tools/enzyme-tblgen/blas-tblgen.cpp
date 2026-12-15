@@ -1914,6 +1914,16 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
       emit_runtime_condition(ruleDag, argName, "        ", "Builder2",
                              (ty == ArgType::fp), os);
     os << "      // BlasCall " << dfnc_name << "\n";
+    const StringRef guardFlag = Def->getValueAsString("guardFlag");
+    const StringRef guardScalar = Def->getValueAsString("guardScalar");
+    const bool guardFwdAlphaZero = forward && !guardFlag.empty();
+    if (guardFwdAlphaZero) {
+      if (guardScalar.empty())
+        PrintFatalError(pattern.getLoc(),
+                        "BlasCall guardFlag requires a non-empty guardScalar");
+      os << "      bool guardNZ = !cublas && !cast<ConstantInt>(first_use_"
+         << guardFlag << ")->isOne();\n";
+    }
     auto calleeIt = patternMap.find(dfnc_name);
     const TGPattern *callee =
         calleeIt != patternMap.end() ? &calleeIt->second : nullptr;
@@ -1962,13 +1972,25 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
        << "      derivcall_" << dfnc_name << " = FunctionCallee(derivcall_"
        << dfnc_name << ".getFunctionType(), newF);\n"
        << "    }\n\n";
-    os << "    auto cubcall = cast<CallInst>(Builder2.CreateCall(derivcall_"
-       << dfnc_name << ", " << argPrefix << ", Defs));\n";
-    if (ty == ArgType::fp && !resultVarName.isTriviallyEmpty()) {
-      os << "        " << resultVarName << " = cubcall;\n";
-      os << "         if (cublasv2) " << resultVarName
-         << " = Builder2.CreateLoad(fpType, " << argPrefix << "[" << argPrefix
-         << ".size()-1]);\n";
+    if (guardFwdAlphaZero) {
+      os << "    if (guardNZ) {\n"
+         << "      callIfBlasFPNonZero(Builder2, derivcall_" << dfnc_name
+         << ", getRenamedPerCallingConv(called->getName(), str_" << dfnc_name
+         << "), fpType, blasFPType, arg_" << guardScalar << ", d_"
+         << guardScalar << ", " << argPrefix << ", Defs);\n"
+         << "    } else {\n"
+         << "      Builder2.CreateCall(derivcall_" << dfnc_name << ", "
+         << argPrefix << ", Defs);\n"
+         << "    }\n";
+    } else {
+      os << "    auto cubcall = cast<CallInst>(Builder2.CreateCall(derivcall_"
+         << dfnc_name << ", " << argPrefix << ", Defs));\n";
+      if (ty == ArgType::fp && !resultVarName.isTriviallyEmpty()) {
+        os << "        " << resultVarName << " = cubcall;\n";
+        os << "         if (cublasv2) " << resultVarName
+           << " = Builder2.CreateLoad(fpType, " << argPrefix << "[" << argPrefix
+           << ".size()-1]);\n";
+      }
     }
     if (dfnc_name == "lascl") {
       os << "    }\n";

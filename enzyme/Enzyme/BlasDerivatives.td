@@ -115,9 +115,13 @@ class FAdd<string _tmp=""> {
 // else use $n
 def ld : MagicInst; // (ld $A, $transa $lda, $m, $n): 
 
-// placeholder name
-class BlasCall<string _s> {
+// placeholder name; when guardFlag and guardScalar are set on a forward-mode
+// call, skip the CPU call when that FirstUse flag has already been consumed
+// and both the scalar and its shadow (if active) are zero.
+class BlasCall<string _s, string _guardFlag = "", string _guardScalar = ""> {
   string s = _s;
+  string guardFlag = _guardFlag;
+  string guardScalar = _guardScalar;
 }
 
 // only applicable to arguments being modified
@@ -210,7 +214,7 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
   string unused = _tmp;
 }
 
-// (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB):
+// (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB[, guardAlpha]):
 // dB += alpha * op(tri(dA)) * B if side is left, and
 // dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
 // selected by uplo, without its diagonal if diag is unit.
@@ -509,7 +513,7 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   // (and multiplied from the right for side 'R').
                   (Seq<[], ["dalpha"]>
                     (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
-                    (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
+                    (BlasCall<"trmm", "dalpha", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
                     (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
                   )
                   >;
@@ -841,8 +845,8 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                       )
                     ),
                     (AfterPrimal
-                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
-                      (BlasCall<"trsm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
+                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B), $alpha),
+                      (BlasCall<"trsm", "scaled", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
                     )
                   )
                   >;
