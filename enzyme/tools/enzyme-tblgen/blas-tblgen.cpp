@@ -1521,6 +1521,11 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
     os << "        for (auto item : ";
     rev_call_arg(forward, ruleDag, pattern, pos, os, vars);
     os << ") " << argName << ".push_back(item);\n";
+    if (pattern.getName() == "trtrs" && func == "trsm" && pos == 1)
+      os << "        if (cblas && type_uplo->isIntegerTy(32) && " << argName
+         << ".back()->getType()->isIntegerTy(8))\n"
+         << "          " << argName
+         << ".back() = ConstantInt::get(type_uplo, 141);\n";
   }
   os << "        if (byRef) {\n";
   int n = 0;

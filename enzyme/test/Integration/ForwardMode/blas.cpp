@@ -1527,8 +1527,8 @@ static void trtrsTests() {
 
             my_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, B,
                       incB);
-            cblas_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, dB,
-                         incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transA, diag, N, Nrhs, 1.0, A,
+                        lda, dB, incB);
 
             checkTest(Test);
             checkMemoryTrace(inputs, "Expected " + Test, calls);
@@ -1565,8 +1565,8 @@ static void trtrsTests() {
               cblas_daxpy(inner, 1.0, tmp + j * inner, 1, dBOutSub + j * incB,
                           1);
             }
-            cblas_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, dB,
-                         incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transA, diag, N, Nrhs, 1.0, A,
+                        lda, dB, incB);
 
             checkTest(Test);
             checkMemoryTrace(inputs, "Expected " + Test, calls);

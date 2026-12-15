@@ -129,16 +129,18 @@ entry:
 ; CHECK-LABEL: define double @active_local_B(
 ; CHECK: call {{.*}}double @[[LOCAL_B:fwddiffef_local_B[^ (]*]](
 
-; Active B only: primal dtrtrs_64_, then dtrtrs_64_ on dB; no copy/trmm/axpy.
+; Active B only: primal dtrtrs_64_, then dtrsm_64_ on dB; no copy/trmm/axpy.
 ; CHECK: define internal void @[[B_ONLY]](
 ; CHECK-NOT: dcopy_64_
 ; CHECK-NOT: dtrmm_64_
 ; CHECK-NOT: daxpy_64_
 ; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %info, i64 1, i64 1, i64 1)
-; CHECK-NEXT: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, ptr %{{.+}}, i64 1, i64 1, i64 1)
+; CHECK: store i8 76, ptr %[[SIDE_B:.+]], align 1
+; CHECK: store double 1.000000e+00, ptr %[[ONE_B:.+]], align 8
+; CHECK: call void @dtrsm_64_(ptr %[[SIDE_B]], ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %[[ONE_B]], ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
-; Active A + B: primal dtrtrs_64_ FIRST, then TriMatMulAdd with -1.0, then dtrtrs_64_ on dB.
+; Active A + B: primal dtrtrs_64_ FIRST, then TriMatMulAdd with -1.0, then dtrsm_64_ on dB.
 ; CHECK: define internal void @[[AB]](
 ; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %info, i64 1, i64 1, i64 1)
 ; CHECK: store i8 76, ptr %[[SIDE_L:.+]], align 1
@@ -146,7 +148,7 @@ entry:
 ; CHECK: call void @dcopy_64_(
 ; CHECK: call void @dtrmm_64_(ptr %[[SIDE_L]], ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.m.eff{{[^,]*}}, ptr %byref.n.eff{{[^,]*}}, ptr %[[MONE]],
 ; CHECK: call void @daxpy_64_(
-; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, ptr %{{.+}}, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsm_64_(ptr %{{.+}}, ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %{{.+}}, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
 ; Const B: only primal dtrtrs_64_.
@@ -157,13 +159,13 @@ entry:
 ; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %info, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
-; Vector forward mode (width 2): primal first, then two lanes of TriMatMulAdd + dtrtrs_64_.
+; Vector forward mode (width 2): primal first, then two lanes of TriMatMulAdd + dtrsm_64_.
 ; CHECK: define internal void @[[VEC_AB]](
 ; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %info, i64 1, i64 1, i64 1)
 ; CHECK: call void @dtrmm_64_(
-; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %{{.+}}, ptr %ldb, ptr %{{.+}}, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsm_64_(ptr %{{.+}}, ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %{{.+}}, ptr %A, ptr %lda, ptr %{{.+}}, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call void @dtrmm_64_(
-; CHECK: call void @dtrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %{{.+}}, ptr %ldb, ptr %{{.+}}, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsm_64_(ptr %{{.+}}, ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %{{.+}}, ptr %A, ptr %lda, ptr %{{.+}}, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
 ; Complex ztrtrs_64_: must use {-1.0, 0.0} and {1.0, 0.0} complex constants.
@@ -174,7 +176,7 @@ entry:
 ; CHECK: call void @zcopy_64_(
 ; CHECK: call void @ztrmm_64_(ptr %{{.+}}, ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.m.eff{{[^,]*}}, ptr %byref.n.eff{{[^,]*}}, ptr %[[ZMONE]],
 ; CHECK: call void @zaxpy_64_(
-; CHECK: call void @ztrtrs_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, ptr %{{.+}}, i64 1, i64 1, i64 1)
+; CHECK: call void @ztrsm_64_(ptr %{{.+}}, ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %nrhs, ptr %{{.+}}, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
 ; Julia ejlstr$...$libblastrampoline renaming preserved.
@@ -183,16 +185,16 @@ entry:
 ; CHECK: call void @"ejlstr$dcopy_64_$libblastrampoline"(
 ; CHECK: call void @"ejlstr$dtrmm_64_$libblastrampoline"(
 ; CHECK: call void @"ejlstr$daxpy_64_$libblastrampoline"(
-; CHECK: call void @"ejlstr$dtrtrs_64_$libblastrampoline"(
+; CHECK: call void @"ejlstr$dtrsm_64_$libblastrampoline"(
 ; CHECK-NEXT: ret void
 
-; Standard i32-enum CBLAS cblas_dtrtrs: CblasLeft=141 and CblasNonUnit=131 in cblas_dtrmm.
+; Standard i32-enum CBLAS cblas_dtrtrs: CblasLeft=141 and CblasNonUnit=131 in cblas_dtrmm, CblasLeft=141 in cblas_dtrsm.
 ; CHECK: define internal void @[[CBLAS]](
 ; CHECK: call void @cblas_dtrtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i32 %n, i32 %nrhs, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %info)
 ; CHECK: call void @cblas_dcopy(
 ; CHECK: call void @cblas_dtrmm(i32 %layout, i32 141, i32 %uplo, i32 %trans, i32 131,
 ; CHECK: call void @cblas_daxpy(
-; CHECK: call void @cblas_dtrtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i32 %n, i32 %nrhs, ptr %A, i32 %lda, ptr %"B'", i32 %ldb, ptr %{{.+}})
+; CHECK: call void @cblas_dtrsm(i32 %layout, i32 141, i32 %uplo, i32 %trans, i32 %diag, i32 %n, i32 %nrhs, double 1.000000e+00, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
 ; CHECK-NEXT: ret void
 
 ; Local primal B initialization and primal trtrs call must be preserved when returnPrimal = false.
@@ -202,4 +204,4 @@ entry:
 ; CHECK: call void @dcopy_64_(
 ; CHECK: call void @dtrmm_64_(
 ; CHECK: call void @daxpy_64_(
-; CHECK: call void @dtrtrs_64_(
+; CHECK: call void @dtrsm_64_(
