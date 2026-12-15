@@ -523,3 +523,7 @@ const DagInit *TGPattern::getDuals() const {
 bool TGPattern::cacheAfterPrimal() const {
   return record->getValueAsBit("cacheAfterPrimal");
 }
+
+bool TGPattern::reverseRuleOrder() const {
+  return record->getValueAsBit("reverseRuleOrder");
+}

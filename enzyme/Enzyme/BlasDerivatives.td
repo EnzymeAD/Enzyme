@@ -49,6 +49,8 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   list<string> mutable = mutables;
   dag ArgDuals = forwardOps;
   bit cacheAfterPrimal = 0;
+  // Emit reverse-mode ArgDerivatives in reverse argument order.
+  bit reverseRuleOrder = 0;
 }
 
 
@@ -428,7 +430,7 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   >;
 
 // op(A) x = b (x overwritten with solution)
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
 def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans, diag, len, mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
@@ -771,7 +773,7 @@ def flip_uplo : IntMatchers<
 // B2 = inv(A^T) B
 // dB = inv(A^T) dB2
 // d(A^T) −= dB B2^T
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
 def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],

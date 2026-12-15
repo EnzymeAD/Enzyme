@@ -2584,10 +2584,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
   StringMap<std::string> combinedUpdaters;
   os << "      auto bb_name = Builder2.GetInsertBlock()->getName();\n";
   for (size_t iteri = 0; iteri < activeArgs.size(); iteri++) {
-    // trtrs and trsv do in reversed arg order.
-    size_t i = (pattern.getName() != "trtrs" && pattern.getName() != "trsv")
-                   ? iteri
-                   : (activeArgs.size() - 1 - iteri);
+    size_t i =
+        pattern.reverseRuleOrder() ? (activeArgs.size() - 1 - iteri) : iteri;
     std::string extraCond;
     auto rule = rules[i];
     const size_t actArg = activeArgs[i];
