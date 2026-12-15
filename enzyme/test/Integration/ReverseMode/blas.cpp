@@ -812,8 +812,7 @@ static void trmvTests() {
   int N = 7;
   double* B = (double*)malloc(sizeof(double*)*incB*N);
   double* dB = (double*)malloc(sizeof(double*)*incB*N);
-  // TODO row major
-  for (char layout : { CblasColMajor, /*CblasRowMajor */}) {
+  for (char layout : {CblasColMajor, CblasRowMajor}) {
   
   for (auto uplo : {'U', 'u', 'L', 'l'})
   
@@ -914,18 +913,19 @@ static void trmvTests() {
         inDerivative = true;
 
         auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
+        auto incA = (layout == CblasRowMajor) ? lda : 1;
 
         #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
 
         if (is_normal(transA)) {
           if (uplo == 'u' || uplo == 'U') {
             for (int i=1; i<=N; i++) {
-              cblas_daxpy(i-d, B0[i-1], dB, incB, &Aa(1, i), 1);
+              cblas_daxpy(i-d, B0[i-1], dB, incB, &Aa(1, i), incA);
             }
           } else {
             // A is lower triangular
             for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, B0[i-1], &dB[(i+d-1)*incB], incB, &Aa(i+d,i), 1);
+              cblas_daxpy(N-i+1-d, B0[i-1], &dB[(i+d-1)*incB], incB, &Aa(i+d,i), incA);
           }
         } else {
           // BLAS operation
@@ -935,11 +935,11 @@ static void trmvTests() {
           if( uplo == 'u' || uplo == 'U') {
             // A is upper triangular
             for (int i=1; i<=N; i++)
-              cblas_daxpy(i-d, dB[(i-1)*incB], B0, 1, &Aa(1, i), 1);
+              cblas_daxpy(i-d, dB[(i-1)*incB], B0, 1, &Aa(1, i), incA);
           } else {
             // A is lower triangular
             for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, dB[(i-1)*incB], &B0[i+d-1], 1, &Aa(i+d,i), 1);
+              cblas_daxpy(N-i+1-d, dB[(i-1)*incB], &B0[i+d-1], 1, &Aa(i+d,i), incA);
           }
         }
 
