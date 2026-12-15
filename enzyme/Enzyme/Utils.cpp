@@ -3685,6 +3685,182 @@ void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_fwd", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  Value *lead = off ? F->getArg(0) : nullptr;
+  assert(F->arg_size() == off + 11 &&
+         "PotrsFwd expects [layout/handle,] uplo, n, nrhs, A, lda, dA, ldda, "
+         "X, ldx, dB, lddb");
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *nrhs = F->getArg(idx++);
+  Value *A = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+  Value *dA = F->getArg(idx++);
+  Value *ldda = F->getArg(idx++);
+  Value *X = F->getArg(idx++);
+  Value *ldx = F->getArg(idx++);
+  Value *dB = F->getArg(idx++);
+  Value *lddb = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *nrhsVal = load_if_ref(EB, intType, nrhs, byRef);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *nrhsEmpty = EB.CreateICmpSLE(nrhsVal, zero);
+  Value *empty = EB.CreateOr(nEmpty, nrhsEmpty);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  Type *flagTy = uplo->getType();
+  auto makeFlag = [&](char ch, unsigned cuVal, unsigned cblasVal,
+                      const char *nm) -> Value * {
+    if (byRef) {
+      IRBuilder<> AllocaB(&F->getEntryBlock().front());
+      Value *C = ConstantInt::get(Type::getInt8Ty(Ctx), ch);
+      return castToBlasType(
+          WB, to_blas_callconv(WB, C, true, cublas, nullptr, AllocaB, nm),
+          flagTy);
+    }
+    if (cublas)
+      return ConstantInt::get(flagTy, cuVal);
+    if (flagTy->isIntegerTy(32))
+      return ConstantInt::get(flagTy, cblasVal);
+    return ConstantInt::get(flagTy, ch);
+  };
+
+  const bool isComplex = blas.floatType == "c" || blas.floatType == "z";
+  Value *sideL = makeFlag('L', 0, 141, "side.L");
+  Value *diagN = abi.nonUnitDiagArg(WB, flagTy);
+  Value *opN = makeFlag('N', 0, 111, "trans.N");
+  Value *opH = isComplex ? makeFlag('C', 2, 113, "trans.C")
+                         : makeFlag('T', 1, 112, "trans.T");
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  // A = F F^H with F = L ('L') or F = U^H ('U').
+  Value *transF = WB.CreateSelect(lower, opN, opH, "trans.F");
+  Value *transFH = WB.CreateSelect(lower, opH, opN, "trans.FH");
+
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *inner = WB.CreateSelect(rowMajor, nrhsVal, nVal, "inner");
+  Value *outer = WB.CreateSelect(rowMajor, nVal, nrhsVal, "outer");
+  Value *blasInner = abi.intArg(WB, inner, "inner");
+  Value *blasOne = abi.intArg(WB, one, "one");
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
+
+  Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
+  Value *nSize = WB.CreateZExtOrTrunc(nVal, sizeTy);
+  Value *nrhsSize = WB.CreateZExtOrTrunc(nrhsVal, sizeTy);
+  Value *count = WB.CreateMul(nSize, nrhsSize);
+  BlasTmp tmp = abi.allocTmp(WB, count, "tmp_potrs");
+
+  Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
+  Value *lddbVal = load_if_ref(WB, intType, lddb, byRef);
+  Value *smul =
+      WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
+  Value *total = WB.CreateExtractValue(smul, 0);
+  Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+  Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
+  Value *effOuterB = WB.CreateSelect(contigB, one, outer);
+  Value *blasEffInnerB =
+      abi.intArg(WB, WB.CreateSelect(contigB, total, inner), "inner.b");
+  Value *contigX = WB.CreateAnd(fits, WB.CreateICmpEQ(ldxVal, inner));
+  Value *effOuterX = WB.CreateSelect(contigX, one, outer);
+  Value *blasEffInnerX =
+      abi.intArg(WB, WB.CreateSelect(contigX, total, inner), "inner.x");
+  auto subTmp = [&](StringRef tag) {
+    if (abi.onDevice()) {
+      Value *cuN = ConstantInt::get(Type::getInt32Ty(Ctx), 0);
+      abi.call(
+          WB, "geam", 0, lead,
+          {cuN, cuN, n, nrhs, fpNegOne, tmp.arg, n, fpOne, dB, lddb, dB, lddb});
+      return;
+    }
+    emitBlasLoop(WB, effOuterB, tag, [&](Value *j) {
+      Value *Tj =
+          lookup_with_layout(WB, fpType, nullptr, tmp.arg, inner, j, nullptr);
+      Value *dBj =
+          lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
+      abi.call(WB, "axpy", 0, lead,
+               {blasEffInnerB, fpNegOne, Tj, blasOne, dBj, blasOne});
+    });
+  };
+  auto copyX = [&](StringRef tag) {
+    emitBlasLoop(WB, effOuterX, tag, [&](Value *j) {
+      Value *Xj =
+          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
+      Value *Tj =
+          lookup_with_layout(WB, fpType, nullptr, tmp.arg, inner, j, nullptr);
+      abi.call(WB, "copy", 0, lead, {blasEffInnerX, Xj, blasOne, Tj, blasOne});
+    });
+  };
+
+  // Step 1: dB = F^{-1} (dB - dF (F^H X)).
+  if (abi.onDevice()) {
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transFH, diagN, n, nrhs, fpOne, A, lda, X, ldx,
+              tmp.arg, n});
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transF, diagN, n, nrhs, fpOne, dA, ldda, tmp.arg, n,
+              tmp.arg, n});
+  } else {
+    copyX("copy1");
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transFH, diagN, n, nrhs, fpOne, A, lda, tmp.arg,
+              blasInner});
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transF, diagN, n, nrhs, fpOne, dA, ldda, tmp.arg,
+              blasInner});
+  }
+  subTmp("sub1");
+  abi.call(WB, "trsm", 4, lead,
+           {sideL, uplo, transF, diagN, n, nrhs, fpOne, A, lda, dB, lddb});
+
+  // Step 2: dB = F^{-H} (dB - dF^H X).
+  if (abi.onDevice()) {
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transFH, diagN, n, nrhs, fpOne, dA, ldda, X, ldx,
+              tmp.arg, n});
+  } else {
+    copyX("copy2");
+    abi.call(WB, "trmm", 4, lead,
+             {sideL, uplo, transFH, diagN, n, nrhs, fpOne, dA, ldda, tmp.arg,
+              blasInner});
+  }
+  subTmp("sub2");
+  abi.call(WB, "trsm", 4, lead,
+           {sideL, uplo, transFH, diagN, n, nrhs, fpOne, A, lda, dB, lddb});
+
+  abi.freeTmp(WB, tmp);
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callMemcpyStridedBlas(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                            llvm::ArrayRef<llvm::Value *> args,
                            llvm::Type *copy_retty,
