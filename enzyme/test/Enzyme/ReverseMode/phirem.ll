@@ -73,15 +73,17 @@ pass14:
 
 ; CHECK: define internal { double } @diffef(double %x, i64 %v, double %differeturn, i8* noalias nocapture nofree readonly dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i8*, double }*
-; CHECK-NEXT:   %truetape = load { i8*, double }, { i8*, double }* %0, align 8
 ; CHECK-NEXT:   %val = add i64 %v, 1
-; CHECK-NEXT:   %tapeArg1 = extractvalue { i8*, double } %truetape, 0
-; CHECK-NEXT:   %cst = extractvalue { i8*, double } %truetape, 1
-; CHECK-NEXT:   %1 = fmul fast double %differeturn, %cst
-; CHECK-NEXT:   call fastcc void @diffed(double** nocapture nofree writeonly undef, i64 %val, i8* %tapeArg1)
-; CHECK-NEXT:   %2 = insertvalue { double } undef, double %1, 0
-; CHECK-NEXT:   ret { double } %2
+; CHECK-NEXT:   %[[BC1:.+]] = bitcast i8* %tapeArg to { i8*, double }*
+; CHECK-NEXT:   %[[GEP1:.+]] = getelementptr inbounds { i8*, double }, { i8*, double }* %[[BC1]], i32 0, i32 1
+; CHECK-NEXT:   %[[CST:.+]] = load double, double* %[[GEP1]], align 8
+; CHECK-NEXT:   %[[MUL:.+]] = fmul fast double %differeturn, %[[CST]]
+; CHECK-NEXT:   %[[BC0:.+]] = bitcast i8* %tapeArg to { i8*, double }*
+; CHECK-NEXT:   %[[GEP0:.+]] = getelementptr inbounds { i8*, double }, { i8*, double }* %[[BC0]], i32 0, i32 0
+; CHECK-NEXT:   %[[SUBTAPE:.+]] = load i8*, i8** %[[GEP0]], align 8
+; CHECK-NEXT:   call fastcc void @diffed(double** nocapture nofree writeonly undef, i64 %val, i8* %[[SUBTAPE]])
+; CHECK-NEXT:   %[[RET:.+]] = insertvalue { double } undef, double %[[MUL]], 0
+; CHECK-NEXT:   ret { double } %[[RET]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal fastcc void @diffed(double** noalias nocapture writeonly "enzyme_inactive" %a0, i64 "enzyme_inactive" %a1, i8* %a7)

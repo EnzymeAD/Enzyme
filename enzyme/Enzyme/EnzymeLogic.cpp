@@ -4570,6 +4570,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                                   unnecessaryInstructions, gutils, TLI);
 
   Value *additionalValue = nullptr;
+  // If set, the tape stays in memory and this is its type.
+  Type *tapeElemType = nullptr;
   if (key.additionalType) {
     auto v = gutils->newFunc->arg_end();
     v--;
@@ -4610,7 +4612,11 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         }
       }
       IRBuilder<> BuilderZ(gutils->inversionAllocs);
-      if (!augmenteddata->tapeType->isEmptyTy()) {
+      if (!omp && !calleeFrees && !augmenteddata->tapeType->isEmptyTy()) {
+        // The tape outlives this function: keep it in memory, and load each of
+        // its values where it is needed rather than all of them up front.
+        tapeElemType = augmenteddata->tapeType;
+      } else if (!augmenteddata->tapeType->isEmptyTy()) {
         auto tapep = BuilderZ.CreatePointerCast(
             additionalValue,
             getPointerType(augmenteddata->tapeType,
@@ -4631,7 +4637,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     }
 
     // TODO here finish up making recursive structs simply pass in i8*
-    gutils->setTape(additionalValue);
+    gutils->setTape(additionalValue, tapeElemType);
   }
 
   Argument *differetval = nullptr;
@@ -4799,6 +4805,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     restoreCache(gutils, mapping, guaranteedUnreachable);
 
   gutils->eraseFictiousPHIs();
+  gutils->sinkTapeLoads();
 
   BasicBlock *entry = &gutils->newFunc->getEntryBlock();
 
@@ -4926,6 +4933,32 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
   auto nf = gutils->newFunc;
   delete gutils;
+
+  if (tapeElemType) {
+    SmallVector<LoadInst *, 8> deadLoads;
+    SmallSetVector<Value *, 16> worklist;
+    worklist.insert(additionalValue);
+    for (unsigned i = 0; i < worklist.size(); ++i) {
+      for (User *U : worklist[i]->users()) {
+        if (isa<CastInst>(U) || isa<GetElementPtrInst>(U))
+          worklist.insert(U);
+        else if (auto *LI = dyn_cast<LoadInst>(U))
+          if (LI->use_empty())
+            deadLoads.push_back(LI);
+      }
+    }
+    for (LoadInst *LI : deadLoads) {
+      Value *ptr = LI->getPointerOperand();
+      LI->eraseFromParent();
+      while (auto *I = dyn_cast_or_null<Instruction>(ptr)) {
+        if (!I->use_empty() ||
+            (!isa<GetElementPtrInst>(I) && !isa<CastInst>(I)))
+          break;
+        ptr = I->getOperand(0);
+        I->eraseFromParent();
+      }
+    }
+  }
 
   PPC.LowerAllocAddr(nf);
 

@@ -60,5 +60,8 @@ bb:
 
 ; CHECK: define internal void @diffef(i64 %i5, i64* noalias %i4, float* noalias %i13, float* %"i13'", float* noalias %i12, float* %"i12'", i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: bb:
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to i64*
-; CHECK-NEXT:   %i9 = load i64, i64* %0, align 4, !enzyme_mustcache
+; CHECK-NEXT:   %i6 = icmp ult i64 %i5, 2
+; CHECK-NEXT:   br i1 %i6, label %invertbb48, label %bb7
+; CHECK: bb7:
+; CHECK-NEXT:   %[[TAPE:.+]] = bitcast i8* %tapeArg to i64*
+; CHECK-NEXT:   %i9 = load i64, i64* %[[TAPE]], align 4

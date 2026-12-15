@@ -6,8 +6,9 @@
 
 ; The tape of @big holds 1280 scalars, more than -enzyme-max-tape-fields, so
 ; it is kept in heap memory: the augmented function returns a pointer, the
-; caller caches the pointer for each iteration, and the reverse pass loads and
-; frees the tape. The small tape of @small is still returned by value.
+; caller caches the pointer for each iteration, the reverse pass lazily loads
+; fields from the tape pointer, and the caller frees the tape after the reverse
+; call returns. The small tape of @small is still returned by value.
 ; By default every tape is returned by value.
 
 ; DEFAULT: define internal { <640 x double>, <640 x double> } @augmented_big(
@@ -142,12 +143,19 @@ run:
 
 ; CHECK: define internal ptr @augmented_big(ptr {{.*}}%x, ptr {{.*}}%"x'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %malloccall = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
-; CHECK: ret ptr %malloccall
+; CHECK-NEXT: %[[tapemem:(malloccall|tapemem)]] = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
+; CHECK: ret ptr %[[tapemem]]
 
 ; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16384) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
+; CHECK-NOT: load { <640 x double>, <640 x double> }
+; CHECK-NOT: @free(
+; CHECK: %[[B:.+]] = load <640 x double>, ptr %{{.+}}, align 8192
+; CHECK-NEXT: {{.*}}call fast <640 x double> @llvm.cos.v640f64(<640 x double> %[[B]])
+; CHECK: %[[A:.+]] = load <640 x double>, ptr %tapeArg, align 8192
+; CHECK-NEXT: {{.*}}call fast <640 x double> @llvm.cos.v640f64(<640 x double> %[[A]])
+; CHECK-NOT: @free(
+; CHECK: ret void
 
 ; CALLEEFREE: define void @dsplit(
 ; CALLEEFREE: call ptr @augmented_big(ptr %x, ptr %dx)

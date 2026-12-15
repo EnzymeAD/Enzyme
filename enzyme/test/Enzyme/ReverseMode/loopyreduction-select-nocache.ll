@@ -88,7 +88,7 @@ declare void @__enzyme_reverse(...)
 
 ; CHECK: define internal void @diffemaxred(ptr noalias {{.*}}%x, ptr {{.*}}%"x'", i64 %n, ptr noalias {{.*}}%out, ptr {{.*}}%"out'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %truetape = load ptr, ptr %tapeArg, align 8, !enzyme_mustcache
+; CHECK-NEXT:   %[[truetape:.+]] = load ptr, ptr %tapeArg, align 8
 ; CHECK-NEXT:   %[[rnm2:.+]] = add i64 %n, -2
 ; CHECK-NEXT:   br label %loop
 
@@ -96,7 +96,7 @@ declare void @__enzyme_reverse(...)
 ; CHECK-NEXT:   %[[idx:.+]] = phi i64 [ 0, %entry ], [ %[[idxn:.+]], %loop ]
 ; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %loop ], [ 0, %entry ]
 ; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
-; CHECK-NEXT:   %[[rcptr:.+]] = getelementptr inbounds {{(nuw )?}}i1, ptr %truetape, i64 %iv
+; CHECK-NEXT:   %[[rcptr:.+]] = getelementptr inbounds {{(nuw )?}}{{(i1|i8)}}, ptr %[[truetape]], i64 %iv
 ; CHECK-NEXT:   %c = load i1, ptr %[[rcptr]], align 1, !invariant.group
 ; CHECK-NEXT:   %[[idxn]] = select i1 %c, i64 %iv.next, i64 %[[idx]]
 ; CHECK-NEXT:   %i.next = add nuw i64 %iv.next, 1
@@ -107,7 +107,7 @@ declare void @__enzyme_reverse(...)
 ; CHECK-NEXT:   %[[dx0old:.+]] = load double, ptr %"x'", align 8{{.*}}
 ; CHECK-NEXT:   %[[dx0new:.+]] = fadd fast double %[[dx0old]], %[[x0de:.+]]
 ; CHECK-NEXT:   store double %[[dx0new]], ptr %"x'", align 8{{.*}}
-; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %truetape), !enzyme_cache_free
+; CHECK-NEXT:   {{(tail )?}}call void @free(ptr nonnull %[[truetape]]), !enzyme_cache_free
 ; CHECK-NEXT:   ret void
 
 ; CHECK: invertloop:

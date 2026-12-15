@@ -109,5 +109,5 @@ define void @caller(ptr %pp, ptr %dpp, ptr %q, ptr %dq, ptr %r, ptr %dr, i64 %n)
 ; CHECK-NEXT:   ret ptr null
 
 ; CHECK-LABEL: define internal void @diffeint_and_double(
-; CHECK:   %"p'il_phi" = extractvalue { ptr, double } %truetape, 0
-; CHECK:   load { i64, double }, ptr %"p'il_phi", align 8
+; CHECK:   %[[dp2:.+]] = load ptr, ptr %tapeArg, align 8
+; CHECK:   load { i64, double }, ptr %[[dp2]], align 8

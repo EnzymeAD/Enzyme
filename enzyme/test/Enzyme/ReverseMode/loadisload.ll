@@ -1695,37 +1695,39 @@ declare void @free(i8* %0)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"iv'ac" = alloca i64, align 8
 ; CHECK-NEXT:   %"iv1'ac" = alloca i64, align 8
-; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i64*, i1** }*
-; CHECK-NEXT:   %truetape = load { i64*, i1** }, { i64*, i1** }* %0, align 8
 ; CHECK-NEXT:   %"arrayref'de" = alloca float, align 4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"arrayref'de", align 4
-; CHECK-NEXT:   %1 = extractvalue { i64*, i1** } %truetape, 0
+; CHECK-NEXT:   %[[BC0:.+]] = bitcast i8* %tapeArg to { i64*, i1** }*
+; CHECK-NEXT:   %[[GEP0:.+]] = getelementptr inbounds { i64*, i1** }, { i64*, i1** }* %[[BC0]], i32 0, i32 0
+; CHECK-NEXT:   %[[CACHE0:.+]] = load i64*, i64** %[[GEP0]], align 8
 ; CHECK-NEXT:   %mdyncache_fromtape_cache = alloca i64*, align 8
-; CHECK-NEXT:   store i64* %1, i64** %mdyncache_fromtape_cache, align 8
-; CHECK-NEXT:   %2 = extractvalue { i64*, i1** } %truetape, 1
+; CHECK-NEXT:   store i64* %[[CACHE0]], i64** %mdyncache_fromtape_cache, align 8
+; CHECK-NEXT:   %[[BC1:.+]] = bitcast i8* %tapeArg to { i64*, i1** }*
+; CHECK-NEXT:   %[[GEP1:.+]] = getelementptr inbounds { i64*, i1** }, { i64*, i1** }* %[[BC1]], i32 0, i32 1
+; CHECK-NEXT:   %[[CACHE1:.+]] = load i1**, i1*** %[[GEP1]], align 8
 ; CHECK-NEXT:   %mdyncache_fromtape_cache6 = alloca i1**, align 8
-; CHECK-NEXT:   store i1** %2, i1*** %mdyncache_fromtape_cache6, align 8
+; CHECK-NEXT:   store i1** %[[CACHE1]], i1*** %mdyncache_fromtape_cache6, align 8
 ; CHECK-NEXT:   br label %L68
 
 ; CHECK: L68:    
 ; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %L123 ], [ 0, %entry ]
 ; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
-; CHECK-NEXT:   %3 = load i64*, i64** %mdyncache_fromtape_cache, align 8
-; CHECK-NEXT:   %4 = getelementptr inbounds i64, i64* %3, i64 %iv
-; CHECK-NEXT:   %a29 = load i64, i64* %4, align 8
-; CHECK-NEXT:   %5 = add nsw i64 %a29, 1
-; CHECK-NEXT:   %6 = load i1**, i1*** %mdyncache_fromtape_cache6, align 8
-; CHECK-NEXT:   %7 = getelementptr inbounds i1*, i1** %6, i64 %iv
+; CHECK-NEXT:   %[[L68_C0:.+]] = load i64*, i64** %mdyncache_fromtape_cache, align 8
+; CHECK-NEXT:   %[[L68_P0:.+]] = getelementptr inbounds i64, i64* %[[L68_C0]], i64 %iv
+; CHECK-NEXT:   %a29 = load i64, i64* %[[L68_P0]], align 8
+; CHECK-NEXT:   %[[L68_ADD:.+]] = add nsw i64 %a29, 1
+; CHECK-NEXT:   %[[L68_C1:.+]] = load i1**, i1*** %mdyncache_fromtape_cache6, align 8
+; CHECK-NEXT:   %[[L68_P1:.+]] = getelementptr inbounds i1*, i1** %[[L68_C1]], i64 %iv
 ; CHECK-NEXT:   br label %L86
 
 ; CHECK: L86:                                              ; preds = %L86, %L68
 ; CHECK-NEXT:   %iv1 = phi i64 [ %iv.next2, %L86 ], [ 0, %L68 ]
 ; CHECK-NEXT:   %iv.next2 = add nuw nsw i64 %iv1, 1
-; CHECK-NEXT:   %8 = load i1**, i1*** %mdyncache_fromtape_cache6, align 8,
-; CHECK-NEXT:   %9 = getelementptr inbounds i1*, i1** %8, i64 %iv
-; CHECK-NEXT:   %10 = load i1*, i1** %9, align 8
-; CHECK-NEXT:   %11 = getelementptr inbounds i1, i1* %10, i64 %iv1
-; CHECK-NEXT:   %tapeArg3 = load i1, i1* %11, align 1
+; CHECK-NEXT:   %[[L86_C1:.+]] = load i1**, i1*** %mdyncache_fromtape_cache6, align 8,
+; CHECK-NEXT:   %[[L86_P1:.+]] = getelementptr inbounds i1*, i1** %[[L86_C1]], i64 %iv
+; CHECK-NEXT:   %[[L86_INNER:.+]] = load i1*, i1** %[[L86_P1]], align 8
+; CHECK-NEXT:   %[[L86_PI:.+]] = getelementptr inbounds i1, i1* %[[L86_INNER]], i64 %iv1
+; CHECK-NEXT:   %tapeArg3 = load i1, i1* %[[L86_PI]], align 1
 ; CHECK-NEXT:   %.not75 = icmp eq i64 %iv1, %a29
 ; CHECK-NEXT:   br i1 %.not75, label %L123, label %L86
 
@@ -1737,70 +1739,70 @@ declare void @free(i8* %0)
 ; CHECK-NEXT:   br label %invertL134
 
 ; CHECK: invertentry:                                      ; preds = %invertL68
-; CHECK-NEXT:   %12 = load float, float* %"arrayref'de", align 4
-; CHECK-NEXT:   %13 = insertvalue { float } undef, float %12, 0
-; CHECK-NEXT:   %14 = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[RETVAL:.+]] = load float, float* %"arrayref'de", align 4
+; CHECK-NEXT:   %[[RETSTRUCT:.+]] = insertvalue { float } undef, float %[[RETVAL]], 0
+; CHECK-NEXT:   %[[IE_IV0:.+]] = load i64, i64* %"iv'ac", align 8
 ; CHECK-NEXT:   %forfree = load i64*, i64** %mdyncache_fromtape_cache, align 8
-; CHECK-NEXT:   %15 = bitcast i64* %forfree to i8*
-; CHECK-NEXT:   tail call void @free(i8* nonnull %15)
-; CHECK-NEXT:   %16 = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[FF0:.+]] = bitcast i64* %forfree to i8*
+; CHECK-NEXT:   tail call void @free(i8* nonnull %[[FF0]])
+; CHECK-NEXT:   %[[IE_IV1:.+]] = load i64, i64* %"iv'ac", align 8
 ; CHECK-NEXT:   %forfree7 = load i1**, i1*** %mdyncache_fromtape_cache6, align 8
-; CHECK-NEXT:   %17 = bitcast i1** %forfree7 to i8*
-; CHECK-NEXT:   tail call void @free(i8* nonnull %17)
-; CHECK-NEXT:   ret { float } %13
+; CHECK-NEXT:   %[[FF1:.+]] = bitcast i1** %forfree7 to i8*
+; CHECK-NEXT:   tail call void @free(i8* nonnull %[[FF1]])
+; CHECK-NEXT:   ret { float } %[[RETSTRUCT]]
 
 ; CHECK: invertL68:                                        ; preds = %invertL86
-; CHECK-NEXT:   %18 = load i64, i64* %"iv'ac", align 8
-; CHECK-NEXT:   %19 = icmp eq i64 %18, 0
-; CHECK-NEXT:   %20 = xor i1 %19, true
-; CHECK-NEXT:   %21 = load i64, i64* %"iv'ac", align 8
-; CHECK-NEXT:   %22 = load i64, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   %[[IL68_IV0:.+]] = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[IL68_CMP:.+]] = icmp eq i64 %[[IL68_IV0]], 0
+; CHECK-NEXT:   %[[IL68_NOT:.+]] = xor i1 %[[IL68_CMP]], true
+; CHECK-NEXT:   %[[IL68_IV1:.+]] = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[IL68_IV2:.+]] = load i64, i64* %"iv1'ac", align 8
 ; CHECK-NEXT:   %_unwrap = load i1**, i1*** %mdyncache_fromtape_cache6, align 8
-; CHECK-NEXT:   %_unwrap8 = getelementptr inbounds i1*, i1** %_unwrap, i64 %21
+; CHECK-NEXT:   %_unwrap8 = getelementptr inbounds i1*, i1** %_unwrap, i64 %[[IL68_IV1]]
 ; CHECK-NEXT:   %forfree9 = load i1*, i1** %_unwrap8, align 8
-; CHECK-NEXT:   %23 = bitcast i1* %forfree9 to i8*
-; CHECK-NEXT:   tail call void @free(i8* nonnull %23)
-; CHECK-NEXT:   br i1 %19, label %invertentry, label %incinvertL68
+; CHECK-NEXT:   %[[FF9:.+]] = bitcast i1* %forfree9 to i8*
+; CHECK-NEXT:   tail call void @free(i8* nonnull %[[FF9]])
+; CHECK-NEXT:   br i1 %[[IL68_CMP]], label %invertentry, label %incinvertL68
 
 ; CHECK: incinvertL68:                                     ; preds = %invertL68
-; CHECK-NEXT:   %24 = load i64, i64* %"iv'ac", align 8
-; CHECK-NEXT:   %25 = add nsw i64 %24, -1
-; CHECK-NEXT:   store i64 %25, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[INC68_IV:.+]] = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[INC68_DEC:.+]] = add nsw i64 %[[INC68_IV]], -1
+; CHECK-NEXT:   store i64 %[[INC68_DEC]], i64* %"iv'ac", align 8
 ; CHECK-NEXT:   br label %invertL123
 
 ; CHECK: invertL86:                                        ; preds = %mergeinvertL86_L123, %incinvertL86
-; CHECK-NEXT:   %26 = load i64, i64* %"iv1'ac", align 8
-; CHECK-NEXT:   %27 = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[IL86_IV1:.+]] = load i64, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   %[[IL86_IV0:.+]] = load i64, i64* %"iv'ac", align 8
 ; CHECK-NEXT:   %_unwrap12 = load i1**, i1*** %mdyncache_fromtape_cache6, align 8
-; CHECK-NEXT:   %_unwrap13 = getelementptr inbounds i1*, i1** %_unwrap12, i64 %27
+; CHECK-NEXT:   %_unwrap13 = getelementptr inbounds i1*, i1** %_unwrap12, i64 %[[IL86_IV0]]
 ; CHECK-NEXT:   %_unwrap14 = load i1*, i1** %_unwrap13, align 8
-; CHECK-NEXT:   %_unwrap15 = getelementptr inbounds i1, i1* %_unwrap14, i64 %26
+; CHECK-NEXT:   %_unwrap15 = getelementptr inbounds i1, i1* %_unwrap14, i64 %[[IL86_IV1]]
 ; CHECK-NEXT:   %tapeArg3_unwrap = load i1, i1* %_unwrap15, align 1
-; CHECK-NEXT:   %28 = call fastcc { float } @diffejulia_gelu_1439(float %arrayref, i1 %tapeArg3_unwrap)
-; CHECK-NEXT:   %29 = extractvalue { float } %28, 0
-; CHECK-NEXT:   %30 = load float, float* %"arrayref'de", align 4
-; CHECK-NEXT:   %31 = fadd fast float %30, %29
-; CHECK-NEXT:   store float %31, float* %"arrayref'de", align 4
-; CHECK-NEXT:   %32 = load i64, i64* %"iv1'ac", align 8
-; CHECK-NEXT:   %33 = icmp eq i64 %32, 0
-; CHECK-NEXT:   %34 = xor i1 %33, true
-; CHECK-NEXT:   br i1 %33, label %invertL68, label %incinvertL86
+; CHECK-NEXT:   %[[GELU:.+]] = call fastcc { float } @diffejulia_gelu_1439(float %arrayref, i1 %tapeArg3_unwrap)
+; CHECK-NEXT:   %[[GELUV:.+]] = extractvalue { float } %[[GELU]], 0
+; CHECK-NEXT:   %[[AROLD:.+]] = load float, float* %"arrayref'de", align 4
+; CHECK-NEXT:   %[[ARNEW:.+]] = fadd fast float %[[AROLD]], %[[GELUV]]
+; CHECK-NEXT:   store float %[[ARNEW]], float* %"arrayref'de", align 4
+; CHECK-NEXT:   %[[IL86_IV1B:.+]] = load i64, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   %[[IL86_CMP:.+]] = icmp eq i64 %[[IL86_IV1B]], 0
+; CHECK-NEXT:   %[[IL86_NOT:.+]] = xor i1 %[[IL86_CMP]], true
+; CHECK-NEXT:   br i1 %[[IL86_CMP]], label %invertL68, label %incinvertL86
 
 ; CHECK: incinvertL86:                                     ; preds = %invertL86
-; CHECK-NEXT:   %35 = load i64, i64* %"iv1'ac", align 8
-; CHECK-NEXT:   %36 = add nsw i64 %35, -1
-; CHECK-NEXT:   store i64 %36, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   %[[INC86_IV:.+]] = load i64, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   %[[INC86_DEC:.+]] = add nsw i64 %[[INC86_IV]], -1
+; CHECK-NEXT:   store i64 %[[INC86_DEC]], i64* %"iv1'ac", align 8
 ; CHECK-NEXT:   br label %invertL86
 
 ; CHECK: invertL123:                                       ; preds = %mergeinvertL68_L134, %incinvertL68
-; CHECK-NEXT:   %37 = load i64, i64* %"iv'ac", align 8
-; CHECK-NEXT:   %38 = load i64*, i64** %mdyncache_fromtape_cache, align 8
-; CHECK-NEXT:   %39 = getelementptr inbounds i64, i64* %38, i64 %37
-; CHECK-NEXT:   %40 = load i64, i64* %39, align 8
+; CHECK-NEXT:   %[[IL123_IV:.+]] = load i64, i64* %"iv'ac", align 8
+; CHECK-NEXT:   %[[IL123_C0:.+]] = load i64*, i64** %mdyncache_fromtape_cache, align 8
+; CHECK-NEXT:   %[[IL123_P0:.+]] = getelementptr inbounds i64, i64* %[[IL123_C0]], i64 %[[IL123_IV]]
+; CHECK-NEXT:   %[[IL123_LIM:.+]] = load i64, i64* %[[IL123_P0]], align 8
 ; CHECK-NEXT:   br label %mergeinvertL86_L123
 
 ; CHECK: mergeinvertL86_L123:                              ; preds = %invertL123
-; CHECK-NEXT:   store i64 %40, i64* %"iv1'ac", align 8
+; CHECK-NEXT:   store i64 %[[IL123_LIM]], i64* %"iv1'ac", align 8
 ; CHECK-NEXT:   br label %invertL86
 
 ; CHECK: invertL134:                                       ; preds = %L134
