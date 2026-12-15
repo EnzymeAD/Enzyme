@@ -215,10 +215,18 @@ class TriMatMulAdd<string _tmp> {
   string unused = _tmp;
 }
 
-// (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, dA, x, dx):
-// dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA selected by uplo,
-// without its diagonal if diag is unit.
+// (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, alpha, dA, x, dx):
+// dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA selected
+// by uplo, without its diagonal if diag is unit.
 class TriVecMulAdd<string _tmp> {
+  string unused = _tmp;
+}
+
+// (TriRank1Update $layout, $uplo, $trans, $diag, $n, alpha, u, v, dA):
+// dA += alpha * tri(u * v^T) if trans is normal, and
+// dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
+// dA, skipping the diagonal if diag is unit.
+class TriRank1Update<string _tmp> {
   string unused = _tmp;
 }
 
@@ -405,7 +413,24 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   // FWD: dx = op(A) dx + op(tri(dA)) x
                   (Seq<[], []>
                     (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x)),
-                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, (Shadow $A), $x, (Shadow $x))
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $A), $x, (Shadow $x))
+                  )
+                  >;
+
+// op(A) x = b (x overwritten with solution)
+def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
+                  ["x"], [cblas_layout, uplo, trans, diag, len, mld<["uplo", "n", "n"]>, vinc<["n"]>],
+                  [
+                  // Processed in reverse order (x before A): first solve
+                  // dx := op(A)^{-T} dx, then accumulate dA -= tri(dx * x^T)
+                  // (or tri(x * dx^T) when transposed) using post-primal x.
+                  /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $x), $x, (Shadow $A)),
+                  /* x      */  (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
+                  ],
+                  // FWD, after the primal: dx = op(A) \ (dx - op(tri(dA)) x)
+                  (AfterPrimal
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $A), $x, (Shadow $x)),
+                    (BlasCall<"trsv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x))
                   )
                   >;
 // 

@@ -2658,15 +2658,26 @@ void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::ArrayRef<llvm::Value *> args,
                       llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
-/// Emit dx += op(tri(dA)) * x, where tri(dA) is the triangle of dA that uplo
-/// selects, without its diagonal if diag is unit.
-/// \p args are [layout or handle,] uplo, trans, diag, n, dA, lda, x, incx, dx,
-/// incdx.
+/// Emit dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA that
+/// uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, alpha, dA, lda, x,
+/// incx, dx, incdx.
 void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *blasFPType,
                       llvm::Type *blasIntType, llvm::Type *vecType,
                       llvm::ArrayRef<llvm::Value *> args,
                       llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Emit dA += alpha * tri(u * v^T) if trans is normal, and
+/// dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
+/// dA and skipping the diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, alpha, u, incu, v,
+/// incv, dA, ldda.
+void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by
