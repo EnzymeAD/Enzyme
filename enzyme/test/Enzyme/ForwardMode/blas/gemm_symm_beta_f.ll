@@ -89,6 +89,12 @@ entry:
   ret void
 }
 
+define void @cublas_gemm_beta_A(ptr %handle, i32 %ta, i32 %tb, i32 %m, i32 %n, i32 %k, ptr %alpha, ptr %A, ptr %dA, i32 %lda, ptr %B, i32 %ldb, ptr %beta, ptr %dbeta, ptr %C, ptr %dC, i32 %ldc) {
+entry:
+  call void (...) @__enzyme_fwddiff(ptr @f_cublas_dgemm, metadata !"enzyme_const", ptr %handle, metadata !"enzyme_const", i32 %ta, metadata !"enzyme_const", i32 %tb, metadata !"enzyme_const", i32 %m, metadata !"enzyme_const", i32 %n, metadata !"enzyme_const", i32 %k, metadata !"enzyme_const", ptr %alpha, metadata !"enzyme_dup", ptr %A, ptr %dA, metadata !"enzyme_const", i32 %lda, metadata !"enzyme_const", ptr %B, metadata !"enzyme_const", i32 %ldb, metadata !"enzyme_dup", ptr %beta, ptr %dbeta, metadata !"enzyme_dup", ptr %C, ptr %dC, metadata !"enzyme_const", i32 %ldc)
+  ret void
+}
+
 define void @f_dsymm(ptr %side, ptr %uplo, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %beta, ptr %C, ptr %ldc) {
 entry:
   call void @dsymm_64_(ptr %side, ptr %uplo, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %beta, ptr %C, ptr %ldc, i64 1, i64 1)
@@ -129,6 +135,8 @@ entry:
 ; CHECK: call void @[[CBLAS_GEMM:fwddiffef_cblas_dgemm[^ (]*]](
 ; CHECK-LABEL: define void @cublas_gemm_beta(
 ; CHECK: call void @[[CUBLAS_GEMM:fwddiffef_cublas_dgemm[^ (]*]](
+; CHECK-LABEL: define void @cublas_gemm_beta_A(
+; CHECK: call void @[[CUBLAS_GEMM_A:fwddiffef_cublas_dgemm[^ (]*]](
 ; CHECK-LABEL: define void @symm_beta_A(
 ; CHECK: call void @[[SYMM_BA:fwddiffef_dsymm[^ (]*]](
 ; CHECK-LABEL: define void @cblas_symm_beta_only(
@@ -195,10 +203,21 @@ entry:
 ; CHECK: call void @cblas_dgemm(i32 %layout, i32 %ta, i32 %tb, i32 %m, i32 %n, i32 %k, double %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb, double %beta, ptr %C, i32 %ldc)
 ; CHECK-NEXT: ret void
 
-; cuBLAS gemm with active beta only: passes handle to cublasDscal_v2 and cublasDaxpy_v2.
+; cuBLAS gemm with active beta only: single cublasDgeam(dbeta, C, beta, dC -> dC).
 ; CHECK: define internal void @[[CUBLAS_GEMM]](
-; CHECK: call {{.*}}@cublasDscal_v2(ptr %handle, i32 %{{[^,]+}}, ptr %beta, ptr %{{[^,]+}}, i32 1)
-; CHECK: call {{.*}}@cublasDaxpy_v2(ptr %handle, i32 %{{[^,]+}}, ptr %"beta'", ptr %{{[^,]+}}, i32 1, ptr %{{[^,]+}}, i32 1)
+; CHECK-NOT: cublasDscal_v2
+; CHECK-NOT: cublasDaxpy_v2
+; CHECK: call {{.*}}@cublasDgeam(ptr %handle, i32 0, i32 0, i32 %m, i32 %n, ptr %"beta'", ptr %C, i32 %ldc, ptr %beta, ptr %"C'", i32 %ldc, ptr %"C'", i32 %ldc)
+; CHECK: call i32 @cublasDgemm_v2(ptr %handle,
+; CHECK-NEXT: ret void
+
+; cuBLAS gemm with active beta + A: derivative cublasDgemm_v2(beta) then 7-arg MatAxpby as cublasDgeam(dbeta, C, 1.0, dC -> dC).
+; CHECK: define internal void @[[CUBLAS_GEMM_A]](
+; CHECK-NOT: cublasDscal_v2
+; CHECK-NOT: cublasDaxpy_v2
+; CHECK: call {{.*}}@cublasDgemm_v2(ptr %handle, i32 %ta, i32 %tb, i32 %m, i32 %n, i32 %k, ptr %alpha, ptr %"A'", i32 %lda, ptr %B, i32 %ldb, ptr %beta, ptr %"C'", i32 %ldc)
+; CHECK: store double 1.000000e+00, ptr %[[FP_ONE:.+]], align 8
+; CHECK: call {{.*}}@cublasDgeam(ptr %handle, i32 0, i32 0, i32 %m, i32 %n, ptr %"beta'", ptr %C, i32 %ldc, ptr %[[FP_ONE]], ptr %"C'", i32 %ldc, ptr %"C'", i32 %ldc)
 ; CHECK: call i32 @cublasDgemm_v2(ptr %handle,
 ; CHECK-NEXT: ret void
 

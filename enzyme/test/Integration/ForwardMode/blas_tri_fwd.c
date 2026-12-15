@@ -699,6 +699,175 @@ __attribute__((noinline)) void cblas_dtrtrs(int layout, int uplo, int trans,
 }
 
 // ============================================================================
+// Mock cuBLAS v2 and CUDA runtime implementations (with allocation tracking)
+// ============================================================================
+
+enum {
+  CUBLAS_OP_N = 0,
+  CUBLAS_OP_T = 1,
+  CUBLAS_OP_C = 2,
+  CUBLAS_FILL_MODE_LOWER = 0,
+  CUBLAS_FILL_MODE_UPPER = 1,
+  CUBLAS_DIAG_NON_UNIT = 0,
+  CUBLAS_DIAG_UNIT = 1,
+  CUBLAS_SIDE_LEFT = 0,
+  CUBLAS_SIDE_RIGHT = 1
+};
+
+volatile int g_cuda_alloc_count = 0;
+volatile int g_cuda_live_allocs = 0;
+
+__attribute__((noinline)) int cudaMalloc(void **devPtr, size_t size) {
+  *devPtr = malloc(size ? size : 1);
+  assert(*devPtr != NULL);
+  g_cuda_alloc_count++;
+  g_cuda_live_allocs++;
+  return 0;
+}
+
+__attribute__((noinline)) int cudaFree(void *devPtr) {
+  if (devPtr) {
+    free(devPtr);
+    g_cuda_live_allocs--;
+  }
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDcopy_v2(void *handle, int n,
+                                             const double *x, int incx,
+                                             double *y, int incy) {
+  (void)handle;
+  dcopy_(&n, x, &incx, y, &incy);
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDaxpy_v2(void *handle, int n,
+                                             const double *alpha,
+                                             const double *x, int incx,
+                                             double *y, int incy) {
+  (void)handle;
+  daxpy_(&n, alpha, x, &incx, y, &incy);
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDgeam(void *handle, int transa, int transb,
+                                          int m, int n, const double *alpha_p,
+                                          const double *A, int lda,
+                                          const double *beta_p, const double *B,
+                                          int ldb, double *C, int ldc) {
+  (void)handle;
+  assert(transa == CUBLAS_OP_N || transa == CUBLAS_OP_T ||
+         transa == CUBLAS_OP_C);
+  assert(transb == CUBLAS_OP_N || transb == CUBLAS_OP_T ||
+         transb == CUBLAS_OP_C);
+  if (m <= 0 || n <= 0)
+    return 0;
+  double alpha = *alpha_p;
+  double beta = *beta_p;
+  // cuBLAS documents that A (B) need not be a valid input if alpha (beta) is
+  // zero. The derivative rules rely on this to clear a matrix that may hold
+  // NaNs, so a matrix whose scalar is zero is not read here either.
+  double *tmp = (double *)malloc(sizeof(double) * (size_t)(m * n));
+  for (int i = 0; i < m; i++) {
+    for (int j = 0; j < n; j++) {
+      double val = 0.0;
+      if (alpha != 0.0) {
+        double aij = (transa == CUBLAS_OP_N) ? A[i + j * lda] : A[j + i * lda];
+        val += alpha * aij;
+      }
+      if (beta != 0.0) {
+        double bij = (transb == CUBLAS_OP_N) ? B[i + j * ldb] : B[j + i * ldb];
+        val += beta * bij;
+      }
+      tmp[i + j * m] = val;
+    }
+  }
+  for (int i = 0; i < m; i++)
+    for (int j = 0; j < n; j++)
+      C[i + j * ldc] = tmp[i + j * m];
+  free(tmp);
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDtrmv_v2(void *handle, int uplo, int trans,
+                                             int diag, int n, const double *A,
+                                             int lda, double *x, int incx) {
+  (void)handle;
+  assert(uplo == CUBLAS_FILL_MODE_LOWER || uplo == CUBLAS_FILL_MODE_UPPER);
+  assert(trans == CUBLAS_OP_N || trans == CUBLAS_OP_T || trans == CUBLAS_OP_C);
+  assert(diag == CUBLAS_DIAG_NON_UNIT || diag == CUBLAS_DIAG_UNIT);
+  ref_dtrmv_impl(/*colMajor=*/1, uplo == CUBLAS_FILL_MODE_LOWER,
+                 trans != CUBLAS_OP_N, diag == CUBLAS_DIAG_UNIT, n, A, lda, x,
+                 incx);
+  return 0;
+}
+
+__attribute__((noinline)) int
+cublasDtrmm_v2(void *handle, int side, int uplo, int trans, int diag, int m,
+               int n, const double *alpha_p, const double *A, int lda,
+               const double *B, int ldb, double *C, int ldc) {
+  (void)handle;
+  assert(side == CUBLAS_SIDE_LEFT || side == CUBLAS_SIDE_RIGHT);
+  assert(uplo == CUBLAS_FILL_MODE_LOWER || uplo == CUBLAS_FILL_MODE_UPPER);
+  assert(trans == CUBLAS_OP_N || trans == CUBLAS_OP_T || trans == CUBLAS_OP_C);
+  assert(diag == CUBLAS_DIAG_NON_UNIT || diag == CUBLAS_DIAG_UNIT);
+  if (m <= 0 || n <= 0)
+    return 0;
+  double alpha = *alpha_p;
+  if (alpha == 0.0) {
+    for (int i = 0; i < m; i++)
+      for (int j = 0; j < n; j++)
+        C[i + j * ldc] = 0.0;
+    return 0;
+  }
+  int left = (side == CUBLAS_SIDE_LEFT);
+  int lower = (uplo == CUBLAS_FILL_MODE_LOWER);
+  int tr = (trans != CUBLAS_OP_N);
+  int unit = (diag == CUBLAS_DIAG_UNIT);
+  double *tmp = (double *)malloc(sizeof(double) * (size_t)(m * n));
+  for (int i = 0; i < m; i++)
+    for (int j = 0; j < n; j++)
+      tmp[i + j * m] = B[i + j * ldb];
+  for (int i = 0; i < m; i++) {
+    for (int j = 0; j < n; j++) {
+      double sum = 0.0;
+      if (left) {
+        for (int k = 0; k < m; k++) {
+          double aik = read_tri_real(A, lda, 1, lower, tr, unit, i, k);
+          if (aik != 0.0)
+            sum += aik * tmp[k + j * m];
+        }
+      } else {
+        for (int k = 0; k < n; k++) {
+          double akj = read_tri_real(A, lda, 1, lower, tr, unit, k, j);
+          if (akj != 0.0)
+            sum += tmp[i + k * m] * akj;
+        }
+      }
+      C[i + j * ldc] = alpha * sum;
+    }
+  }
+  free(tmp);
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDtrsm_v2(void *handle, int side, int uplo,
+                                             int trans, int diag, int m, int n,
+                                             const double *alpha_p,
+                                             const double *A, int lda,
+                                             double *B, int ldb) {
+  (void)handle;
+  assert(side == CUBLAS_SIDE_LEFT || side == CUBLAS_SIDE_RIGHT);
+  assert(uplo == CUBLAS_FILL_MODE_LOWER || uplo == CUBLAS_FILL_MODE_UPPER);
+  assert(trans == CUBLAS_OP_N || trans == CUBLAS_OP_T || trans == CUBLAS_OP_C);
+  assert(diag == CUBLAS_DIAG_NON_UNIT || diag == CUBLAS_DIAG_UNIT);
+  ref_dtrsm_impl(/*colMajor=*/1, side == CUBLAS_SIDE_LEFT,
+                 uplo == CUBLAS_FILL_MODE_LOWER, trans != CUBLAS_OP_N,
+                 diag == CUBLAS_DIAG_UNIT, m, n, *alpha_p, A, lda, B, ldb);
+  return 0;
+}
+
+// ============================================================================
 // Analytical reference derivative helpers
 // ============================================================================
 
@@ -1042,6 +1211,34 @@ static void call_cblas_dtrtrs_f(int layout, int uplo, int trans, int diag,
                                 int ldb) {
   int info = 0;
   cblas_dtrtrs(layout, uplo, trans, diag, n, nrhs, A, lda, B, ldb, &info);
+}
+
+static void call_cublas_dtrmm_f(void *handle, int side, int uplo, int trans,
+                                int diag, int m, int n, double *alpha,
+                                double *A, int lda, double *B, int ldb,
+                                double *C, int ldc) {
+  cublasDtrmm_v2(handle, side, uplo, trans, diag, m, n, alpha, A, lda, B, ldb,
+                 C, ldc);
+}
+
+static void call_cublas_dtrmm_inplace_f(void *handle, int side, int uplo,
+                                        int trans, int diag, int m, int n,
+                                        double *alpha, double *A, int lda,
+                                        double *B, int ldb) {
+  cublasDtrmm_v2(handle, side, uplo, trans, diag, m, n, alpha, A, lda, B, ldb,
+                 B, ldb);
+}
+
+static void call_cublas_dtrmv_f(void *handle, int uplo, int trans, int diag,
+                                int n, double *A, int lda, double *x,
+                                int incx) {
+  cublasDtrmv_v2(handle, uplo, trans, diag, n, A, lda, x, incx);
+}
+
+static void call_cublas_dtrsm_f(void *handle, int side, int uplo, int trans,
+                                int diag, int m, int n, double *alpha,
+                                double *A, int lda, double *B, int ldb) {
+  cublasDtrsm_v2(handle, side, uplo, trans, diag, m, n, alpha, A, lda, B, ldb);
 }
 
 // Functions whose in/out argument is a local buffer
@@ -2377,6 +2574,368 @@ static void test_large_and_zero_alpha(void) {
   }
 }
 
+static void test_cublas_v2(void) {
+  void *handle = (void *)0x1234;
+  const int sides[] = {CUBLAS_SIDE_LEFT, CUBLAS_SIDE_RIGHT};
+  const int uplos[] = {CUBLAS_FILL_MODE_LOWER, CUBLAS_FILL_MODE_UPPER};
+  const int transs[] = {CUBLAS_OP_N, CUBLAS_OP_T};
+  const int diags[] = {CUBLAS_DIAG_NON_UNIT, CUBLAS_DIAG_UNIT};
+  const double sentinel = -666.5;
+
+  // 1. Out-of-place cublasDtrmm_v2 (C != B): all 8 activity combinations of
+  // (alpha, A, B) with active C, with NaN-initialized C/dC, checking that a
+  // temporary is allocated only if A is active.
+  for (int is = 0; is < 2; is++)
+    for (int iu = 0; iu < 2; iu++)
+      for (int it = 0; it < 2; it++)
+        for (int id = 0; id < 2; id++) {
+          int side = sides[is], uplo = uplos[iu], trans = transs[it],
+              diag = diags[id];
+          int left = (side == CUBLAS_SIDE_LEFT);
+          int lower = (uplo == CUBLAS_FILL_MODE_LOWER);
+          int tr = (trans != CUBLAS_OP_N);
+          int unit = (diag == CUBLAS_DIAG_UNIT);
+          int m = 4, n = 3, k = left ? m : n;
+          int lda = k + 2, ldb = m + 1, ldc = m + 3;
+
+          double A[64], dA[64], B[32], dB[32], B_orig[32], dB_orig[32];
+          double C[32], dC[32], B_exp[32], dB_exp[32];
+          fill_tri_real(A, k, lda, 1, lower, unit, 13 + is * 5 + iu * 3 + it,
+                        2.0, 1.0);
+          fill_tri_real(dA, k, lda, 1, lower, unit, 67 + is * 7 + iu * 9 + id,
+                        0.5, 1.0);
+          fill_rect_real(B_orig, m, n, ldb, 1, 101 + is, sentinel);
+          fill_rect_real(dB_orig, m, n, ldb, 1, 201 + iu, sentinel);
+          double alpha = 1.5, dalpha = -0.75;
+
+    // Helper macro to reset B, dB, and fill C, dC with NAN inside active
+    // region (and sentinel in padding) to catch any illegal reads of C/dC
+    // or clobbering of B/dB.
+#define RESET_OOP()                                                            \
+  do {                                                                         \
+    memcpy(B, B_orig, sizeof(double) * (size_t)(ldb * n));                     \
+    memcpy(dB, dB_orig, sizeof(double) * (size_t)(ldb * n));                   \
+    for (int _idx = 0; _idx < ldc * n; _idx++) {                               \
+      C[_idx] = sentinel;                                                      \
+      dC[_idx] = sentinel;                                                     \
+    }                                                                          \
+    for (int _i = 0; _i < m; _i++)                                             \
+      for (int _j = 0; _j < n; _j++) {                                         \
+        C[_i + _j * ldc] = NAN;                                                \
+        dC[_i + _j * ldc] = NAN;                                               \
+      }                                                                        \
+    g_cuda_alloc_count = 0;                                                    \
+    g_cuda_live_allocs = 0;                                                    \
+  } while (0)
+
+#define CHECK_OOP(exp_B_zero, exp_dB_zero)                                     \
+  do {                                                                         \
+    assert(g_cuda_live_allocs == 0);                                           \
+    for (int _idx = 0; _idx < ldb * n; _idx++) {                               \
+      APPROX_EQ(B[_idx], B_orig[_idx], 1e-12);                                 \
+      APPROX_EQ(dB[_idx], dB_orig[_idx], 1e-12);                               \
+    }                                                                          \
+    for (int _j = 0; _j < n; _j++) {                                           \
+      for (int _i = 0; _i < m; _i++) {                                         \
+        APPROX_EQ(C[_i + _j * ldc], B_exp[_i + _j * ldb], 1e-10);              \
+        APPROX_EQ(dC[_i + _j * ldc],                                           \
+                  (exp_dB_zero) ? 0.0 : dB_exp[_i + _j * ldb], 1e-10);         \
+      }                                                                        \
+      for (int _i = m; _i < ldc; _i++) {                                       \
+        APPROX_EQ(C[_i + _j * ldc], sentinel, 1e-12);                          \
+        APPROX_EQ(dC[_i + _j * ldc], sentinel, 1e-12);                         \
+      }                                                                        \
+    }                                                                          \
+  } while (0)
+
+          // (1) Active alpha, A, B, C
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            dA, lda, B_orig, dB_orig, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+              enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup, B, dB,
+              enzyme_const, ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 1);
+          CHECK_OOP(0, 0);
+
+          // (2) Active A, B, C (const alpha)
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, dA,
+                            lda, B_orig, dB_orig, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_const, &alpha,
+              enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup, B, dB,
+              enzyme_const, ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 1);
+          CHECK_OOP(0, 0);
+
+          // (3) Active alpha, A, C (const B)
+          RESET_OOP();
+          double zeroB[32];
+          memset(zeroB, 0, sizeof(zeroB));
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            dA, lda, B_orig, zeroB, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+              enzyme_dup, A, dA, enzyme_const, lda, enzyme_const, B,
+              enzyme_const, ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 1);
+          CHECK_OOP(0, 0);
+
+          // (4) Active alpha, B, C (const A)
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            NULL, lda, B_orig, dB_orig, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+              enzyme_const, A, enzyme_const, lda, enzyme_dup, B, dB,
+              enzyme_const, ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 0);
+          CHECK_OOP(0, 0);
+
+          // (5) Active A, C only (const alpha, B)
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, dA,
+                            lda, B_orig, zeroB, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrmm_f, enzyme_const, handle,
+                           enzyme_const, side, enzyme_const, uplo, enzyme_const,
+                           trans, enzyme_const, diag, enzyme_const, m,
+                           enzyme_const, n, enzyme_const, &alpha, enzyme_dup, A,
+                           dA, enzyme_const, lda, enzyme_const, B, enzyme_const,
+                           ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 1);
+          CHECK_OOP(0, 0);
+
+          // (6) Active B, C only (const alpha, A)
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, NULL,
+                            lda, B_orig, dB_orig, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_const, &alpha,
+              enzyme_const, A, enzyme_const, lda, enzyme_dup, B, dB,
+              enzyme_const, ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 0);
+          CHECK_OOP(0, 0);
+
+          // (7) Active alpha, C only (const A, B)
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            NULL, lda, B_orig, zeroB, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff(
+              (void *)call_cublas_dtrmm_f, enzyme_const, handle, enzyme_const,
+              side, enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+              enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+              enzyme_const, A, enzyme_const, lda, enzyme_const, B, enzyme_const,
+              ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 0);
+          CHECK_OOP(0, 0);
+
+          // (8) Active C only (const alpha, A, B): zeros dC
+          RESET_OOP();
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, NULL,
+                            lda, B_orig, zeroB, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrmm_f, enzyme_const, handle,
+                           enzyme_const, side, enzyme_const, uplo, enzyme_const,
+                           trans, enzyme_const, diag, enzyme_const, m,
+                           enzyme_const, n, enzyme_const, &alpha, enzyme_const,
+                           A, enzyme_const, lda, enzyme_const, B, enzyme_const,
+                           ldb, enzyme_dup, C, dC, enzyme_const, ldc);
+          assert(g_cuda_alloc_count == 0);
+          CHECK_OOP(0, 1);
+
+          // (9) In-place cublasDtrmm_v2 (C == B, dC == dB), active alpha, A, B
+          memcpy(B, B_orig, sizeof(double) * (size_t)(ldb * n));
+          memcpy(dB, dB_orig, sizeof(double) * (size_t)(ldb * n));
+          g_cuda_alloc_count = 0;
+          g_cuda_live_allocs = 0;
+          expected_trmm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            dA, lda, B_orig, dB_orig, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrmm_inplace_f, enzyme_const,
+                           handle, enzyme_const, side, enzyme_const, uplo,
+                           enzyme_const, trans, enzyme_const, diag,
+                           enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                           &dalpha, enzyme_dup, A, dA, enzyme_const, lda,
+                           enzyme_dup, B, dB, enzyme_const, ldb);
+          assert(g_cuda_live_allocs == 0);
+          assert(g_cuda_alloc_count == 1);
+          for (int idx = 0; idx < ldb * n; idx++) {
+            APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+            APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+          }
+
+#undef RESET_OOP
+#undef CHECK_OOP
+        }
+
+  // 1b. Out-of-place cublasDtrmm_v2 edge case: m=1 or n=1 with diag=UNIT and
+  // active A only (must zero entire dC without calling 0-dim trmm).
+  for (int is = 0; is < 2; is++) {
+    int side = sides[is];
+    int m = is == 0 ? 1 : 3;
+    int n = is == 0 ? 3 : 1;
+    double A[1] = {NAN}, dA[1] = {NAN};
+    double B[3] = {1.5, -2.5, 3.5};
+    double C[3] = {NAN, NAN, NAN}, dC[3] = {NAN, NAN, NAN};
+    double alpha = 2.0;
+    g_cuda_alloc_count = 0;
+    g_cuda_live_allocs = 0;
+    __enzyme_fwddiff((void *)call_cublas_dtrmm_f, enzyme_const, handle,
+                     enzyme_const, side, enzyme_const, CUBLAS_FILL_MODE_UPPER,
+                     enzyme_const, CUBLAS_OP_N, enzyme_const, CUBLAS_DIAG_UNIT,
+                     enzyme_const, m, enzyme_const, n, enzyme_const, &alpha,
+                     enzyme_dup, A, dA, enzyme_const, 1, enzyme_const, B,
+                     enzyme_const, m, enzyme_dup, C, dC, enzyme_const, m);
+    assert(g_cuda_alloc_count == 0);
+    assert(g_cuda_live_allocs == 0);
+    for (int i = 0; i < 3; i++) {
+      APPROX_EQ(C[i], alpha * B[i], 1e-12);
+      APPROX_EQ(dC[i], 0.0, 1e-12);
+    }
+  }
+
+  // 2. cublasDtrmv_v2 (uplo x trans x diag x incx)
+  const int incs[] = {1, 2, -1, -2};
+  for (int iu = 0; iu < 2; iu++)
+    for (int it = 0; it < 2; it++)
+      for (int id = 0; id < 2; id++)
+        for (int ii = 0; ii < 4; ii++) {
+          int uplo = uplos[iu], trans = transs[it], diag = diags[id],
+              incx = incs[ii];
+          int lower = (uplo == CUBLAS_FILL_MODE_LOWER);
+          int tr = (trans != CUBLAS_OP_N);
+          int unit = (diag == CUBLAS_DIAG_UNIT);
+          int n = 4, lda = 5;
+          int absinc = incx > 0 ? incx : -incx;
+          int xlen = 1 + (n - 1) * absinc;
+          double A[25], dA[25], x0[10], dx0[10], x[10], dx[10], x_exp[10],
+              dx_exp[10];
+          fill_tri_real(A, n, lda, 1, lower, unit, 19 + iu + it + id, 2.0, 1.0);
+          fill_tri_real(dA, n, lda, 1, lower, unit, 61 + iu + it + id, 0.5,
+                        1.0);
+          for (int k = 0; k < xlen; k++) {
+            x0[k] = sentinel;
+            dx0[k] = sentinel;
+          }
+          int ix0 = incx >= 0 ? 0 : (1 - n) * incx;
+          for (int i = 0; i < n; i++) {
+            x0[ix0 + i * incx] = deterministic_val(15 + i * 7 + ii);
+            dx0[ix0 + i * incx] = deterministic_val(45 + i * 11 + ii);
+          }
+          memcpy(x, x0, sizeof(double) * (size_t)xlen);
+          memcpy(dx, dx0, sizeof(double) * (size_t)xlen);
+          g_cuda_alloc_count = 0;
+          g_cuda_live_allocs = 0;
+          expected_trmv_fwd(1, lower, tr, unit, n, A, dA, lda, x0, dx0, incx,
+                            x_exp, dx_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrmv_f, enzyme_const, handle,
+                           enzyme_const, uplo, enzyme_const, trans,
+                           enzyme_const, diag, enzyme_const, n, enzyme_dup, A,
+                           dA, enzyme_const, lda, enzyme_dup, x, dx,
+                           enzyme_const, incx);
+          assert(g_cuda_alloc_count == 1);
+          assert(g_cuda_live_allocs == 0);
+          for (int k = 0; k < xlen; k++) {
+            APPROX_EQ(x[k], x_exp[k], 1e-10);
+            APPROX_EQ(dx[k], dx_exp[k], 1e-10);
+          }
+        }
+
+  // 3. cublasDtrsm_v2 (side x uplo x trans x diag, including alpha == 0.0)
+  for (int is = 0; is < 2; is++)
+    for (int iu = 0; iu < 2; iu++)
+      for (int it = 0; it < 2; it++)
+        for (int id = 0; id < 2; id++) {
+          int side = sides[is], uplo = uplos[iu], trans = transs[it],
+              diag = diags[id];
+          int left = (side == CUBLAS_SIDE_LEFT);
+          int lower = (uplo == CUBLAS_FILL_MODE_LOWER);
+          int tr = (trans != CUBLAS_OP_N);
+          int unit = (diag == CUBLAS_DIAG_UNIT);
+          int m = 4, n = 3, k = left ? m : n;
+          int lda = k + 1, ldb = m + 2;
+          double A[36], dA[36], B0[24], dB0[24], B[24], dB[24], B_exp[24],
+              dB_exp[24];
+          fill_tri_real(A, k, lda, 1, lower, unit, 23 + is + iu + it, 4.0, 1.0);
+          fill_tri_real(dA, k, lda, 1, lower, unit, 71 + is + iu + id, 0.5,
+                        1.0);
+          fill_rect_real(B0, m, n, ldb, 1, 141 + is, sentinel);
+          fill_rect_real(dB0, m, n, ldb, 1, 241 + iu, sentinel);
+          double alpha = 1.25, dalpha = -0.5;
+          size_t bbytes = sizeof(double) * (size_t)(ldb * n);
+
+          // Active alpha, A, B
+          memcpy(B, B0, bbytes);
+          memcpy(dB, dB0, bbytes);
+          g_cuda_alloc_count = 0;
+          g_cuda_live_allocs = 0;
+          expected_trsm_fwd(1, left, lower, tr, unit, m, n, alpha, dalpha, A,
+                            dA, lda, B0, dB0, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrsm_f, enzyme_const, handle,
+                           enzyme_const, side, enzyme_const, uplo, enzyme_const,
+                           trans, enzyme_const, diag, enzyme_const, m,
+                           enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+                           enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup, B,
+                           dB, enzyme_const, ldb);
+          assert(g_cuda_alloc_count == 1);
+          assert(g_cuda_live_allocs == 0);
+          for (int idx = 0; idx < ldb * n; idx++) {
+            APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+            APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+          }
+
+          // Active A, B (const alpha)
+          memcpy(B, B0, bbytes);
+          memcpy(dB, dB0, bbytes);
+          g_cuda_alloc_count = 0;
+          g_cuda_live_allocs = 0;
+          expected_trsm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, dA,
+                            lda, B0, dB0, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrsm_f, enzyme_const, handle,
+                           enzyme_const, side, enzyme_const, uplo, enzyme_const,
+                           trans, enzyme_const, diag, enzyme_const, m,
+                           enzyme_const, n, enzyme_const, &alpha, enzyme_dup, A,
+                           dA, enzyme_const, lda, enzyme_dup, B, dB,
+                           enzyme_const, ldb);
+          assert(g_cuda_alloc_count == 1);
+          assert(g_cuda_live_allocs == 0);
+          for (int idx = 0; idx < ldb * n; idx++) {
+            APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+            APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+          }
+
+          // Active B only
+          memcpy(B, B0, bbytes);
+          memcpy(dB, dB0, bbytes);
+          g_cuda_alloc_count = 0;
+          g_cuda_live_allocs = 0;
+          expected_trsm_fwd(1, left, lower, tr, unit, m, n, alpha, 0.0, A, NULL,
+                            lda, B0, dB0, ldb, B_exp, dB_exp);
+          __enzyme_fwddiff((void *)call_cublas_dtrsm_f, enzyme_const, handle,
+                           enzyme_const, side, enzyme_const, uplo, enzyme_const,
+                           trans, enzyme_const, diag, enzyme_const, m,
+                           enzyme_const, n, enzyme_const, &alpha, enzyme_const,
+                           A, enzyme_const, lda, enzyme_dup, B, dB,
+                           enzyme_const, ldb);
+          assert(g_cuda_alloc_count == 0);
+          assert(g_cuda_live_allocs == 0);
+          for (int idx = 0; idx < ldb * n; idx++) {
+            APPROX_EQ(B[idx], B_exp[idx], 1e-10);
+            APPROX_EQ(dB[idx], dB_exp[idx], 1e-10);
+          }
+        }
+}
+
 int main(void) {
   test_fortran_dtrmv();
   test_fortran_dtrmm();
@@ -2387,6 +2946,7 @@ int main(void) {
   test_local_primal_preservation();
   test_vector_forward_mode();
   test_large_and_zero_alpha();
+  test_cublas_v2();
   printf("ALL PASSED\n");
   return 0;
 }

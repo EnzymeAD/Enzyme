@@ -1995,6 +1995,8 @@ struct BlasHelperABI {
   bool juliaDecl() const { return !vecType->isPointerTy(); }
   /// Whether functions take a CBLAS layout or cuBLAS handle first.
   bool hasLeadArg() const { return cblas() || cublas(); }
+  /// Whether vectors and matrices live in GPU memory, as for the cuBLAS C API.
+  bool onDevice() const { return blas.prefix == "cublas"; }
 
   /// Passes the integer \p V the way the BLAS library expects it.
   Value *intArg(IRBuilder<> &B, Value *V, const Twine &name) const {
@@ -2068,6 +2070,9 @@ struct BlasHelperABI {
     callArgs.append(args.begin(), args.end());
 
     std::string suffix = blas.suffix;
+    // cublas<t>geam only exists without the _v2 suffix.
+    if (func == "geam" && startsWith(suffix, "_v2"))
+      suffix = suffix.substr(3);
     std::string name = blas.prefix + blas.floatType + func.str() + suffix;
     std::string renamed = getRenamedPerCallingConv(calledName, name);
 
@@ -2104,6 +2109,22 @@ struct BlasHelperABI {
   BlasTmp allocTmp(IRBuilder<> &B, Value *count, const Twine &name) const {
     LLVMContext &Ctx = B.getContext();
     BlasTmp tmp = {nullptr, nullptr, nullptr};
+    if (onDevice()) {
+      Module &M = *B.GetInsertBlock()->getModule();
+      Function *F = B.GetInsertBlock()->getParent();
+      IRBuilder<> AllocaB(&F->getEntryBlock().front());
+      Type *ptrTy = getInt8PtrTy(Ctx);
+      Type *sizeTy = count->getType();
+      AllocaInst *slot = AllocaB.CreateAlloca(ptrTy, nullptr, name + ".slot");
+      uint64_t elemSize = M.getDataLayout().getTypeAllocSize(fpType);
+      Value *bytes = B.CreateMul(count, ConstantInt::get(sizeTy, elemSize));
+      FunctionType *FT = FunctionType::get(Type::getInt32Ty(Ctx),
+                                           {slot->getType(), sizeTy}, false);
+      B.CreateCall(M.getOrInsertFunction("cudaMalloc", FT), {slot, bytes});
+      tmp.raw = B.CreateLoad(ptrTy, slot, name);
+      tmp.arg = castToBlasType(B, tmp.raw, vecType);
+      return tmp;
+    }
     CallInst *malloccall = nullptr;
     tmp.raw = CreateAllocation(B, fpType, count, name, &malloccall);
     if (malloccall) {
@@ -2118,6 +2139,13 @@ struct BlasHelperABI {
 
   void freeTmp(IRBuilder<> &B, const BlasTmp &tmp) const {
     LLVMContext &Ctx = B.getContext();
+    if (onDevice()) {
+      Module &M = *B.GetInsertBlock()->getModule();
+      FunctionType *FT =
+          FunctionType::get(Type::getInt32Ty(Ctx), {tmp.raw->getType()}, false);
+      B.CreateCall(M.getOrInsertFunction("cudaFree", FT), {tmp.raw});
+      return;
+    }
     CallInst *freecall = CreateDealloc(B, tmp.raw);
     if (freecall && tmp.ident)
       freecall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {tmp.ident}));
@@ -2204,13 +2232,15 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
   // Without alpha, X, and ldx this scales Y; without beta it accumulates
-  // alpha * X into Y without scaling Y.
+  // alpha * X into Y without scaling Y. With Z and ldz the result is stored
+  // to Z rather than to Y.
   const size_t nArgs = F->arg_size() - off;
   const bool hasX = nArgs != 5;
   const bool hasBeta = nArgs != 7;
-  assert((nArgs == 5 || nArgs == 7 || nArgs == 8) &&
+  const bool hasZ = nArgs == 10;
+  assert((nArgs == 5 || nArgs == 7 || nArgs == 8 || nArgs == 10) &&
          "MatAxpby expects [layout/handle,] m, n, [alpha, X, ldx,] [beta,] "
-         "Y, ldy");
+         "Y, ldy[, Z, ldz]");
   unsigned idx = off;
   Value *m = F->getArg(idx++);
   Value *n = F->getArg(idx++);
@@ -2220,6 +2250,8 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *beta = hasBeta ? F->getArg(idx++) : nullptr;
   Value *Y = F->getArg(idx++);
   Value *ldy = F->getArg(idx++);
+  Value *Z = hasZ ? F->getArg(idx++) : Y;
+  Value *ldz = hasZ ? F->getArg(idx++) : ldy;
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -2236,6 +2268,21 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   EB.CreateCondBr(empty, exit, work);
 
   IRBuilder<> WB(work);
+  if (abi.onDevice()) {
+    // A single geam handles arbitrary leading dimensions. It does not read
+    // a matrix whose scalar is zero, so scaling by zero clears Y.
+    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
+    Value *geamAlpha = hasX ? alpha : abi.fpArg(WB, 0.0, "fp.zero");
+    Value *geamBeta = hasBeta ? beta : abi.fpArg(WB, 1.0, "fp.one");
+    abi.call(WB, "geam", 0, lead,
+             {opN, opN, m, n, geamAlpha, hasX ? X : Y, hasX ? ldx : ldy,
+              geamBeta, Y, ldy, Z, ldz});
+    WB.CreateBr(exit);
+    ReturnInst::Create(Ctx, exit);
+    verifyBlasHelper(F);
+    return;
+  }
+  assert(!hasZ && "out-of-place MatAxpby is only implemented for cuBLAS");
   // The matrices may have padding between columns (or rows, if row major),
   // so scale and add one column at a time.
   Value *rowMajor =
@@ -2373,6 +2420,22 @@ void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *count = WB.CreateMul(mSize, nSize, "tmp.count");
   BlasTmp tmp = abi.allocTmp(WB, count, "tmp_trmm");
   Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  if (abi.onDevice()) {
+    // tmp = alpha * op(tri(dA)) * B with the out-of-place cuBLAS trmm, then
+    // dB += tmp with a single geam.
+    abi.call(WB, "trmm", 4, lead,
+             {sideArg, uplo, trans, diagN, blasM, blasN, alpha, dASub, lda,
+              BSub, ldb, tmp.arg, blasM});
+    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
+    abi.call(WB, "geam", 0, lead,
+             {opN, opN, blasM, blasN, fpOne, tmp.arg, blasM, fpOne, dBSub, lddb,
+              dBSub, lddb});
+    abi.freeTmp(WB, tmp);
+    WB.CreateBr(exit);
+    ReturnInst::Create(Ctx, exit);
+    verifyBlasHelper(F);
+    return;
+  }
   // tmp = B, tmp = alpha * op(tri(dA)) * tmp, dB += tmp. B and dB may have
   // padding between columns (or rows, if row major), so copy and add one
   // column at a time.
@@ -5471,10 +5534,10 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
   static const char *cuSuffixes[] = {"", "_v2", "_64", "_v2_64"};
   if (matchBLASName(in, cuCPrefixes, cuCFloatType, extractable, cuSuffixes, p,
                     t, f, s)) {
-    // cublas<t>trmm stores its result to a separate matrix, which the
-    // derivative rules of the in-place trmm do not describe.
+    // cublas<t>trmm stores its result to a separate matrix, unlike the
+    // in-place trmm, and so has derivative rules of its own.
     if (llvm::StringRef(f) == "trmm")
-      return {};
+      f = "trmm_oop";
     bool is64 = llvm::StringRef(s).contains("64");
     return BlasInfo{
         t, p, s, f, is64,
