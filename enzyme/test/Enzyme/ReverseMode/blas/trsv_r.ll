@@ -164,7 +164,8 @@ entry:
 ; CHECK: call i32 @cublasDtrsv_v2(
 ; CHECK: call {{.*}}@cublasDtrsv_v2(
 ; CHECK: call i32 @cudaMalloc(
-; CHECK: call i32 @cudaMemset(
+; CHECK: call i32 @cublasGetStream_v2(ptr %h,
+; CHECK: call i32 @cudaMemsetAsync(
 ; CHECK: call {{.*}}@cublasDger_v2(
 ; CHECK: call {{.*}}@cublasDaxpy_v2(
 ; CHECK: call i32 @cudaFree(

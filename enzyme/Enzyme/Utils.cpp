@@ -2642,11 +2642,26 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     BlasTmp tmp = abi.allocTmp(WB, count, "tmp_trsv_tri");
     uint64_t elemSize = M.getDataLayout().getTypeAllocSize(fpType);
     Value *bytes = WB.CreateMul(count, ConstantInt::get(sizeTy, elemSize));
+    IRBuilder<> AllocaB(&F->getEntryBlock().front());
+    Type *streamTy = getInt8PtrTy(Ctx);
+    AllocaInst *streamSlot =
+        AllocaB.CreateAlloca(streamTy, nullptr, "cublas.stream");
+    WB.CreateStore(ConstantPointerNull::get(cast<PointerType>(streamTy)),
+                   streamSlot);
+    StringRef getStreamName = StringRef(abi.blas.suffix).contains("v2")
+                                  ? "cublasGetStream_v2"
+                                  : "cublasGetStream";
+    FunctionType *gsFT = FunctionType::get(
+        Type::getInt32Ty(Ctx), {lead->getType(), streamSlot->getType()}, false);
+    WB.CreateCall(M.getOrInsertFunction(getStreamName, gsFT),
+                  {lead, streamSlot});
+    Value *stream = WB.CreateLoad(streamTy, streamSlot, "stream");
     FunctionType *msFT = FunctionType::get(
         Type::getInt32Ty(Ctx),
-        {tmp.raw->getType(), Type::getInt32Ty(Ctx), sizeTy}, false);
-    WB.CreateCall(M.getOrInsertFunction("cudaMemset", msFT),
-                  {tmp.raw, ConstantInt::get(Type::getInt32Ty(Ctx), 0), bytes});
+        {tmp.raw->getType(), Type::getInt32Ty(Ctx), sizeTy, streamTy}, false);
+    WB.CreateCall(
+        M.getOrInsertFunction("cudaMemsetAsync", msFT),
+        {tmp.raw, ConstantInt::get(Type::getInt32Ty(Ctx), 0), bytes, stream});
     abi.call(WB, "ger", 0, lead,
              {n, n, alpha, p, blasIncp, q, blasIncq, tmp.arg, n});
     Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
