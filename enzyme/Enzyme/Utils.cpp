@@ -9574,12 +9574,36 @@ llvm::SmallVector<llvm::Value *, 1> getJuliaObjects(llvm::Value *v,
   return done;
 }
 
+bool isSPIRVBarrierName(llvm::StringRef name) {
+  return name == "_Z22__spirv_ControlBarrierjjj" || name == "_Z7barrierj" ||
+         name == "_Z18work_group_barrierj" ||
+         name == "_Z18work_group_barrierj12memory_scope";
+}
+
+bool isGPUBarrierCall(const llvm::CallBase &CB) {
+  using namespace llvm;
+  if (auto II = dyn_cast<IntrinsicInst>(&CB)) {
+    switch (II->getIntrinsicID()) {
+#if LLVM_VERSION_MAJOR > 20
+    case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
+#else
+    case Intrinsic::nvvm_barrier0:
+#endif
+    case Intrinsic::amdgcn_s_barrier:
+      return true;
+    default:
+      return false;
+    }
+  }
+  return isSPIRVBarrierName(getFuncNameFromCall(&CB));
+}
+
 bool isNoEscapingAllocation(const llvm::Function *F) {
   if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
     return true;
   if (F->getName() == "llvm.enzyme.lifetime_start" ||
       F->getName() == "llvm.enzyme.lifetime_end" ||
-      isRustPrintFunction(F->getName())) {
+      isRustPrintFunction(F->getName()) || isSPIRVBarrierName(F->getName())) {
     return true;
   }
   using namespace llvm;
