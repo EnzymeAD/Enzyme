@@ -46,3 +46,8 @@ llvm::cl::opt<bool> EnzymeTypeWarning("enzyme-type-warning", cl::init(true),
                                       cl::Hidden,
                                       cl::desc("Print Type Depth Warning"));
 }
+
+void ConcreteTypeTraits<llvm::Type *>::reportInternalError(
+    llvm::StringRef Msg) {
+  TypeTreeTraits<llvm::Type *>::reportInternalError(Msg);
+}

@@ -49,6 +49,10 @@ template <> struct ConcreteTypeTraits<mlir::Type> {
   static bool less(mlir::Type A, mlir::Type B) {
     return A.getAsOpaquePointer() < B.getAsOpaquePointer();
   }
+
+  static void reportInternalError(llvm::StringRef Msg) {
+    llvm::report_fatal_error(Msg, /*gen_crash_diag=*/false);
+  }
 };
 
 template <> struct TypeTreeTraits<mlir::Type> {
@@ -82,6 +86,10 @@ template <> struct TypeTreeTraits<mlir::Type> {
       Orig->emitWarning(Msg);
     else
       llvm::errs() << Msg << "\n";
+  }
+
+  static void reportInternalError(llvm::StringRef Msg) {
+    llvm::report_fatal_error(Msg, /*gen_crash_diag=*/false);
   }
 };
 
