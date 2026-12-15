@@ -989,7 +989,7 @@ CallInst *CreatePreallocatedTapeAllocation(IRBuilder<> &B, llvm::Type *T,
   auto &M = *B.GetInsertBlock()->getParent()->getParent();
   auto &Ctx = M.getContext();
   auto i64 = Type::getInt64Ty(Ctx);
-  auto ptrTy = PointerType::getUnqual(Type::getInt8Ty(Ctx));
+  auto ptrTy = getInt8PtrTy(Ctx);
 
   uint64_t elSize = M.getDataLayout().getTypeAllocSizeInBits(T) / 8;
   Value *bytes = B.CreateMul(B.CreateZExtOrTrunc(Count, i64),
@@ -1291,7 +1291,11 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
             "loop runs";
       return nullptr;
     }
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
+    SCEVExpander Exp(SEV, "tapetrip");
+#else
     SCEVExpander Exp(SEV, M.getDataLayout(), "tapetrip");
+#endif
     auto inLoop =
         Exp.expandCodeFor(BTC, BTC->getType(), preheader->getTerminator());
     Value *blocker = nullptr;
@@ -1454,7 +1458,7 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
   };
   Value *blocker = nullptr;
   auto stotal = recreateFromArguments(total, SB, sdone, newArg, blocker);
-  assert(stotal);
+  assert(stotal && "the tape size was already recreated from the arguments");
   SB.CreateRet(stotal);
 
   // A caller may pass any pointer for a parameter the size does not depend on.

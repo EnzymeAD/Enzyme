@@ -44,8 +44,8 @@ declare void @__enzyme_reverse(...)
 
 ; CHECK: define i64 @size(ptr %x, ptr %dx, ptr %out, ptr %dout, i64 %n)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call i64 @augmented_prod.tapesize(ptr %x, ptr %dx, ptr %out, ptr %dout, i64 %n)
-; CHECK-NEXT:   ret i64 %0
+; CHECK-NEXT:   %[[SIZE:.+]] = call i64 @augmented_prod.tapesize(ptr %x, ptr %dx, ptr %out, ptr %dout, i64 %n)
+; CHECK-NEXT:   ret i64 %[[SIZE]]
 
 ; CHECK: define internal ptr @augmented_prod(ptr noalias readonly captures(none) %x, ptr captures(none) %"x'", ptr noalias writeonly captures(none) %out, ptr captures(none) %"out'", i64 %n, ptr nonnull align 16 %tapebuffer) #[[ATTR:[0-9]+]]
 ; CHECK: %tapemem = getelementptr inbounds i8, ptr %tapebuffer, i64 0

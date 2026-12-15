@@ -46,17 +46,17 @@ declare i64 @__enzyme_tapesize(...)
 
 ; CHECK: define i64 @size(ptr %x, ptr %dx, i64 %n)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call i64 @diffeprod.tapesize(ptr %x, ptr %dx, i64 %n, double 1.000000e+00)
-; CHECK-NEXT:   ret i64 %0
+; CHECK-NEXT:   %[[SIZE:.+]] = call i64 @diffeprod.tapesize(ptr %x, ptr %dx, i64 %n, double 1.000000e+00)
+; CHECK-NEXT:   ret i64 %[[SIZE]]
 
 ; CHECK: define internal void @diffeprod(ptr noalias readonly captures(none) %x, ptr captures(none) %"x'", i64 %n, double %differeturn, ptr nonnull align 16 %tapebuffer) #[[ATTR:[0-9]+]]
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = add i64 %n, -1
-; CHECK-NEXT:   %1 = add i64 %0, 1
-; CHECK-NEXT:   %2 = mul i64 %1, 8
-; CHECK-NEXT:   %3 = add i64 %2, 15
-; CHECK-NEXT:   %4 = and i64 %3, -16
-; CHECK-NEXT:   %tapesize = add i64 0, %4
+; CHECK-NEXT:   %[[BTC:.+]] = add i64 %n, -1
+; CHECK-NEXT:   %[[TRIPS:.+]] = add i64 %[[BTC]], 1
+; CHECK-NEXT:   %[[BYTES:.+]] = mul i64 %[[TRIPS]], 8
+; CHECK-NEXT:   %[[PAD:.+]] = add i64 %[[BYTES]], 15
+; CHECK-NEXT:   %[[ALIGNED:.+]] = and i64 %[[PAD]], -16
+; CHECK-NEXT:   %tapesize = add i64 0, %[[ALIGNED]]
 ; CHECK-NEXT:   %s_malloccache = getelementptr inbounds i8, ptr %tapebuffer, i64 0
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: @free
@@ -65,12 +65,12 @@ declare i64 @__enzyme_tapesize(...)
 
 ; CHECK: define internal i64 @diffeprod.tapesize(ptr noalias readnone %x, ptr readnone %"x'", i64 %n, double %differeturn) #[[SATTR:[0-9]+]]
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = add i64 %n, -1
-; CHECK-NEXT:   %1 = add i64 %0, 1
-; CHECK-NEXT:   %2 = mul i64 %1, 8
-; CHECK-NEXT:   %3 = add i64 %2, 15
-; CHECK-NEXT:   %4 = and i64 %3, -16
-; CHECK-NEXT:   %tapesize = add i64 0, %4
+; CHECK-NEXT:   %[[SBTC:.+]] = add i64 %n, -1
+; CHECK-NEXT:   %[[STRIPS:.+]] = add i64 %[[SBTC]], 1
+; CHECK-NEXT:   %[[SBYTES:.+]] = mul i64 %[[STRIPS]], 8
+; CHECK-NEXT:   %[[SPAD:.+]] = add i64 %[[SBYTES]], 15
+; CHECK-NEXT:   %[[SALIGNED:.+]] = and i64 %[[SPAD]], -16
+; CHECK-NEXT:   %tapesize = add i64 0, %[[SALIGNED]]
 ; CHECK-NEXT:   ret i64 %tapesize
 
 ; CHECK: attributes #[[ATTR]] = { {{.*}}"enzyme_tapebuffer" "enzyme_tapesize"="diffeprod.tapesize"
