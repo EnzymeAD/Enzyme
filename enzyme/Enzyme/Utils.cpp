@@ -2345,16 +2345,33 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
   Value *ldxVal = hasX ? load_if_ref(WB, intType, ldx, byRef) : nullptr;
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
-  Value *blasInner = abi.intArg(WB, inner, "inner");
-  Value *blasOne = abi.intArg(WB, ConstantInt::get(intType, 1), "one");
+  Value *one = ConstantInt::get(intType, 1);
+  Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
+                                         outer);
+  Value *total = WB.CreateExtractValue(smul, 0);
+  Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+  Value *contigY = WB.CreateAnd(fits, WB.CreateICmpEQ(ldyVal, inner));
+  Value *contig =
+      hasX ? WB.CreateAnd(contigY, WB.CreateICmpEQ(ldxVal, inner)) : contigY;
+  Value *effInner = WB.CreateSelect(contig, total, inner, "eff.inner");
+  Value *effOuter = WB.CreateSelect(contig, one, outer, "eff.outer");
+  Value *effInnerY = WB.CreateSelect(contigY, total, inner, "eff.inner.y");
+  Value *effOuterY = WB.CreateSelect(contigY, one, outer, "eff.outer.y");
+  Value *blasEffInner = abi.intArg(WB, effInner, "eff.inner");
+  Value *blasOne = abi.intArg(WB, one, "one");
   auto emitAxpyLoop = [&](StringRef name) {
-    emitBlasLoop(WB, outer, name, [&](Value *j) {
+    Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+    Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+    BasicBlock *doAxpy = BasicBlock::Create(Ctx, name + ".axpy", F);
+    WB.CreateCondBr(alphaZero, exit, doAxpy);
+    WB.SetInsertPoint(doAxpy);
+    emitBlasLoop(WB, effOuter, name, [&](Value *j) {
       Value *Yj =
           lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
       Value *Xj =
           lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
       abi.call(WB, "axpy", 0, lead,
-               {blasInner, alpha, Xj, blasOne, Yj, blasOne});
+               {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
     });
   };
   if (!hasBeta) {
@@ -2375,10 +2392,10 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
     uint64_t elemSize =
         F->getParent()->getDataLayout().getTypeAllocSize(fpType);
-    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(inner, sizeTy),
+    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerY, sizeTy),
                                    ConstantInt::get(sizeTy, elemSize));
     Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
-    emitBlasLoop(WB, outer, "zero", [&](Value *j) {
+    emitBlasLoop(WB, effOuterY, "zero", [&](Value *j) {
       Value *Yj =
           lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
       Value *dst =
@@ -2393,13 +2410,9 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       WB.CreateCall(
           getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
           {dst, zeroByte, rowBytes, WB.getFalse()});
-      if (!hasX)
-        return;
-      Value *Xj =
-          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
-      abi.call(WB, "axpy", 0, lead,
-               {blasInner, alpha, Xj, blasOne, Yj, blasOne});
     });
+    if (hasX)
+      emitAxpyLoop("zero.add");
     WB.CreateBr(exit);
 
     WB.SetInsertPoint(nonZeroBB);
@@ -2413,16 +2426,16 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     }
 
     WB.SetInsertPoint(genBB);
-    emitBlasLoop(WB, outer, "loop", [&](Value *j) {
+    emitBlasLoop(WB, effOuter, "loop", [&](Value *j) {
       Value *Yj =
           lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
-      abi.call(WB, "scal", 0, lead, {blasInner, beta, Yj, blasOne});
+      abi.call(WB, "scal", 0, lead, {blasEffInner, beta, Yj, blasOne});
       if (!hasX)
         return;
       Value *Xj =
           lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
       abi.call(WB, "axpy", 0, lead,
-               {blasInner, alpha, Xj, blasOne, Yj, blasOne});
+               {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
     });
   }
   WB.CreateBr(exit);

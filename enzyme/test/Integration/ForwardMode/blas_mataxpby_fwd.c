@@ -322,7 +322,20 @@ int main(void) {
     __enzyme_fwddiff((void *)f_ztrmm, enzyme_dup, &zaG, &zda, enzyme_const, zA,
                      enzyme_dup, zB, zdB, enzyme_const, m, enzyme_const, n,
                      enzyme_const, m);
-    assert(scal_calls == n);
+    assert(scal_calls == 1);
+  }
+
+  // Real alpha = 0, dalpha = 0 skips axpy so NaN in B does not poison dB.
+  {
+    double a = 0.0, da = 0.0, B[4] = {NAN, NAN, NAN, NAN};
+    double dB[4] = {NAN, NAN, NAN, NAN};
+    scal_calls = 0;
+    __enzyme_fwddiff((void *)f_dtrmm, enzyme_dup, &a, &da, enzyme_const, A,
+                     enzyme_dup, B, dB, enzyme_const, m, enzyme_const, n,
+                     enzyme_const, m);
+    assert(scal_calls == 0);
+    for (int i = 0; i < 4; i++)
+      APPROX_EQ(dB[i], 0.0, 0.0);
   }
 
   // CBLAS RowMajor alpha = 0 with NaN and padding preserved.
