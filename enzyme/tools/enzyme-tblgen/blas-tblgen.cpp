@@ -2081,6 +2081,22 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     return;
   }
 
+  if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+    assert(forward && "only implemented for forward mode");
+    os << "        {\n";
+    os << "      // AfterPrimal\n";
+    os << "      IRBuilder<>::InsertPointGuard guard(Builder2);\n";
+    os << "      Builder2.SetInsertPoint(afterPrimal);\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+    os << "        }\n";
+    return;
+  }
+
   if (Def->isSubClassOf("FAdd")) {
     assert(forward);
 
@@ -2245,6 +2261,17 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
   PrintFatalError(pattern.getLoc(), "Unknown Def (2)");
 }
 
+static bool containsDef(const DagInit *dag, StringRef name) {
+  auto *Def = cast<DefInit>(dag->getOperator())->getDef();
+  if (Def->getName() == name || Def->isSubClassOf(name))
+    return true;
+  for (size_t i = 0; i < dag->getNumArgs(); i++)
+    if (auto *sub = dyn_cast<DagInit>(dag->getArg(i)))
+      if (containsDef(sub, name))
+        return true;
+  return false;
+}
+
 void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   os << "  /* fwd-rewrite */                                 \n"
      << "  if (Mode == DerivativeMode::ForwardMode ||        \n"
@@ -2284,10 +2311,11 @@ void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   auto duals = pattern.getDuals();
   const auto Def = cast<DefInit>(duals->getOperator())->getDef();
 
-  if (Def->isSubClassOf("Seq")) {
-    if (!Def->getValueAsBit("start")) {
-      os << "Builder2.SetInsertPoint(gutils->getNewFromOriginal(&call)->"
-            "getNextNode());\n";
+  if (containsDef(duals, "AfterPrimal")) {
+    os << "    Instruction *afterPrimal = "
+          "gutils->getNewFromOriginal(&call)->getNextNode();\n";
+    if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+      os << "    Builder2.SetInsertPoint(afterPrimal);\n";
     }
   }
 
