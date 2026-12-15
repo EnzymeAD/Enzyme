@@ -222,7 +222,10 @@ static void narrowStoreToF32(StoreInst *S) {
 }
 
 // The staged load L, read by Dekker splits and fcmps, as the load of the pair
-// its slot holds: each split reads the pair, an fcmp the exact hi + lo.
+// its slot holds: each split reads the pair, an fcmp the exact hi + lo. An
+// fcmp against zero reads hi alone: lo is zero when hi is and smaller than hi
+// in magnitude otherwise, so hi + lo and hi order the same against zero, and
+// the fpext folds into an FP32 compare.
 static void narrowLoadToPair(LoadInst *L) {
   SmallVector<DekkerSplit> splits;
   matchDekkerSplits(L, /*allowFCmp=*/true, splits);
@@ -235,8 +238,15 @@ static void narrowLoadToPair(LoadInst *L) {
     d.replaceWith(nhi, nlo);
   if (!L->use_empty()) {
     Value *hi64 = B.CreateFPExt(nhi, B.getDoubleTy());
-    Value *lo64 = B.CreateFPExt(nlo, B.getDoubleTy());
-    L->replaceAllUsesWith(B.CreateFAdd(hi64, lo64));
+    for (Use &U : make_early_inc_range(L->uses()))
+      if (auto *C = dyn_cast<FCmpInst>(U.getUser()))
+        if (auto *Z = dyn_cast<ConstantFP>(C->getOperand(1 - U.getOperandNo())))
+          if (Z->isZero())
+            U.set(hi64);
+    if (!L->use_empty()) {
+      Value *lo64 = B.CreateFPExt(nlo, B.getDoubleTy());
+      L->replaceAllUsesWith(B.CreateFAdd(hi64, lo64));
+    }
   }
   L->eraseFromParent();
 }
