@@ -1066,6 +1066,57 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "allocationBuilder, \"isnonunit\")}";
         return;
       }
+      if (Def->getName() == "is_diag_int") {
+        if (Dag->getNumArgs() != 1)
+          PrintFatalError(pattern.getLoc(),
+                          "only 1-arg is_diag_int operands supported");
+        const auto diagName = Dag->getArgNameStr(0);
+        os << "{to_blas_callconv(Builder2, CreateSelect(Builder2, "
+              "is_nonunit(Builder2, arg_"
+           << diagName
+           << ", byRef, cublas), ConstantInt::get(intType, 0), "
+              "ConstantInt::get(intType, 1)), byRef, cublas, julia_decl_type, "
+              "allocationBuilder, \"is_diag_int."
+           << diagName << "\")}";
+        return;
+      }
+      if (Def->getName() == "side_to_trans") {
+        if (Dag->getNumArgs() != 1)
+          PrintFatalError(pattern.getLoc(),
+                          "only 1-arg side_to_trans operands supported");
+        const auto sideName = Dag->getArgNameStr(0);
+        os << "({ Value *left = is_left(Builder2, arg_" << sideName
+           << ", byRef, cublas); Value *res;\n"
+           << "if (cublas && !byRef) {\n"
+           << "  res = CreateSelect(Builder2, left, "
+              "ConstantInt::get(type_"
+           << sideName << ", 0), ConstantInt::get(type_" << sideName
+           << ", 1));\n"
+           << "} else if (!byRef && type_" << sideName
+           << "->isIntegerTy(32)) {\n"
+           << "  res = CreateSelect(Builder2, left, "
+              "ConstantInt::get(type_"
+           << sideName << ", 111), ConstantInt::get(type_" << sideName
+           << ", 112));\n"
+           << "} else {\n"
+           << "  Value *V = load_if_ref(Builder2, charType, arg_" << sideName
+           << ", byRef);\n"
+           << "  Value *nCh = CreateSelect(Builder2, "
+              "Builder2.CreateICmpEQ(V, ConstantInt::get(charType, 'l')), "
+              "ConstantInt::get(charType, 'n'), "
+              "ConstantInt::get(charType, 'N'));\n"
+           << "  Value *tCh = CreateSelect(Builder2, "
+              "Builder2.CreateICmpEQ(V, ConstantInt::get(charType, 'r')), "
+              "ConstantInt::get(charType, 't'), "
+              "ConstantInt::get(charType, 'T'));\n"
+           << "  res = CreateSelect(Builder2, left, nCh, tCh);\n"
+           << "}\n"
+           << "SmallVector<Value *, 1> vs = {to_blas_callconv(Builder2, res, "
+              "byRef, cublas, julia_decl_type, allocationBuilder, "
+              "\"side_to_trans."
+           << sideName << "\")}; vs; })";
+        return;
+      }
     } else if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {
       if (Dag->getNumArgs() != 1)
         PrintFatalError(pattern.getLoc(), "only single op shadow supported");
