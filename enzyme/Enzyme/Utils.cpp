@@ -3727,8 +3727,9 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   IRBuilder<> EB(entry);
   Value *nVal = load_if_ref(EB, intType, n, byRef);
   Value *nrhsVal = load_if_ref(EB, intType, nrhs, byRef);
-  Value *empty = EB.CreateOr(EB.CreateICmpSLE(nVal, zero),
-                             EB.CreateICmpSLE(nrhsVal, zero));
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *nrhsEmpty = EB.CreateICmpSLE(nrhsVal, zero);
+  Value *empty = EB.CreateOr(nEmpty, nrhsEmpty);
   EB.CreateCondBr(empty, exit, work);
 
   IRBuilder<> WB(work);
@@ -3772,14 +3773,15 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
 
   Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
-  Value *count = WB.CreateMul(WB.CreateZExtOrTrunc(nVal, sizeTy),
-                              WB.CreateZExtOrTrunc(nrhsVal, sizeTy));
+  Value *nSize = WB.CreateZExtOrTrunc(nVal, sizeTy);
+  Value *nrhsSize = WB.CreateZExtOrTrunc(nrhsVal, sizeTy);
+  Value *count = WB.CreateMul(nSize, nrhsSize);
   BlasTmp tmp = abi.allocTmp(WB, count, "tmp_potrs");
 
   Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
   Value *lddbVal = load_if_ref(WB, intType, lddb, byRef);
-  Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
-                                         outer);
+  Value *smul =
+      WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
   Value *total = WB.CreateExtractValue(smul, 0);
   Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
   Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
