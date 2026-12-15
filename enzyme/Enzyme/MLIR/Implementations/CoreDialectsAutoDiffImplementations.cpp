@@ -879,12 +879,11 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
                                              FunctionOpInterface fn) {
   DerivativeMode mode = DerivativeMode::ReverseModeGradient;
 
-  auto narg = orig->getNumOperands();
-  auto nret = orig->getNumResults();
+  unsigned nret = orig->getNumResults();
 
-  std::vector<DIFFE_TYPE> RetActivity;
+  std::vector<DIFFE_TYPE> retActivity;
   for (auto res : orig->getResults()) {
-    RetActivity.push_back(
+    retActivity.push_back(
         gutils->isConstantValue(res) ? DIFFE_TYPE::CONSTANT
         : cast<AutoDiffTypeInterface>(res.getType()).isMutable()
             ? DIFFE_TYPE::DUP_ARG
@@ -894,16 +893,16 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
   // A split rule spells its argument activities as enzyme_dup /
   // enzyme_active / enzyme_const, so dupnoneed is not distinguished here --
   // a dupnoneed pointer is passed as plain dup, which is conservative.
-  std::vector<DIFFE_TYPE> ArgActivity;
+  std::vector<DIFFE_TYPE> argActivity;
   for (auto arg : orig->getOperands()) {
-    ArgActivity.push_back(
+    argActivity.push_back(
         gutils->isConstantValue(arg) ? DIFFE_TYPE::CONSTANT
         : cast<AutoDiffTypeInterface>(arg.getType()).isMutable()
             ? DIFFE_TYPE::DUP_ARG
             : DIFFE_TYPE::OUT_DIFF);
   }
 
-  if (llvm::any_of(RetActivity,
+  if (llvm::any_of(retActivity,
                    [&](auto act) { return act == DIFFE_TYPE::DUP_ARG; })) {
     return orig->emitError()
            << "could not emit adjoint with mutable return types in: " << *orig
@@ -911,11 +910,11 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
   }
 
   CallAugmentedPrimalOp primalCall;
-  SplitRuleOp cr = nullptr;
-  if (Operation *crOp = getSplitRule(fn)) {
+  SplitRuleOp rule = nullptr;
+  if (Operation *ruleOp = getSplitRule(fn)) {
     // The primal was already replaced by an augmented primal in cacheValues;
     // point it at the rule the callee named.
-    cr = cast<SplitRuleOp>(crOp);
+    rule = cast<SplitRuleOp>(ruleOp);
     primalCall = cast<CallAugmentedPrimalOp>(gutils->getNewFromOriginal(orig));
 
     auto diffeTypeToActivity = [](DIFFE_TYPE act) {
@@ -933,33 +932,26 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
       }
     };
 
-    SmallVector<enzyme::Activity> ArgActivityAct =
-        llvm::map_to_vector(ArgActivity, diffeTypeToActivity);
-    SmallVector<enzyme::Activity> RetActivityAct =
-        llvm::map_to_vector(RetActivity, diffeTypeToActivity);
+    SmallVector<enzyme::Activity> argActivityAct =
+        llvm::map_to_vector(argActivity, diffeTypeToActivity);
+    SmallVector<enzyme::Activity> retActivityAct =
+        llvm::map_to_vector(retActivity, diffeTypeToActivity);
 
-    if (failed(cr.activityMatch(ArgActivityAct, RetActivityAct)))
+    if (failed(rule.activityMatch(argActivityAct, retActivityAct)))
       return orig->emitError()
              << "could not find a rule with the right activity (rule activity="
-             << cr.getActivity() << ", ret_activity=" << cr.getRetActivity()
+             << rule.getActivity() << ", ret_activity=" << rule.getRetActivity()
              << ")";
 
   } else {
-    std::vector<bool> overwritten_args(narg, true);
-    std::vector<bool> returnShadow(nret, false);
-    std::vector<bool> returnPrimal(nret, false);
+    SmallVector<bool> returnShadow(nret, false);
+    SmallVector<bool> returnPrimal(nret, false);
 
-    auto type_args = gutils->TA.getAnalyzedTypeInfo(fn);
-
-    bool freeMemory = true;
-    size_t width = gutils->width;
-
-    auto myCr = gutils->Logic.CreateSplitModeDiff(
-        fn, RetActivity, ArgActivity, gutils->TA, returnPrimal, returnShadow,
-        mode, freeMemory, width, /*addedType*/ nullptr, type_args,
-        overwritten_args, /*augmented*/ nullptr, gutils->omp,
-        gutils->postpasses, gutils->verifyPostPasses, gutils->strongZero);
-    if (!myCr)
+    auto ruleRef = gutils->Logic.CreateSplitModeDiff(
+        fn, retActivity, argActivity, gutils->TA, returnPrimal, returnShadow,
+        mode, gutils->width, gutils->omp, gutils->postpasses,
+        gutils->verifyPostPasses, gutils->strongZero);
+    if (!ruleRef)
       return orig->emitError()
              << "failed to create reverse-mode adjoint for callee "
              << fn.getNameAttr() << "\n";
@@ -967,26 +959,26 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
     SymbolTable symbolTable = SymbolTable::getNearestSymbolTable(orig);
 
     primalCall = cast<CallAugmentedPrimalOp>(gutils->getNewFromOriginal(orig));
-    primalCall.setFnAttr(myCr);
+    primalCall.setFnAttr(ruleRef);
 
-    cr = cast<SplitRuleOp>(symbolTable.lookup(myCr.getValue()));
+    rule = cast<SplitRuleOp>(symbolTable.lookup(ruleRef.getValue()));
   }
 
   {
-    auto crArgActivity = cr.getActivity();
-    auto crRetActivity = cr.getRetActivity();
+    auto crArgActivity = rule.getActivity();
+    auto crRetActivity = rule.getRetActivity();
 
-    if (crArgActivity.size() != ArgActivity.size())
+    if (crArgActivity.size() != argActivity.size())
       return orig->emitError()
              << "cannot apply split rule for func " << fn.getNameAttr()
              << " (wrong arg activity size)";
 
-    if (crRetActivity.size() != RetActivity.size())
+    if (crRetActivity.size() != retActivity.size())
       return orig->emitError()
              << "cannot apply split rule to func " << fn.getNameAttr()
              << " (wrong ret activity size)";
 
-    for (auto [act, crAct] : llvm::zip(ArgActivity, crArgActivity)) {
+    for (auto [act, crAct] : llvm::zip(argActivity, crArgActivity)) {
       auto iattr = cast<ActivityAttr>(crAct);
       auto val = iattr.getValue();
 
@@ -999,7 +991,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
           "split rule for function does not match operand activities");
     }
 
-    for (auto [act, crAct] : llvm::zip(RetActivity, crRetActivity)) {
+    for (auto [act, crAct] : llvm::zip(retActivity, crRetActivity)) {
       auto iattr = cast<ActivityAttr>(crAct);
       auto val = iattr.getValue();
 
@@ -1018,7 +1010,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
   SmallVector<Value> operands;
   SmallVector<Type> resultTypes;
 
-  for (auto [act, res] : llvm::zip_equal(RetActivity, orig->getResults())) {
+  for (auto [act, res] : llvm::zip_equal(retActivity, orig->getResults())) {
     if (act == DIFFE_TYPE::OUT_DIFF) {
       operands.push_back(gutils->diffe(res, builder));
     }
@@ -1030,7 +1022,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
 
     int operandIndex = 0;
     for (auto [act, operand] :
-         llvm::zip_equal(ArgActivity, orig->getOperands())) {
+         llvm::zip_equal(argActivity, orig->getOperands())) {
       if (act == DIFFE_TYPE::OUT_DIFF) {
         resultTypes.push_back(cast<AutoDiffTypeInterface>(operand.getType())
                                   .getShadowType(/*width=*/1));
@@ -1044,12 +1036,12 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
     }
   }
 
-  auto revCall = CallReverseOp::create(
-      builder, orig->getLoc(), resultTypes, cr.getSymName(), operands, tape);
+  auto revCall = CallReverseOp::create(builder, orig->getLoc(), resultTypes,
+                                       rule.getSymName(), operands, tape);
 
   int didx = 0;
   for (auto [act, operand] :
-       llvm::zip_equal(ArgActivity, orig->getOperands())) {
+       llvm::zip_equal(argActivity, orig->getOperands())) {
     if (act == DIFFE_TYPE::OUT_DIFF) {
       Value diffe = revCall->getResult(didx);
       gutils->addToDiffe(operand, diffe, builder);
@@ -1057,7 +1049,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
     }
   }
 
-  for (auto [act, res] : llvm::zip_equal(RetActivity, orig->getResults())) {
+  for (auto [act, res] : llvm::zip_equal(retActivity, orig->getResults())) {
     if (act == DIFFE_TYPE::OUT_DIFF)
       gutils->zeroDiffe(res, builder);
   }
@@ -1076,8 +1068,8 @@ static SmallVector<Value> callCacheValuesSplit(Operation *orig,
   // The rule to call is only known once the adjoint has derived it; until
   // then the augmented primal names a placeholder.
   StringAttr symName = nullptr;
-  if (Operation *crOp = getSplitRule(fn)) {
-    symName = cast<SplitRuleOp>(crOp).getSymNameAttr();
+  if (Operation *ruleOp = getSplitRule(fn)) {
+    symName = cast<SplitRuleOp>(ruleOp).getSymNameAttr();
   } else {
     symName = StringAttr::get(orig->getContext(), "<placeholder>");
   }

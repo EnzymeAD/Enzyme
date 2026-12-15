@@ -375,40 +375,43 @@ struct DifferentiatePass
     return success();
   }
 
-  LogicalResult HandleSplitModeAutoDiff(MEnzymeLogic &Logic,
-                                        SymbolTableCollection &symbolTable,
-                                        enzyme::AutoDiffSplitModePrimalOp CI) {
-    auto tape = CI.getTape();
+  LogicalResult
+  HandleSplitModeAutoDiff(MEnzymeLogic &logic,
+                          SymbolTableCollection &symbolTable,
+                          enzyme::AutoDiffSplitModePrimalOp primalOp) {
+    auto tape = primalOp.getTape();
 
-    auto *symbolOp = symbolTable.lookupNearestSymbolFrom(CI, CI.getFnAttr());
+    auto *symbolOp =
+        symbolTable.lookupNearestSymbolFrom(primalOp, primalOp.getFnAttr());
     auto fn = cast<FunctionOpInterface>(symbolOp);
     assert(fn);
-    if (CI.getActivity().size() != fn.getNumArguments()) {
+    if (primalOp.getActivity().size() != fn.getNumArguments()) {
       llvm::errs() << "Incorrect number of argument activities on autodiff op"
-                   << " CI: " << CI << ", expected " << fn.getNumArguments()
-                   << " found " << CI.getActivity().size() << "\n";
+                   << " CI: " << primalOp << ", expected "
+                   << fn.getNumArguments() << " found "
+                   << primalOp.getActivity().size() << '\n';
       return failure();
     }
-    if (CI.getRetActivity().size() != fn.getNumResults()) {
+    if (primalOp.getRetActivity().size() != fn.getNumResults()) {
       llvm::errs() << "Incorrect number of result activities on autodiff op"
-                   << " CI: " << CI << ", expected " << fn.getNumResults()
-                   << " found " << CI.getRetActivity().size() << "\n";
+                   << " CI: " << primalOp << ", expected " << fn.getNumResults()
+                   << " found " << primalOp.getRetActivity().size() << '\n';
       return failure();
     }
 
-    std::vector<DIFFE_TYPE> arg_activities;
+    std::vector<DIFFE_TYPE> argActivities;
     SmallVector<mlir::Value, 2> args;
 
-    size_t call_idx = 0;
+    size_t callIdx = 0;
     {
-      for (auto act : CI.getActivity()) {
-        if (call_idx >= CI.getInputs().size()) {
+      for (auto act : primalOp.getActivity()) {
+        if (callIdx >= primalOp.getInputs().size()) {
           llvm::errs() << "Too few arguments to autodiff op"
-                       << " CI: " << CI << "\n";
+                       << " CI: " << primalOp << "\n";
           return failure();
         }
-        mlir::Value res = CI.getInputs()[call_idx];
-        ++call_idx;
+        mlir::Value res = primalOp.getInputs()[callIdx];
+        ++callIdx;
 
         auto iattr = cast<mlir::enzyme::ActivityAttr>(act);
         auto val = iattr.getValue();
@@ -435,7 +438,7 @@ struct DifferentiatePass
           assert(0 && "unsupported arg constnoneed");
           break;
         }
-        arg_activities.push_back(ty);
+        argActivities.push_back(ty);
         args.push_back(res);
       }
     }
@@ -443,11 +446,11 @@ struct DifferentiatePass
     bool omp = false;
     auto mode = DerivativeMode::ReverseModeCombined;
     std::vector<DIFFE_TYPE> retType;
-    std::vector<bool> returnPrimals;
-    std::vector<bool> returnShadows;
+    SmallVector<bool> returnPrimals;
+    SmallVector<bool> returnShadows;
 
     // Add the return gradient
-    for (auto act : CI.getRetActivity()) {
+    for (auto act : primalOp.getRetActivity()) {
       auto iattr = cast<mlir::enzyme::ActivityAttr>(act);
       auto val = iattr.getValue();
       DIFFE_TYPE ty;
@@ -480,33 +483,24 @@ struct DifferentiatePass
       returnShadows.push_back(false);
     }
 
-    std::vector<bool> volatile_args(
-        fn.getNumArguments(), !(mode == DerivativeMode::ReverseModeCombined));
-
-    MTypeAnalysis TA;
-    auto type_args = TA.getAnalyzedTypeInfo(fn);
-    bool freeMemory = true;
-    size_t width = CI.getWidth();
-
-    auto ruleToCall = Logic.CreateSplitModeDiff(
-        fn, retType, arg_activities, TA, returnPrimals, returnShadows, mode,
-        freeMemory, width,
-        /*addedType*/ nullptr, type_args, volatile_args,
-        /*augmented*/ nullptr, omp, postpasses, verifyPostPasses,
-        CI.getStrongZero());
+    MTypeAnalysis typeAnalysis;
+    auto ruleToCall = logic.CreateSplitModeDiff(
+        fn, retType, argActivities, typeAnalysis, returnPrimals, returnShadows,
+        mode, primalOp.getWidth(), omp, postpasses, verifyPostPasses,
+        primalOp.getStrongZero());
     if (!ruleToCall)
       return failure();
 
-    OpBuilder builder(CI);
+    OpBuilder builder(primalOp);
     auto primalCall = enzyme::CallAugmentedPrimalOp::create(
-        builder, CI.getLoc(), CI->getResultTypes(), ruleToCall,
-        CI.getOperands());
+        builder, primalOp.getLoc(), primalOp->getResultTypes(), ruleToCall,
+        primalOp.getOperands());
     for (auto [oldRes, newRes] :
-         llvm::zip_equal(CI->getResults(), primalCall.getResults())) {
+         llvm::zip_equal(primalOp->getResults(), primalCall.getResults())) {
       oldRes.replaceAllUsesWith(newRes);
     }
 
-    CI->erase();
+    primalOp->erase();
 
     SetVector<Operation *> toDelete;
 
@@ -612,9 +606,10 @@ struct DifferentiatePass
         toLower.push_back(dop);
       });
 
-      for (auto T : toLower) {
-        if (auto F = dyn_cast<enzyme::AutoDiffSplitModePrimalOp>(T)) {
-          auto res = HandleSplitModeAutoDiff(Logic, symbolTable, F);
+      for (Operation *lowerOp : toLower) {
+        if (auto primalOp =
+                dyn_cast<enzyme::AutoDiffSplitModePrimalOp>(lowerOp)) {
+          auto res = HandleSplitModeAutoDiff(Logic, symbolTable, primalOp);
           if (!res.succeeded()) {
             signalPassFailure();
             return;

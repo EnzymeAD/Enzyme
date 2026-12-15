@@ -376,12 +376,10 @@ static mlir::enzyme::ActivityAttr activityFromDiffeType(mlir::MLIRContext *ctx,
 
 FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
     FunctionOpInterface fn, std::vector<DIFFE_TYPE> retType,
-    std::vector<DIFFE_TYPE> constants, MTypeAnalysis &TA,
-    std::vector<bool> returnPrimals, std::vector<bool> returnShadows,
-    DerivativeMode mode, bool freeMemory, size_t width, mlir::Type addedType,
-    MFnTypeInfo type_args, std::vector<bool> volatile_args, void *augmented,
-    bool omp, llvm::StringRef postpasses, bool verifyPostPasses,
-    bool strongZero) {
+    std::vector<DIFFE_TYPE> constants, MTypeAnalysis &typeAnalysis,
+    ArrayRef<bool> returnPrimals, ArrayRef<bool> returnShadows,
+    DerivativeMode mode, size_t width, bool omp, llvm::StringRef postpasses,
+    bool verifyPostPasses, bool strongZero) {
 
   SymbolTable symbolTable(SymbolTable::getNearestSymbolTable(fn));
 
@@ -405,20 +403,20 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
 
   if (auto existingSplitRule =
           fn->getAttrOfType<FlatSymbolRefAttr>("enzyme.split_rule")) {
-    auto CR = symbolTable.lookup<enzyme::SplitRuleOp>(
-        existingSplitRule.getValue());
+    auto rule =
+        symbolTable.lookup<enzyme::SplitRuleOp>(existingSplitRule.getValue());
 
-    if (CR) {
-      auto getAttrActivity = [](auto attr) {
+    if (rule) {
+      auto getAttrActivity = [](Attribute attr) {
         return cast<ActivityAttr>(attr).getValue();
       };
 
-      SmallVector<Activity> ArgActivity =
+      SmallVector<Activity> argActivity =
           llvm::map_to_vector(argActivityAttrs, getAttrActivity);
-      SmallVector<Activity> RetActivity =
+      SmallVector<Activity> retActivity =
           llvm::map_to_vector(retActivityAttrs, getAttrActivity);
 
-      if (!failed(CR.activityMatch(ArgActivity, RetActivity)))
+      if (!failed(rule.activityMatch(argActivity, retActivity)))
         return existingSplitRule;
     }
   }
@@ -431,29 +429,21 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
 
   IRMapping originalToNew;
 
-  SmallPtrSet<mlir::Value, 1> constant_values;
-  SmallPtrSet<mlir::Value, 1> nonconstant_values;
+  SmallPtrSet<mlir::Value, 1> constantValues;
+  SmallPtrSet<mlir::Value, 1> nonconstantValues;
   for (auto &&[arg, act] :
        llvm::zip(fn.getFunctionBody().getArguments(), constants)) {
     if (act == DIFFE_TYPE::CONSTANT)
-      constant_values.insert(arg);
+      constantValues.insert(arg);
     else
-      nonconstant_values.insert(arg);
+      nonconstantValues.insert(arg);
   }
-
-  SmallVector<bool> returnPrimalsP(returnPrimals.begin(), returnPrimals.end());
-  SmallVector<bool> returnShadowsP(returnShadows.begin(), returnShadows.end());
-
-  auto name = fn.getName();
 
   auto argActivityAttr = ArrayAttr::get(fn.getContext(), argActivityAttrs);
   auto retActivityAttr = ArrayAttr::get(fn.getContext(), retActivityAttrs);
 
-  auto splitRuleName = name + "_split_rule";
-  SmallVector<char> nameBuf;
-
   auto ruleNameAttr =
-      StringAttr::get(fn.getContext(), splitRuleName.toStringRef(nameBuf));
+      StringAttr::get(fn.getContext(), fn.getName() + "_split_rule");
 
   SmallVector<Type> argTys(
       cast<FunctionType>(fn.getFunctionType()).getInputs().begin(),
@@ -542,9 +532,9 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   newFunc.setFunctionTypeAttr(TypeAttr::get(newFuncType));
 
   MGradientUtilsReverse *gutils = new MGradientUtilsReverse(
-      *this, newFunc, fn, TA, invertedPointers, returnPrimalsP, returnShadowsP,
-      constant_values, nonconstant_values, retType, constants, originalToNew,
-      mode, width, omp, postpasses, verifyPostPasses,
+      *this, newFunc, fn, typeAnalysis, invertedPointers, returnPrimals,
+      returnShadows, constantValues, nonconstantValues, retType, constants,
+      originalToNew, mode, width, omp, postpasses, verifyPostPasses,
       strongZero);
 
   gutils->createReverseModeBlocks(fn.getFunctionBody(), reverse.getBody());

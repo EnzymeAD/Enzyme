@@ -704,7 +704,7 @@ LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
   bool anyError = false;
 
   int argIdx = 0;
-  for (auto [IT, act] :
+  for (auto [inType, act] :
        llvm::zip_equal(calleeFunctionType.getInputs(), argActivity)) {
     auto iattr = cast<ActivityAttr>(act);
     auto val = iattr.getValue();
@@ -715,9 +715,9 @@ LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
     }
 
     if (val == Activity::enzyme_const || val == Activity::enzyme_active) {
-      auto AT = getOperand(argIdx).getType();
+      Type argType = getOperand(argIdx).getType();
 
-      if (AT != IT) {
+      if (argType != inType) {
         anyError = true;
         break;
       }
@@ -727,11 +727,12 @@ LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
     }
 
     if (val == Activity::enzyme_dup) {
-      auto AT = getOperand(argIdx).getType();
-      auto AST = cast<AutoDiffTypeInterface>(AT).getShadowType(/*width=*/1);
+      Type argType = getOperand(argIdx).getType();
+      Type argShadowType =
+          cast<AutoDiffTypeInterface>(argType).getShadowType(/*width=*/1);
 
-      if (AT != IT || argIdx >= getNumOperands() - 1 ||
-          getOperand(argIdx + 1).getType() != AST) {
+      if (argType != inType || argIdx >= getNumOperands() - 1 ||
+          getOperand(argIdx + 1).getType() != argShadowType) {
         anyError = true;
         break;
       }
@@ -749,7 +750,7 @@ LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
   }
 
   int resIdx = 0;
-  for (auto [OT, act] :
+  for (auto [outType, act] :
        llvm::zip_equal(calleeFunctionType.getResults(), retActivity)) {
     auto iattr = cast<ActivityAttr>(act);
     auto val = iattr.getValue();
@@ -764,9 +765,9 @@ LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
     }
 
     if (val == Activity::enzyme_active || val == Activity::enzyme_const) {
-      auto RT = getResult(resIdx).getType();
+      Type resType = getResult(resIdx).getType();
 
-      if (OT != RT) {
+      if (outType != resType) {
         anyError = true;
         break;
       }
@@ -806,7 +807,7 @@ LogicalResult AutoDiffSplitModeReverseOp::verifySymbolUses(
   bool anyError = false;
 
   int argIdx = 0;
-  for (auto [OT, act] :
+  for (auto [outType, act] :
        llvm::zip_equal(calleeFunctionType.getResults(), retActivity)) {
     auto iattr = cast<ActivityAttr>(act);
     auto val = iattr.getValue();
@@ -822,10 +823,11 @@ LogicalResult AutoDiffSplitModeReverseOp::verifySymbolUses(
 
     if (val == Activity::enzyme_active ||
         val == Activity::enzyme_activenoneed) {
-      auto OST = cast<AutoDiffTypeInterface>(OT).getShadowType(/*width=*/1);
-      auto AT = getOperand(argIdx).getType();
+      Type outShadowType =
+          cast<AutoDiffTypeInterface>(outType).getShadowType(/*width=*/1);
+      Type argType = getOperand(argIdx).getType();
 
-      if (OST != AT) {
+      if (outShadowType != argType) {
         anyError = true;
         break;
       }
@@ -842,7 +844,7 @@ LogicalResult AutoDiffSplitModeReverseOp::verifySymbolUses(
   }
 
   int resIdx = 0;
-  for (auto [IT, act] :
+  for (auto [inType, act] :
        llvm::zip_equal(calleeFunctionType.getInputs(), argActivity)) {
     auto iattr = cast<ActivityAttr>(act);
     auto val = iattr.getValue();
@@ -852,10 +854,11 @@ LogicalResult AutoDiffSplitModeReverseOp::verifySymbolUses(
       continue;
 
     if (val == Activity::enzyme_active) {
-      auto OST = cast<AutoDiffTypeInterface>(IT).getShadowType(/*width=*/1);
-      auto RT = getResult(resIdx).getType();
+      Type inShadowType =
+          cast<AutoDiffTypeInterface>(inType).getShadowType(/*width=*/1);
+      Type resType = getResult(resIdx).getType();
 
-      if (OST != RT) {
+      if (inShadowType != resType) {
         anyError = true;
         break;
       }

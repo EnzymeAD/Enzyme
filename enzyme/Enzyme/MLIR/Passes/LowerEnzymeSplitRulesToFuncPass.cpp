@@ -55,18 +55,19 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
   enzyme::SplitRuleReverseOp reverse = nullptr;
 
   for (Operation &op : bodyDef->without_terminator()) {
-    if (auto AP = dyn_cast<enzyme::SplitRuleAugmentedPrimalOp>(op)) {
+    if (auto augPrimal = dyn_cast<enzyme::SplitRuleAugmentedPrimalOp>(op)) {
       if (primal) {
-        AP->emitError() << "multiple augmented primal ops in a split rule";
+        augPrimal->emitError()
+            << "multiple augmented primal ops in a split rule";
         return failure();
       }
-      primal = AP;
-    } else if (auto RO = dyn_cast<enzyme::SplitRuleReverseOp>(op)) {
+      primal = augPrimal;
+    } else if (auto reverseOp = dyn_cast<enzyme::SplitRuleReverseOp>(op)) {
       if (reverse) {
-        RO->emitError() << "multiple reverse op in a split rule";
+        reverseOp->emitError() << "multiple reverse op in a split rule";
         return failure();
       }
-      reverse = RO;
+      reverse = reverseOp;
     }
   }
 
@@ -130,8 +131,8 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
   SmallVector<mlir::Type> cacheTypes;
   for (Operation &op : *bodyDef) {
     if (auto init = dyn_cast<enzyme::InitOp>(&op)) {
-      auto CT = dyn_cast<enzyme::CacheType>(init.getType());
-      if (!CT)
+      auto cacheType = dyn_cast<enzyme::CacheType>(init.getType());
+      if (!cacheType)
         continue;
 
       CacheInfo info(init.getResult());
@@ -147,8 +148,8 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
         return failure();
       }
 
-      auto ET = CT.getType();
-      cacheTypes.push_back(ET);
+      Type elemType = cacheType.getType();
+      cacheTypes.push_back(elemType);
       caches.push_back(info);
     }
   }
@@ -198,7 +199,7 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
   primalResultTypes.append(cacheTypes.begin(), cacheTypes.end());
   reverseArgTypes.append(cacheTypes.begin(), cacheTypes.end());
 
-  auto revRuleName = revRule.getName();
+  StringRef revRuleName = revRule.getName();
 
   FunctionType primalFuncType = FunctionType::get(
       revRule->getContext(), primalArgTypes, primalResultTypes);
@@ -321,21 +322,22 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
 
   for (auto use : *uses) {
     Operation *user = use.getUser();
-    auto CAP = dyn_cast<enzyme::CallAugmentedPrimalOp>(user);
-    if (!CAP)
+    auto augPrimalCall = dyn_cast<enzyme::CallAugmentedPrimalOp>(user);
+    if (!augPrimalCall)
       continue;
 
-    OpBuilder builder(CAP);
-    auto primalCall = func::CallOp::create(builder, CAP.getLoc(), primalFunc,
-                                           CAP->getOperands());
+    OpBuilder builder(augPrimalCall);
+    auto primalCall =
+        func::CallOp::create(builder, augPrimalCall.getLoc(), primalFunc,
+                             augPrimalCall->getOperands());
     for (auto [oldRes, newRes] :
-         llvm::zip(CAP.getOutputs(), primalCall->getResults())) {
+         llvm::zip(augPrimalCall.getOutputs(), primalCall->getResults())) {
       oldRes.replaceAllUsesWith(newRes);
     }
 
     llvm::DenseMap<Value, SmallVector<Value>> tapeToCaches;
 
-    auto tape = CAP->getResult(CAP->getNumResults() - 1);
+    Value tape = augPrimalCall->getResult(augPrimalCall->getNumResults() - 1);
 
     {
       SmallVector<Value> values(
@@ -348,36 +350,39 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
       tapeToCaches[tape] = values;
     }
 
-    toDelete.insert(CAP);
+    toDelete.insert(augPrimalCall);
     SmallVector<std::pair<unsigned, Operation *>> tapeUsers;
-    for (auto &U : tape.getUses())
-      tapeUsers.push_back({U.getOperandNumber(), U.getOwner()});
+    for (auto &tapeUse : tape.getUses())
+      tapeUsers.push_back({tapeUse.getOperandNumber(), tapeUse.getOwner()});
 
     while (!tapeUsers.empty()) {
       auto [operandNumber, tapeUser] = tapeUsers.pop_back_val();
       Value curTape = tapeUser->getOperand(operandNumber);
-      if (auto CCR = dyn_cast<enzyme::CallReverseOp>(tapeUser)) {
+      if (auto revCall = dyn_cast<enzyme::CallReverseOp>(tapeUser)) {
         OpBuilder::InsertionGuard guard(builder);
-        builder.setInsertionPoint(CCR);
-        SmallVector<Value> operands(
-            CCR->getOperands().slice(0, CCR->getNumOperands() - 1).begin(),
-            CCR->getOperands().slice(0, CCR->getNumOperands() - 1).end());
-        SmallVector<Value> &values = tapeToCaches[CCR.getTape()];
+        builder.setInsertionPoint(revCall);
+        SmallVector<Value> operands(revCall->getOperands()
+                                        .slice(0, revCall->getNumOperands() - 1)
+                                        .begin(),
+                                    revCall->getOperands()
+                                        .slice(0, revCall->getNumOperands() - 1)
+                                        .end());
+        SmallVector<Value> &values = tapeToCaches[revCall.getTape()];
         operands.append(values.begin(), values.end());
-        auto reverseCall =
-            func::CallOp::create(builder, CCR.getLoc(), reverseFunc, operands);
+        auto reverseCall = func::CallOp::create(builder, revCall.getLoc(),
+                                                reverseFunc, operands);
         for (auto [oldRes, newRes] :
-             llvm::zip(CCR.getResults(), reverseCall.getResults())) {
+             llvm::zip(revCall.getResults(), reverseCall.getResults())) {
           oldRes.replaceAllUsesWith(newRes);
         }
 
-        toDelete.insert(CCR);
+        toDelete.insert(revCall);
       } else if (auto pushOp = dyn_cast<enzyme::PushOp>(tapeUser)) {
         CacheInfo cInfo(pushOp.getCache());
 
         Value poppedTape = cInfo.popOp.getResult();
-        for (auto &U : poppedTape.getUses())
-          tapeUsers.push_back({U.getOperandNumber(), U.getOwner()});
+        for (auto &tapeUse : poppedTape.getUses())
+          tapeUsers.push_back({tapeUse.getOperandNumber(), tapeUse.getOwner()});
 
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPoint(cInfo.initOp);
@@ -386,23 +391,23 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
         SmallVector<Value> caches;
         caches.reserve(values.size());
 
-        for (auto V : values) {
+        for (auto value : values) {
           Value cache = enzyme::InitOp::create(
               builder, cInfo.initOp->getLoc(),
-              enzyme::CacheType::get(V.getContext(), V.getType()));
+              enzyme::CacheType::get(value.getContext(), value.getType()));
           caches.push_back(cache);
         }
 
         builder.setInsertionPoint(cInfo.pushOp);
-        for (auto [V, C] : llvm::zip_equal(values, caches)) {
-          enzyme::PushOp::create(builder, pushOp.getLoc(), C, V);
+        for (auto [value, cache] : llvm::zip_equal(values, caches)) {
+          enzyme::PushOp::create(builder, pushOp.getLoc(), cache, value);
         }
 
         builder.setInsertionPoint(cInfo.popOp);
-        for (auto [i, C] : llvm::enumerate(caches)) {
-          Value V = values[i];
+        for (auto [i, cache] : llvm::enumerate(caches)) {
+          Value value = values[i];
           values[i] = enzyme::PopOp::create(builder, cInfo.popOp.getLoc(),
-                                            V.getType(), C);
+                                            value.getType(), cache);
         }
 
         tapeToCaches[poppedTape] = values;
@@ -479,8 +484,9 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
               target.getResults().slice(operandNumber, n).begin(),
               target.getResults().slice(operandNumber, n).end());
           tapeToCaches[oldTapeResult] = newCaches;
-          for (auto &U : oldTapeResult.getUses())
-            tapeUsers.push_back({U.getOperandNumber(), U.getOwner()});
+          for (auto &tapeUse : oldTapeResult.getUses())
+            tapeUsers.push_back(
+                {tapeUse.getOperandNumber(), tapeUse.getOwner()});
         }
       } else {
         tapeUser->emitError()
@@ -491,23 +497,23 @@ lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
   }
 
   for (auto use : *uses) {
-    auto CCR = dyn_cast<enzyme::CallReverseOp>(use.getUser());
-    if (!CCR || toDelete.contains(CCR))
+    auto revCall = dyn_cast<enzyme::CallReverseOp>(use.getUser());
+    if (!revCall || toDelete.contains(revCall))
       continue;
 
-    OpBuilder builder(CCR);
+    OpBuilder builder(revCall);
     SmallVector<Value> operands(
-        CCR->getOperands().slice(0, CCR->getNumOperands() - 1).begin(),
-        CCR->getOperands().slice(0, CCR->getNumOperands() - 1).end());
-    operands.push_back(CCR.getTape());
+        revCall->getOperands().slice(0, revCall->getNumOperands() - 1).begin(),
+        revCall->getOperands().slice(0, revCall->getNumOperands() - 1).end());
+    operands.push_back(revCall.getTape());
     auto reverseCall =
-        func::CallOp::create(builder, CCR.getLoc(), reverseFunc, operands);
+        func::CallOp::create(builder, revCall.getLoc(), reverseFunc, operands);
     for (auto [oldRes, newRes] :
-         llvm::zip(CCR.getResults(), reverseCall.getResults())) {
+         llvm::zip(revCall.getResults(), reverseCall.getResults())) {
       oldRes.replaceAllUsesWith(newRes);
     }
 
-    toDelete.insert(CCR);
+    toDelete.insert(revCall);
   }
 
   toDelete.insert(revRule);
