@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace mlir {
@@ -301,6 +302,12 @@ public:
 
   std::map<MForwardCacheKey, FunctionOpInterface> ForwardCachedFunctions;
   std::map<MReverseCacheKey, FunctionOpInterface> ReverseCachedFunctions;
+
+  /// Split rules derived by CreateSplitModeDiff, keyed by function, argument
+  /// activities, return activities, width and strong zero.
+  using SplitRuleCacheKey = std::tuple<Operation *, std::vector<DIFFE_TYPE>,
+                                       std::vector<DIFFE_TYPE>, size_t, bool>;
+  std::map<SplitRuleCacheKey, FlatSymbolRefAttr> splitRuleCache;
 
   // solver may be null, in which case the older inductive hypothesis activity
   // analysis will be used.

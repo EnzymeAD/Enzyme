@@ -423,6 +423,12 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
     }
   }
 
+  SplitRuleCacheKey cacheKey(fn.getOperation(), constants, retType, width,
+                             strongZero);
+  if (auto cached = splitRuleCache.find(cacheKey);
+      cached != splitRuleCache.end())
+    return cached->second;
+
   IRMapping originalToNew;
 
   SmallPtrSet<mlir::Value, 1> constant_values;
@@ -459,7 +465,9 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
       argActivityAttr, retActivityAttr);
   ruleNameAttr = symbolTable.insert(splitRule);
 
-  fn->setAttr("enzyme.split_rule", FlatSymbolRefAttr::get(ruleNameAttr));
+  // Registered before the body is differentiated, so that recursive calls
+  // reuse this rule.
+  splitRuleCache[cacheKey] = FlatSymbolRefAttr::get(ruleNameAttr);
 
   auto ip = builder.saveInsertionPoint();
   Block *ruleBody = builder.createBlock(&splitRule.getBody());
@@ -624,7 +632,7 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   newFunc->erase();
 
   if (!valid) {
-    fn->removeAttr("enzyme.split_rule");
+    splitRuleCache.erase(cacheKey);
     symbolTable.erase(splitRule);
     return nullptr;
   }
