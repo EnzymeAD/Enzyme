@@ -2738,6 +2738,16 @@ void callPotrsFwd(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::Value *> args,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
+/// Forward-mode tangent for Cholesky factorization (potrf): A = L L^H or U^H U.
+/// Updates the uplo triangle of dA in place using a blocked Murray (2016)
+/// algorithm (real and complex s/d/c/z), skipping execution when *info != 0.
+/// \p args are [layout or handle,] uplo, n, A, lda, dA, ldda, info.
+void callPotrfFwd(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

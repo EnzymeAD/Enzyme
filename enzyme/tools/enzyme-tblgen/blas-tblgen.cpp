@@ -1539,6 +1539,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
     case ArgType::diag:
     case ArgType::uplo:
     case ArgType::side:
+    case ArgType::info:
     case ArgType::vincInc:
     case ArgType::vincData:
     case ArgType::mldLD:

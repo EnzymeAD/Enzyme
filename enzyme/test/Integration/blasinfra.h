@@ -2078,6 +2078,8 @@ __attribute__((noinline)) void cblas_dtrmm(char layout, char side, char uplo,
 //    A = L  * L**T,  if UPLO = 'L',
 __attribute__((noinline)) void cblas_dpotrf(char layout, char uplo,
                                             int N, double *A, int lda, int* info) {
+  if (info)
+    *info = 0;
   BlasCall call = {ABIType::CBLAS,
                    UNUSED_HANDLE,
                    inDerivative,

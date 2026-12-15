@@ -281,6 +281,14 @@ class PotrsFwd<string _tmp> : BlasHelper<"callPotrsFwd"> {
   string unused = _tmp;
 }
 
+// (PotrfFwd $layout, $uplo, $n, $A, $lda, (Shadow $A), $info):
+// Forward-mode tangent for Cholesky factorization A = L L^H or U^H U,
+// computing dL (or dU) in place in the uplo triangle of dA using a blocked
+// Murray (2016) algorithm (supports real and complex s/d/c/z).
+class PotrfFwd<string _tmp> : BlasHelper<"callPotrfFwd"> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -950,32 +958,7 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   )
                   ],
                   (AfterPrimal
-                    (Seq<["tri", "triangular", "n"], []>
-                      (BlasCall<"lacpy"> $layout, (flip_uplo $uplo), $n, $n, (Shadow $A), use<"tri">, $n),
-                      
-                      (CopyLowerToUpper<""> $layout, $uplo, (Shadow $A), $n),
-                      
-                      // Actual Math
-                      (BlasCall<"trsm"> $layout, Char<"L">, $uplo, (uplo_to_normal $uplo), Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),
-                      (BlasCall<"trsm"> $layout, Char<"R">, $uplo, (uplo_to_trans $uplo), Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),
-                      (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-
-                     (Seq<["tmp", "vector", "n"], []>
-
-                        // Zero out flipped side again
-                        (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-
-                        (BlasCall<"lascl"> $layout, (flip_uplo $uplo), ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $n, $n, (Shadow $A), Alloca<1>),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-
-                        // More math
-                        (BlasCall<"trmm"> $layout, (uplo_to_side $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),    
-                        // Restore the flipped side, but saving our computed diagonal
-                        (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-                        (BlasCall<"lacpy"> $layout, (flip_uplo $uplo), $n, $n, use<"tri">, $n, (Shadow $A)),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>))
-                    )
-                    )
+                    (PotrfFwd<""> $layout, $uplo, $n, $A, $lda, (Shadow $A), $info)
                   )
                   >;
 
