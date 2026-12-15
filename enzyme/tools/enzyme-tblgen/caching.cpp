@@ -347,7 +347,7 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
 << "       Mode == DerivativeMode::ReverseModePrimal) && cachetype) {\n"
 << "    SmallVector<Value *, 2> cacheValues;\n";
 if (pattern.getName() == "potrf" || pattern.getName() == "trtrs" ||
-    pattern.getName() == "trsm") {
+    pattern.getName() == "trsm" || pattern.getName() == "trsv") {
 os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
   os << "    if (byRef) {\n";

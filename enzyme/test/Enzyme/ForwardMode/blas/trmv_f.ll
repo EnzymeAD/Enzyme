@@ -139,7 +139,7 @@ entry:
 ; CHECK: call void @dtrmv_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %A, ptr %lda, ptr %"x'", ptr %incx, i64 1, i64 1, i64 1)
 ; CHECK: call void @dcopy_64_(ptr %n, ptr %x, ptr %incx,
 ; CHECK: call void @dtrmv_64_(ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.n.eff{{[^,]*}},
-; CHECK: call void @daxpy_64_(ptr %byref.n.eff{{[^,]*}}, ptr %byref.fp.one{{[^,]*}}, ptr %{{.+}}, ptr %byref.one{{[^,]*}}, ptr %{{.+}}, ptr %incx)
+; CHECK: call void @daxpy_64_(ptr %byref.n.eff{{[^,]*}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %{{.+}}, ptr %byref.one{{[^,]*}}, ptr %{{.+}}, ptr %incx)
 ; CHECK: call void @dtrmv_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %A, ptr %lda, ptr %x, ptr %incx, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
@@ -162,9 +162,9 @@ entry:
 ; Complex ztrmv_64_ uses {1.0, 0.0} for unit complex constant.
 ; CHECK: define internal void @[[COMPLEX]](
 ; CHECK: call void @ztrmv_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %A, ptr %lda, ptr %"x'", ptr %incx, i64 1, i64 1, i64 1)
+; CHECK: store <2 x double> <double 1.000000e+00, double 0.000000e+00>, ptr %byref.constant.fp.1.0{{[^,]*}}, align 16
 ; CHECK: call void @zcopy_64_(
 ; CHECK: call void @ztrmv_64_(ptr %uplo, ptr %trans, ptr %byref.diag.N{{[^,]*}}, ptr %byref.n.eff{{[^,]*}},
-; CHECK: store <2 x double> <double 1.000000e+00, double 0.000000e+00>, ptr %byref.fp.one{{[^,]*}}, align 16
 ; CHECK: call void @zaxpy_64_(
 ; CHECK: call void @ztrmv_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %A, ptr %lda, ptr %x, ptr %incx, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void

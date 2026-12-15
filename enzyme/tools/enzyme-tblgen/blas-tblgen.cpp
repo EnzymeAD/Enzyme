@@ -1529,7 +1529,7 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
     n = 1;
   if (func == "gemm" || func == "syrk" || func == "syr2k" || func == "symm")
     n = 2;
-  if (func == "trmv" || func == "trtrs")
+  if (func == "trmv" || func == "trsv" || func == "trtrs")
     n = 3;
   if (func == "trmm" || func == "trsm")
     n = 4;
@@ -2006,6 +2006,8 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     helper = "callTriMatMulAdd";
   if (Def->isSubClassOf("TriVecMulAdd"))
     helper = "callTriVecMulAdd";
+  if (Def->isSubClassOf("TriRank1Update"))
+    helper = "callTriRank1Update";
   if (Def->isSubClassOf("TriMatAxpby"))
     helper = "callTriMatAxpby";
   if (Def->isSubClassOf("TriSolveAdjA"))
@@ -2522,9 +2524,10 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
 
   os << "      auto bb_name = Builder2.GetInsertBlock()->getName();\n";
   for (size_t iteri = 0; iteri < activeArgs.size(); iteri++) {
-    // trtrs do in reversed arg order.
-    size_t i = (pattern.getName() != "trtrs") ? iteri
-                                              : (activeArgs.size() - 1 - iteri);
+    // trtrs and trsv do in reversed arg order.
+    size_t i = (pattern.getName() != "trtrs" && pattern.getName() != "trsv")
+                   ? iteri
+                   : (activeArgs.size() - 1 - iteri);
     StringRef extraCond;
     auto rule = rules[i];
     const size_t actArg = activeArgs[i];

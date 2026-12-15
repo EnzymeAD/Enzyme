@@ -2486,21 +2486,22 @@ void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 10 &&
-         "TriVecMulAdd expects [layout/handle,] uplo, trans, diag, n, dA, lda, "
-         "x, incx, dx, incdx");
+  assert(F->arg_size() == off + 11 &&
+         "TriVecMulAdd expects [layout/handle,] uplo, trans, diag, n, alpha, "
+         "dA, lda, x, incx, dx, incdx");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   Value *uplo = F->getArg(off);
   Value *trans = F->getArg(off + 1);
   Value *diag = F->getArg(off + 2);
   Value *n = F->getArg(off + 3);
-  Value *dA = F->getArg(off + 4);
-  Value *lda = F->getArg(off + 5);
-  Value *x = F->getArg(off + 6);
-  Value *incx = F->getArg(off + 7);
-  Value *dx = F->getArg(off + 8);
-  Value *incdx = F->getArg(off + 9);
+  Value *alpha = F->getArg(off + 4);
+  Value *dA = F->getArg(off + 5);
+  Value *lda = F->getArg(off + 6);
+  Value *x = F->getArg(off + 7);
+  Value *incx = F->getArg(off + 8);
+  Value *dx = F->getArg(off + 9);
+  Value *incdx = F->getArg(off + 10);
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -2559,9 +2560,189 @@ void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *dxOff = WB.CreateSelect(skipFirst, step, zero);
   Value *dxSub =
       lookup_with_layout(WB, fpType, nullptr, dx, one, dxOff, nullptr);
-  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
-  abi.call(WB, "axpy", 0, lead, {blasN, fpOne, tmpSub, blasOne, dxSub, incdx});
+  abi.call(WB, "axpy", 0, lead, {blasN, alpha, tmpSub, blasOne, dxSub, incdx});
   abi.freeTmp(WB, tmp);
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                        Type *blasFPType, Type *blasIntType, Type *vecType,
+                        ArrayRef<Value *> args,
+                        ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank1_update", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  Value *lead = off ? F->getArg(0) : nullptr;
+  assert(F->arg_size() == off + 11 &&
+         "TriRank1Update expects [layout/handle,] uplo, trans, diag, n, alpha, "
+         "u, incu, v, incv, dA, ldda");
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *trans = F->getArg(idx++);
+  Value *diag = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
+  Value *u = F->getArg(idx++);
+  Value *incu = F->getArg(idx++);
+  Value *v = F->getArg(idx++);
+  Value *incv = F->getArg(idx++);
+  Value *dA = F->getArg(idx++);
+  Value *ldda = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *nonunit = is_nonunit(EB, diag, byRef, cublas);
+  Value *diagShift = EB.CreateSelect(nonunit, zero, one, "diag.shift");
+  Value *effN = EB.CreateSub(nVal, diagShift, "n.eff");
+  EB.CreateCondBr(EB.CreateICmpSLE(effN, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Value *normal = is_normal(WB, trans, byRef, cublas);
+  Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
+  Value *blasOne = abi.intArg(WB, one, "one");
+  Value *uCast = castToBlasType(WB, u, abi.vecType);
+  Value *vCast = castToBlasType(WB, v, abi.vecType);
+  Value *incuCast = castToBlasType(WB, incu, abi.blasIntType);
+  Value *incvCast = castToBlasType(WB, incv, abi.blasIntType);
+
+  if (abi.onDevice()) {
+    // Accumulate into a zeroed device temporary via ger, then add the uplo
+    // triangle into dA so no device scalar is dereferenced on the host.
+    Value *p = WB.CreateSelect(normal, uCast, vCast);
+    Value *q = WB.CreateSelect(normal, vCast, uCast);
+    Value *blasIncp = WB.CreateSelect(normal, incuCast, incvCast);
+    Value *blasIncq = WB.CreateSelect(normal, incvCast, incuCast);
+    Module &M = *F->getParent();
+    Type *sizeTy = M.getDataLayout().getIntPtrType(Ctx);
+    Value *nSize = WB.CreateZExtOrTrunc(nVal, sizeTy);
+    Value *count = WB.CreateMul(nSize, nSize);
+    BlasTmp tmp = abi.allocTmp(WB, count, "tmp_trsv_tri");
+    uint64_t elemSize = M.getDataLayout().getTypeAllocSize(fpType);
+    Value *bytes = WB.CreateMul(count, ConstantInt::get(sizeTy, elemSize));
+    IRBuilder<> AllocaB(&F->getEntryBlock().front());
+    Type *streamTy = getInt8PtrTy(Ctx);
+    AllocaInst *streamSlot =
+        AllocaB.CreateAlloca(streamTy, nullptr, "cublas.stream");
+    WB.CreateStore(ConstantPointerNull::get(cast<PointerType>(streamTy)),
+                   streamSlot);
+    StringRef getStreamName = StringRef(abi.blas.suffix).contains("v2")
+                                  ? "cublasGetStream_v2"
+                                  : "cublasGetStream";
+    FunctionType *gsFT = FunctionType::get(
+        Type::getInt32Ty(Ctx), {lead->getType(), streamSlot->getType()}, false);
+    WB.CreateCall(M.getOrInsertFunction(getStreamName, gsFT),
+                  {lead, streamSlot});
+    Value *stream = WB.CreateLoad(streamTy, streamSlot, "stream");
+    FunctionType *msFT = FunctionType::get(
+        Type::getInt32Ty(Ctx),
+        {tmp.raw->getType(), Type::getInt32Ty(Ctx), sizeTy, streamTy}, false);
+    WB.CreateCall(
+        M.getOrInsertFunction("cudaMemsetAsync", msFT),
+        {tmp.raw, ConstantInt::get(Type::getInt32Ty(Ctx), 0), bytes, stream});
+    abi.call(WB, "ger", 0, lead,
+             {n, n, alpha, p, blasIncp, q, blasIncq, tmp.arg, n});
+    Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+    emitBlasLoop(WB, effN, "add", [&](Value *t) {
+      Value *col = WB.CreateSelect(lower, t, WB.CreateAdd(t, diagShift), "col");
+      Value *shift =
+          WB.CreateSelect(lower, WB.CreateAdd(t, diagShift), zero, "shift");
+      Value *len = WB.CreateSelect(lower, WB.CreateSub(effN, t),
+                                   WB.CreateAdd(t, one), "len");
+      Value *blasLen = abi.intArg(WB, len, "len");
+      Value *src =
+          lookup_with_layout(WB, fpType, nullptr, tmp.arg, nVal, shift, col);
+      Value *dst =
+          lookup_with_layout(WB, fpType, nullptr, dA, lddaVal, shift, col);
+      abi.call(WB, "axpy", 0, lead,
+               {blasLen, fpOne, src, blasOne, dst, blasOne});
+    });
+    abi.freeTmp(WB, tmp);
+    WB.CreateBr(exit);
+    ReturnInst::Create(Ctx, exit);
+    verifyBlasHelper(F);
+    return;
+  }
+
+  // Update each contiguous slice of dA (columns if col-major, rows if
+  // row-major) with a single axpy, avoiding any temporary allocation. Viewing
+  // a row-major matrix as transposed col-major swaps u/v and flips lower.
+  Value *vecIsU = WB.CreateXor(normal, rowMajor);
+  Value *p = WB.CreateSelect(vecIsU, uCast, vCast);
+  Value *q = WB.CreateSelect(vecIsU, vCast, uCast);
+  Value *blasIncp = WB.CreateSelect(vecIsU, incuCast, incvCast);
+  Value *blasIncq = WB.CreateSelect(vecIsU, incvCast, incuCast);
+  Value *incpVal = load_if_ref(WB, intType, blasIncp, byRef);
+  Value *incqVal = load_if_ref(WB, intType, blasIncq, byRef);
+  Value *pNeg = WB.CreateICmpSLT(incpVal, zero);
+  Value *pAbsInc = WB.CreateSelect(pNeg, WB.CreateNeg(incpVal), incpVal);
+  Value *qNeg = WB.CreateICmpSLT(incqVal, zero);
+  Value *qBase = WB.CreateSelect(
+      qNeg, WB.CreateMul(WB.CreateSub(one, nVal), incqVal), zero);
+  Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+  Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
+  IRBuilder<> AllocaB(&F->getEntryBlock().front());
+  Value *scSlot =
+      (abi.blasFPType != fpType)
+          ? castToBlasType(
+                WB, AllocaB.CreateAlloca(fpType, nullptr, "tri.rank1.alpha"),
+                abi.blasFPType)
+          : nullptr;
+  Value *scStorePtr =
+      scSlot ? castToBlasType(WB, scSlot, getUnqual(fpType)) : nullptr;
+
+  emitBlasLoop(WB, effN, "add", [&](Value *t) {
+    Value *col =
+        WB.CreateSelect(startsAtDiag, t, WB.CreateAdd(t, diagShift), "col");
+    Value *shift = WB.CreateSelect(startsAtDiag, WB.CreateAdd(t, diagShift),
+                                   zero, "shift");
+    Value *len = WB.CreateSelect(startsAtDiag, WB.CreateSub(effN, t),
+                                 WB.CreateAdd(t, one), "len");
+    Value *qOff = WB.CreateAdd(qBase, WB.CreateMul(col, incqVal));
+    Value *qPtr =
+        lookup_with_layout(WB, fpType, nullptr, q, one, qOff, nullptr);
+    Value *qElem = load_if_ref(WB, fpType, qPtr, /*byRef=*/true);
+    Value *sc = WB.CreateFMul(alphaVal, qElem);
+    Value *scArg = sc;
+    if (scSlot) {
+      WB.CreateStore(sc, scStorePtr);
+      scArg = scSlot;
+    }
+    Value *pOffPos = WB.CreateMul(shift, incpVal);
+    Value *pOffNeg =
+        WB.CreateMul(WB.CreateSub(WB.CreateSub(nVal, shift), len), pAbsInc);
+    Value *pOff = WB.CreateSelect(pNeg, pOffNeg, pOffPos);
+    Value *pSub =
+        lookup_with_layout(WB, fpType, nullptr, p, one, pOff, nullptr);
+    Value *dASub =
+        lookup_with_layout(WB, fpType, nullptr, dA, lddaVal, shift, col);
+    Value *blasLen = abi.intArg(WB, len, "len");
+    abi.call(WB, "axpy", 0, lead,
+             {blasLen, scArg, pSub, blasIncp, dASub, blasOne});
+  });
+
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
