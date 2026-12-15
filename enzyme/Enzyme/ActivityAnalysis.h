@@ -188,7 +188,11 @@ private:
   /// Import known data from an existing analyzer
   void insertAllFrom(TypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      llvm::Value *Orig, llvm::Value *Orig2 = nullptr) {
-    insertConstantsFrom(TR, Hypothesis);
+    // Record what the hypothesis found active before importing its constants.
+    // Importing a constant re-evaluates whatever was waiting on it, but only
+    // if that is already recorded as active. In the other order, a value the
+    // hypothesis found active is recorded as active after the constant it was
+    // waiting on has been imported, and is never re-evaluated.
     llvm::SmallPtrSet<llvm::Instruction *, 8> NewActiveInsts;
     ActiveInstructions.collectDiffFrom(Hypothesis.ActiveInstructions,
                                        NewActiveInsts);
@@ -210,6 +214,7 @@ private:
           ReEvaluateValueIfInactiveValue[Orig2].insert(V);
       }
     }
+    insertConstantsFrom(TR, Hypothesis);
 
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveInst) {
       ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
