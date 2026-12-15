@@ -48,6 +48,7 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   list<dag> ArgDerivatives = resultOps;
   list<string> mutable = mutables;
   dag ArgDuals = forwardOps;
+  bit cacheAfterPrimal = 0;
 }
 
 
@@ -418,6 +419,7 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   >;
 
 // op(A) x = b (x overwritten with solution)
+let cacheAfterPrimal = 1 in
 def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans, diag, len, mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
@@ -760,6 +762,7 @@ def flip_uplo : IntMatchers<
 // B2 = inv(A^T) B
 // dB = inv(A^T) dB2
 // d(A^T) −= dB B2^T
+let cacheAfterPrimal = 1 in
 def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
@@ -815,6 +818,7 @@ def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
 // 
 
 //  Solve op( A )*X = alpha*B,   or   X*op( A ) = alpha*B,
+let cacheAfterPrimal = 1 in
 def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb),
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
@@ -863,6 +867,7 @@ def uplo_to_rside : IntMatchers<
     >;
 
 
+let cacheAfterPrimal = 1 in
 def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   ["A"],
                   [cblas_layout, uplo, len, mld<["uplo", "n", "n"]>, info],

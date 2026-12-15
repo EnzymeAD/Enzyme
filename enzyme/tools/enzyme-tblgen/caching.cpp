@@ -346,9 +346,13 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
 << "  if ((Mode == DerivativeMode::ReverseModeCombined ||\n"
 << "       Mode == DerivativeMode::ReverseModePrimal) && cachetype) {\n"
 << "    SmallVector<Value *, 2> cacheValues;\n";
-if (pattern.getName() == "potrf" || pattern.getName() == "trtrs" ||
-    pattern.getName() == "trsm" || pattern.getName() == "trsv") {
-os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
+if (pattern.cacheAfterPrimal()) {
+  for (const auto &rule : rules) {
+    if (!get_input_mat(rule.getRuleDag()).empty())
+      PrintFatalError(pattern.getLoc(),
+                      "cacheAfterPrimal cannot be combined with input<...>");
+  }
+  os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
   os << "    if (byRef) {\n";
   for (size_t i = 0; i < nameVec.size(); i++) {
