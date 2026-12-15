@@ -131,6 +131,20 @@ void ow_trtrs(char layout, char uplo, char trans, char diag, int N, int Nrhs,
   inDerivative = true;
 }
 
+void my_trsm(char layout, char side, char uplo, char trans, char diag, int M,
+             int N, double alpha, double *__restrict__ A, int lda,
+             double *__restrict__ B, int ldb) {
+  cblas_dtrsm(layout, side, uplo, trans, diag, M, N, alpha, A, lda, B, ldb);
+  inDerivative = true;
+}
+
+void ow_trsm(char layout, char side, char uplo, char trans, char diag, int M,
+             int N, double alpha, double *A, int lda, double *B, int ldb) {
+  cblas_dtrsm(layout, side, uplo, trans, diag, M, N, alpha, A, lda, B, ldb);
+  cblas_dscal(1, 0.0, A, lda);
+  inDerivative = true;
+}
+
 void my_symm(char layout, char side, char uplo,
                                            int M, int N, double alpha,
                                            double * __restrict__ A, int lda, double * __restrict__ B,
@@ -2008,6 +2022,221 @@ static void trtrsTests() {
   }
 }
 
+static void trsmTests() {
+  int M = 13;
+  int N = 7;
+  for (char layout : {CblasColMajor, CblasRowMajor}) {
+    bool rowMajor = (layout == CblasRowMajor);
+    int inner = rowMajor ? N : M;
+    int outer = rowMajor ? M : N;
+    for (auto side : {'L', 'l', 'R', 'r'})
+      for (auto uplo : {'U', 'u', 'L', 'l'})
+        for (auto diag : {'U', 'u', 'N', 'n'})
+          for (auto transA :
+               {CBLAS_TRANSPOSE::CblasNoTrans, CBLAS_TRANSPOSE::CblasTrans}) {
+            bool left = is_left(side);
+            bool lower = (uplo == 'L' || uplo == 'l');
+            int diagShift = (diag == 'U' || diag == 'u') ? 1 : 0;
+            int K = left ? M : N;
+            int P = left ? N : M;
+            int effK = K - diagShift;
+            bool startsAtDiag = (lower != rowMajor);
+            char trans1 = left ? 'N' : 'T';
+            char trans2 = left ? 'T' : 'N';
+            bool wFirst = (left == is_normal(transA));
+
+            BlasInfo inputs[6] = {
+                /*A*/ BlasInfo(A, layout, K, K, lda),
+                /*B*/ BlasInfo(B, layout, M, N, incB),
+                /*C*/ BlasInfo(),
+                BlasInfo(),
+                BlasInfo(),
+                BlasInfo(),
+            };
+
+            {
+              std::string Test = "TRSM active A, B";
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              assert(calls.size() == 1);
+              assert(calls[0].inDerivative == false);
+              assert(calls[0].type == CallType::TRSM);
+              assert(calls[0].pout_arg1 == B);
+              assert(calls[0].pin_arg1 == A);
+              assert(calls[0].pin_arg2 == UNUSED_POINTER);
+              assert(calls[0].farg1 == alpha);
+              assert(calls[0].farg2 == UNUSED_DOUBLE);
+              assert(calls[0].layout == layout);
+              assert(calls[0].targ1 == (char)transA);
+              assert(calls[0].targ2 == UNUSED_TRANS);
+              assert(calls[0].iarg1 == M);
+              assert(calls[0].iarg2 == N);
+              assert(calls[0].iarg3 == UNUSED_INT);
+              assert(calls[0].iarg4 == lda);
+              assert(calls[0].iarg5 == incB);
+              assert(calls[0].iarg6 == UNUSED_INT);
+              assert(calls[0].side == side);
+              assert(calls[0].uplo == uplo);
+              assert(calls[0].diag == diag);
+
+              checkMemoryTrace(inputs, "Primal " + Test, calls);
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              assert(foundCalls[1].type == CallType::COPY);
+              double *W = (double *)foundCalls[1].pout_arg1;
+              inputs[3] = BlasInfo(W, layout, M, N, inner);
+              for (int j = 0; j < outer; j++)
+                cblas_dcopy(inner, &dB[j * incB], 1, &W[j * inner], 1);
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, 1.0, A, lda, W, inner);
+
+              assert(foundCalls[1 + outer + 1].type == CallType::GEMM);
+              double *tri = (double *)foundCalls[1 + outer + 1].pout_arg1;
+              inputs[4] = BlasInfo(tri, layout, K, K, K);
+              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0, wFirst ? W : B,
+                          wFirst ? inner : incB, wFirst ? B : W,
+                          wFirst ? incB : inner, 0.0, tri, K);
+
+              for (int t = 0; t < effK; t++) {
+                int col = startsAtDiag ? t : (t + diagShift);
+                int shift = startsAtDiag ? (t + diagShift) : 0;
+                int len = startsAtDiag ? (effK - t) : (t + 1);
+                cblas_daxpy(len, 1.0, &tri[shift + col * K], 1,
+                            &dA[shift + col * lda], 1);
+              }
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, alpha, A, lda, dB, incB);
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM active B";
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_const, A, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, alpha, A, lda, dB, incB);
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM active A";
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_const, B, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM OW active A, B";
+
+              init();
+              __enzyme_autodiff((void *)ow_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              cblas_dtrsm(layout, side, uplo, (char)transA, diag, M, N, alpha,
+                          A, lda, B, incB);
+              assert(foundCalls[1].type == CallType::LACPY);
+              double *cacheA = (double *)foundCalls[1].pout_arg1;
+              cblas_dlacpy(layout, '\0', K, K, A, lda, cacheA, K);
+
+              assert(foundCalls[2].type == CallType::LACPY);
+              double *cacheB = (double *)foundCalls[2].pout_arg1;
+              cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, M);
+
+              cblas_dscal(1, 0.0, A, lda);
+
+              inDerivative = true;
+
+              cblas_dscal(1, 0.0, dA, lda);
+
+              assert(foundCalls[5].type == CallType::COPY);
+              double *W = (double *)foundCalls[5].pout_arg1;
+              for (int j = 0; j < outer; j++)
+                cblas_dcopy(inner, &dB[j * incB], 1, &W[j * inner], 1);
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, 1.0, cacheA, K, W, inner);
+
+              assert(foundCalls[5 + outer + 1].type == CallType::GEMM);
+              double *tri = (double *)foundCalls[5 + outer + 1].pout_arg1;
+              cblas_dgemm(layout, trans1, trans2, K, K, P, -1.0,
+                          wFirst ? W : cacheB, wFirst ? inner : M,
+                          wFirst ? cacheB : W, wFirst ? M : inner, 0.0, tri, K);
+
+              for (int t = 0; t < effK; t++) {
+                int col = startsAtDiag ? t : (t + diagShift);
+                int shift = startsAtDiag ? (t + diagShift) : 0;
+                int len = startsAtDiag ? (effK - t) : (t + 1);
+                cblas_daxpy(len, 1.0, &tri[shift + col * K], 1,
+                            &dA[shift + col * lda], 1);
+              }
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, alpha, cacheA, K, dB, incB);
+
+              checkTest(Test);
+            }
+          }
+  }
+}
+
 static void symmTests() {
   int N = 17;
   int M = 9;
@@ -2224,7 +2453,9 @@ int main() {
   potrsTests();
 
   trtrsTests();
-  
+
+  trsmTests();
+
   symmTests();
 
   symvTests();

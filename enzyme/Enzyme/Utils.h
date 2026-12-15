@@ -2677,6 +2677,19 @@ void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::Value *> args,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
+/// Reverse-mode adjoint with respect to A for trsm:
+/// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
+/// Solves W = op(A)^{-T} * dB (or dB * op(A)^{-T}) into a temporary and
+/// accumulates dA -= tri(W * X^T) (and transposed/right variants) into the
+/// uplo triangle of dA, skipping the diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, transa, transaT, diag, m, n,
+/// A, lda, X, ldx, dB, lddb, dA, ldda.
+void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

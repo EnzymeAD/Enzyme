@@ -719,9 +719,9 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
       os << "    if (byRefFloat) {\n";
       extract_scalar(name, "fpType", os);
       os << "    }\n";
-    } else if (ty == ArgType::trans) {
-      // we are in the byRef branch and trans only exist in lv23.
-      // So just unconditionally asume that no layout exist and use i-1
+    } else if (ty == ArgType::trans || ty == ArgType::uplo ||
+               ty == ArgType::diag || ty == ArgType::side) {
+      // we are in the byRef branch and char flags only exist in lv23.
       os << "    if (byRef) {\n";
       extract_scalar(name, "charType", os);
       os << "    }\n";
@@ -1410,8 +1410,9 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
          << val << "\")}";
     } else if (Def->isSubClassOf("transpose")) {
       auto name = Def->getValueAsString("name");
-      os << "{(arg_transposed_" << name << " = arg_transposed_" << name
-         << " ? arg_transposed_" << name << " : "
+      os << "{(arg_transposed_" << name
+         << " = (!gutils->runtimeActivity && arg_transposed_" << name
+         << ") ? arg_transposed_" << name << " : "
          << "transpose(blas.floatType, Builder2, arg_" << name
          << ", byRef, cublas, charType, allocationBuilder, \"" << name
          << "\"))}";
@@ -1982,7 +1983,7 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "        }\n";
     return;
   }
-  // Forward mode derivatives that are emitted by a function in Utils.cpp,
+  // Derivatives emitted by a helper function in Utils.cpp,
   // which is given the arguments of the rule.
   const char *helper = nullptr;
   if (Def->isSubClassOf("MatAxpby"))
@@ -1993,22 +1994,31 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     helper = "callTriVecMulAdd";
   if (Def->isSubClassOf("TriMatAxpby"))
     helper = "callTriMatAxpby";
+  if (Def->isSubClassOf("TriSolveAdjA"))
+    helper = "callTriSolveAdjA";
   if (helper) {
-    assert(forward && "only implemented for forward mode");
-    emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
+    if (forward)
+      emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
     os << "        {\n";
     os << "      // " << helper << "\n";
+    if (!forward && !runtimeChecked)
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", false,
+                             os);
     rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ArgType::len,
                   vars);
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
        << ValueType_helper(pattern, actArg, ruleDag)
-       << "}, Builder2, /* lookup */ false);\n";
+       << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
     os << "        " << helper
        << "(Builder2, blas, called->getName(), blasFPType, blasIntType, "
           "type_vec_like, ArrayRef<Value *>("
        << argPrefix << "), Defs);\n";
+    if (!forward && !runtimeChecked)
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", false,
+                            os);
     os << "        }\n";
-    os << "        }\n";
+    if (forward)
+      os << "        }\n";
     return;
   }
   if (Def->isSubClassOf("MemcpyMatAdd")) {
@@ -2067,6 +2077,22 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
                runtimeChecked, vars);
       os << "        }\n";
     }
+    os << "        }\n";
+    return;
+  }
+
+  if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+    assert(forward && "only implemented for forward mode");
+    os << "        {\n";
+    os << "      // AfterPrimal\n";
+    os << "      IRBuilder<>::InsertPointGuard guard(Builder2);\n";
+    os << "      Builder2.SetInsertPoint(afterPrimal);\n";
+    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+      emit_dag(forward,
+               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+               cast<DagInit>(ruleDag->getArg(i)),
+               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
+               runtimeChecked, vars);
     os << "        }\n";
     return;
   }
@@ -2235,6 +2261,17 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
   PrintFatalError(pattern.getLoc(), "Unknown Def (2)");
 }
 
+static bool containsDef(const DagInit *dag, StringRef name) {
+  auto *Def = cast<DefInit>(dag->getOperator())->getDef();
+  if (Def->getName() == name || Def->isSubClassOf(name))
+    return true;
+  for (size_t i = 0; i < dag->getNumArgs(); i++)
+    if (auto *sub = dyn_cast<DagInit>(dag->getArg(i)))
+      if (containsDef(sub, name))
+        return true;
+  return false;
+}
+
 void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   os << "  /* fwd-rewrite */                                 \n"
      << "  if (Mode == DerivativeMode::ForwardMode ||        \n"
@@ -2274,10 +2311,11 @@ void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
   auto duals = pattern.getDuals();
   const auto Def = cast<DefInit>(duals->getOperator())->getDef();
 
-  if (Def->isSubClassOf("Seq")) {
-    if (!Def->getValueAsBit("start")) {
-      os << "Builder2.SetInsertPoint(gutils->getNewFromOriginal(&call)->"
-            "getNextNode());\n";
+  if (containsDef(duals, "AfterPrimal")) {
+    os << "    Instruction *afterPrimal = "
+          "gutils->getNewFromOriginal(&call)->getNextNode();\n";
+    if (Def->getName() == "AfterPrimal" || Def->isSubClassOf("AfterPrimal")) {
+      os << "    Builder2.SetInsertPoint(afterPrimal);\n";
     }
   }
 

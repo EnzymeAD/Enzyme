@@ -2035,6 +2035,25 @@ struct BlasHelperABI {
     return ConstantInt::get(diagTy, 'N');
   }
 
+  /// Passes a transpose flag ('N' or 'T'), given the type \p transTy of a
+  /// transpose argument of the differentiated call.
+  Value *transArg(IRBuilder<> &B, Type *transTy, bool isTrans) const {
+    if (byRef()) {
+      Function *F = B.GetInsertBlock()->getParent();
+      IRBuilder<> AllocaB(&F->getEntryBlock().front());
+      Value *C = ConstantInt::get(Type::getInt8Ty(B.getContext()),
+                                  isTrans ? 'T' : 'N');
+      Value *arg = to_blas_callconv(B, C, /*byRef=*/true, cublas(), nullptr,
+                                    AllocaB, isTrans ? "trans.T" : "trans.N");
+      return castToBlasType(B, arg, transTy);
+    }
+    if (cublas())
+      return ConstantInt::get(transTy, isTrans ? 1 : 0); // CUBLAS_OP_T / N
+    if (transTy->isIntegerTy(32))
+      return ConstantInt::get(transTy, isTrans ? 112 : 111); // CblasTrans / No
+    return ConstantInt::get(transTy, isTrans ? 'T' : 'N');
+  }
+
   /// Calls the routine \p func of the BLAS library. \p lead is the CBLAS
   /// layout or cuBLAS handle, if any. \p numCharArgs is the number of
   /// character arguments (uplo, trans, ...) of the routine. It is nonzero
@@ -2548,6 +2567,147 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, shift, j);
     abi.call(WB, "axpy", 0, lead, {blasLen, alpha, Xj, blasOne, Yj, blasOne});
   });
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                      Type *blasFPType, Type *blasIntType, Type *vecType,
+                      ArrayRef<Value *> args,
+                      ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve_adj_a", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  Value *lead = off ? F->getArg(0) : nullptr;
+  assert(F->arg_size() == off + 15 &&
+         "TriSolveAdjA expects [layout/handle,] side, uplo, transa, transaT, "
+         "diag, m, n, A, lda, X, ldx, dB, lddb, dA, ldda");
+  unsigned idx = off;
+  Value *side = F->getArg(idx++);
+  Value *uplo = F->getArg(idx++);
+  Value *transa = F->getArg(idx++);
+  Value *transaT = F->getArg(idx++);
+  Value *diag = F->getArg(idx++);
+  Value *m = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *A = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+  Value *X = F->getArg(idx++);
+  Value *ldx = F->getArg(idx++);
+  Value *dB = F->getArg(idx++);
+  Value *lddb = F->getArg(idx++);
+  Value *dA = F->getArg(idx++);
+  Value *ldda = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *mVal = load_if_ref(EB, intType, m, byRef);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *left = is_left(EB, side, byRef, cublas);
+  Value *nonunit = is_nonunit(EB, diag, byRef, cublas);
+  Value *diagShift = EB.CreateSelect(nonunit, zero, one, "diag.shift");
+  Value *kVal = EB.CreateSelect(left, mVal, nVal, "k");
+  Value *pVal = EB.CreateSelect(left, nVal, mVal, "p");
+  Value *effK = EB.CreateSub(kVal, diagShift, "k.eff");
+  Value *mEmpty = EB.CreateICmpSLE(mVal, zero);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *kEmpty = EB.CreateICmpSLE(effK, zero);
+  Value *empty = EB.CreateOr(EB.CreateOr(mEmpty, nEmpty), kEmpty);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Value *normal = is_normal(WB, transa, byRef, cublas);
+  Value *lddbVal = load_if_ref(WB, intType, lddb, byRef);
+  Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
+
+  Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
+  Value *mSize = WB.CreateZExtOrTrunc(mVal, sizeTy);
+  Value *nSize = WB.CreateZExtOrTrunc(nVal, sizeTy);
+  Value *wCount = WB.CreateMul(mSize, nSize, "w.count");
+  BlasTmp W = abi.allocTmp(WB, wCount, "tmp_trsm_w");
+
+  // Copy dB into contiguous W (leading dim inner = rowMajor ? n : m) and solve
+  // op(A)^T W = dB (left) or W op(A)^T = dB (right) with alpha = 1.0.
+  Value *inner = WB.CreateSelect(rowMajor, nVal, mVal, "inner");
+  Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
+  Value *blasInner = abi.intArg(WB, inner, "inner");
+  Value *blasOne = abi.intArg(WB, one, "one");
+  emitBlasLoop(WB, outer, "copy", [&](Value *j) {
+    Value *src =
+        lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
+    Value *dst =
+        lookup_with_layout(WB, fpType, nullptr, W.arg, inner, j, nullptr);
+    abi.call(WB, "copy", 0, lead, {blasInner, src, blasOne, dst, blasOne});
+  });
+
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  abi.call(WB, "trsm", 4, lead,
+           {side, uplo, transaT, diag, m, n, fpOne, A, lda, W.arg, blasInner});
+
+  // Compute the k x k product tri = -op1 * op2:
+  //   (L, N): -W * X^T    (L, T): -X * W^T
+  //   (R, N): -X^T * W    (R, T): -W^T * X
+  Value *kSize = WB.CreateZExtOrTrunc(kVal, sizeTy);
+  Value *triCount = WB.CreateMul(kSize, kSize, "tri.count");
+  BlasTmp tri = abi.allocTmp(WB, triCount, "tmp_trsm_tri");
+  Value *blasK = abi.intArg(WB, kVal, "k");
+  Value *blasP = abi.intArg(WB, pVal, "p");
+  Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
+  Value *fpZero = abi.fpArg(WB, 0.0, "fp.zero");
+  Value *transN = abi.transArg(WB, transa->getType(), /*isTrans=*/false);
+  Value *transT = abi.transArg(WB, transa->getType(), /*isTrans=*/true);
+  Value *trans1 = WB.CreateSelect(left, transN, transT, "trans1");
+  Value *trans2 = WB.CreateSelect(left, transT, transN, "trans2");
+  Value *wFirst = WB.CreateICmpEQ(left, normal, "w.first");
+  Value *op1 = WB.CreateSelect(wFirst, W.arg, X, "op1");
+  Value *ld1 = WB.CreateSelect(wFirst, blasInner, ldx, "ld1");
+  Value *op2 = WB.CreateSelect(wFirst, X, W.arg, "op2");
+  Value *ld2 = WB.CreateSelect(wFirst, ldx, blasInner, "ld2");
+  abi.call(WB, "gemm", 2, lead,
+           {trans1, trans2, blasK, blasK, blasP, fpNegOne, op1, ld1, op2, ld2,
+            fpZero, tri.arg, blasK});
+  abi.freeTmp(WB, W);
+
+  // Accumulate only the uplo triangle of tri (skipping the diagonal if diag is
+  // unit) into dA.
+  Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
+  emitBlasLoop(WB, effK, "add", [&](Value *t) {
+    Value *col =
+        WB.CreateSelect(startsAtDiag, t, WB.CreateAdd(t, diagShift), "col");
+    Value *shift = WB.CreateSelect(startsAtDiag, WB.CreateAdd(t, diagShift),
+                                   zero, "shift");
+    Value *len = WB.CreateSelect(startsAtDiag, WB.CreateSub(effK, t),
+                                 WB.CreateAdd(t, one), "len");
+    Value *blasLen = abi.intArg(WB, len, "len");
+    Value *src =
+        lookup_with_layout(WB, fpType, nullptr, tri.arg, kVal, shift, col);
+    Value *dst =
+        lookup_with_layout(WB, fpType, nullptr, dA, lddaVal, shift, col);
+    abi.call(WB, "axpy", 0, lead, {blasLen, fpOne, src, blasOne, dst, blasOne});
+  });
+
+  abi.freeTmp(WB, tri);
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
@@ -5282,10 +5442,10 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
 #endif
 {
   static const char *extractable[] = {
-      "dot",   "scal", "axpy",  "axpby", "gemv",  "gemm",  "spmv",
-      "syrk",  "nrm2", "trmm",  "trmv",  "symm",  "potrf", "potrs",
-      "copy",  "spmv", "syr2k", "potrs", "getrf", "getrs", "trtrs",
-      "getri", "symv", "lacpy", "trsv",
+      "dot",   "scal",  "axpy", "axpby", "gemv",  "gemm",  "spmv",
+      "syrk",  "nrm2",  "trmm", "trmv",  "trsm",  "symm",  "potrf",
+      "potrs", "copy",  "spmv", "syr2k", "potrs", "getrf", "getrs",
+      "trtrs", "getri", "symv", "lacpy", "trsv",
   };
   static const char *floatType[] = {"s", "d", "c", "z"};
   static const char *prefixes[] = {"" /*Fortran*/, "cblas_"};
