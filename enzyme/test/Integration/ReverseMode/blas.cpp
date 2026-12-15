@@ -913,34 +913,22 @@ static void trmvTests() {
         inDerivative = true;
 
         auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-        auto incA = (layout == CblasRowMajor) ? lda : 1;
-
-        #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-        if (is_normal(transA)) {
-          if (uplo == 'u' || uplo == 'U') {
-            for (int i=1; i<=N; i++) {
-              cblas_daxpy(i-d, B0[i-1], dB, incB, &Aa(1, i), incA);
-            }
-          } else {
-            // A is lower triangular
-            for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, B0[i-1], &dB[(i+d-1)*incB], incB, &Aa(i+d,i), incA);
-          }
-        } else {
-          // BLAS operation
-          //   x := A'*x where A is triangular
-          // RMD operation
-          //   Aa += x*xa'
-          if( uplo == 'u' || uplo == 'U') {
-            // A is upper triangular
-            for (int i=1; i<=N; i++)
-              cblas_daxpy(i-d, dB[(i-1)*incB], B0, 1, &Aa(1, i), incA);
-          } else {
-            // A is lower triangular
-            for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, dB[(i-1)*incB], &B0[i+d-1], 1, &Aa(i+d,i), incA);
-          }
+        bool rowMajor = (layout == CblasRowMajor);
+        bool lower = (uplo == 'l' || uplo == 'L');
+        bool normal = is_normal(transA);
+        bool vecIsU = (normal != rowMajor);
+        bool startsAtDiag = (lower != rowMajor);
+        int effN = N - d;
+        double *p = vecIsU ? dB : B0;
+        int incp = vecIsU ? incB : 1;
+        double *q = vecIsU ? B0 : dB;
+        int incq = vecIsU ? 1 : incB;
+        for (int t = 0; t < effN; t++) {
+          int col = startsAtDiag ? t : t + d;
+          int shift = startsAtDiag ? t + d : 0;
+          int len = startsAtDiag ? effN - t : t + 1;
+          cblas_daxpy(len, 1.0 * q[col * incq], &p[shift * incp], incp,
+                      &dA[shift + col * lda], 1);
         }
 
         cblas_dtrmv(layout, uplo, (char)transpose(transA), diag, N, A, lda, dB, incB);

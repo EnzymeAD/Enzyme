@@ -396,18 +396,7 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
 def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans,  diag, len,  mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
-                  /* A      */  (For<"i", 1> (ISelect (is_lower $uplo), (Sub $n, (is_diag_int $diag)), $n),
-                    (BlasCall<"axpy"> 
-                    (ISelect (is_lower $uplo), 
-                        (Add (Sub (Sub $n, (is_diag_int $diag)), $i), ConstantInt<1>),
-                        (Sub $i, (is_diag_int $diag))
-                    ),
-                    (LoadLookup $layout, (Rows $trans, input<"x">, (Shadow $x)), (Sub $i, ConstantInt<1>)),
-                    (Lookup $layout, (Rows $trans, (Shadow $x), input<"x">), (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>)),
-                    (First (Lookup $layout, (Shadow $A), (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>), (Sub $i, ConstantInt<1>))),
-                    (First (Lookup $layout, (Concat ConstantInt<0>, $lda), ConstantInt<1>, ConstantInt<0>))
-                  )
-                  ),
+                  /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $x), input<"x">, (Shadow $A)),
                   /* x      */  (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
                   ],
                   // FWD: dx = op(A) dx + op(tri(dA)) x

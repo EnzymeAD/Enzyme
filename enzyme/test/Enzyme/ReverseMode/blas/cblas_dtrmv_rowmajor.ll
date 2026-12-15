@@ -28,8 +28,8 @@ entry:
 }
 
 ; CHECK-LABEL: define internal void @diffef_rowmajor(
-; CblasRowMajor (101): column updates to dA must use stride %lda, not 1.
-; CHECK: call void @cblas_daxpy(i32 %{{.+}}, double %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, ptr %{{.+}}, i32 %lda)
+; CblasRowMajor (101): TriRank1Update iterates over rows so dA updates are contiguous (stride 1).
+; CHECK: call void @cblas_daxpy(i32 %{{.+}}, double %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, ptr %{{.+}}, i32 1)
 
 ; CHECK-LABEL: define internal void @diffef_colmajor(
 ; CblasColMajor (102): column updates to dA use stride 1.
