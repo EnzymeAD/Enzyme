@@ -183,6 +183,8 @@ struct ReverseCacheKey {
   const FnTypeInfo typeInfo;
   bool runtimeActivity;
   bool strongZero;
+  /// Take the memory of loop caches from a buffer the caller supplies.
+  bool preallocatedTape = false;
 
   ReverseCacheKey replaceTypeInfo(const FnTypeInfo &newTypeInfo) const {
     return {todiff,
@@ -200,7 +202,8 @@ struct ReverseCacheKey {
             forceAnonymousTape,
             newTypeInfo,
             runtimeActivity,
-            strongZero};
+            strongZero,
+            preallocatedTape};
   }
   /*
   inline bool operator==(const ReverseCacheKey& rhs) const {
@@ -305,6 +308,11 @@ struct ReverseCacheKey {
     if (strongZero < rhs.strongZero)
       return true;
     if (rhs.strongZero < strongZero)
+      return false;
+
+    if (preallocatedTape < rhs.preallocatedTape)
+      return true;
+    if (rhs.preallocatedTape < preallocatedTape)
       return false;
 
     // equal
@@ -502,6 +510,7 @@ public:
     unsigned width;
     bool runtimeActivity;
     bool strongZero;
+    bool preallocatedTape;
 
     inline bool operator<(const AugmentedCacheKey &rhs) const {
       if (fn < rhs.fn)
@@ -591,6 +600,11 @@ public:
       if (rhs.strongZero < strongZero)
         return false;
 
+      if (preallocatedTape < rhs.preallocatedTape)
+        return true;
+      if (rhs.preallocatedTape < preallocatedTape)
+        return false;
+
       // equal
       return false;
     }
@@ -626,7 +640,7 @@ public:
       const std::vector<bool> _overwritten_args,
       const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
       bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
-      bool omp = false);
+      bool omp = false, bool preallocatedTape = false);
 
   std::map<ReverseCacheKey, llvm::Function *> ReverseCachedFunctions;
 

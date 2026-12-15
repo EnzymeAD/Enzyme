@@ -114,7 +114,8 @@ public:
       llvm::SmallPtrSetImpl<llvm::Value *> &returnvals, bool returnTape,
       bool returnPrimal, bool returnShadow, const llvm::Twine &name,
       llvm::ValueMap<const llvm::Value *, AssertingReplacingVH> *VMapO,
-      bool diffeReturnArg, llvm::Type *additionalArg = nullptr);
+      bool diffeReturnArg, llvm::Type *additionalArg = nullptr,
+      bool preallocatedTape = false);
 
   void ReplaceReallocs(llvm::Function *NewF, bool mem2reg = false);
   void LowerAllocAddr(llvm::Function *NewF);

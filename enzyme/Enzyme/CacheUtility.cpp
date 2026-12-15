@@ -1259,9 +1259,24 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
       // Statically allocate memory for all iterations if possible
       if (sublimits[i].second.back().first.maxLimit) {
         Instruction *ZeroInst = nullptr;
-        Value *firstallocation = CreateAllocation(
-            allocationBuilder, myType, size, name + "_malloccache", &malloccall,
-            /*ZeroMem*/ EnzymeZeroCache ? &ZeroInst : nullptr);
+        Value *firstallocation;
+        if (preallocatedTape) {
+          // The memory comes out of a buffer the caller supplies, see
+          // FinalizePreallocatedTape.
+          malloccall = CreatePreallocatedTapeAllocation(
+              allocationBuilder, myType, size, name + "_malloccache");
+          firstallocation =
+              allocationBuilder.CreatePointerCast(malloccall, types[i + 1]);
+          if (EnzymeZeroCache)
+            ZeroInst = allocationBuilder.CreateMemSet(
+                firstallocation,
+                ConstantInt::get(Type::getInt8Ty(T->getContext()), 0),
+                malloccall->getArgOperand(0), MaybeAlign());
+        } else {
+          firstallocation = CreateAllocation(
+              allocationBuilder, myType, size, name + "_malloccache",
+              &malloccall, /*ZeroMem*/ EnzymeZeroCache ? &ZeroInst : nullptr);
+        }
 
         if (malloccall) {
           auto ident = MDNode::getDistinct(
@@ -1310,6 +1325,22 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
       } else {
         llvm::PointerType *allocType = cast<PointerType>(types[i + 1]);
         llvm::PointerType *mallocType = malloctypes[i];
+
+        if (preallocatedTape) {
+          auto header = containedloops.back().first.header;
+          // Locate the loop by the first instruction that has a position in
+          // the source.
+          Instruction *at = &header->front();
+          for (auto &I : *header)
+            if (I.getDebugLoc()) {
+              at = &I;
+              break;
+            }
+          EmitPreallocatedTapeFailure(
+              at, "cannot preallocate the cache " + name + " of " +
+                      newFunc->getName() + ": the trip count of the loop at " +
+                      header->getName() + " is not known before the loop runs");
+        }
 
         // Reallocate memory dynamically as a fallback
         // TODO change this to a power-of-two allocation strategy

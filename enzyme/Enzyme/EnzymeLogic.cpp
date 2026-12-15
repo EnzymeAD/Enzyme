@@ -42,6 +42,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <cmath>
 
 #if LLVM_VERSION_MAJOR >= 16
@@ -2139,7 +2140,9 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     bool subsequent_calls_may_write, const std::vector<bool> _overwritten_args,
     const std::vector<bool> &nowrite_shadows, bool forceAnonymousTape,
     bool runtimeActivity, bool strongZero, unsigned width, bool AtomicAdd,
-    bool omp) {
+    bool omp, bool preallocatedTape) {
+  llvm::SaveAndRestore<bool> tagAllocations(EnzymeTagAllocations,
+                                            preallocatedTape);
 
   TimeTraceScope timeScope("CreateAugmentedPrimal", todiff->getName());
 
@@ -2167,7 +2170,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
                            omp,
                            width,
                            runtimeActivity,
-                           strongZero};
+                           strongZero,
+                           preallocatedTape};
 
   if (_overwritten_args.size() != todiff->arg_size()) {
     std::string s;
@@ -2565,7 +2569,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       *this, runtimeActivity, strongZero, width, todiff, TLI, TA, oldTypeInfo,
       retType, constant_args,
       /*returnUsed*/ returnUsed, /*shadowReturnUsed*/ shadowReturnUsed,
-      returnMapping, omp);
+      returnMapping, omp, preallocatedTape);
   gutils->nowrite_shadows = nowrite_shadows;
 
   if (todiff->empty()) {
@@ -3040,7 +3044,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     ++attrIndex;
   }
 
-  for (auto attr : {"enzyme_ta_norecur"})
+  for (auto attr : {"enzyme_ta_norecur", PreallocatedTapeBufferAttr})
     if (nf->getAttributes().hasAttributeAtIndex(AttributeList::FunctionIndex,
                                                 attr)) {
       NewF->addFnAttr(
@@ -3076,9 +3080,21 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       if (size != 0) {
         CallInst *malloccall = nullptr;
         Instruction *zero = nullptr;
-        tapeMemory = CreateAllocation(
-            ib, tapeType, ConstantInt::get(i64, 1), "tapemem", &malloccall,
-            EnzymeZeroCache ? &zero : nullptr, /*isDefault*/ true);
+        if (preallocatedTape) {
+          // The tape lives in the cache buffer as well.
+          malloccall = CreatePreallocatedTapeAllocation(
+              ib, tapeType, ConstantInt::get(i64, 1), "tapemem");
+          tapeMemory = malloccall;
+          if (EnzymeZeroCache)
+            ib.CreateMemSet(
+                malloccall,
+                ConstantInt::get(Type::getInt8Ty(i64->getContext()), 0),
+                malloccall->getArgOperand(0), MaybeAlign());
+        } else {
+          tapeMemory = CreateAllocation(
+              ib, tapeType, ConstantInt::get(i64, 1), "tapemem", &malloccall,
+              EnzymeZeroCache ? &zero : nullptr, /*isDefault*/ true);
+        }
         memory = malloccall;
       } else {
         memory = ConstantPointerNull::get(
@@ -3233,6 +3249,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
 
   clearFunctionAttributes(NewF);
   PPC.LowerAllocAddr(NewF);
+  FinalizePreallocatedTape(*NewF, preallocatedTape);
 
   if (llvm::verifyFunction(*NewF, &llvm::errs())) {
     llvm::errs() << *gutils->oldFunc << "\n";
@@ -3869,6 +3886,8 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
 Function *EnzymeLogic::CreatePrimalAndGradient(
     RequestContext context, const ReverseCacheKey &&prevkey, TypeAnalysis &TA,
     const AugmentedReturn *augmenteddata, bool omp) {
+  llvm::SaveAndRestore<bool> tagAllocations(EnzymeTagAllocations,
+                                            prevkey.preallocatedTape);
 
   TimeTraceScope timeScope("CreatePrimalAndGradient",
                            prevkey.todiff->getName());
@@ -4464,7 +4483,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       key.todiff, TLI, TA, oldTypeInfo, key.retType,
       augmenteddata ? augmenteddata->shadowReturnUsed : key.shadowReturnUsed,
       diffeReturnArg, key.constant_args, /*returnTape*/ false, key.returnUsed,
-      key.additionalType, omp);
+      key.additionalType, omp, key.preallocatedTape);
 
   gutils->AtomicAdd = key.AtomicAdd;
   gutils->FreeMemory = key.freeMemory;
@@ -4572,6 +4591,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   if (key.additionalType) {
     auto v = gutils->newFunc->arg_end();
     v--;
+    if (gutils->newFunc->hasFnAttribute(PreallocatedTapeBufferAttr))
+      v--;
     additionalValue = v;
     assert(key.mode != DerivativeMode::ReverseModeCombined);
     assert(augmenteddata);
@@ -4615,12 +4636,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
 
-        if (!omp && gutils->FreeMemory) {
+        if (!omp && gutils->FreeMemory && !gutils->preallocatedTape) {
           CreateDealloc(BuilderZ, additionalValue);
         }
         additionalValue = truetape;
       } else {
-        if (gutils->FreeMemory) {
+        if (gutils->FreeMemory && !gutils->preallocatedTape) {
           CreateDealloc(BuilderZ, additionalValue);
         }
         additionalValue = UndefValue::get(augmenteddata->tapeType);
@@ -4636,6 +4657,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     auto endarg = gutils->newFunc->arg_end();
     endarg--;
     if (key.additionalType)
+      endarg--;
+    if (gutils->newFunc->hasFnAttribute(PreallocatedTapeBufferAttr))
       endarg--;
     differetval = endarg;
 
@@ -4925,6 +4948,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   delete gutils;
 
   PPC.LowerAllocAddr(nf);
+  FinalizePreallocatedTape(*nf, key.preallocatedTape);
 
   {
     PreservedAnalyses PA;

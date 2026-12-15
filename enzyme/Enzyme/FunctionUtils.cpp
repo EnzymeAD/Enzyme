@@ -4534,13 +4534,26 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     SmallPtrSetImpl<Value *> &returnvals, bool returnTape, bool returnPrimal,
     bool returnShadow, const Twine &name,
     llvm::ValueMap<const llvm::Value *, AssertingReplacingVH> *VMapO,
-    bool diffeReturnArg, llvm::Type *additionalArg) {
+    bool diffeReturnArg, llvm::Type *additionalArg, bool preallocatedTape) {
   if (!F->empty())
     F = preprocessForClone(F, mode);
   llvm::ValueToValueMapTy VMap;
   llvm::FunctionType *FTy = getFunctionTypeForClone(
       F->getFunctionType(), mode, width, additionalArg, constant_args,
       diffeReturnArg, returnTape, returnPrimal, returnShadow);
+
+  // The functions that create loop caches take the memory for them as their
+  // last argument. That includes the reverse pass of split mode, which caches
+  // the values it recomputes.
+  bool tapeBufferArg =
+      preallocatedTape && (mode == DerivativeMode::ReverseModePrimal ||
+                           mode == DerivativeMode::ReverseModeGradient ||
+                           mode == DerivativeMode::ReverseModeCombined);
+  if (tapeBufferArg) {
+    SmallVector<Type *, 4> ArgTypes(FTy->param_begin(), FTy->param_end());
+    ArgTypes.push_back(getInt8PtrTy(F->getContext()));
+    FTy = FunctionType::get(FTy->getReturnType(), ArgTypes, FTy->isVarArg());
+  }
 
   for (BasicBlock &BB : *F) {
     if (auto ri = dyn_cast<ReturnInst>(BB.getTerminator())) {
@@ -4557,12 +4570,21 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     I--;
     if (additionalArg)
       I--;
+    if (tapeBufferArg)
+      I--;
     I->setName("differeturn");
   }
   if (additionalArg) {
     auto I = NewF->arg_end();
     I--;
+    if (tapeBufferArg)
+      I--;
     I->setName("tapeArg");
+  }
+  if (tapeBufferArg) {
+    auto I = NewF->arg_end();
+    I--;
+    I->setName("tapebuffer");
   }
 
   {
@@ -4599,6 +4621,9 @@ Function *PreProcessCache::CloneFunctionWithReturns(
     IRBuilder<> B(entry);
     B.CreateUnreachable();
   }
+  // After the clone, which replaces the attributes.
+  if (tapeBufferArg)
+    NewF->addFnAttr(PreallocatedTapeBufferAttr);
   CloneOrigin[NewF] = F;
   if (VMapO) {
     for (const auto &data : VMap)

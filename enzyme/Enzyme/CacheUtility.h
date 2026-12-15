@@ -148,6 +148,10 @@ public:
   /// The function whose instructions we are caching
   llvm::Function *const newFunc;
 
+  /// Take the memory of loop caches from a buffer the caller supplies, see
+  /// FinalizePreallocatedTape.
+  bool preallocatedTape = false;
+
   /// Various analysis results of newFunc
   llvm::TargetLibraryInfo &TLI;
   llvm::DominatorTree DT;
