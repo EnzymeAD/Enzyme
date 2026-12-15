@@ -959,6 +959,10 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
         mode, freeMemory, width, /*addedType*/ nullptr, type_args,
         overwritten_args, /*augmented*/ nullptr, gutils->omp,
         gutils->postpasses, gutils->verifyPostPasses, gutils->strongZero);
+    if (!myCr)
+      return orig->emitError()
+             << "failed to create reverse-mode adjoint for callee "
+             << fn.getNameAttr() << "\n";
 
     SymbolTable symbolTable = SymbolTable::getNearestSymbolTable(orig);
 

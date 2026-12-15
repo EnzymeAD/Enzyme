@@ -624,5 +624,11 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
 
   newFunc->erase();
 
+  if (!valid) {
+    fn->removeAttr("enzyme.custom_rule");
+    symbolTable.erase(customRule);
+    return nullptr;
+  }
+
   return FlatSymbolRefAttr::get(ruleNameAttr);
 }

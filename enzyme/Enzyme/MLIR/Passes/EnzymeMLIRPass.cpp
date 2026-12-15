@@ -494,6 +494,8 @@ struct DifferentiatePass
         /*addedType*/ nullptr, type_args, volatile_args,
         /*augmented*/ nullptr, omp, postpasses, verifyPostPasses,
         CI.getStrongZero());
+    if (!ruleToCall)
+      return failure();
 
     OpBuilder builder(CI);
     auto primalCall = enzyme::CallAugmentedPrimalOp::create(
