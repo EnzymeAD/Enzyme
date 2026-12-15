@@ -899,9 +899,45 @@ void emit_runtime_continue(const DagInit *ruleDag, StringRef name,
      << tab << "}\n";
 }
 
+static std::string getCblasFlagEnumExpr(ArgType ty, StringRef val) {
+  switch (ty) {
+  case ArgType::trans:
+    if (val == "N" || val == "n")
+      return "CBLAS_TRANSPOSE::CblasNoTrans";
+    if (val == "T" || val == "t")
+      return "CBLAS_TRANSPOSE::CblasTrans";
+    if (val == "C" || val == "c")
+      return "((blas.floatType == \"z\" || blas.floatType == \"c\") "
+             "? CBLAS_TRANSPOSE::CblasConjTrans "
+             ": CBLAS_TRANSPOSE::CblasTrans)";
+    return "";
+  case ArgType::uplo:
+    if (val == "U" || val == "u")
+      return "CBLAS_UPLO::CblasUpper";
+    if (val == "L" || val == "l")
+      return "CBLAS_UPLO::CblasLower";
+    return "";
+  case ArgType::diag:
+    if (val == "N" || val == "n")
+      return "CBLAS_DIAG::CblasNonUnit";
+    if (val == "U" || val == "u")
+      return "CBLAS_DIAG::CblasUnit";
+    return "";
+  case ArgType::side:
+    if (val == "L" || val == "l")
+      return "CBLAS_SIDE::CblasLeft";
+    if (val == "R" || val == "r")
+      return "CBLAS_SIDE::CblasRight";
+    return "";
+  default:
+    return "";
+  }
+}
+
 void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
                    const DagInit *ruleDag, raw_ostream &os, StringRef func,
-                   ArgType ty, const StringMap<Twine> &vars);
+                   ArgType ty, const StringMap<Twine> &vars,
+                   const TGPattern *callee = nullptr);
 
 // Emit the corresponding code rom (ruleDag arg # pos), given
 // that the arg being differentiated is argAct.
@@ -1496,7 +1532,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
 // fill the result string and return the number of added args
 void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
                    const DagInit *ruleDag, raw_ostream &os, StringRef func,
-                   ArgType ty, const StringMap<Twine> &vars) {
+                   ArgType ty, const StringMap<Twine> &vars,
+                   const TGPattern *callee) {
   const auto nameMap = pattern.getArgNameMap();
   size_t numArgs = ruleDag->getNumArgs();
 
@@ -1517,15 +1554,36 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
     os << ", Builder2)";
   os << ");\n";
 
+  bool inLeadingFlags = (callee != nullptr);
   for (size_t pos = fncHasLayout ? 1 : 0; pos < numArgs; pos++) {
-    os << "        for (auto item : ";
-    rev_call_arg(forward, ruleDag, pattern, pos, os, vars);
-    os << ") " << argName << ".push_back(item);\n";
-    if (pattern.getName() == "trtrs" && func == "trsm" && pos == 1)
-      os << "        if (cblas && type_uplo->isIntegerTy(32) && " << argName
-         << ".back()->getType()->isIntegerTy(8))\n"
+    std::string cblasEnum;
+    if (inLeadingFlags) {
+      const auto &calleeTypes = callee->getArgTypeMap();
+      auto tyIt = calleeTypes.find(pos);
+      if (tyIt != calleeTypes.end() &&
+          (tyIt->second == ArgType::trans || tyIt->second == ArgType::uplo ||
+           tyIt->second == ArgType::diag || tyIt->second == ArgType::side)) {
+        if (auto *DI = dyn_cast<DefInit>(ruleDag->getArg(pos)))
+          if (DI->getDef()->isSubClassOf("Char"))
+            cblasEnum = getCblasFlagEnumExpr(
+                tyIt->second, DI->getDef()->getValueAsString("value"));
+      } else {
+        inLeadingFlags = false;
+      }
+    }
+    if (!cblasEnum.empty()) {
+      os << "        if (cblas && blasCharType->isIntegerTy(32))\n"
          << "          " << argName
-         << ".back() = ConstantInt::get(type_uplo, 141);\n";
+         << ".push_back(ConstantInt::get(blasCharType, " << cblasEnum << "));\n"
+         << "        else\n"
+         << "          for (auto item : ";
+      rev_call_arg(forward, ruleDag, pattern, pos, os, vars);
+      os << ") " << argName << ".push_back(item);\n";
+    } else {
+      os << "        for (auto item : ";
+      rev_call_arg(forward, ruleDag, pattern, pos, os, vars);
+      os << ") " << argName << ".push_back(item);\n";
+    }
   }
   os << "        if (byRef) {\n";
   int n = 0;
@@ -1770,9 +1828,10 @@ void emit_if_rule_condition(const TGPattern &pattern, const DagInit *ruleDag,
   os << ") {\n";
 }
 
-void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
-              Twine argPrefix, raw_ostream &os, StringRef argName,
-              ssize_t actArg, const TGPattern &pattern, bool runtimeChecked,
+void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
+              Twine resultVarName, const DagInit *ruleDag, Twine argPrefix,
+              raw_ostream &os, StringRef argName, ssize_t actArg,
+              const TGPattern &pattern, bool runtimeChecked,
               StringMap<Twine> &vars) {
   const auto opName = ruleDag->getOperator()->getAsString();
   const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
@@ -1804,8 +1863,11 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
       emit_runtime_condition(ruleDag, argName, "        ", "Builder2",
                              (ty == ArgType::fp), os);
     os << "      // BlasCall " << dfnc_name << "\n";
-    rev_call_args(forward, argPrefix, pattern, ruleDag, os, dfnc_name, ty,
-                  vars);
+    auto calleeIt = patternMap.find(dfnc_name);
+    const TGPattern *callee =
+        calleeIt != patternMap.end() ? &calleeIt->second : nullptr;
+    rev_call_args(forward, argPrefix, pattern, ruleDag, os, dfnc_name, ty, vars,
+                  callee);
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
        << ValueType_helper(pattern, actArg, ruleDag)
        << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
@@ -1956,7 +2018,7 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
       auto subArg = ruleDag->getArg(i);
       auto sub_Dag = cast<DagInit>(subArg);
-      emit_dag(forward,
+      emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                sub_Dag, argName + "_" + std::to_string(i), os, argName, actArg,
                pattern, /*runtimeChecked*/ true, vars);
@@ -2087,13 +2149,15 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "          auto CI = cast<ConstantInt>(first_use_"
        << Def->getValueAsString("var") << ");\n";
     os << "        if (CI->isOne()) {\n";
-    emit_dag(forward, resultVarName, cast<DagInit>(ruleDag->getArg(0)),
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)),
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
              runtimeChecked, vars);
     os << "        }\n";
     if (ruleDag->getNumArgs() == 2) {
       os << "        else {\n";
-      emit_dag(forward, resultVarName, cast<DagInit>(ruleDag->getArg(1)),
+      emit_dag(patternMap, forward, resultVarName,
+               cast<DagInit>(ruleDag->getArg(1)),
                argName + "_" + std::to_string(1), os, argName, actArg, pattern,
                runtimeChecked, vars);
       os << "        }\n";
@@ -2109,7 +2173,7 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "      IRBuilder<>::InsertPointGuard guard(Builder2);\n";
     os << "      Builder2.SetInsertPoint(afterPrimal);\n";
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
-      emit_dag(forward,
+      emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                cast<DagInit>(ruleDag->getArg(i)),
                argName + "_" + std::to_string(i), os, argName, actArg, pattern,
@@ -2128,7 +2192,7 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
       os << (i ? " && " : "") << "d_" << req[i];
     os << ") {\n";
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
-      emit_dag(forward,
+      emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                cast<DagInit>(ruleDag->getArg(i)),
                argName + "_" + std::to_string(i), os, argName, actArg, pattern,
@@ -2148,9 +2212,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
       auto subArg = ruleDag->getArg(i);
       auto sub_Dag = cast<DagInit>(subArg);
       os << "      Value *sub_" << i << " = nullptr;\n";
-      emit_dag(forward, llvm::Twine("sub_") + std::to_string(i), sub_Dag,
-               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               /*runtimeChecked*/ false, vars);
+      emit_dag(patternMap, forward, llvm::Twine("sub_") + std::to_string(i),
+               sub_Dag, argName + "_" + std::to_string(i), os, argName, actArg,
+               pattern, /*runtimeChecked*/ false, vars);
       os << "       if(sub_" << i << " && " << resultVarName << ") "
          << resultVarName << " = Builder2.CreateFAdd(" << resultVarName
          << ", sub_" << i << ");\n";
@@ -2172,8 +2236,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     auto sub_Num = cast<DagInit>(subNum);
     os << "      Value *subnum = nullptr;\n";
     os << "      Value *subdenom = nullptr;\n";
-    emit_dag(forward, "subnum", sub_Num, argName + "_" + std::to_string(0), os,
-             argName, actArg, pattern, runtimeChecked, vars);
+    emit_dag(patternMap, forward, "subnum", sub_Num,
+             argName + "_" + std::to_string(0), os, argName, actArg, pattern,
+             runtimeChecked, vars);
     os << "       if(subnum) {\n";
     os << "        SmallVector<Value*, 1> subdenomar;";
     os << "        for (auto item : ";
@@ -2206,9 +2271,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
       auto subArg = ruleDag->getArg(i);
       auto sub_Dag = cast<DagInit>(subArg);
       os << "      Value *sub_" << i << " = nullptr;\n";
-      emit_dag(forward, llvm::Twine("sub_") + std::to_string(i), sub_Dag,
-               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               runtimeChecked, vars);
+      emit_dag(patternMap, forward, llvm::Twine("sub_") + std::to_string(i),
+               sub_Dag, argName + "_" + std::to_string(i), os, argName, actArg,
+               pattern, runtimeChecked, vars);
     }
     os << "      Value* args[] = {";
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
@@ -2273,7 +2338,7 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     os << "      Value *for_res = nullptr;\n";
     assert(vars.find(idx) == vars.end());
     vars.insert(std::make_pair(idx, "phi_b_" + llvm::Twine(idx)));
-    emit_dag(forward, "for_res", cast<DagInit>(ruleDag->getArg(1)),
+    emit_dag(patternMap, forward, "for_res", cast<DagInit>(ruleDag->getArg(1)),
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
              /*runtimeChecked*/ false, vars);
     vars.erase(idx);
@@ -2313,7 +2378,8 @@ static bool containsDef(const DagInit *dag, StringRef name) {
   return false;
 }
 
-void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
+void emit_fwd_rewrite_rules(const StringMap<TGPattern> &patternMap,
+                            const TGPattern &pattern, raw_ostream &os) {
   os << "  /* fwd-rewrite */                                 \n"
      << "  if (Mode == DerivativeMode::ForwardMode ||        \n"
      << "      Mode == DerivativeMode::ForwardModeSplit) {   \n"
@@ -2373,7 +2439,7 @@ void emit_fwd_rewrite_rules(const TGPattern &pattern, raw_ostream &os) {
      << "      Value *dres = nullptr;\n";
 
   StringMap<Twine> vars;
-  emit_dag(/*forward*/ true, "dres", duals, "args", os, "",
+  emit_dag(patternMap, /*forward*/ true, "dres", duals, "args", os, "",
            /*actArg*/ -1, pattern, /*runtimeChecked*/ false, vars);
 
   os << "      if (!dres && !call.getType()->isVoidTy()) dres = "
@@ -2563,8 +2629,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     }
     os << "        Value *toadd = nullptr;\n";
     StringMap<Twine> vars;
-    emit_dag(/*forward*/ false, "toadd", ruleDag, "args1", os, name, actArg,
-             pattern, /*runtimeChecked*/ false, vars);
+    emit_dag(patternMap, /*forward*/ false, "toadd", ruleDag, "args1", os, name,
+             actArg, pattern, /*runtimeChecked*/ false, vars);
     if (ty == ArgType::fp) {
       os << "        if (toadd) {\n";
       os << "          IRBuilder <>Builder3(&call);\n";
@@ -2680,6 +2746,23 @@ void emitBlasDerivatives(const RecordKeeper &RK, raw_ostream &os) {
      << "  CUBLAS_FILL_MODE_UPPER = 1,\n"
      << "  CUBLAS_FILL_MODE_FULL = 2,\n"
      << "};\n";
+  os << "enum CBLAS_TRANSPOSE {\n"
+     << "  CblasNoTrans = 111,\n"
+     << "  CblasTrans = 112,\n"
+     << "  CblasConjTrans = 113,\n"
+     << "};\n";
+  os << "enum CBLAS_UPLO {\n"
+     << "  CblasUpper = 121,\n"
+     << "  CblasLower = 122,\n"
+     << "};\n";
+  os << "enum CBLAS_DIAG {\n"
+     << "  CblasNonUnit = 131,\n"
+     << "  CblasUnit = 132,\n"
+     << "};\n";
+  os << "enum CBLAS_SIDE {\n"
+     << "  CblasLeft = 141,\n"
+     << "  CblasRight = 142,\n"
+     << "};\n";
 
   for (auto &&newPattern : newBlasPatterns) {
     if (!hasActiveRevRule(newPattern) && !hasActiveFwdRule(newPattern))
@@ -2692,7 +2775,7 @@ void emitBlasDerivatives(const RecordKeeper &RK, raw_ostream &os) {
     emit_caching(newPattern, os);
     emit_extract_calls(newPattern, os);
 
-    emit_fwd_rewrite_rules(newPattern, os);
+    emit_fwd_rewrite_rules(patternMap, newPattern, os);
     emit_rev_rewrite_rules(patternMap, newPattern, os);
 
     //// writeEnums(pattern, blas_modes, os);
