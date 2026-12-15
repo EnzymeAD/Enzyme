@@ -2715,7 +2715,17 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
 
   Value *alphaVal = nullptr;
+  Value *effOuterB = outer;
+  Value *blasEffInnerB = blasInner;
   if (!abi.onDevice()) {
+    Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
+                                           outer);
+    Value *total = WB.CreateExtractValue(smul, 0);
+    Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+    Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
+    Value *effInnerB = WB.CreateSelect(contigB, total, inner, "eff.inner");
+    effOuterB = WB.CreateSelect(contigB, one, outer, "eff.outer");
+    blasEffInnerB = abi.intArg(WB, effInnerB, "eff.inner");
     alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
     Value *alphaZero = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 0.0));
     BasicBlock *zeroBB = BasicBlock::Create(Ctx, "alpha.zero", F);
@@ -2725,10 +2735,10 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     WB.SetInsertPoint(zeroBB);
     uint64_t elemSize =
         F->getParent()->getDataLayout().getTypeAllocSize(fpType);
-    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(inner, sizeTy),
+    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerB, sizeTy),
                                    ConstantInt::get(sizeTy, elemSize));
     Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
-    emitBlasLoop(WB, outer, "zero", [&](Value *j) {
+    emitBlasLoop(WB, effOuterB, "zero", [&](Value *j) {
       Value *dBj =
           lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
       Value *dst =
@@ -2813,10 +2823,10 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     BasicBlock *doScale = BasicBlock::Create(Ctx, "scale.loop", F);
     WB.CreateCondBr(alphaOne, exit, doScale);
     WB.SetInsertPoint(doScale);
-    emitBlasLoop(WB, outer, "scal", [&](Value *j) {
+    emitBlasLoop(WB, effOuterB, "scal", [&](Value *j) {
       Value *dBj =
           lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
-      abi.call(WB, "scal", 0, lead, {blasInner, alpha, dBj, blasOne});
+      abi.call(WB, "scal", 0, lead, {blasEffInnerB, alpha, dBj, blasOne});
     });
   }
   WB.CreateBr(exit);
