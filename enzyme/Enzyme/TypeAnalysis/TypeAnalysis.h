@@ -62,6 +62,18 @@ extern const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS;
 /// floating-point scalars (_Z4sqrtd, _Z3powff, _Z3sinDh), return the name of
 /// the built-in, and an empty string otherwise.
 static inline llvm::StringRef getOpenCLMathName(llvm::StringRef Name) {
+  // Only the names OpenCL C defines: a C++ function such as sinc(double) has
+  // the same mangling scheme, and is not a libm function.
+  static constexpr llvm::StringLiteral Builtins[] = {
+      "acos",  "acosh",    "asin",      "asinh",    "atan",      "atan2",
+      "atanh", "cbrt",     "ceil",      "copysign", "cos",       "cosh",
+      "cospi", "erf",      "erfc",      "exp",      "exp10",     "exp2",
+      "expm1", "fabs",     "fdim",      "floor",    "fma",       "fmax",
+      "fmin",  "fmod",     "hypot",     "ilogb",    "isfinite",  "isinf",
+      "isnan", "isnormal", "lgamma",    "log",      "log10",     "log1p",
+      "log2",  "logb",     "nextafter", "pow",      "remainder", "rint",
+      "round", "rsqrt",    "signbit",   "sin",      "sinh",      "sinpi",
+      "sqrt",  "tan",      "tanh",      "tgamma",   "trunc"};
   size_t Len;
   if (!Name.consume_front("_Z") || Name.consumeInteger(10, Len) ||
       Len >= Name.size())
@@ -70,7 +82,10 @@ static inline llvm::StringRef getOpenCLMathName(llvm::StringRef Name) {
   while (Args.consume_front("Dh") || Args.consume_front("f") ||
          Args.consume_front("d"))
     ;
-  return Args.empty() ? Name.substr(0, Len) : "";
+  llvm::StringRef Builtin = Name.substr(0, Len);
+  if (!Args.empty() || !llvm::is_contained(Builtins, Builtin))
+    return "";
+  return Builtin;
 }
 
 static inline bool isMemFreeLibMFunction(llvm::StringRef str,
