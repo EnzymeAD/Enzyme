@@ -15,7 +15,7 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
   auto actArgs = pattern.getActiveArgs();
 
   auto name = pattern.getName();
-  if (name == "lascl")
+  if (!hasActiveRevRule(pattern))
     return;
 
   os << "if (blas.function == \"" << name << "\") {\n";
