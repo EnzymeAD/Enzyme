@@ -18,6 +18,7 @@ namespace enzyme {
 typedef void(buildReturnFunction)(OpBuilder &, mlir::Block *);
 
 class MGradientUtilsReverse;
+class SplitRuleOp;
 
 class MFnTypeInfo {
 public:
@@ -326,6 +327,17 @@ public:
                     std::vector<bool> overwritten_args, void *augmented,
                     bool omp, llvm::StringRef postpasses, bool verifyPostPasses,
                     bool strongZero, bool markReadonly);
+
+  /// Returns the rule of `fn`'s enzyme.split_rule_set for these activities,
+  /// width and strong zero, deriving it into the set if there is none.
+  /// Returns null if the derivation fails.
+  enzyme::SplitRuleOp
+  CreateSplitModeDiff(FunctionOpInterface fn, std::vector<DIFFE_TYPE> retType,
+                      std::vector<DIFFE_TYPE> constants,
+                      MTypeAnalysis &typeAnalysis, ArrayRef<bool> returnPrimals,
+                      ArrayRef<bool> returnShadows, DerivativeMode mode,
+                      size_t width, bool omp, llvm::StringRef postpasses,
+                      bool verifyPostPasses, bool strongZero);
 
   void
   initializeShadowValues(SmallVector<mlir::Block *> &dominatorToposortBlocks,
