@@ -3778,6 +3778,18 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
   Value *lddbVal = load_if_ref(WB, intType, lddb, byRef);
+  Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
+                                         outer);
+  Value *total = WB.CreateExtractValue(smul, 0);
+  Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+  Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
+  Value *effOuterB = WB.CreateSelect(contigB, one, outer);
+  Value *blasEffInnerB =
+      abi.intArg(WB, WB.CreateSelect(contigB, total, inner), "inner.b");
+  Value *contigX = WB.CreateAnd(fits, WB.CreateICmpEQ(ldxVal, inner));
+  Value *effOuterX = WB.CreateSelect(contigX, one, outer);
+  Value *blasEffInnerX =
+      abi.intArg(WB, WB.CreateSelect(contigX, total, inner), "inner.x");
   auto subTmp = [&](StringRef tag) {
     if (abi.onDevice()) {
       Value *cuN = ConstantInt::get(Type::getInt32Ty(Ctx), 0);
@@ -3786,22 +3798,22 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
           {cuN, cuN, n, nrhs, fpNegOne, tmp.arg, n, fpOne, dB, lddb, dB, lddb});
       return;
     }
-    emitBlasLoop(WB, outer, tag, [&](Value *j) {
+    emitBlasLoop(WB, effOuterB, tag, [&](Value *j) {
       Value *Tj =
           lookup_with_layout(WB, fpType, nullptr, tmp.arg, inner, j, nullptr);
       Value *dBj =
           lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
       abi.call(WB, "axpy", 0, lead,
-               {blasInner, fpNegOne, Tj, blasOne, dBj, blasOne});
+               {blasEffInnerB, fpNegOne, Tj, blasOne, dBj, blasOne});
     });
   };
   auto copyX = [&](StringRef tag) {
-    emitBlasLoop(WB, outer, tag, [&](Value *j) {
+    emitBlasLoop(WB, effOuterX, tag, [&](Value *j) {
       Value *Xj =
           lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
       Value *Tj =
           lookup_with_layout(WB, fpType, nullptr, tmp.arg, inner, j, nullptr);
-      abi.call(WB, "copy", 0, lead, {blasInner, Xj, blasOne, Tj, blasOne});
+      abi.call(WB, "copy", 0, lead, {blasEffInnerX, Xj, blasOne, Tj, blasOne});
     });
   };
 
