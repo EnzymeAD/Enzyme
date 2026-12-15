@@ -148,7 +148,7 @@ def PlaceholderOp : Enzyme_Op<"placeholder",
 def ForwardDiffOp : Enzyme_Op<"fwddiff",
     [DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "Perform forward mode AD on a funcop";
-  let arguments = (ins FlatSymbolRefAttr:$fn, Variadic<AnyType>:$inputs, ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity, DefaultValuedAttr<I64Attr, "1">:$width, DefaultValuedAttr<BoolAttr, "false">:$strong_zero); 
+  let arguments = (ins FlatSymbolRefAttr:$fn, Variadic<AnyType>:$inputs, ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity, DefaultValuedAttr<I64Attr, "1">:$width, DefaultValuedAttr<BoolAttr, "false">:$strong_zero);
   let results = (outs Variadic<AnyType>:$outputs);
 
   let assemblyFormat = [{
@@ -220,6 +220,155 @@ def JacobianOp : Enzyme_Op<"jacobian",
   }];
 }
 
+def AnyTape : Type<CPred<"::llvm::isa<mlir::enzyme::TapeType>($_self)">, "enzyme tape">;
+
+def AutoDiffSplitModePrimalOp : Enzyme_Op<"autodiff_split_mode.primal",
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Runs an augmented primal that can later be used to generate reverse with enzyme.autodiff_deferred_reverse";
+  let arguments = (ins FlatSymbolRefAttr:$fn, Variadic<AnyType>:$inputs, ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity, DefaultValuedAttr<I64Attr, "1">:$width, DefaultValuedAttr<BoolAttr, "false">:$strong_zero);
+  let results = (outs Variadic<AnyType>:$outputs, AnyTape:$tape);
+  let assemblyFormat = [{
+    $fn `(` $inputs `)` prop-dict attr-dict `:` functional-type($inputs, results)
+  }];
+}
+
+def AutoDiffSplitModeReverseOp : Enzyme_Op<"autodiff_split_mode.reverse",
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Runs the reverse from an enzyme.autodiff_deferred_primal result";
+  let arguments = (ins FlatSymbolRefAttr:$fn, Variadic<AnyType>:$inputs, AnyTape:$tape,
+                   ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity);
+  let results = (outs Variadic<AnyType>:$outputs);
+
+  let assemblyFormat = [{
+    $fn `(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def SplitRuleSetOp : Enzyme_Op<"split_rule_set", [
+    IsolatedFromAbove, NoRegionArguments, NoTerminator, SingleBlock, Symbol,
+    SymbolName, DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "The split rules of a function";
+  let description = [{
+    Holds the `enzyme.split_rule`s of the function `fn`, at most one per
+    activity, width and strong zero. Split mode derives a rule for each such
+    configuration a call to `fn` is differentiated with and adds it to the set,
+    creating the set if needed. The set is not a symbol table: symbols used in
+    its rules resolve in the enclosing one.
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name, FlatSymbolRefAttr:$fn);
+  let regions = (region SizedRegion<1>:$body);
+  let results = (outs);
+
+  let assemblyFormat = [{
+    $sym_name `for` $fn attr-dict-with-keyword $body
+  }];
+
+  let hasVerifier = 1;
+
+  let extraClassDeclaration = [{
+    /// Returns the rule named `name`, or null if there is none.
+    ::mlir::enzyme::SplitRuleOp lookupRule(::llvm::StringRef name);
+
+    // Always public: calls name the set from other functions.
+    ::mlir::SymbolTable::Visibility getVisibility() {
+      return ::mlir::SymbolTable::Visibility::Public;
+    }
+    void setVisibility(::mlir::SymbolTable::Visibility) {}
+  }];
+}
+
+def SplitRuleOp : Enzyme_Op<"split_rule", [
+    HasParent<"SplitRuleSetOp">, IsolatedFromAbove]> {
+  let summary = "An augmented primal and reverse sharing a tape";
+  let description = [{
+    Split mode derivative of the enclosing set's function for the activities
+    `activity` and `ret_activity`, vector width `width` and `strong_zero`.
+    The `enzyme.split_rule.augmented_primal` computes the primal and pushes
+    what the `enzyme.split_rule.reverse` pops, through caches initialized in
+    the rule's body.
+  }];
+  let arguments = (ins SymbolNameAttr:$rule_name,
+                       TypeAttrOf<FunctionType>:$function_type,
+                       ActivityArrayAttr:$activity,
+                       ActivityArrayAttr:$ret_activity,
+                       DefaultValuedAttr<I64Attr, "1">:$width,
+                       DefaultValuedAttr<BoolAttr, "false">:$strong_zero);
+  let regions = (region AnyRegion:$body);
+  let results = (outs);
+
+  let assemblyFormat = [{
+    $rule_name $body prop-dict attr-dict-with-keyword
+  }];
+
+  let extraClassDeclaration = [{
+    SplitRuleSetOp getRuleSet();
+  }];
+}
+
+def SplitRuleAugmentedPrimalOp : Enzyme_Op<"split_rule.augmented_primal", [
+    HasParent<"SplitRuleOp">,
+    AutomaticAllocationScope,
+    AffineScope]> {
+  let summary = "Defines the augmented primal of a split rule";
+  let arguments = (ins TypeAttrOf<FunctionType>:$function_type,
+                       OptionalAttr<DictArrayAttr>:$arg_attrs,
+                       OptionalAttr<DictArrayAttr>:$res_attrs,
+                       UnitAttr:$no_inline);
+  let regions = (region AnyRegion:$body);
+  let results = (outs);
+
+  let hasCustomAssemblyFormat = 1;
+}
+
+def SplitRuleReverseOp : Enzyme_Op<"split_rule.reverse", [
+    HasParent<"SplitRuleOp">,
+    AutomaticAllocationScope,
+    AffineScope]> {
+  let summary = "Defines the reverse of a split rule.";
+  let arguments = (ins TypeAttrOf<FunctionType>:$function_type,
+                       OptionalAttr<DictArrayAttr>:$arg_attrs,
+                       OptionalAttr<DictArrayAttr>:$res_attrs,
+                       UnitAttr:$no_inline);
+  let regions = (region AnyRegion:$body);
+  let results = (outs);
+
+  let hasCustomAssemblyFormat = 1;
+}
+
+def CallAugmentedPrimalOp : Enzyme_Op<"call_augmented_primal", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Calls the augmented primal of a split rule";
+  let description = [{
+    Calls the augmented primal of the rule `rule` of the set `rule_set`. The
+    returned tape is passed to the matching `enzyme.call_reverse`.
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$rule_set, SymbolNameAttr:$rule,
+                       Variadic<AnyType>:$inputs);
+  let results = (outs Variadic<AnyType>:$outputs, AnyTape:$tape);
+
+  let assemblyFormat = [{
+    $rule_set `[` $rule `]` `` `(` $inputs `)` attr-dict `:`
+    functional-type($inputs, results)
+  }];
+}
+
+def CallReverseOp : Enzyme_Op<"call_reverse", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Calls the reverse of a split rule";
+  let description = [{
+    Calls the reverse of the rule `rule` of the set `rule_set`, with the tape
+    of the matching `enzyme.call_augmented_primal`.
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$rule_set, SymbolNameAttr:$rule,
+                       Variadic<AnyType>:$inputs, AnyTape:$tape);
+  let results = (outs Variadic<AnyType>:$outputs);
+
+  let assemblyFormat = [{
+    $rule_set `[` $rule `]` `` `(` operands `)` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
 def AutoDiffRegionOp : Enzyme_Op<"autodiff_region", [AutomaticAllocationScope]> {
   let summary = "Perform reverse mode AD on a child region";
   let arguments = (ins Variadic<AnyType>:$inputs, ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity, DefaultValuedAttr<I64Attr, "1">:$width, DefaultValuedAttr<BoolAttr, "false">:$strong_zero, DefaultValuedAttr<BoolAttr, "false">:$atomic_add, OptionalAttr<StrAttr>:$fn);
@@ -266,7 +415,7 @@ def ForwardDiffRegionOp : Enzyme_Op<"fwddiff_region", [AutomaticAllocationScope]
   let assemblyFormat = [{
     `(` $inputs `)` $body prop-dict attr-dict-with-keyword `:` functional-type($inputs, results)
   }];
-  
+
   let hasCanonicalizer = 1;
   let extraClassDeclaration = [{
 
@@ -287,8 +436,8 @@ def ForwardDiffRegionOp : Enzyme_Op<"fwddiff_region", [AutomaticAllocationScope]
 }
 
 def YieldOp : Enzyme_Op<"yield", [Pure, ReturnLike, Terminator,
-    ParentOneOf<["AutoDiffRegionOp", "ForwardDiffRegionOp"]>]> {
-  let summary = "Yield values at the end of an autodiff_region";
+    ParentOneOf<["AutoDiffRegionOp", "ForwardDiffRegionOp", "SplitRuleReverseOp", "SplitRuleAugmentedPrimalOp", "SplitRuleOp"]>]> {
+  let summary = "Yield values at the end of an autodiff_region, or split rule ops";
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = [{
     attr-dict ($operands^ `:` type($operands))?
@@ -385,6 +534,15 @@ def Cache : Enzyme_Type<"Cache"> {
   let parameters = (ins "Type":$type);
   let mnemonic = "Cache";
   let assemblyFormat = "`<` $type `>`";
+}
+
+def Tape : Enzyme_Type<"Tape"> {
+  let summary = "Tape for reverse deferred";
+  let description = [{
+    "Tape for reverse deferred"
+  }];
+  let parameters = (ins);
+  let mnemonic = "Tape";
 }
 
 def Gradient : Enzyme_Type<"Gradient"> {
@@ -485,7 +643,7 @@ def GenericAdjointOp : Enzyme_Op<"genericAdjoint", [AttrSizedOperandSegments]> {
                        OptionalAttr<StrAttr>:$library_call);
   let results = (outs Variadic<AnyRankedTensor>:$result_tensors);
   let regions = (region AnyRegion:$region);
-  
+
 }
 
 def BroadcastOp : Enzyme_Op<"broadcast"> {
@@ -523,7 +681,7 @@ def ConcatOp : Enzyme_Op<"concat"> {
 
   let arguments = (ins Variadic<AnyType>:$inputs);
   let results = (outs AnyType:$output);
-  
+
   let assemblyFormat = [{
     `(` $inputs `)` attr-dict `:` functional-type($inputs, results)
   }];
@@ -537,7 +695,7 @@ def ExtractOp : Enzyme_Op<"extract"> {
 
   let arguments = (ins AnyType:$input, I64Attr:$index);
   let results = (outs AnyType:$output);
-  
+
   let assemblyFormat = [{
      $input `[` $index `]` attr-dict `:` functional-type($input, results)
   }];
