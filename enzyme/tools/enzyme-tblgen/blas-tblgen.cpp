@@ -2058,6 +2058,13 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
              runtimeChecked, vars);
     os << "        }\n";
+    if (ruleDag->getNumArgs() == 2) {
+      os << "        else {\n";
+      emit_dag(forward, resultVarName, cast<DagInit>(ruleDag->getArg(1)),
+               argName + "_" + std::to_string(1), os, argName, actArg, pattern,
+               runtimeChecked, vars);
+      os << "        }\n";
+    }
     os << "        }\n";
     return;
   }
