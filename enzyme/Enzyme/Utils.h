@@ -2703,6 +2703,18 @@ void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::ArrayRef<llvm::Value *> args,
                       llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
+/// Blocked triangular rank-k update for reverse-mode trmm/trtrs/trsm adjoints
+/// w.r.t. A: accumulates alpha * op1 * op2 into the uplo triangle of dA
+/// (skipping the diagonal if diag is unit). Uses a stack-allocated diagonal
+/// tile (NB = 64) on host with a contiguous axpy fast path when p == 1.
+/// \p args are [layout or handle,] side, uplo, transa, diag, m, n, alpha,
+/// dB, lddb, B, ldb, dA, ldda.
+void callTriRankKUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,
