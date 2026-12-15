@@ -107,7 +107,7 @@ static void checkBlasCalls(const RecordKeeper &RK,
   }
 }
 
-static bool hasActiveRevRule(const TGPattern &pattern) {
+bool hasActiveRevRule(const TGPattern &pattern) {
   for (Rule rule : pattern.getRules()) {
     const auto Def = cast<DefInit>(rule.getRuleDag()->getOperator())->getDef();
     if (Def->getName() != "InactiveArgSpec" &&
