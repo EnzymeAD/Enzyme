@@ -62,11 +62,11 @@ declare void @__enzyme_reverse(...)
 ; The reverse pass gets the caches through the tape. It takes a buffer as well,
 ; for values that it recomputes and caches itself; here there are none, so the
 ; size is zero and the call passes null.
-; CHECK: define internal void @diffeprod(ptr noalias readonly captures(none) %x, ptr captures(none) %"x'", ptr noalias writeonly captures(none) %out, ptr captures(none) %"out'", i64 %n, ptr %tapeArg, ptr %tapebuffer)
+; CHECK: define internal void @diffeprod(ptr noalias readonly captures(none) %x, ptr captures(none) %"x'", ptr noalias writeonly captures(none) %out, ptr captures(none) %"out'", i64 %n, ptr noalias captures(none) dereferenceable(16) %tapeArg, ptr %tapebuffer)
 ; CHECK-NOT: @free
 ; CHECK: ret void
 
-; CHECK: define internal i64 @diffeprod.tapesize(ptr noalias readnone %x, ptr readnone %"x'", ptr noalias readnone %out, ptr readnone %"out'", i64 %n, ptr readnone %tapeArg)
+; CHECK: define internal i64 @diffeprod.tapesize(ptr noalias readnone %x, ptr readnone %"x'", ptr noalias readnone %out, ptr readnone %"out'", i64 %n, ptr noalias readnone dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   ret i64 0
 
