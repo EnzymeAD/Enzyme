@@ -984,12 +984,16 @@ static const char *const PreallocatedTapeAllocName = "__enzyme_tape_alloc";
 /// buffer itself needs.
 static const uint64_t PreallocatedTapeAlign = 16;
 
+unsigned getPreallocatedTapeAddressSpace(const Module &M) {
+  return M.getDataLayout().getDefaultGlobalsAddressSpace();
+}
+
 CallInst *CreatePreallocatedTapeAllocation(IRBuilder<> &B, llvm::Type *T,
                                            Value *Count, const Twine &Name) {
   auto &M = *B.GetInsertBlock()->getParent()->getParent();
   auto &Ctx = M.getContext();
   auto i64 = Type::getInt64Ty(Ctx);
-  auto ptrTy = getInt8PtrTy(Ctx);
+  auto ptrTy = getInt8PtrTy(Ctx, getPreallocatedTapeAddressSpace(M));
 
   uint64_t elSize = M.getDataLayout().getTypeAllocSizeInBits(T) / 8;
   Value *bytes = B.CreateMul(B.CreateZExtOrTrunc(Count, i64),
@@ -1183,13 +1187,16 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
     // The exception is a stack allocation that Enzyme moved to the heap to
     // keep it alive for the reverse pass: like a cache, it is a part of the
     // buffer, with the size checks below. The reverse pass does not free it.
+    // Only if the buffer is in the address space of the allocation: its users
+    // cannot be moved to another one here.
     if (F.hasFnAttribute(PreallocatedTapeBufferAttr)) {
+      auto bufTy = getInt8PtrTy(Ctx, getPreallocatedTapeAddressSpace(M));
       SmallVector<CallInst *, 4> remaining;
       for (auto CI : dynamic) {
         auto callee = CI->getCalledFunction();
         if (!CI->getMetadata("enzyme_fromstack") || !callee ||
             callee->getName() != "malloc" || CI->arg_size() != 1 ||
-            CI->getArgOperand(0)->getType() != i64) {
+            CI->getArgOperand(0)->getType() != i64 || CI->getType() != bufTy) {
           remaining.push_back(CI);
           continue;
         }

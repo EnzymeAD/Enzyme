@@ -152,6 +152,10 @@ public:
   /// FinalizePreallocatedTape.
   bool preallocatedTape = false;
 
+  /// The type of a pointer to a cache that the allocator returns as
+  /// \p allocType, see getPreallocatedTapeAddressSpace.
+  llvm::PointerType *getCachePointerType(llvm::PointerType *allocType) const;
+
   /// Various analysis results of newFunc
   llvm::TargetLibraryInfo &TLI;
   llvm::DominatorTree DT;

@@ -2924,8 +2924,15 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           gutils->newFunc->getParent()->getDataLayout().getTypeAllocSizeInBits(
               tapeType);
       if (size != 0) {
-        RetTypes[returnMapping.find(AugmentedStruct::Tape)->second] =
+        auto anonTapeType =
             getDefaultAnonymousTapeType(gutils->newFunc->getContext());
+        // A preallocated tape is in the tape buffer, see createCacheForScope.
+        if (preallocatedTape && anonTapeType->getAddressSpace() == 0)
+          anonTapeType = changePointerAddrSpace(
+              anonTapeType,
+              getPreallocatedTapeAddressSpace(*gutils->newFunc->getParent()));
+        RetTypes[returnMapping.find(AugmentedStruct::Tape)->second] =
+            anonTapeType;
       }
     }
   }

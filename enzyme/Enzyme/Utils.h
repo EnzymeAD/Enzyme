@@ -289,6 +289,13 @@ constexpr const char *PreallocatedTapeSizeAttr = "enzyme_tapesize";
 /// Function attribute that marks such a size function.
 constexpr const char *PreallocatedTapeSizeFnAttr = "enzyme_tapesize_fn";
 
+/// The address space of the tape buffer, and so of the memory carved out of
+/// it, in module \p M: the address space of global variables of its data
+/// layout (`G<n>`, 0 if absent). The caller allocates the buffer outside of
+/// the derivative, so on targets where address space 0 is memory private to a
+/// thread (such as SPIR-V), the buffer cannot be there.
+unsigned getPreallocatedTapeAddressSpace(const llvm::Module &M);
+
 /// The function that computes the size of the cache buffer of the generated
 /// function \p F, or nullptr if \p F takes no cache buffer, or is still under
 /// construction.

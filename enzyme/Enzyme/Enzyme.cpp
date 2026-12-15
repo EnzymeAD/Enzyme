@@ -1634,7 +1634,12 @@ public:
                       " bytes");
         }
       } else {
-        tapeType = getInt8PtrTy(fn->getContext());
+        // An anonymous tape that comes out of the tape buffer is in its
+        // address space, see CreateAugmentedPrimal.
+        tapeType = getInt8PtrTy(
+            fn->getContext(),
+            preallocatedTape ? getPreallocatedTapeAddressSpace(*fn->getParent())
+                             : 0);
       }
       if (mode == DerivativeMode::ReverseModePrimal)
         newFunc = aug->fn;

@@ -4551,7 +4551,8 @@ Function *PreProcessCache::CloneFunctionWithReturns(
                            mode == DerivativeMode::ReverseModeCombined);
   if (tapeBufferArg) {
     SmallVector<Type *, 4> ArgTypes(FTy->param_begin(), FTy->param_end());
-    ArgTypes.push_back(getInt8PtrTy(F->getContext()));
+    ArgTypes.push_back(getInt8PtrTy(
+        F->getContext(), getPreallocatedTapeAddressSpace(*F->getParent())));
     FTy = FunctionType::get(FTy->getReturnType(), ArgTypes, FTy->isVarArg());
   }
 

@@ -1183,6 +1183,7 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 
       BB->eraseFromParent();
     }
+    allocType = getCachePointerType(cast<PointerType>(allocType));
     types.push_back(allocType);
   }
 
@@ -1355,8 +1356,8 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
         Value *allocation = build.CreateLoad(allocType, storeInto);
 
         if (allocation->getType() != mallocType) {
-          auto I =
-              cast<Instruction>(build.CreateBitCast(allocation, mallocType));
+          auto I = cast<Instruction>(
+              build.CreatePointerCast(allocation, mallocType));
           scopeInstructions[alloc].push_back(I);
           allocation = I;
         }
@@ -1369,8 +1370,8 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
         scopeInstructions[alloc].push_back(cast<Instruction>(reallocation));
 
         if (reallocation->getType() != allocType) {
-          auto I =
-              cast<Instruction>(build.CreateBitCast(reallocation, allocType));
+          auto I = cast<Instruction>(
+              build.CreatePointerCast(reallocation, allocType));
           scopeInstructions[alloc].push_back(I);
           reallocation = I;
         }
@@ -1903,6 +1904,16 @@ void CacheUtility::storeInstructionInCache(LimitContext ctx,
   storeInstructionInCache(ctx, v, inst, cache, TBAA);
 }
 
+PointerType *CacheUtility::getCachePointerType(PointerType *allocType) const {
+  // Memory from the tape buffer is in the address space of the buffer. An
+  // allocator that returns pointers in another address space than the default
+  // one (such as GC-tracked memory) keeps it.
+  if (preallocatedTape && allocType->getAddressSpace() == 0)
+    return changePointerAddrSpace(
+        allocType, getPreallocatedTapeAddressSpace(*newFunc->getParent()));
+  return allocType;
+}
+
 /// Given an allocation specified by the LimitContext ctx and cache, compute a
 /// pointer that can hold the underlying type being cached. This value should be
 /// computed at BuilderM. Optionally, instructions needed to generate this
@@ -1943,6 +1954,7 @@ Value *CacheUtility::getCachePointer(llvm::Type *T, bool inForwardPass,
 
       BB->eraseFromParent();
     }
+    allocType = getCachePointerType(cast<PointerType>(allocType));
     types.push_back(allocType);
   }
 
