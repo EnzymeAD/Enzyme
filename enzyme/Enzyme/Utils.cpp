@@ -9598,6 +9598,42 @@ bool isGPUBarrierCall(const llvm::CallBase &CB) {
   return isSPIRVBarrierName(getFuncNameFromCall(&CB));
 }
 
+llvm::CallInst *createSPIRVLocalInvocationId(llvm::IRBuilder<> &B,
+                                             unsigned Dim) {
+  using namespace llvm;
+  Module &M = *B.GetInsertBlock()->getModule();
+  // The result is a size_t.
+  Type *IdTy = B.getIntNTy(Triple(M.getTargetTriple()).isArch64Bit() ? 64 : 32);
+  FunctionCallee LocalId =
+      M.getOrInsertFunction("_Z32__spirv_BuiltInLocalInvocationIdi",
+                            FunctionType::get(IdTy, {B.getInt32Ty()}, false));
+  CallInst *CI = B.CreateCall(LocalId, {B.getInt32(Dim)});
+  if (auto F = dyn_cast<Function>(LocalId.getCallee()))
+    CI->setCallingConv(F->getCallingConv());
+  return CI;
+}
+
+llvm::CallInst *createSPIRVWorkgroupBarrier(llvm::IRBuilder<> &B) {
+  using namespace llvm;
+  Module &M = *B.GetInsertBlock()->getModule();
+  Type *I32 = B.getInt32Ty();
+  FunctionCallee Barrier = M.getOrInsertFunction(
+      "_Z22__spirv_ControlBarrierjjj",
+      FunctionType::get(B.getVoidTy(), {I32, I32, I32}, false));
+  constexpr uint32_t ScopeWorkgroup = 2;
+  constexpr uint32_t SequentiallyConsistent = 0x10;
+  constexpr uint32_t WorkgroupMemory = 0x100;
+  CallInst *CI = B.CreateCall(
+      Barrier, {B.getInt32(ScopeWorkgroup), B.getInt32(ScopeWorkgroup),
+                B.getInt32(SequentiallyConsistent | WorkgroupMemory)});
+  CI->addFnAttr(Attribute::Convergent);
+  if (auto F = dyn_cast<Function>(Barrier.getCallee())) {
+    F->addFnAttr(Attribute::Convergent);
+    CI->setCallingConv(F->getCallingConv());
+  }
+  return CI;
+}
+
 bool isNoEscapingAllocation(const llvm::Function *F) {
   if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
     return true;

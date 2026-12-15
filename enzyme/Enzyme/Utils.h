@@ -184,6 +184,18 @@ static inline bool isGPUArch(const llvm::Triple &TT) {
          Arch == llvm::Triple::amd_target || TT.getArchName() == "air64";
 }
 
+// Returns true if the given target triple is a SPIR or SPIR-V target.
+static inline bool isSPIRVArch(const llvm::Triple &TT) {
+  return TT.isSPIR() || TT.isSPIRV();
+}
+
+// Returns true if globals in getGPUSharedAddrSpace(TT) are GPU shared
+// (work-group) memory: one copy per block or work-group and kernel launch,
+// which starts out undefined.
+static inline bool hasGPUSharedMemory(const llvm::Triple &TT) {
+  return isGPUArch(TT) || isSPIRVArch(TT);
+}
+
 // Returns the address space used for GPU shared/threadgroup memory.
 static inline unsigned getGPUSharedAddrSpace(const llvm::Triple &TT) {
   return TT.getArch() == llvm::Triple::amd_target
@@ -1204,6 +1216,15 @@ bool isSPIRVBarrierName(llvm::StringRef name);
 /// work-group: the NVVM and AMDGPU barrier intrinsics, or a call to a SPIR-V
 /// or OpenCL work-group barrier. Its adjoint is the same barrier.
 bool isGPUBarrierCall(const llvm::CallBase &CB);
+
+/// Create a call to __spirv_BuiltInLocalInvocationId(Dim), the id of the
+/// work-item within its work-group in dimension Dim.
+llvm::CallInst *createSPIRVLocalInvocationId(llvm::IRBuilder<> &B,
+                                             unsigned Dim);
+
+/// Create a call to __spirv_ControlBarrier which synchronizes the work-items
+/// of a work-group and their accesses to work-group memory.
+llvm::CallInst *createSPIRVWorkgroupBarrier(llvm::IRBuilder<> &B);
 
 /// Call the function f for all instructions that happen before inst
 /// If the function returns true, the iteration will early exit

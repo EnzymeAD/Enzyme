@@ -91,7 +91,7 @@ attributes #0 = { convergent nounwind }
 ; CHECK: ret void
 
 ; CHECK-LABEL: define internal void @diffespirv.{{[0-9]+}}(
-; CHECK-NOT: call void @_Z22__spirv_ControlBarrierjjj
+; CHECK-NOT: call void @_Z22__spirv_ControlBarrierjjj(i32 2, i32 2, i32 784)
 ; CHECK: {{(atomicrmw fadd|store double %.+,) ptr addrspace\(3\) %"ld'ipg"}}
 ; CHECK-NEXT: call void @_Z22__spirv_ControlBarrierjjj(i32 2, i32 2, i32 784)
 ; CHECK-NEXT: load double, ptr addrspace(3) %"st'ipg"

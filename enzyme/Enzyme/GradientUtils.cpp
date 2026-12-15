@@ -6319,7 +6319,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
       auto TT = llvm::Triple(newFunc->getParent()->getTargetTriple());
       int SharedAddrSpace = getGPUSharedAddrSpace(TT);
       int AddrSpace = cast<PointerType>(arg->getType())->getAddressSpace();
-      if (isGPUArch(TT) && AddrSpace == SharedAddrSpace) {
+      if (hasGPUSharedMemory(TT) && AddrSpace == SharedAddrSpace) {
         llvm::errs() << "warning found shared memory\n";
         Type *type = arg->getValueType();
         // TODO this needs initialization by entry
