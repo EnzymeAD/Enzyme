@@ -1066,20 +1066,6 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "allocationBuilder, \"isnonunit\")}";
         return;
       }
-      if (Def->getName() == "is_diag_int") {
-        if (Dag->getNumArgs() != 1)
-          PrintFatalError(pattern.getLoc(),
-                          "only 1-arg is_diag_int operands supported");
-        const auto diagName = Dag->getArgNameStr(0);
-        os << "{to_blas_callconv(Builder2, CreateSelect(Builder2, "
-              "is_nonunit(Builder2, arg_"
-           << diagName
-           << ", byRef, cublas), ConstantInt::get(intType, 0), "
-              "ConstantInt::get(intType, 1)), byRef, cublas, julia_decl_type, "
-              "allocationBuilder, \"is_diag_int."
-           << diagName << "\")}";
-        return;
-      }
       if (Def->getName() == "side_to_trans") {
         if (Dag->getNumArgs() != 1)
           PrintFatalError(pattern.getLoc(),

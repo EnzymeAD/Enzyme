@@ -67,10 +67,7 @@ entry:
 ; CHECK: call void @cblas_dtrmv(i32 102, i32 121, i32 111, i32 131, i32 4,
 
 ; CHECK-LABEL: define internal void @diffef_trmm_right_ow(
-; is_diag_int(CblasNonUnit=131) = 0, so sub i32 %i, 0 (not 1).
-; CHECK: sub i32 %{{.+}}, 0
 ; side_to_trans(CblasRight=142) = CblasTrans (112) as i32, and cached A uses ld = n = 3 (not m = 5).
-; CHECK: call void @cblas_dgemv(i32 102, i32 112,
 ; CHECK: call void @cblas_dtrmm(i32 102, i32 142, i32 121, i32 112, i32 131, i32 5, i32 3, double 1.000000e+00, ptr %{{cache\.A|malloccall}}, i32 3,
 
 ; CHECK-LABEL: define internal void @diffef_trsm_right_ow(

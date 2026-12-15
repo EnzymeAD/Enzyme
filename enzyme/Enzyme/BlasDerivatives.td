@@ -94,7 +94,6 @@ class IntMatchers<string _inty, string _outty, list<string> _before, list<string
 }
 
 def side_to_trans : MagicInst;
-def is_diag_int : MagicInst;
 
 def is_left : MagicInst;
 def is_lower : MagicInst;
