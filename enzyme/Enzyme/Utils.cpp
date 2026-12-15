@@ -2268,6 +2268,9 @@ static Value *asBlasElemPtr(IRBuilder<> &B, Value *V, Type *elemTy) {
   return ptr;
 }
 
+/// Emits `for (i = start; i < end; i += step)` (when step > 0) or
+/// `for (i = start; i >= end; i += step)` (when step < 0) at \p B,
+/// handling empty ranges and nested control flow inside \p body.
 static void emitBlasFor(IRBuilder<> &B, Value *start, Value *end, int64_t step,
                         const Twine &name, function_ref<void(Value *)> body) {
   Type *intTy = start->getType();
@@ -2282,12 +2285,15 @@ static void emitBlasFor(IRBuilder<> &B, Value *start, Value *end, int64_t step,
   B.SetInsertPoint(header);
   PHINode *iv = B.CreatePHI(intTy, 2, name + ".i");
   iv->addIncoming(start, preheader);
-  B.CreateCondBr(B.CreateICmpSLT(iv, end), bodyBB, doneBB);
+  Value *cond = step > 0 ? B.CreateICmpSLT(iv, end) : B.CreateICmpSGE(iv, end);
+  B.CreateCondBr(cond, bodyBB, doneBB);
 
   B.SetInsertPoint(bodyBB);
   body(iv);
-  Value *next = B.CreateAdd(iv, ConstantInt::get(intTy, step), name + ".next");
-  iv->addIncoming(next, B.GetInsertBlock());
+  BasicBlock *latch = B.GetInsertBlock();
+  Value *next =
+      B.CreateAdd(iv, ConstantInt::getSigned(intTy, step), name + ".next");
+  iv->addIncoming(next, latch);
   B.CreateBr(header);
 
   B.SetInsertPoint(doneBB);
@@ -4127,6 +4133,218 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     WB.CreateBr(nextBlk);
 
     WB.SetInsertPoint(nextBlk);
+  });
+
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_rev", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(F->arg_size() == off + 6 &&
+         "PotrfRev expects [layout/handle,] uplo, n, A, lda, dA, ldda");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  Value *layout = abi.cblas() ? lead : nullptr;
+  Value *uplo = F->getArg(off);
+  Value *n = F->getArg(off + 1);
+  Value *A = F->getArg(off + 2);
+  Value *lda = F->getArg(off + 3);
+  Value *dA = F->getArg(off + 4);
+  Value *ldda = F->getArg(off + 5);
+
+  constexpr int64_t kNB = 32;
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+  Value *nbConst = ConstantInt::get(intType, kNB);
+  Value *twoFP = ConstantFP::get(fpType, 2.0);
+
+  IRBuilder<> EB(entry);
+  AllocaInst *panel = EB.CreateAlloca(ArrayType::get(fpType, kNB * kNB),
+                                      nullptr, "potrf.panel");
+  panel->setAlignment(Align(16));
+  AllocaInst *accSlot = EB.CreateAlloca(fpType, nullptr, "potrf.acc");
+  AllocaInst *dppSlot = EB.CreateAlloca(fpType, nullptr, "potrf.dpp");
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  EB.CreateCondBr(EB.CreateICmpSLE(nVal, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Value *ldaVal = load_if_ref(WB, intType, lda, byRef);
+  Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
+  Value *panelArg = castToBlasType(WB, panel, vecType);
+  Value *blasNB = abi.intArg(WB, nbConst, "nb");
+  Type *flagTy = uplo->getType();
+  Value *sideL = abi.sideArg(WB, flagTy, /*isLeft=*/true);
+  Value *sideR = abi.sideArg(WB, flagTy, /*isLeft=*/false);
+  Value *transN = abi.transArg(WB, flagTy, /*isTrans=*/false);
+  Value *transT = abi.transArg(WB, flagTy, /*isTrans=*/true);
+  Value *diagN = abi.nonUnitDiagArg(WB, flagTy);
+  Value *fpZero = abi.fpArg(WB, 0.0, "fp.zero");
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
+
+  auto elemPtr = [&](IRBuilder<> &B, Value *base, Value *ld, Value *r,
+                     Value *c) {
+    return asBlasElemPtr(
+        B, lookup_with_layout(B, fpType, layout, base, ld, r, c), fpType);
+  };
+
+  // Blocked reverse-mode Cholesky (Murray 2016) under triangle-only storage,
+  // stepping k = ((n - 1) / kNB) * kNB down to 0.
+  Value *nMinus1 = WB.CreateSub(nVal, one);
+  Value *kStart = WB.CreateMul(WB.CreateSDiv(nMinus1, nbConst), nbConst);
+  emitBlasFor(WB, kStart, zero, -kNB, "blk", [&](Value *k) {
+    Value *avail = WB.CreateSub(nVal, k);
+    Value *nb =
+        WB.CreateSelect(WB.CreateICmpSLT(avail, nbConst), avail, nbConst, "nb");
+    Value *k1 = WB.CreateAdd(k, nb);
+    Value *rem = WB.CreateSub(nVal, k1, "rem");
+
+    BasicBlock *trailBB = BasicBlock::Create(Ctx, "trail", F);
+    BasicBlock *diagBB = BasicBlock::Create(Ctx, "diag.panel", F);
+    WB.CreateCondBr(WB.CreateICmpSGT(rem, zero), trailBB, diagBB);
+
+    WB.SetInsertPoint(trailBB);
+    // rem > 0 guarantees nb == kNB.
+    Value *blasRem = abi.intArg(WB, rem, "rem");
+    Value *A00 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k, k);
+    Value *dA11 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k1, k1);
+    BasicBlock *loBB = BasicBlock::Create(Ctx, "trail.lo", F);
+    BasicBlock *upBB = BasicBlock::Create(Ctx, "trail.up", F);
+    WB.CreateCondBr(lower, loBB, upBB);
+
+    WB.SetInsertPoint(loBB);
+    Value *A10 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k1, k);
+    Value *dA10 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k1, k);
+    abi.call(WB, "symm", 2, lead,
+             {sideL, uplo, blasRem, blasNB, fpNegOne, dA11, ldda, A10, lda,
+              fpOne, dA10, ldda});
+    // Add the second diagonal copy (triangle-only storage weights dS_ii by 2).
+    emitBlasFor(WB, zero, rem, 1, "ld.i", [&](Value *i) {
+      Value *gi = WB.CreateAdd(k1, i);
+      Value *sii = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gi, gi));
+      emitBlasFor(WB, zero, nb, 1, "ld.j", [&](Value *j) {
+        Value *gj = WB.CreateAdd(k, j);
+        Value *aij = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gi, gj));
+        Value *dp = elemPtr(WB, dA, lddaVal, gi, gj);
+        Value *cur = WB.CreateLoad(fpType, dp);
+        WB.CreateStore(WB.CreateFSub(cur, WB.CreateFMul(sii, aij)), dp);
+      });
+    });
+    abi.call(WB, "trsm", 4, lead,
+             {sideR, uplo, transN, diagN, blasRem, blasNB, fpOne, A00, lda,
+              dA10, ldda});
+    abi.call(WB, "gemm", 2, lead,
+             {transT, transN, blasNB, blasNB, blasRem, fpNegOne, dA10, ldda,
+              A10, lda, fpZero, panelArg, blasNB});
+    emitBlasFor(WB, zero, nb, 1, "la.i", [&](Value *i) {
+      emitBlasFor(WB, zero, WB.CreateAdd(i, one), 1, "la.j", [&](Value *j) {
+        Value *pv = WB.CreateLoad(fpType, elemPtr(WB, panelArg, nbConst, i, j));
+        Value *gi = WB.CreateAdd(k, i);
+        Value *gj = WB.CreateAdd(k, j);
+        Value *dp = elemPtr(WB, dA, lddaVal, gi, gj);
+        WB.CreateStore(WB.CreateFAdd(WB.CreateLoad(fpType, dp), pv), dp);
+      });
+    });
+    WB.CreateBr(diagBB);
+
+    WB.SetInsertPoint(upBB);
+    Value *A01 = lookup_with_layout(WB, fpType, layout, A, ldaVal, k, k1);
+    Value *dA01 = lookup_with_layout(WB, fpType, layout, dA, lddaVal, k, k1);
+    abi.call(WB, "symm", 2, lead,
+             {sideR, uplo, blasNB, blasRem, fpNegOne, dA11, ldda, A01, lda,
+              fpOne, dA01, ldda});
+    emitBlasFor(WB, zero, nb, 1, "ud.i", [&](Value *i) {
+      Value *gi = WB.CreateAdd(k, i);
+      emitBlasFor(WB, zero, rem, 1, "ud.j", [&](Value *j) {
+        Value *gj = WB.CreateAdd(k1, j);
+        Value *sjj = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gj, gj));
+        Value *aij = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gi, gj));
+        Value *dp = elemPtr(WB, dA, lddaVal, gi, gj);
+        Value *cur = WB.CreateLoad(fpType, dp);
+        WB.CreateStore(WB.CreateFSub(cur, WB.CreateFMul(sjj, aij)), dp);
+      });
+    });
+    abi.call(WB, "trsm", 4, lead,
+             {sideL, uplo, transN, diagN, blasNB, blasRem, fpOne, A00, lda,
+              dA01, ldda});
+    abi.call(WB, "gemm", 2, lead,
+             {transN, transT, blasNB, blasNB, blasRem, fpNegOne, A01, lda, dA01,
+              ldda, fpZero, panelArg, blasNB});
+    emitBlasFor(WB, zero, nb, 1, "ua.i", [&](Value *i) {
+      emitBlasFor(WB, i, nb, 1, "ua.j", [&](Value *j) {
+        Value *pv = WB.CreateLoad(fpType, elemPtr(WB, panelArg, nbConst, i, j));
+        Value *gi = WB.CreateAdd(k, i);
+        Value *gj = WB.CreateAdd(k, j);
+        Value *dp = elemPtr(WB, dA, lddaVal, gi, gj);
+        WB.CreateStore(WB.CreateFAdd(WB.CreateLoad(fpType, dp), pv), dp);
+      });
+    });
+    WB.CreateBr(diagBB);
+
+    // Unblocked diagonal panel, p = nb - 1 down to 0.
+    WB.SetInsertPoint(diagBB);
+    emitBlasFor(WB, WB.CreateSub(nb, one), zero, -1, "diag", [&](Value *p) {
+      Value *gp = WB.CreateAdd(k, p);
+      Value *lpp = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gp, gp));
+      Value *dppPtr = elemPtr(WB, dA, lddaVal, gp, gp);
+      WB.CreateStore(WB.CreateLoad(fpType, dppPtr), dppSlot);
+      Value *p1 = WB.CreateAdd(p, one);
+      emitBlasFor(WB, p1, nb, 1, "di", [&](Value *i) {
+        Value *gi = WB.CreateAdd(k, i);
+        Value *ri = WB.CreateSelect(lower, gi, gp);
+        Value *ci = WB.CreateSelect(lower, gp, gi);
+        Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, ri, ci));
+        Value *dviPtr = elemPtr(WB, dA, lddaVal, ri, ci);
+        Value *sii = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gi, gi));
+        // Subtract one copy of dA[gi, gi] * vi here; the inner j loop includes
+        // j == i to subtract the second copy without branching.
+        Value *curDvi = WB.CreateLoad(fpType, dviPtr);
+        Value *siiVi = WB.CreateFMul(sii, vi);
+        Value *initAcc = WB.CreateFSub(curDvi, siiVi);
+        WB.CreateStore(initAcc, accSlot);
+        emitBlasFor(WB, p1, nb, 1, "dj", [&](Value *j) {
+          Value *gj = WB.CreateAdd(k, j);
+          Value *rj = WB.CreateSelect(lower, gj, gp);
+          Value *cj = WB.CreateSelect(lower, gp, gj);
+          Value *vj = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, rj, cj));
+          Value *igj = WB.CreateICmpSGT(gi, gj);
+          Value *hi = WB.CreateSelect(igj, gi, gj);
+          Value *lo = WB.CreateSelect(igj, gj, gi);
+          Value *tr = WB.CreateSelect(lower, hi, lo);
+          Value *tc = WB.CreateSelect(lower, lo, hi);
+          Value *sij = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, tr, tc));
+          Value *cur = WB.CreateLoad(fpType, accSlot);
+          WB.CreateStore(WB.CreateFSub(cur, WB.CreateFMul(sij, vj)), accSlot);
+        });
+        Value *dvi = WB.CreateFDiv(WB.CreateLoad(fpType, accSlot), lpp);
+        WB.CreateStore(dvi, dviPtr);
+        Value *curDpp = WB.CreateLoad(fpType, dppSlot);
+        WB.CreateStore(WB.CreateFSub(curDpp, WB.CreateFMul(vi, dvi)), dppSlot);
+      });
+      Value *dppVal = WB.CreateLoad(fpType, dppSlot);
+      Value *denom = WB.CreateFMul(twoFP, lpp);
+      Value *finalDpp = WB.CreateFDiv(dppVal, denom);
+      WB.CreateStore(finalDpp, dppPtr);
+    });
   });
 
   WB.CreateBr(exit);
