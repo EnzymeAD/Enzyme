@@ -2690,13 +2690,13 @@ void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::Value *> args,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
-/// Reverse-mode adjoint with respect to A for trsm:
+/// Reverse-mode adjoint with respect to A and B for trsm:
 /// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
-/// Solves W = op(A)^{-T} * dB (or dB * op(A)^{-T}) into a temporary and
-/// accumulates dA -= tri(W * X^T) (and transposed/right variants) into the
-/// uplo triangle of dA, skipping the diagonal if diag is unit.
+/// Solves dB := op(A)^{-T} * dB (or dB * op(A)^{-T}) in place, accumulates
+/// dA -= tri(dB * X^T) (and transposed/right variants) into the uplo triangle
+/// of dA (skipping the diagonal if diag is unit), and scales dB by alpha.
 /// \p args are [layout or handle,] side, uplo, transa, transaT, diag, m, n,
-/// A, lda, X, ldx, dB, lddb, dA, ldda.
+/// alpha, A, lda, X, ldx, dB, lddb, dA, ldda.
 void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::StringRef calledName, llvm::Type *blasFPType,
                       llvm::Type *blasIntType, llvm::Type *vecType,

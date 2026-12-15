@@ -119,24 +119,27 @@ entry:
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK-NEXT: ret void
 
-; Active A + B: primal dtrsm_64_, then TriSolveAdjA (copy, trsm(1.0), gemm(-1.0, ..., 0.0), axpy), then dtrsm_64_(alpha) on dB.
+; Active A + B: primal dtrsm_64_, then single in-place TriSolveAdjA (no dcopy, single reverse dtrsm(1.0) on dB, gemm, axpy, dscal by alpha).
 ; CHECK: define internal void @[[AB]](
+; CHECK-NOT: dcopy_64_
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK: call void @dcopy_64_(
-; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %byref.fp.one{{[^,]*}}, ptr %A, ptr %lda, ptr %tmp_trsm_w{{[^,]*}}, ptr %byref.inner{{[^,]*}}, i64 1, i64 1, i64 1, i64 1)
+; CHECK-NOT: dcopy_64_
+; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %byref.fp.one{{[^,]*}}, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call void @dgemm_64_(
 ; CHECK: call void @daxpy_64_(
-; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK-NEXT: ret void
+; CHECK: call void @dscal_64_(
+; CHECK-NOT: dtrsm_64_
+; CHECK: ret void
 
-; Runtime activity guard checks A == A' || B == B' before TriSolveAdjA and B == B' before dtrsm.
+; Runtime activity guard: TriSolveAdjA runs when A and B are both runtime-active; the standalone B solve runs only when A is runtime-inactive and B is runtime-active.
 ; CHECK: define internal void @[[RTACT]](
 ; CHECK: %rt.tmp.inactive.A = icmp eq ptr %"A'", %A
 ; CHECK: %rt.tmp.inactive.B = icmp eq ptr %"B'", %B
 ; CHECK: %rt.inactive.A = or i1 %rt.tmp.inactive.A, %rt.tmp.inactive.B
 ; CHECK: br i1 %rt.inactive.A,
 ; CHECK: call void @dgemm_64_(
-; CHECK: br i1 %rt.inactive.B,
+; CHECK: %rt.skip.B = or i1 %rt.inactive.B,
+; CHECK: br i1 %rt.skip.B,
 ; CHECK: call void @dtrsm_64_(
 
 ; Active A, const B: only primal dtrsm_64_.
@@ -148,17 +151,22 @@ entry:
 ; CHECK-NOT: dtrsm_64_
 ; CHECK: ret void
 
-; Vector reverse mode (width 2): two lanes of TriSolveAdjA + dtrsm_64_.
+; Vector reverse mode (width 2): two lanes of single-solve TriSolveAdjA (each with dtrsm + dgemm + dscal).
 ; CHECK: define internal void @[[VEC]](
+; CHECK-NOT: dcopy_64_
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK: call void @dgemm_64_(
 ; CHECK: call void @dtrsm_64_(
 ; CHECK: call void @dgemm_64_(
+; CHECK: call void @dscal_64_(
 ; CHECK: call void @dtrsm_64_(
-; CHECK-NEXT: ret void
+; CHECK: call void @dgemm_64_(
+; CHECK: call void @dscal_64_(
+; CHECK-NOT: dtrsm_64_
+; CHECK: ret void
 
 ; Overwritten flags/A/B: primal dtrsm_64_, then post-primal loads of side/uplo/trans/diag and cache allocations for A and B before the overwriting stores.
 ; CHECK: define internal void @[[OW]](
+; CHECK-NOT: dcopy_64_
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: %avld.side = load i8, ptr %side
 ; CHECK: %avld.uplo = load i8, ptr %uplo
@@ -167,28 +175,31 @@ entry:
 ; CHECK: %cache.A = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: %cache.B = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: store i8 82, ptr %side
-; CHECK: call void @dgemm_64_(
 ; CHECK: call void @dtrsm_64_(
+; CHECK: call void @dgemm_64_(
+; CHECK: call void @dscal_64_(
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %cache.A)
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %cache.B)
 ; CHECK: ret void
 
 ; Julia renaming preserved across all emitted BLAS calls.
 ; CHECK: define internal void @[[JULIA]](
+; CHECK-NOT: ejlstr$dcopy_64_
 ; CHECK: call void @"ejlstr$dtrsm_64_$libblastrampoline"(
-; CHECK: call void @"ejlstr$dcopy_64_$libblastrampoline"(
 ; CHECK: call void @"ejlstr$dtrsm_64_$libblastrampoline"(
 ; CHECK: call void @"ejlstr$dgemm_64_$libblastrampoline"(
 ; CHECK: call void @"ejlstr$daxpy_64_$libblastrampoline"(
-; CHECK: call void @"ejlstr$dtrsm_64_$libblastrampoline"(
-; CHECK-NEXT: ret void
+; CHECK: call void @"ejlstr$dscal_64_$libblastrampoline"(
+; CHECK-NOT: ejlstr$dtrsm_64_
+; CHECK: ret void
 
 ; Standard i32-enum CBLAS cblas_dtrsm.
 ; CHECK: define internal void @[[CBLAS]](
+; CHECK-NOT: cblas_dcopy
 ; CHECK: call void @cblas_dtrsm(i32 %layout, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
-; CHECK: call void @cblas_dcopy(
-; CHECK: call void @cblas_dtrsm(i32 %layout, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, double 1.000000e+00, ptr %A, i32 %lda, ptr %tmp_trsm_w{{[^,]*}}, i32 %inner{{[^)]*}})
+; CHECK: call void @cblas_dtrsm(i32 %layout, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, double 1.000000e+00, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
 ; CHECK: call void @cblas_dgemm(i32 %layout,
 ; CHECK: call void @cblas_daxpy(
-; CHECK: call void @cblas_dtrsm(i32 %layout, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
-; CHECK-NEXT: ret void
+; CHECK: call void @cblas_dscal(
+; CHECK-NOT: cblas_dtrsm
+; CHECK: ret void

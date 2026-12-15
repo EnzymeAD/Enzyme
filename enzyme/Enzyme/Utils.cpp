@@ -2838,9 +2838,9 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool cublas = abi.cublas();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 15 &&
+  assert(F->arg_size() == off + 16 &&
          "TriSolveAdjA expects [layout/handle,] side, uplo, transa, transaT, "
-         "diag, m, n, A, lda, X, ldx, dB, lddb, dA, ldda");
+         "diag, m, n, alpha, A, lda, X, ldx, dB, lddb, dA, ldda");
   unsigned idx = off;
   Value *side = F->getArg(idx++);
   Value *uplo = F->getArg(idx++);
@@ -2849,6 +2849,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *diag = F->getArg(idx++);
   Value *m = F->getArg(idx++);
   Value *n = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
   Value *A = F->getArg(idx++);
   Value *lda = F->getArg(idx++);
   Value *X = F->getArg(idx++);
@@ -2876,8 +2877,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *effK = EB.CreateSub(kVal, diagShift, "k.eff");
   Value *mEmpty = EB.CreateICmpSLE(mVal, zero);
   Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
-  Value *kEmpty = EB.CreateICmpSLE(effK, zero);
-  Value *empty = EB.CreateOr(EB.CreateOr(mEmpty, nEmpty), kEmpty);
+  Value *empty = EB.CreateOr(mEmpty, nEmpty);
   EB.CreateCondBr(empty, exit, work);
 
   IRBuilder<> WB(work);
@@ -2889,54 +2889,89 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *normal = is_normal(WB, transa, byRef, cublas);
   Value *lddbVal = load_if_ref(WB, intType, lddb, byRef);
   Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
-
-  Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
-  Value *mSize = WB.CreateZExtOrTrunc(mVal, sizeTy);
-  Value *nSize = WB.CreateZExtOrTrunc(nVal, sizeTy);
-  Value *wCount = WB.CreateMul(mSize, nSize, "w.count");
-  BlasTmp W = abi.allocTmp(WB, wCount, "tmp_trsm_w");
-
-  // Copy dB into contiguous W (leading dim inner = rowMajor ? n : m) and solve
-  // op(A)^T W = dB (left) or W op(A)^T = dB (right) with alpha = 1.0.
   Value *inner = WB.CreateSelect(rowMajor, nVal, mVal, "inner");
   Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
   Value *blasInner = abi.intArg(WB, inner, "inner");
   Value *blasOne = abi.intArg(WB, one, "one");
-  emitBlasLoop(WB, outer, "copy", [&](Value *j) {
-    Value *src =
-        lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
-    Value *dst =
-        lookup_with_layout(WB, fpType, nullptr, W.arg, inner, j, nullptr);
-    abi.call(WB, "copy", 0, lead, {blasInner, src, blasOne, dst, blasOne});
-  });
+  Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
 
+  Value *alphaVal = nullptr;
+  Value *effOuterB = outer;
+  Value *blasEffInnerB = blasInner;
+  if (!abi.onDevice()) {
+    Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
+                                           outer);
+    Value *total = WB.CreateExtractValue(smul, 0);
+    Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
+    Value *contigB = WB.CreateAnd(fits, WB.CreateICmpEQ(lddbVal, inner));
+    Value *effInnerB = WB.CreateSelect(contigB, total, inner, "eff.inner");
+    effOuterB = WB.CreateSelect(contigB, one, outer, "eff.outer");
+    blasEffInnerB = abi.intArg(WB, effInnerB, "eff.inner");
+    alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+    Value *alphaZero = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 0.0));
+    BasicBlock *zeroBB = BasicBlock::Create(Ctx, "alpha.zero", F);
+    BasicBlock *solveBB = BasicBlock::Create(Ctx, "solve", F);
+    WB.CreateCondBr(alphaZero, zeroBB, solveBB);
+
+    WB.SetInsertPoint(zeroBB);
+    uint64_t elemSize =
+        F->getParent()->getDataLayout().getTypeAllocSize(fpType);
+    Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerB, sizeTy),
+                                   ConstantInt::get(sizeTy, elemSize));
+    Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
+    emitBlasLoop(WB, effOuterB, "zero", [&](Value *j) {
+      Value *dBj =
+          lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
+      Value *dst =
+          dBj->getType()->isIntegerTy()
+              ? WB.CreateIntToPtr(dBj, getInt8PtrTy(Ctx))
+              : castToBlasType(
+                    WB, dBj,
+                    getInt8PtrTy(
+                        Ctx,
+                        cast<PointerType>(dBj->getType())->getAddressSpace()));
+      Type *tys[] = {dst->getType(), rowBytes->getType()};
+      WB.CreateCall(
+          getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+          {dst, zeroByte, rowBytes, WB.getFalse()});
+    });
+    WB.CreateBr(exit);
+    WB.SetInsertPoint(solveBB);
+  }
+
+  // Solve op(A)^T W = dB (left) or W op(A)^T = dB (right) in place with
+  // alpha = 1.0, reusing the result for both dA and (after scaling) dB.
   Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpZero = abi.fpArg(WB, 0.0, "fp.zero");
   abi.call(WB, "trsm", 4, lead,
-           {side, uplo, transaT, diag, m, n, fpOne, A, lda, W.arg, blasInner});
+           {side, uplo, transaT, diag, m, n, fpOne, A, lda, dB, lddb});
+
+  BasicBlock *updA = BasicBlock::Create(Ctx, "update.a", F);
+  BasicBlock *scaleB = BasicBlock::Create(Ctx, "scale.b", F);
+  WB.CreateCondBr(WB.CreateICmpSGT(effK, zero), updA, scaleB);
 
   // Compute the k x k product tri = -op1 * op2:
   //   (L, N): -W * X^T    (L, T): -X * W^T
   //   (R, N): -X^T * W    (R, T): -W^T * X
+  WB.SetInsertPoint(updA);
   Value *kSize = WB.CreateZExtOrTrunc(kVal, sizeTy);
   Value *triCount = WB.CreateMul(kSize, kSize, "tri.count");
   BlasTmp tri = abi.allocTmp(WB, triCount, "tmp_trsm_tri");
   Value *blasK = abi.intArg(WB, kVal, "k");
   Value *blasP = abi.intArg(WB, pVal, "p");
   Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
-  Value *fpZero = abi.fpArg(WB, 0.0, "fp.zero");
   Value *transN = abi.transArg(WB, transa->getType(), /*isTrans=*/false);
   Value *transT = abi.transArg(WB, transa->getType(), /*isTrans=*/true);
   Value *trans1 = WB.CreateSelect(left, transN, transT, "trans1");
   Value *trans2 = WB.CreateSelect(left, transT, transN, "trans2");
   Value *wFirst = WB.CreateICmpEQ(left, normal, "w.first");
-  Value *op1 = WB.CreateSelect(wFirst, W.arg, X, "op1");
-  Value *ld1 = WB.CreateSelect(wFirst, blasInner, ldx, "ld1");
-  Value *op2 = WB.CreateSelect(wFirst, X, W.arg, "op2");
-  Value *ld2 = WB.CreateSelect(wFirst, ldx, blasInner, "ld2");
+  Value *op1 = WB.CreateSelect(wFirst, dB, X, "op1");
+  Value *ld1 = WB.CreateSelect(wFirst, lddb, ldx, "ld1");
+  Value *op2 = WB.CreateSelect(wFirst, X, dB, "op2");
+  Value *ld2 = WB.CreateSelect(wFirst, ldx, lddb, "ld2");
   abi.call(WB, "gemm", 2, lead,
            {trans1, trans2, blasK, blasK, blasP, fpNegOne, op1, ld1, op2, ld2,
             fpZero, tri.arg, blasK});
-  abi.freeTmp(WB, W);
 
   // Accumulate only the uplo triangle of tri (skipping the diagonal if diag is
   // unit) into dA.
@@ -2957,6 +2992,24 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   });
 
   abi.freeTmp(WB, tri);
+  WB.CreateBr(scaleB);
+
+  WB.SetInsertPoint(scaleB);
+  if (abi.onDevice()) {
+    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
+    abi.call(WB, "geam", 0, lead,
+             {opN, opN, m, n, fpZero, dB, lddb, alpha, dB, lddb, dB, lddb});
+  } else {
+    Value *alphaOne = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 1.0));
+    BasicBlock *doScale = BasicBlock::Create(Ctx, "scale.loop", F);
+    WB.CreateCondBr(alphaOne, exit, doScale);
+    WB.SetInsertPoint(doScale);
+    emitBlasLoop(WB, effOuterB, "scal", [&](Value *j) {
+      Value *dBj =
+          lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
+      abi.call(WB, "scal", 0, lead, {blasEffInnerB, alpha, dBj, blasOne});
+    });
+  }
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
