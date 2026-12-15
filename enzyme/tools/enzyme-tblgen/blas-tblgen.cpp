@@ -2066,22 +2066,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   }
   // Derivatives emitted by a helper function in Utils.cpp,
   // which is given the arguments of the rule.
-  const char *helper = nullptr;
-  if (Def->isSubClassOf("MatAxpby"))
-    helper = "callMatAxpby";
-  if (Def->isSubClassOf("TriMatMulAdd"))
-    helper = "callTriMatMulAdd";
-  if (Def->isSubClassOf("TriVecMulAdd"))
-    helper = "callTriVecMulAdd";
-  if (Def->isSubClassOf("TriRank1Update"))
-    helper = "callTriRank1Update";
-  if (Def->isSubClassOf("TriMatAxpby"))
-    helper = "callTriMatAxpby";
-  if (Def->isSubClassOf("TriSolveAdjA"))
-    helper = "callTriSolveAdjA";
-  if (Def->isSubClassOf("TriRankKUpdate"))
-    helper = "callTriRankKUpdate";
-  if (helper) {
+  if (Def->isSubClassOf("BlasHelper")) {
+    StringRef helper = Def->getValueAsString("fn");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
     os << "        {\n";
@@ -2595,13 +2581,14 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
         "ConstantInt::get(intType, 1), "
      << "byRef, cublas, julia_decl_type, allocationBuilder, \"int.one\");\n";
 
+  StringMap<std::string> combinedUpdaters;
   os << "      auto bb_name = Builder2.GetInsertBlock()->getName();\n";
   for (size_t iteri = 0; iteri < activeArgs.size(); iteri++) {
     // trtrs and trsv do in reversed arg order.
     size_t i = (pattern.getName() != "trtrs" && pattern.getName() != "trsv")
                    ? iteri
                    : (activeArgs.size() - 1 - iteri);
-    StringRef extraCond;
+    std::string extraCond;
     auto rule = rules[i];
     const size_t actArg = activeArgs[i];
     const auto ruleDag = rule.getRuleDag();
@@ -2615,19 +2602,25 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
         extraCond = "!active_A";
       }
     }
-    if (pattern.getName() == "trsm" && name == "B") {
-      // TriSolveAdjA already updates dB in place when A is active.
-      extraCond = "(!active_A || gutils->runtimeActivity)";
+    const std::string combinedUpdater = combinedUpdaters.lookup(name);
+    if (!combinedUpdater.empty()) {
+      if (!extraCond.empty())
+        extraCond += " && ";
+      extraCond +=
+          "(!active_" + combinedUpdater + " || gutils->runtimeActivity)";
     }
 
     emit_if_rule_condition(pattern, ruleDag, name, "      ", os, extraCond);
-    if (pattern.getName() == "trsm" && name == "B") {
-      os << "        Value *saved_rt_inactive_B = rt_inactive_B;\n"
-         << "        if (gutils->runtimeActivity && active_A && cacheMode &&\n"
-         << "            rt_inactive_A)\n"
-         << "          rt_inactive_B = Builder2.CreateOr(\n"
-         << "              rt_inactive_B, Builder2.CreateNot(rt_inactive_A),\n"
-         << "              \"rt.skip.B\");\n";
+    if (!combinedUpdater.empty()) {
+      os << "        Value *saved_rt_inactive_" << name << " = rt_inactive_"
+         << name << ";\n"
+         << "        if (gutils->runtimeActivity && active_" << combinedUpdater
+         << " && cacheMode &&\n"
+         << "            rt_inactive_" << combinedUpdater << ")\n"
+         << "          rt_inactive_" << name << " = Builder2.CreateOr(\n"
+         << "              rt_inactive_" << name
+         << ", Builder2.CreateNot(rt_inactive_" << combinedUpdater << "),\n"
+         << "              \"rt.skip." << name << "\");\n";
     }
     os << "        Value *toadd = nullptr;\n";
     StringMap<Twine> vars;
@@ -2657,9 +2650,22 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
          << "          }\n"
          << "        }\n";
     }
-    if (pattern.getName() == "trsm" && name == "B")
-      os << "        rt_inactive_B = saved_rt_inactive_B;\n";
+    if (!combinedUpdater.empty())
+      os << "        rt_inactive_" << name << " = saved_rt_inactive_" << name
+         << ";\n";
     os << "      }\n";
+    if (auto *opDef = dyn_cast<DefInit>(ruleDag->getOperator())) {
+      const auto *def = opDef->getDef();
+      if (def->isSubClassOf("BlasHelper")) {
+        for (StringRef updated : def->getValueAsListOfStrings("alsoUpdates")) {
+          if (!combinedUpdaters.try_emplace(updated, name).second)
+            PrintFatalError(pattern.getLoc(),
+                            "Multiple BlasHelper rules declare alsoUpdates "
+                            "for " +
+                                Twine(updated));
+        }
+      }
+    }
   }
   if (hasDiffeRetVal) {
     os << "    if (cublasv2) {\n";

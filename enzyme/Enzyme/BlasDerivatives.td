@@ -196,6 +196,15 @@ class DiagUpdateSPMV<string _tmp> {
   string unused = _tmp;
 }
 
+// Helper function in Utils.cpp invoked with the DAG's arguments.
+// alsoUpdates lists additional primal arguments whose shadows the helper
+// updates in place, so their later standalone reverse rules are skipped when
+// this rule's target argument is active.
+class BlasHelper<string _fn, list<string> _alsoUpdates = []> {
+  string fn = _fn;
+  list<string> alsoUpdates = _alsoUpdates;
+}
+
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y):
 // Y = beta * Y + alpha * X for m x n matrices.
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, Y):
@@ -204,7 +213,7 @@ class DiagUpdateSPMV<string _tmp> {
 // Y = beta * Y
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y, Z):
 // Z = beta * Y + alpha * X (cuBLAS C API only)
-class MatAxpby<string _tmp> {
+class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
   string unused = _tmp;
 }
 
@@ -212,14 +221,14 @@ class MatAxpby<string _tmp> {
 // dB += alpha * op(tri(dA)) * B if side is left, and
 // dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
 // selected by uplo, without its diagonal if diag is unit.
-class TriMatMulAdd<string _tmp> {
+class TriMatMulAdd<string _tmp> : BlasHelper<"callTriMatMulAdd"> {
   string unused = _tmp;
 }
 
 // (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, alpha, dA, x, dx):
 // dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA selected
 // by uplo, without its diagonal if diag is unit.
-class TriVecMulAdd<string _tmp> {
+class TriVecMulAdd<string _tmp> : BlasHelper<"callTriVecMulAdd"> {
   string unused = _tmp;
 }
 
@@ -227,7 +236,7 @@ class TriVecMulAdd<string _tmp> {
 // dA += alpha * tri(u * v^T) if trans is normal, and
 // dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
 // dA, skipping the diagonal if diag is unit.
-class TriRank1Update<string _tmp> {
+class TriRank1Update<string _tmp> : BlasHelper<"callTriRank1Update"> {
   string unused = _tmp;
 }
 
@@ -236,7 +245,7 @@ class TriRank1Update<string _tmp> {
 // of the n x n matrices X and Y.
 // (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, Y):
 // tri(Y) += alpha * tri(X).
-class TriMatAxpby<string _tmp> {
+class TriMatAxpby<string _tmp> : BlasHelper<"callTriMatAxpby"> {
   string unused = _tmp;
 }
 
@@ -247,7 +256,7 @@ class TriMatAxpby<string _tmp> {
 // place, accumulates dA -= tri(dB X^T) (and transposed/right variants) into the
 // uplo triangle of dA (skipping the diagonal if diag is unit), and scales dB
 // by alpha.
-class TriSolveAdjA<string _tmp> {
+class TriSolveAdjA<string _tmp> : BlasHelper<"callTriSolveAdjA", ["B"]> {
   string unused = _tmp;
 }
 
@@ -257,7 +266,7 @@ class TriSolveAdjA<string _tmp> {
 // diagonal if diag is unit), where (op1, op2) is:
 //   (L, N): (dB, B^T)   (L, T): (B, dB^T)
 //   (R, N): (B^T, dB)   (R, T): (dB^T, B)
-class TriRankKUpdate<string _tmp> {
+class TriRankKUpdate<string _tmp> : BlasHelper<"callTriRankKUpdate"> {
   string unused = _tmp;
 }
 
