@@ -435,6 +435,46 @@ static void gemvTests() {
         // Check memory of primal of our derivative (if equal above, it
         // should be the same).
         checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+
+        double dbeta = 2.71828;
+        Test = "GEMV active beta, C ";
+        init();
+        __enzyme_fwddiff<void>(
+            (void *)my_dgemv, enzyme_const, layout, enzyme_const, transA,
+            enzyme_const, M, enzyme_const, N, enzyme_const, alpha, enzyme_const,
+            A, enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+            enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+        foundCalls = calls;
+        init();
+
+        cblas_dscal(trans ? N : M, beta, dC, incC);
+        cblas_daxpy(trans ? N : M, dbeta, C, incC, dC, incC);
+        my_dgemv(layout, (char)transA, M, N, alpha, A, lda, B, incB, beta, C,
+                 incC);
+
+        checkTest(Test);
+        checkMemoryTrace(inputs, "Expected " + Test, calls);
+        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+
+        Test = "GEMV active A, beta, C ";
+        init();
+        __enzyme_fwddiff<void>(
+            (void *)my_dgemv, enzyme_const, layout, enzyme_const, transA,
+            enzyme_const, M, enzyme_const, N, enzyme_const, alpha, enzyme_dup,
+            A, dA, enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+            enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+        foundCalls = calls;
+        init();
+
+        cblas_dgemv(layout, (char)transA, M, N, alpha, dA, lda, B, incB, beta,
+                    dC, incC);
+        cblas_daxpy(trans ? N : M, dbeta, C, incC, dC, incC);
+        my_dgemv(layout, (char)transA, M, N, alpha, A, lda, B, incB, beta, C,
+                 incC);
+
+        checkTest(Test);
+        checkMemoryTrace(inputs, "Expected " + Test, calls);
+        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
       }
     }
   }
@@ -567,6 +607,43 @@ static void symvTests() {
 
         // Check memory of primal of our derivative (if equal above, it
         // should be the same).
+        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+
+        double dbeta = 2.71828;
+        Test = "SYMV active beta, C ";
+        init();
+        __enzyme_fwddiff<void>(
+            (void *)my_dsymv, enzyme_const, layout, enzyme_const, uplo,
+            enzyme_const, N, enzyme_const, alpha, enzyme_const,
+            A, enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+            enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+        foundCalls = calls;
+        init();
+
+        cblas_dscal(N, beta, dC, incC);
+        cblas_daxpy(N, dbeta, C, incC, dC, incC);
+        my_dsymv(layout, uplo, N, alpha, A, lda, B, incB, beta, C, incC);
+
+        checkTest(Test);
+        checkMemoryTrace(inputs, "Expected " + Test, calls);
+        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+
+        Test = "SYMV active A, beta, C ";
+        init();
+        __enzyme_fwddiff<void>(
+            (void *)my_dsymv, enzyme_const, layout, enzyme_const, uplo,
+            enzyme_const, N, enzyme_const, alpha, enzyme_dup,
+            A, dA, enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+            enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+        foundCalls = calls;
+        init();
+
+        cblas_dsymv(layout, uplo, N, alpha, dA, lda, B, incB, beta, dC, incC);
+        cblas_daxpy(N, dbeta, C, incC, dC, incC);
+        my_dsymv(layout, uplo, N, alpha, A, lda, B, incB, beta, C, incC);
+
+        checkTest(Test);
+        checkMemoryTrace(inputs, "Expected " + Test, calls);
         checkMemoryTrace(inputs, "Found " + Test, foundCalls);
       }
     }
