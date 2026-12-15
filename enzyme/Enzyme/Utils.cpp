@@ -2262,8 +2262,9 @@ static Value *isBlasFPConst(IRBuilder<> &B, Type *fpType, Value *val,
     Type *eltTy = VT->getElementType();
     Value *re = B.CreateExtractElement(val, uint64_t(0));
     Value *im = B.CreateExtractElement(val, uint64_t(1));
-    return B.CreateAnd(B.CreateFCmpOEQ(re, ConstantFP::get(eltTy, c)),
-                       B.CreateFCmpOEQ(im, ConstantFP::get(eltTy, 0.0)));
+    Value *reEq = B.CreateFCmpOEQ(re, ConstantFP::get(eltTy, c));
+    Value *imEq = B.CreateFCmpOEQ(im, ConstantFP::get(eltTy, 0.0));
+    return B.CreateAnd(reEq, imEq);
   }
   return B.CreateFCmpOEQ(val, ConstantFP::get(fpType, c));
 }
@@ -2346,8 +2347,8 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *ldxVal = hasX ? load_if_ref(WB, intType, ldx, byRef) : nullptr;
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
   Value *one = ConstantInt::get(intType, 1);
-  Value *smul = WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner,
-                                         outer);
+  Value *smul =
+      WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
   Value *total = WB.CreateExtractValue(smul, 0);
   Value *fits = WB.CreateNot(WB.CreateExtractValue(smul, 1));
   Value *contigY = WB.CreateAnd(fits, WB.CreateICmpEQ(ldyVal, inner));
