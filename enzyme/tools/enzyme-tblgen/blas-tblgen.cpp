@@ -107,6 +107,22 @@ static void checkBlasCalls(const RecordKeeper &RK,
   }
 }
 
+static bool hasActiveRevRule(const TGPattern &pattern) {
+  for (Rule rule : pattern.getRules()) {
+    const auto Def = cast<DefInit>(rule.getRuleDag()->getOperator())->getDef();
+    if (Def->getName() != "InactiveArgSpec" &&
+        !Def->isSubClassOf("InactiveArgSpec"))
+      return true;
+  }
+  return false;
+}
+
+static bool hasActiveFwdRule(const TGPattern &pattern) {
+  const auto Def = cast<DefInit>(pattern.getDuals()->getOperator())->getDef();
+  return Def->getName() != "InactiveArgSpec" &&
+         !Def->isSubClassOf("InactiveArgSpec");
+}
+
 // handleBLAS is called in the AdjointGenerator.h
 void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
   os << "bool handleBLAS(llvm::CallInst &call, llvm::Function *called,"
@@ -117,22 +133,19 @@ void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
      << "    Type *fpType = blas.fpType(call.getContext());                 \n";
   bool first = true;
   for (auto &&pattern : blasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : pattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    bool hasRev = hasActiveRevRule(pattern);
+    if (!hasRev && !hasActiveFwdRule(pattern))
       continue;
     auto name = pattern.getName();
     os << "    " << ((first) ? "" : "} else ") << " if (blas.function == \""
-       << name << "\") {                           \n"
-       << "      result = handle_" << name
+       << name << "\") {                           \n";
+    // Without a reverse mode rule the function is only handled here in
+    // forward mode, and left to the general handling of calls otherwise.
+    if (!hasRev)
+      os << "      if (Mode != DerivativeMode::ForwardMode &&\n"
+         << "          Mode != DerivativeMode::ForwardModeSplit)\n"
+         << "        return false;\n";
+    os << "      result = handle_" << name
        << "(blas, call, called, overwritten_args, fpType);                 \n";
     first = false;
   }
@@ -1800,8 +1813,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
        << "cublasv2 ? Type::getVoidTy(fpType->getContext()) : " << dfnc_ret_ty
        << ", tys, false);\n";
 
+    // trmm_oop is the trmm of the cuBLAS C API.
     os << "    auto str_" << dfnc_name << " = blas.prefix + blas.floatType + \""
-       << dfnc_name << "\" + ";
+       << (dfnc_name == "trmm_oop" ? "trmm" : dfnc_name) << "\" + ";
     if (dfnc_name == "copy")
       os << "(cublasv2 ? \"\" : blas.suffix);\n";
     else
@@ -2646,17 +2660,7 @@ void emitBlasDerivatives(const RecordKeeper &RK, raw_ostream &os) {
      << "};\n";
 
   for (auto &&newPattern : newBlasPatterns) {
-    bool hasActive = false;
-    for (Rule rule : newPattern.getRules()) {
-      const auto ruleDag = rule.getRuleDag();
-      const auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
-      if (Def->getName() == "InactiveArgSpec" ||
-          Def->isSubClassOf("InactiveArgSpec"))
-        continue;
-      hasActive = true;
-      break;
-    }
-    if (!hasActive)
+    if (!hasActiveRevRule(newPattern) && !hasActiveFwdRule(newPattern))
       continue;
 
     emit_beginning(newPattern, os);

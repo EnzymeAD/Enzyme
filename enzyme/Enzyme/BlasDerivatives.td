@@ -201,6 +201,8 @@ class DiagUpdateSPMV<string _tmp> {
 // Y += alpha * X for m x n matrices.
 // (MatAxpby $layout, $m, $n, beta, Y):
 // Y = beta * Y
+// (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y, Z):
+// Z = beta * Y + alpha * X (cuBLAS C API only)
 class MatAxpby<string _tmp> {
   string unused = _tmp;
 }
@@ -510,6 +512,40 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                     (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
                     (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
                     (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                  )
+                  >;
+
+// The trmm of the cuBLAS C API: C := alpha*op( A )*B, or C := alpha*B*op( A ),
+// where C may be B.
+def trmm_oop : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb, $C, $ldc),
+                  ["C"],
+                  [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, mld<["m", "n"]>],
+                  [
+                    /* alpha */ (AssertingInactiveArg),
+                    /* A     */ (AssertingInactiveArg),
+                    /* B     */ (AssertingInactiveArg),
+                    /* C     */ (AssertingInactiveArg)
+                  ],
+                  // FWD: dC = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
+                  // (and multiplied from the right for side 'R'), emitted
+                  // before the call so that B is still available if C is B.
+                  // The first of the products to be emitted overwrites dC,
+                  // which is cleared if there is none.
+                  (Seq<[], ["initC"]>
+                    (GuardedSeq<["alpha", "B", "C"]>
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, $alpha, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C))),
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, $lda, (Shadow $C), (Shadow $C))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (MatAxpby<""> $layout, $m, $n, Constant<"0.0">, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $C))
                   )
                   >;
 
