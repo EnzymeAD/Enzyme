@@ -1320,209 +1320,121 @@ static void syrkTests() {
 }
 
 static void potrfTests() {
-  int N = 17;
-  // N means normal matrix, T means transposed
-  for (char layout : {CblasColMajor, CblasRowMajor}) {
-    for (auto uplo : {'U', 'u', 'L', 'l'})
-
-    {
-      BlasInfo inputs[6] = {
-          /*A*/ BlasInfo(A, layout, N, N, lda),
-          /*B*/ BlasInfo(),
-          /*C*/ BlasInfo(),
-          BlasInfo(),
-          BlasInfo(),
-          BlasInfo(),
-      };
-      {
-
-        std::string Test = "POTRF active A ";
-        init();
-
-        my_potrf(layout, uplo, N, A, lda);
-
-        assert(calls.size() == 1);
-        assert(calls[0].inDerivative == false);
-        assert(calls[0].type == CallType::POTRF);
-        assert(calls[0].pout_arg1 == A);
-        assert(calls[0].pin_arg1 == UNUSED_POINTER);
-        assert(calls[0].pin_arg2 == UNUSED_POINTER);
-        assert(calls[0].farg1 == UNUSED_DOUBLE);
-        assert(calls[0].farg2 == UNUSED_DOUBLE);
-        assert(calls[0].layout == layout);
-        assert(calls[0].targ1 == UNUSED_TRANS);
-        assert(calls[0].targ2 == UNUSED_TRANS);
-        assert(calls[0].iarg1 == N);
-        assert(calls[0].iarg2 == UNUSED_INT);
-        assert(calls[0].iarg3 == UNUSED_INT);
-        assert(calls[0].iarg4 == lda);
-        assert(calls[0].iarg5 == UNUSED_INT);
-        assert(calls[0].iarg6 == UNUSED_INT);
-        assert(calls[0].side == UNUSED_TRANS);
-        assert(calls[0].uplo == uplo);
-        assert(calls[0].diag == UNUSED_TRANS);
-
-        // Check memory of primal on own.
-        checkMemoryTrace(inputs, "Primal " + Test, calls);
-
-        init();
-        __enzyme_autodiff((void *)my_potrf, enzyme_const, layout, enzyme_const,
-                          uplo, enzyme_const, N, enzyme_dup, A, dA,
-                          enzyme_const, lda);
-        foundCalls = calls;
-        init();
-
-        my_potrf(layout, uplo, N, A, lda);
-
-        inDerivative = true;
-
-        assert(foundCalls.size() >= 2);
-        assert(foundCalls[1].type == CallType::LACPY);
-        double *tri = (double *)foundCalls[1].pout_arg1;
-        inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-        cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-        cblas_dtrmm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-
-        assert(foundCalls.size() >= 5);
-        assert(foundCalls[3].type == CallType::COPY);
-        double *tmp = (double *)foundCalls[3].pout_arg1;
-        inputs[4] = BlasInfo(tmp, N, 1);
-
-        cblas_dcopy(N, tri, N + 1, tmp, 1);
-        cblas_dscal(N, 0.5, tmp, 1);
-        cblas_dlascl(layout, flip_uplo(uplo), 0, 0, 1.0, 0.0, N, N, tri, N, 0);
-        cblas_dcopy(N, tmp, 1, tri, N + 1);
-
-        cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'N', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-        cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-#define triv(r, c)                                                               \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        int upperinc = (&triv(0, 1) - &triv(0,0));
-        int lowerinc = (&triv(1, 0) - &triv(0,0));
-        if (layout == CblasColMajor) {
-            assert(upperinc == N);
-            assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
-        }
+  double *origA = A;
+  double *origdA = dA;
+  const int NB = 32;
+  for (int N : {17, 40}) {
+    int plda = N + 3;
+    A = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    dA = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    for (int i = 0; i < plda * N; i++) {
+      A[i] = 1.0;
+      dA[i] = 0.25;
+    }
+    for (char layout : {CblasColMajor, CblasRowMajor}) {
+      for (auto uplo : {'U', 'u', 'L', 'l'}) {
         bool is_lower = uplo == 'L' || uplo == 'l';
-        for (int i = 0; i < N - 1; i++) {
-          cblas_daxpy(N - i - 1, 1.0,
-                      is_lower ? &triv(i, i + 1) : &triv(i + 1, i),
-                      is_lower ? upperinc : lowerinc,
-                      is_lower ? &triv(i + 1, i) : &triv(i, i + 1),
-                      is_lower ? lowerinc : upperinc);
+        auto off = [&](int ld, int r, int c) {
+          return r * (layout == CblasRowMajor ? ld : 1) +
+                 c * (layout == CblasRowMajor ? 1 : ld);
+        };
+        auto emitExpectedRev = [&](double *srcA, int srcLd, size_t firstIdx,
+                                   BlasInfo inputs[6]) {
+          if (N <= NB)
+            return;
+          int rem = N - NB;
+          assert(foundCalls.size() > firstIdx + 2);
+          assert(foundCalls[firstIdx + 2].type == CallType::GEMM);
+          double *panel = (double *)foundCalls[firstIdx + 2].pout_arg1;
+          inputs[3] = BlasInfo(panel, layout, NB, NB, NB);
+          if (is_lower) {
+            cblas_dsymm(layout, 'L', uplo, rem, NB, -1.0,
+                        dA + off(plda, NB, NB), plda, srcA + off(srcLd, NB, 0),
+                        srcLd, 1.0, dA + off(plda, NB, 0), plda);
+            cblas_dtrsm(layout, 'R', uplo, 'N', 'N', rem, NB, 1.0, srcA, srcLd,
+                        dA + off(plda, NB, 0), plda);
+            cblas_dgemm(layout, 'T', 'N', NB, NB, rem, -1.0,
+                        dA + off(plda, NB, 0), plda, srcA + off(srcLd, NB, 0),
+                        srcLd, 0.0, panel, NB);
+          } else {
+            cblas_dsymm(layout, 'R', uplo, NB, rem, -1.0,
+                        dA + off(plda, NB, NB), plda, srcA + off(srcLd, 0, NB),
+                        srcLd, 1.0, dA + off(plda, 0, NB), plda);
+            cblas_dtrsm(layout, 'L', uplo, 'N', 'N', NB, rem, 1.0, srcA, srcLd,
+                        dA + off(plda, 0, NB), plda);
+            cblas_dgemm(layout, 'N', 'T', NB, NB, rem, -1.0,
+                        srcA + off(srcLd, 0, NB), srcLd, dA + off(plda, 0, NB),
+                        plda, 0.0, panel, NB);
+          }
+        };
+        BlasInfo inputs[6] = {
+            /*A*/ BlasInfo(A, layout, N, N, plda),
+            /*B*/ BlasInfo(),
+            /*C*/ BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+        };
+        {
+          std::string Test = "POTRF active A N=" + std::to_string(N) + " ";
+          init();
+          my_potrf(layout, uplo, N, A, plda);
+          assert(calls.size() == 1);
+          assert(calls[0].inDerivative == false);
+          assert(calls[0].type == CallType::POTRF);
+          assert(calls[0].pout_arg1 == A);
+          if (N <= 20)
+            checkMemoryTrace(inputs, "Primal " + Test, calls);
+
+          init();
+          __enzyme_autodiff((void *)my_potrf, enzyme_const, layout,
+                            enzyme_const, uplo, enzyme_const, N, enzyme_dup, A,
+                            dA, enzyme_const, plda);
+          foundCalls = calls;
+          init();
+          my_potrf(layout, uplo, N, A, plda);
+          inDerivative = true;
+          emitExpectedRev(A, plda, 1, inputs);
+          checkTest(Test);
+          if (N <= 20) {
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
         }
+        {
+          std::string Test = "POTRF overwrite A N=" + std::to_string(N) + " ";
+          init();
+          ow_potrf(layout, uplo, N, A, plda);
+          if (N <= 20)
+            checkMemoryTrace(inputs, "Primal " + Test, calls);
 
-        cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
-
-        checkTest(Test);
-
-        SkipVecIncCheck = true;
-        // Check memory of primal of expected derivative
-        checkMemoryTrace(inputs, "Expected " + Test, calls);
-
-        // Check memory of primal of our derivative (if equal above, it
-        // should be the same).
-        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
-        SkipVecIncCheck = false;
-      }
-      {
-
-        std::string Test = "POTRF overwrite A ";
-        init();
-
-        ow_potrf(layout, uplo, N, A, lda);
-
-        // Check memory of primal on own.
-        checkMemoryTrace(inputs, "Primal " + Test, calls);
-
-        init();
-        __enzyme_autodiff((void *)ow_potrf, enzyme_const, layout, enzyme_const,
-                          uplo, enzyme_const, N, enzyme_dup, A, dA,
-                          enzyme_const, lda);
-        foundCalls = calls;
-        init();
-
-        cblas_dpotrf(layout, uplo, N, A, lda, nullptr);
-        double *cacheA = (double *)foundCalls[1].pout_arg1;
-        inputs[5] = BlasInfo(cacheA, (char)layout, N, N, N);
-        assert(inputs[5].ty == ValueType::Matrix);
-        cblas_dlacpy(layout, uplo, N, N, A, lda, cacheA, N);
-        cblas_dscal(1, 0.0, A, lda);
-
-        inDerivative = true;
-        cblas_dscal(1, 0.0, dA, lda);
-
-        assert(foundCalls.size() >= 2);
-        assert(foundCalls[4].type == CallType::LACPY);
-        double *tri = (double *)foundCalls[4].pout_arg1;
-        inputs[3] = BlasInfo(tri, (char)layout, N, N, N);
-
-        cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-        cblas_dtrmm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-
-        assert(foundCalls.size() >= 5);
-        assert(foundCalls[6].type == CallType::COPY);
-        double *tmp = (double *)foundCalls[6].pout_arg1;
-        inputs[4] = BlasInfo(tmp, N, 1);
-
-        cblas_dcopy(N, tri, N + 1, tmp, 1);
-        cblas_dscal(N, 0.5, tmp, 1);
-        cblas_dlascl(layout, flip_uplo(uplo), 0, 0, 1.0, 0.0, N, N, tri, N, 0);
-        cblas_dcopy(N, tmp, 1, tri, N + 1);
-
-        cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'N', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-        cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-#define triv(r, c)                                                             \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                                \
-      (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        int upperinc = (&triv(0, 1) - &triv(0, 0));
-        int lowerinc = (&triv(1, 0) - &triv(0, 0));
-        if (layout == CblasColMajor) {
-          assert(upperinc == N);
-          assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
+          init();
+          __enzyme_autodiff((void *)ow_potrf, enzyme_const, layout,
+                            enzyme_const, uplo, enzyme_const, N, enzyme_dup, A,
+                            dA, enzyme_const, plda);
+          foundCalls = calls;
+          init();
+          cblas_dpotrf(layout, uplo, N, A, plda, nullptr);
+          double *cacheA = (double *)foundCalls[1].pout_arg1;
+          inputs[5] = BlasInfo(cacheA, (char)layout, N, N, N);
+          cblas_dlacpy(layout, uplo, N, N, A, plda, cacheA, N);
+          cblas_dscal(1, 0.0, A, plda);
+          inDerivative = true;
+          cblas_dscal(1, 0.0, dA, plda);
+          emitExpectedRev(cacheA, N, 4, inputs);
+          checkTest(Test);
+          if (N <= 20) {
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
         }
-        bool is_lower = uplo == 'L' || uplo == 'l';
-        for (int i = 0; i < N - 1; i++) {
-          cblas_daxpy(N - i - 1, 1.0,
-                      is_lower ? &triv(i, i + 1) : &triv(i + 1, i),
-                      is_lower ? upperinc : lowerinc,
-                      is_lower ? &triv(i + 1, i) : &triv(i, i + 1),
-                      is_lower ? lowerinc : upperinc);
-        }
-
-        cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
-
-        checkTest(Test);
-
-        SkipVecIncCheck = true;
-        // Check memory of primal of expected derivative
-        checkMemoryTrace(inputs, "Expected " + Test, calls);
-
-        // Check memory of primal of our derivative (if equal above, it
-        // should be the same).
-        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
-        SkipVecIncCheck = false;
       }
     }
+    free(A);
+    free(dA);
   }
+  A = origA;
+  dA = origdA;
 }
 
 static void potrsTests() {

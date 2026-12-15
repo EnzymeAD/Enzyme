@@ -289,6 +289,14 @@ class PotrfFwd<string _tmp> : BlasHelper<"callPotrfFwd"> {
   string unused = _tmp;
 }
 
+// (PotrfRev $layout, $uplo, $n, $A, lda, (Shadow $A)):
+// Reverse-mode adjoint for real Cholesky factorization A = L L^T or U^T U,
+// updating the uplo triangle of dA in place using a blocked Murray (2016)
+// algorithm (triangle-only storage convention matching spotrf_rmd).
+class PotrfRev<string _tmp> : BlasHelper<"callPotrfRev"> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -900,62 +908,7 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   ["A"],
                   [cblas_layout, uplo, len, mld<["uplo", "n", "n"]>, info],
                   [
-                    /* A     */ 
-                  (Seq<["ztri", "zerotriangular", "n"], []>
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, (Shadow $A), use<"ztri">, $n),
-                      
-                      (BlasCall<"trmm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n),
-
-                      (Seq<["tmp", "vector", "n"], []>
-                        
-                        // Zero out flipped side again
-                        (BlasCall<"copy"> $n, use<"ztri">, (Add $n, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-                        (BlasCall<"scal"> $n, Constant<"0.5">, use<"tmp">, ConstantInt<1>),
-
-                        (BlasCall<"lascl"> $layout, (flip_uplo $uplo), ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $n, $n, use<"ztri">, $n, Alloca<1>),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, use<"ztri">, (Add $n, ConstantInt<1>))
-                      ),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_rside $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n) ,
-
-                      (For<"i", 0> (ISelect (is_zero $n), ConstantInt<0>, (Sub $n, ConstantInt<1>)),
-                        (BlasCall<"axpy">
-                            (Sub (Sub $n, ConstantInt<1>), $i),
-                            Constant<"1.0">,
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"ztri">, $n),
-                                    (ISelect (is_lower $uplo), $i, (Add $i, ConstantInt<1>)),
-                                    (ISelect (is_lower $uplo), (Add $i, ConstantInt<1>), $i)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"ztri">, $n),
-                                    (ISelect (is_lower $uplo), (Add $i, ConstantInt<1>), $i),
-                                    (ISelect (is_lower $uplo), $i, (Add $i, ConstantInt<1>))
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            )
-                        )
-                      ),
-                     (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"ztri">, $n, (Shadow $A))
-                  )
+                    /* A     */ (PotrfRev<""> $layout, $uplo, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A))
                   ],
                   (AfterPrimal
                     (PotrfFwd<""> $layout, $uplo, $n, $A, $lda, (Shadow $A), $info)
