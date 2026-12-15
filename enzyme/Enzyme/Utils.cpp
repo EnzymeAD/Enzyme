@@ -1178,6 +1178,36 @@ void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
         if (auto CI = dyn_cast<CallInst>(&I))
           if (CI->getMetadata(EnzymeAllocationMD))
             dynamic.push_back(CI);
+    // The exception is a stack allocation that Enzyme moved to the heap to
+    // keep it alive for the reverse pass: like a cache, it is a part of the
+    // buffer, with the size checks below. The reverse pass does not free it.
+    if (F.hasFnAttribute(PreallocatedTapeBufferAttr)) {
+      SmallVector<CallInst *, 4> remaining;
+      for (auto CI : dynamic) {
+        auto callee = CI->getCalledFunction();
+        if (!CI->getMetadata("enzyme_fromstack") || !callee ||
+            callee->getName() != "malloc" || CI->arg_size() != 1 ||
+            CI->getArgOperand(0)->getType() != i64) {
+          remaining.push_back(CI);
+          continue;
+        }
+        SmallVector<Instruction *, 1> frees;
+        for (auto U : CI->users())
+          if (auto UC = dyn_cast<CallInst>(U))
+            if (UC->getMetadata("enzyme_cache_free"))
+              frees.push_back(UC);
+        for (auto UC : frees)
+          UC->eraseFromParent();
+        IRBuilder<> AB(CI);
+        auto alloc =
+            CreatePreallocatedTapeAllocation(AB, i8, CI->getArgOperand(0), "");
+        alloc->setDebugLoc(CI->getDebugLoc());
+        alloc->takeName(CI);
+        CI->replaceAllUsesWith(alloc);
+        CI->eraseFromParent();
+      }
+      dynamic = std::move(remaining);
+    }
     for (auto CI : dynamic) {
       std::string str;
       raw_string_ostream ss(str);

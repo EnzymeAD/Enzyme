@@ -4045,6 +4045,12 @@ bool AdjointGenerator::handleKnownCallDerivatives(
       cacheWholeAllocationInLoop(call, BuilderZ);
     }
 
+    // With a preallocated tape, a stack allocation that has to stay alive for
+    // the reverse pass is part of the tape buffer (see
+    // FinalizePreallocatedTape) and is not freed.
+    bool inTapeBuffer = gutils->preallocatedTape && funcName == "malloc" &&
+                        hasMetadata(&call, "enzyme_fromstack");
+
     auto restoreFromStack = [&](MDNode *MD) {
       IRBuilder<> B(newCall);
       Value *Size;
@@ -4185,9 +4191,12 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             IRBuilder<> Builder2(&call);
             getReverseBuilder(Builder2);
             auto dbgLoc = gutils->getNewFromOriginal(call.getDebugLoc());
-            auto freecall = freeKnownAllocation(
-                Builder2, lookup(newCall, Builder2), funcName, dbgLoc,
-                gutils->TLI, &call, gutils);
+            auto freecall =
+                inTapeBuffer
+                    ? nullptr
+                    : freeKnownAllocation(Builder2, lookup(newCall, Builder2),
+                                          funcName, dbgLoc, gutils->TLI, &call,
+                                          gutils);
             if (freecall) {
               auto ident = MDNode::getDistinct(
                   freecall->getContext(),
@@ -4295,7 +4304,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
       }
       Value *nop = gutils->cacheForReverse(
           BuilderZ, newCall, getIndex(&call, CacheType::Self, BuilderZ));
-      if (hasPDFree &&
+      if (hasPDFree && !inTapeBuffer &&
           ((Mode == DerivativeMode::ReverseModeGradient && shouldFree()) ||
            Mode == DerivativeMode::ReverseModeCombined ||
            (Mode == DerivativeMode::ForwardModeSplit && shouldFree()))) {
