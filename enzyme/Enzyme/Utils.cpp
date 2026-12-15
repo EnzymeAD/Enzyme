@@ -2184,16 +2184,20 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool byRef = abi.byRef();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 8 &&
-         "MatAxpby expects [layout/handle,] m, n, alpha, X, ldx, beta, Y, ldy");
-  Value *m = F->getArg(off);
-  Value *n = F->getArg(off + 1);
-  Value *alpha = F->getArg(off + 2);
-  Value *X = F->getArg(off + 3);
-  Value *ldx = F->getArg(off + 4);
-  Value *beta = F->getArg(off + 5);
-  Value *Y = F->getArg(off + 6);
-  Value *ldy = F->getArg(off + 7);
+  // Without beta this accumulates alpha * X into Y without scaling Y.
+  const bool hasBeta = F->arg_size() != off + 7;
+  assert((!hasBeta || F->arg_size() == off + 8) &&
+         "MatAxpby expects [layout/handle,] m, n, alpha, X, ldx, [beta,] Y, "
+         "ldy");
+  unsigned idx = off;
+  Value *m = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
+  Value *X = F->getArg(idx++);
+  Value *ldx = F->getArg(idx++);
+  Value *beta = hasBeta ? F->getArg(idx++) : nullptr;
+  Value *Y = F->getArg(idx++);
+  Value *ldy = F->getArg(idx++);
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -2224,7 +2228,8 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *blasOne = abi.intArg(WB, ConstantInt::get(intType, 1), "one");
   emitBlasLoop(WB, outer, "loop", [&](Value *j) {
     Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
-    abi.call(WB, "scal", 0, lead, {blasInner, beta, Yj, blasOne});
+    if (hasBeta)
+      abi.call(WB, "scal", 0, lead, {blasInner, beta, Yj, blasOne});
     Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
     abi.call(WB, "axpy", 0, lead, {blasInner, alpha, Xj, blasOne, Yj, blasOne});
   });

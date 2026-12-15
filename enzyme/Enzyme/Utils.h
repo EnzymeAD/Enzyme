@@ -2637,7 +2637,8 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
 
 /// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
 /// library called by \p calledName.
-/// \p args are [layout or handle,] m, n, alpha, X, ldx, beta, Y, ldy.
+/// \p args are [layout or handle,] m, n, alpha, X, ldx, [beta,] Y, ldy, where
+/// Y is not scaled if beta is left out.
 void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::StringRef calledName, llvm::Type *blasFPType,
                   llvm::Type *blasIntType, llvm::Type *vecType,

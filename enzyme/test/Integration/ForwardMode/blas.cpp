@@ -717,6 +717,70 @@ static void gemmTests() {
           // Check memory of primal of our derivative (if equal above, it
           // should be the same).
           checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+
+          {
+            int M = 13;
+            int N = 7;
+            int K = 5;
+            BlasInfo betaInputs[6] = {
+                /*A*/ BlasInfo(A, layout, transA_bool ? K : M,
+                               transA_bool ? M : K, lda),
+                /*B*/
+                BlasInfo(B, layout, transB_bool ? N : K, transB_bool ? K : N,
+                         incB),
+                /*C*/ BlasInfo(C, layout, M, N, incC),
+                BlasInfo(),
+                BlasInfo(),
+                BlasInfo()};
+            double dbeta = 2.71828;
+            int inner = (layout == CblasRowMajor) ? N : M;
+            int outer = (layout == CblasRowMajor) ? M : N;
+
+            Test = "GEMM Active beta, C";
+            init();
+            __enzyme_fwddiff<void>(
+                (void *)my_dgemm, enzyme_const, layout, enzyme_const, transA,
+                enzyme_const, transB, enzyme_const, M, enzyme_const, N,
+                enzyme_const, K, enzyme_const, alpha, enzyme_const, A,
+                enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+                enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+            foundCalls = calls;
+            init();
+
+            for (int j = 0; j < outer; j++) {
+              cblas_dscal(inner, beta, dC + j * incC, 1);
+              cblas_daxpy(inner, dbeta, C + j * incC, 1, dC + j * incC, 1);
+            }
+            my_dgemm(layout, (char)transA, (char)transB, M, N, K, alpha, A, lda,
+                     B, incB, beta, C, incC);
+
+            checkTest(Test);
+            checkMemoryTrace(betaInputs, "Expected " + Test, calls);
+            checkMemoryTrace(betaInputs, "Found " + Test, foundCalls);
+
+            Test = "GEMM Active A, beta, C";
+            init();
+            __enzyme_fwddiff<void>(
+                (void *)my_dgemm, enzyme_const, layout, enzyme_const, transA,
+                enzyme_const, transB, enzyme_const, M, enzyme_const, N,
+                enzyme_const, K, enzyme_const, alpha, enzyme_dup, A, dA,
+                enzyme_const, lda, enzyme_const, B, enzyme_const, incB,
+                enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+            foundCalls = calls;
+            init();
+
+            my_dgemm(layout, (char)transA, (char)transB, M, N, K, alpha, dA,
+                     lda, B, incB, beta, dC, incC);
+            for (int j = 0; j < outer; j++) {
+              cblas_daxpy(inner, dbeta, C + j * incC, 1, dC + j * incC, 1);
+            }
+            my_dgemm(layout, (char)transA, (char)transB, M, N, K, alpha, A, lda,
+                     B, incB, beta, C, incC);
+
+            checkTest(Test);
+            checkMemoryTrace(betaInputs, "Expected " + Test, calls);
+            checkMemoryTrace(betaInputs, "Found " + Test, foundCalls);
+          }
         }
       }
     }
