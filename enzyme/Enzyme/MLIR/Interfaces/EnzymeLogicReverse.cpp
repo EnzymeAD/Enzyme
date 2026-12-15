@@ -403,10 +403,10 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   for (auto act : retType)
     retActivityAttrs.push_back(activityFromDiffeType(fn.getContext(), act));
 
-  if (auto existingCustomRule =
-          fn->getAttrOfType<FlatSymbolRefAttr>("enzyme.custom_rule")) {
-    auto CR = symbolTable.lookup<enzyme::CustomReverseRuleOp>(
-        existingCustomRule.getValue());
+  if (auto existingSplitRule =
+          fn->getAttrOfType<FlatSymbolRefAttr>("enzyme.split_rule")) {
+    auto CR = symbolTable.lookup<enzyme::SplitRuleOp>(
+        existingSplitRule.getValue());
 
     if (CR) {
       auto getAttrActivity = [](auto attr) {
@@ -419,7 +419,7 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
           llvm::map_to_vector(retActivityAttrs, getAttrActivity);
 
       if (!failed(CR.activityMatch(ArgActivity, RetActivity)))
-        return existingCustomRule;
+        return existingSplitRule;
     }
   }
 
@@ -443,26 +443,26 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   auto argActivityAttr = ArrayAttr::get(fn.getContext(), argActivityAttrs);
   auto retActivityAttr = ArrayAttr::get(fn.getContext(), retActivityAttrs);
 
-  auto customRuleName = name + "_reverse_rule";
+  auto splitRuleName = name + "_split_rule";
   SmallVector<char> nameBuf;
 
   auto ruleNameAttr =
-      StringAttr::get(fn.getContext(), customRuleName.toStringRef(nameBuf));
+      StringAttr::get(fn.getContext(), splitRuleName.toStringRef(nameBuf));
 
   SmallVector<Type> argTys(
       cast<FunctionType>(fn.getFunctionType()).getInputs().begin(),
       cast<FunctionType>(fn.getFunctionType()).getInputs().end());
 
   OpBuilder builder(fn);
-  auto customRule = enzyme::CustomReverseRuleOp::create(
+  auto splitRule = enzyme::SplitRuleOp::create(
       builder, fn.getLoc(), ruleNameAttr, TypeAttr::get(fn.getFunctionType()),
       argActivityAttr, retActivityAttr);
-  ruleNameAttr = symbolTable.insert(customRule);
+  ruleNameAttr = symbolTable.insert(splitRule);
 
-  fn->setAttr("enzyme.custom_rule", FlatSymbolRefAttr::get(ruleNameAttr));
+  fn->setAttr("enzyme.split_rule", FlatSymbolRefAttr::get(ruleNameAttr));
 
   auto ip = builder.saveInsertionPoint();
-  Block *ruleBody = builder.createBlock(&customRule.getBody());
+  Block *ruleBody = builder.createBlock(&splitRule.getBody());
   builder.restoreInsertionPoint(ip);
 
   OpBuilder ruleBuilder(ruleBody, ruleBody->begin());
@@ -498,7 +498,7 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   auto primalFuncType =
       FunctionType::get(fn.getContext(), primalInputTypes, primalOutputTypes);
 
-  auto reverse = enzyme::CustomReverseRuleReverseOp::create(
+  auto reverse = enzyme::SplitRuleReverseOp::create(
       ruleBuilder, fn.getLoc(), revFuncType, /* argAttrs */ nullptr,
       /* resAttrs */ nullptr);
   enzyme::YieldOp::create(ruleBuilder, fn.getLoc(), ValueRange{});
@@ -602,7 +602,7 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   }
 
   ruleBuilder.setInsertionPoint(reverse);
-  auto augmentedPrimal = enzyme::CustomReverseRuleAugmentedPrimalOp::create(
+  auto augmentedPrimal = enzyme::SplitRuleAugmentedPrimalOp::create(
       ruleBuilder, fn.getLoc(), primalFuncType, /*argAttrs*/ nullptr,
       /*resAttrs*/ nullptr);
   augmentedPrimal.getBody().takeBody(newFunc.getFunctionBody());
@@ -624,8 +624,8 @@ FlatSymbolRefAttr MEnzymeLogic::CreateSplitModeDiff(
   newFunc->erase();
 
   if (!valid) {
-    fn->removeAttr("enzyme.custom_rule");
-    symbolTable.erase(customRule);
+    fn->removeAttr("enzyme.split_rule");
+    symbolTable.erase(splitRule);
     return nullptr;
   }
 

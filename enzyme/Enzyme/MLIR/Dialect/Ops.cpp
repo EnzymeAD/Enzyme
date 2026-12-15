@@ -914,10 +914,10 @@ static void printAugmentedFn(OpAsmPrinter &p, FunctionType fnType,
 }
 
 //===----------------------------------------------------------------------===//
-// CustomReverseRuleOp
+// SplitRuleOp
 //===----------------------------------------------------------------------===//
 
-llvm::LogicalResult CustomReverseRuleOp::activityMatch(
+llvm::LogicalResult SplitRuleOp::activityMatch(
     llvm::ArrayRef<enzyme::Activity> argActivity,
     llvm::ArrayRef<enzyme::Activity> retActivity) {
   auto selfArgActivity = getActivity();
@@ -947,29 +947,29 @@ llvm::LogicalResult CustomReverseRuleOp::activityMatch(
 }
 
 //===----------------------------------------------------------------------===//
-// CustomReverseRuleAugmentedPrimalOp
+// SplitRuleAugmentedPrimalOp
 //===----------------------------------------------------------------------===//
 
 mlir::ParseResult
-CustomReverseRuleAugmentedPrimalOp::parse(OpAsmParser &parser,
+SplitRuleAugmentedPrimalOp::parse(OpAsmParser &parser,
                                           OperationState &result) {
   return parseAugmentedFn(parser, result);
 }
 
-void CustomReverseRuleAugmentedPrimalOp::print(OpAsmPrinter &p) {
+void SplitRuleAugmentedPrimalOp::print(OpAsmPrinter &p) {
   printAugmentedFn(p, getFunctionType(), getBody());
 }
 
 //===----------------------------------------------------------------------===//
-// CustomReverseRuleReverseOp
+// SplitRuleReverseOp
 //===----------------------------------------------------------------------===//
 
-mlir::ParseResult CustomReverseRuleReverseOp::parse(OpAsmParser &parser,
+mlir::ParseResult SplitRuleReverseOp::parse(OpAsmParser &parser,
                                                     OperationState &result) {
   return parseAugmentedFn(parser, result);
 }
 
-void CustomReverseRuleReverseOp::print(OpAsmPrinter &p) {
+void SplitRuleReverseOp::print(OpAsmPrinter &p) {
   printAugmentedFn(p, getFunctionType(), getBody());
 }
 
@@ -980,27 +980,27 @@ void CustomReverseRuleReverseOp::print(OpAsmPrinter &p) {
 LogicalResult
 CallAugmentedPrimalOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   auto global =
-      symbolTable.lookupNearestSymbolFrom<enzyme::CustomReverseRuleOp>(
+      symbolTable.lookupNearestSymbolFrom<enzyme::SplitRuleOp>(
           *this, getFnAttr());
   if (!global)
     return emitOpError("'")
-           << getFn() << "' does not reference a valid custom reverse rule";
+           << getFn() << "' does not reference a valid split rule";
 
   return success();
 }
 
 //===----------------------------------------------------------------------===//
-// CallCustomReverseOp
+// CallReverseOp
 //===----------------------------------------------------------------------===//
 
 LogicalResult
-CallCustomReverseOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+CallReverseOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   auto global =
-      symbolTable.lookupNearestSymbolFrom<enzyme::CustomReverseRuleOp>(
+      symbolTable.lookupNearestSymbolFrom<enzyme::SplitRuleOp>(
           *this, getFnAttr());
   if (!global)
     return emitOpError("'")
-           << getFn() << "' does not reference a valid custom reverse rule";
+           << getFn() << "' does not reference a valid split rule";
 
   return success();
 }

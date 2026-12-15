@@ -1,4 +1,4 @@
-// RUN: %eopt %s --enzyme --canonicalize --lower-enzyme-custom-rules-to-func --remove-unnecessary-enzyme-ops --enzyme-simplify-math | FileCheck %s
+// RUN: %eopt %s --enzyme --canonicalize --lower-enzyme-split-rules-to-func --remove-unnecessary-enzyme-ops --enzyme-simplify-math | FileCheck %s
 
 module {
   func.func @mul(%a: f32, %b: f32) -> f32 {
@@ -29,12 +29,12 @@ module {
 
 // CHECK:  func.func @main(%arg0: f32, %arg1: f32) -> (f32, f32, f32) {
 // CHECK-NEXT:    %cst = arith.constant 1.000000e+00 : f32
-// CHECK-NEXT:    %0:3 = call @mul_reverse_rule_primal(%arg0, %arg1) : (f32, f32) -> (f32, f32, f32)
-// CHECK-NEXT:    %1:2 = call @mul_reverse_rule_reverse(%cst, %0#1, %0#2) : (f32, f32, f32) -> (f32, f32)
+// CHECK-NEXT:    %0:3 = call @mul_split_rule_primal(%arg0, %arg1) : (f32, f32) -> (f32, f32, f32)
+// CHECK-NEXT:    %1:2 = call @mul_split_rule_reverse(%cst, %0#1, %0#2) : (f32, f32, f32) -> (f32, f32)
 // CHECK-NEXT:    return %0#0, %1#0, %1#1 : f32, f32, f32
 // CHECK-NEXT:  }
 
-// CHECK:  func.func private @mul_reverse_rule_primal(%arg0: f32, %arg1: f32) -> (f32, f32, f32) {
+// CHECK:  func.func private @mul_split_rule_primal(%arg0: f32, %arg1: f32) -> (f32, f32, f32) {
 // CHECK-NEXT:    %0 = arith.mulf %arg0, %arg1 : f32
 // CHECK-NEXT:    %1 = math.exp %0 : f32
 // CHECK-NEXT:    %2 = arith.addf %arg1, %1 : f32
@@ -43,7 +43,7 @@ module {
 
 // The product feeding the exp is recomputed in the reverse rather than put on
 // the tape.
-// CHECK:  func.func private @mul_reverse_rule_reverse(%arg0: f32, %arg1: f32, %arg2: f32) -> (f32, f32) {
+// CHECK:  func.func private @mul_split_rule_reverse(%arg0: f32, %arg1: f32, %arg2: f32) -> (f32, f32) {
 // CHECK-NEXT:    %0 = arith.mulf %arg1, %arg2 : f32
 // CHECK-NEXT:    %1 = math.exp %0 fastmath<fast> : f32
 // CHECK-NEXT:    %2 = arith.mulf %arg0, %1 fastmath<fast> : f32

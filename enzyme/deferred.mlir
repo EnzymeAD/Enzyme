@@ -27,11 +27,11 @@ module {
     return
   }
 
-  enzyme.custom_reverse_rule @reverse_f {
+  enzyme.split_rule @reverse_f {
     %0 = "enzyme.init"() : () -> !enzyme.Cache<f32>
     %1 = "enzyme.init"() : () -> !enzyme.Cache<f32>
 
-    enzyme.custom_reverse_rule.augmented_primal (%a: f32, %b: f32) -> f32 {
+    enzyme.split_rule.augmented_primal (%a: f32, %b: f32) -> f32 {
       "enzyme.push"(%0, %a) : (!enzyme.Cache<f32>, f32) -> ()
       "enzyme.push"(%1, %b) : (!enzyme.Cache<f32>, f32) -> ()
 
@@ -40,7 +40,7 @@ module {
       enzyme.yield %res : f32
     }
 
-    enzyme.custom_reverse_rule.reverse (%dres: f32) -> (f32, f32) {
+    enzyme.split_rule.reverse (%dres: f32) -> (f32, f32) {
       %a = "enzyme.pop"(%0) : (!enzyme.Cache<f32>) -> f32
       %b = "enzyme.pop"(%1) : (!enzyme.Cache<f32>) -> f32
 
@@ -58,7 +58,7 @@ module {
       function_type = (f32, f32) -> (f32)
   }
 
-  func.func @custom_rule_call(%a: f32, %b: f32, %dres_in: f32) -> (f32, f32) {
+  func.func @split_rule_call(%a: f32, %b: f32, %dres_in: f32) -> (f32, f32) {
     %res, %tape = enzyme.call_augmented_primal @reverse_f(%a, %b) : (f32, f32) -> (f32, !enzyme.Tape)
 
     %res_g = "enzyme.init"() : () -> (!enzyme.Gradient<f32>)
@@ -66,18 +66,18 @@ module {
 
     "enzyme.set"(%res_g, %dres_in) : (!enzyme.Gradient<f32>, f32) -> ()
     %dres = "enzyme.get"(%res_g) : (!enzyme.Gradient<f32>) -> f32
-    %da, %db = enzyme.call_custom_reverse @reverse_f(%dres, %tape) : (f32, !enzyme.Tape) -> (f32, f32)
+    %da, %db = enzyme.call_reverse @reverse_f(%dres, %tape) : (f32, !enzyme.Tape) -> (f32, f32)
     return %da, %db : f32, f32
   }
 
-  enzyme.custom_reverse_rule @exp_f32 {
+  enzyme.split_rule @exp_f32 {
     %cache = "enzyme.init"() : () -> !enzyme.Cache<f32>
-    enzyme.custom_reverse_rule.augmented_primal (%arg0: f32) {
+    enzyme.split_rule.augmented_primal (%arg0: f32) {
       %res = math.exp %arg0 : f32
       "enzyme.push"(%cache, %res) : (!enzyme.Cache<f32>, f32) -> ()
       enzyme.yield %res : f32
     }
-    enzyme.custom_reverse_rule.reverse (%dres: f32) -> f32 {
+    enzyme.split_rule.reverse (%dres: f32) -> f32 {
       %res = "enzyme.pop"(%cache) : (!enzyme.Cache<f32>) -> (f32)
       %darg0 = arith.mulf %dres, %res : f32
       enzyme.yield %darg0 : f32
@@ -115,7 +115,7 @@ module {
     return %r : f32
   }
 
-  // TODO: split mode is implemented using custom_reverse_rule + AD
+  // TODO: split mode is implemented using split_rule + AD
 
   // func.func @mul_primal(%a: f32, %b: f32) -> (f32, !enzyme.Tape) {
   //   %cache0 = "enzyme.init"() : () -> !enzyme.Cache<f32>

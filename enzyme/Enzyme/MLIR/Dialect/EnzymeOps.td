@@ -244,8 +244,8 @@ def AutoDiffSplitModeReverseOp : Enzyme_Op<"autodiff_split_mode.reverse",
   }];
 }
 
-def CustomReverseRuleOp : Enzyme_Op<"custom_reverse_rule", [IsolatedFromAbove, Symbol]> {
-  let summary = "Parent operation for custom reverse rule declaration.";
+def SplitRuleOp : Enzyme_Op<"split_rule", [IsolatedFromAbove, Symbol]> {
+  let summary = "Parent operation of a split rule declaration.";
   let arguments = (ins SymbolNameAttr:$sym_name, TypeAttrOf<FunctionType>:$function_type, ActivityArrayAttr:$activity, ActivityArrayAttr:$ret_activity);
   let regions = (region AnyRegion:$body);
   let results = (outs);
@@ -269,11 +269,11 @@ def CustomReverseRuleOp : Enzyme_Op<"custom_reverse_rule", [IsolatedFromAbove, S
   }];
 }
 
-def CustomReverseRuleAugmentedPrimalOp : Enzyme_Op<"custom_reverse_rule.augmented_primal", [
-    HasParent<"CustomReverseRuleOp">,
+def SplitRuleAugmentedPrimalOp : Enzyme_Op<"split_rule.augmented_primal", [
+    HasParent<"SplitRuleOp">,
     AutomaticAllocationScope,
     AffineScope]> {
-  let summary = "Defines the augmented primal for a custom reverse rule";
+  let summary = "Defines the augmented primal of a split rule";
   let arguments = (ins TypeAttrOf<FunctionType>:$function_type,
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs,
@@ -284,11 +284,11 @@ def CustomReverseRuleAugmentedPrimalOp : Enzyme_Op<"custom_reverse_rule.augmente
   let hasCustomAssemblyFormat = 1;
 }
 
-def CustomReverseRuleReverseOp : Enzyme_Op<"custom_reverse_rule.reverse", [
-    HasParent<"CustomReverseRuleOp">,
+def SplitRuleReverseOp : Enzyme_Op<"split_rule.reverse", [
+    HasParent<"SplitRuleOp">,
     AutomaticAllocationScope,
     AffineScope]> {
-  let summary = "Defined the reverse for a custom rule.";
+  let summary = "Defines the reverse of a split rule.";
   let arguments = (ins TypeAttrOf<FunctionType>:$function_type,
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs,
@@ -310,7 +310,7 @@ def CallAugmentedPrimalOp : Enzyme_Op<"call_augmented_primal", [
   }];
 }
 
-def CallCustomReverseOp : Enzyme_Op<"call_custom_reverse", [
+def CallReverseOp : Enzyme_Op<"call_reverse", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "";
   let arguments = (ins FlatSymbolRefAttr:$fn, Variadic<AnyType>:$inputs, AnyTape:$tape);
@@ -388,8 +388,8 @@ def ForwardDiffRegionOp : Enzyme_Op<"fwddiff_region", [AutomaticAllocationScope]
 }
 
 def YieldOp : Enzyme_Op<"yield", [Pure, ReturnLike, Terminator,
-    ParentOneOf<["AutoDiffRegionOp", "ForwardDiffRegionOp", "CustomReverseRuleReverseOp", "CustomReverseRuleAugmentedPrimalOp", "CustomReverseRuleOp"]>]> {
-  let summary = "Yield values at the end of an autodiff_region, or custom reverse rules ops";
+    ParentOneOf<["AutoDiffRegionOp", "ForwardDiffRegionOp", "SplitRuleReverseOp", "SplitRuleAugmentedPrimalOp", "SplitRuleOp"]>]> {
+  let summary = "Yield values at the end of an autodiff_region, or split rule ops";
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = [{
     attr-dict ($operands^ `:` type($operands))?

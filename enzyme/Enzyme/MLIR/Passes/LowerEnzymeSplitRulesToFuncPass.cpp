@@ -1,4 +1,4 @@
-//===- LowerEnzymeCustomRulesToFuncPass.cpp - ------------------------------- //
+//===- LowerEnzymeSplitRulesToFuncPass.cpp - ------------------------------- //
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This file defines a pass to lower enzyme custom rules to the func dialect.
+// This file defines a pass to lower enzyme split rules to the func dialect.
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,41 +29,41 @@ using namespace enzyme;
 
 namespace mlir {
 namespace enzyme {
-#define GEN_PASS_DEF_LOWERENZYMECUSTOMRULESTOFUNCPASS
+#define GEN_PASS_DEF_LOWERENZYMESPLITRULESTOFUNCPASS
 #include "Passes/Passes.h.inc"
 } // namespace enzyme
 } // namespace mlir
 
 namespace {
-struct LowerEnzymeCustomRulesToFuncPass
-    : public enzyme::impl::LowerEnzymeCustomRulesToFuncPassBase<
-          LowerEnzymeCustomRulesToFuncPass> {
-  using LowerEnzymeCustomRulesToFuncPassBase::
-      LowerEnzymeCustomRulesToFuncPassBase;
+struct LowerEnzymeSplitRulesToFuncPass
+    : public enzyme::impl::LowerEnzymeSplitRulesToFuncPassBase<
+          LowerEnzymeSplitRulesToFuncPass> {
+  using LowerEnzymeSplitRulesToFuncPassBase::
+      LowerEnzymeSplitRulesToFuncPassBase;
 
   void runOnOperation() override;
 };
 } // end anonymous namespace
 
 static LogicalResult
-lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
+lowerSplitRuleToFunc(enzyme::SplitRuleOp revRule) {
   SymbolTable symbolTable(SymbolTable::getNearestSymbolTable(revRule));
 
   Block *bodyDef = &revRule.getBody().front();
 
-  enzyme::CustomReverseRuleAugmentedPrimalOp primal = nullptr;
-  enzyme::CustomReverseRuleReverseOp reverse = nullptr;
+  enzyme::SplitRuleAugmentedPrimalOp primal = nullptr;
+  enzyme::SplitRuleReverseOp reverse = nullptr;
 
   for (Operation &op : bodyDef->without_terminator()) {
-    if (auto AP = dyn_cast<enzyme::CustomReverseRuleAugmentedPrimalOp>(op)) {
+    if (auto AP = dyn_cast<enzyme::SplitRuleAugmentedPrimalOp>(op)) {
       if (primal) {
-        AP->emitError() << "multiple augmented primal ops in a custom rule";
+        AP->emitError() << "multiple augmented primal ops in a split rule";
         return failure();
       }
       primal = AP;
-    } else if (auto RO = dyn_cast<enzyme::CustomReverseRuleReverseOp>(op)) {
+    } else if (auto RO = dyn_cast<enzyme::SplitRuleReverseOp>(op)) {
       if (reverse) {
-        RO->emitError() << "multiple reverse op in a custom rule";
+        RO->emitError() << "multiple reverse op in a split rule";
         return failure();
       }
       reverse = RO;
@@ -76,7 +76,7 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
     // TODO: caching with non-structured control flow;
     return revRule->emitError()
            << "todo: lowering to func.func is not supported for "
-              "custom rules with more than one block.";
+              "split rules with more than one block.";
   }
 
   auto funcType = revRule.getFunctionType();
@@ -170,8 +170,8 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
 
   for (Operation &op :
        llvm::make_early_inc_range(bodyDef->without_terminator())) {
-    if (isa<enzyme::InitOp, enzyme::CustomReverseRuleReverseOp,
-            enzyme::CustomReverseRuleAugmentedPrimalOp>(op)) {
+    if (isa<enzyme::InitOp, enzyme::SplitRuleReverseOp,
+            enzyme::SplitRuleAugmentedPrimalOp>(op)) {
       // allowed
       continue;
     }
@@ -303,9 +303,9 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
 
   for (auto use : *uses) {
     Operation *user = use.getUser();
-    auto ruleRef = user->getAttrOfType<FlatSymbolRefAttr>("enzyme.custom_rule");
+    auto ruleRef = user->getAttrOfType<FlatSymbolRefAttr>("enzyme.split_rule");
     if (ruleRef && ruleRef.getValue() == revRuleName)
-      user->removeAttr("enzyme.custom_rule");
+      user->removeAttr("enzyme.split_rule");
   }
 
   SmallVector<Value> tapes;
@@ -314,7 +314,7 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
 
   // Tracks the func.return ops whose tape result we have already threaded
   // through. Revisiting one means the tape flows through a cycle of function
-  // returns (mutually recursive custom rules). That is fine as long as the
+  // returns (mutually recursive split rules). That is fine as long as the
   // tape stays opaque; only an attempt to flatten it across the recursion is
   // unrepresentable (the flattened representation would be infinitely nested).
   DenseSet<Operation *> expandedReturns;
@@ -356,7 +356,7 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
     while (!tapeUsers.empty()) {
       auto [operandNumber, tapeUser] = tapeUsers.pop_back_val();
       Value curTape = tapeUser->getOperand(operandNumber);
-      if (auto CCR = dyn_cast<enzyme::CallCustomReverseOp>(tapeUser)) {
+      if (auto CCR = dyn_cast<enzyme::CallReverseOp>(tapeUser)) {
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPoint(CCR);
         SmallVector<Value> operands(
@@ -427,7 +427,7 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
           if (signatureChanged)
             return retOp->emitError()
                    << "todo: lowering to func.func is not supported for "
-                      "recursive custom rules whose tape is flattened across "
+                      "recursive split rules whose tape is flattened across "
                       "the recursion.";
           continue;
         }
@@ -491,7 +491,7 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
   }
 
   for (auto use : *uses) {
-    auto CCR = dyn_cast<enzyme::CallCustomReverseOp>(use.getUser());
+    auto CCR = dyn_cast<enzyme::CallReverseOp>(use.getUser());
     if (!CCR || toDelete.contains(CCR))
       continue;
 
@@ -522,11 +522,11 @@ lowerCustomReverseRuleToFunc(enzyme::CustomReverseRuleOp revRule) {
   return success();
 }
 
-void LowerEnzymeCustomRulesToFuncPass::runOnOperation() {
+void LowerEnzymeSplitRulesToFuncPass::runOnOperation() {
   bool failed = false;
 
-  getOperation()->walk([&failed](enzyme::CustomReverseRuleOp revRule) {
-    failed |= lowerCustomReverseRuleToFunc(revRule).failed();
+  getOperation()->walk([&failed](enzyme::SplitRuleOp revRule) {
+    failed |= lowerSplitRuleToFunc(revRule).failed();
   });
 
   if (failed) {

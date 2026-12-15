@@ -521,7 +521,7 @@ struct DifferentiatePass
                 dyn_cast<enzyme::AutoDiffSplitModeReverseOp>(tapeUser)) {
 
           OpBuilder builder(revCall);
-          auto newRevCall = enzyme::CallCustomReverseOp::create(
+          auto newRevCall = enzyme::CallReverseOp::create(
               builder, revCall.getLoc(), revCall.getResultTypes(), ruleToCall,
               revCall.getInputs(), tape);
           revCall.replaceAllUsesWith(newRevCall.getResults());

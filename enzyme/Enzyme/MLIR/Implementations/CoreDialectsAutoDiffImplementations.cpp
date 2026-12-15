@@ -850,16 +850,16 @@ LogicalResult edetail::callForwardHandler(Operation *orig, OpBuilder &builder,
 
 // A callee may already carry a hand-written reverse rule; that rule is used
 // as-is instead of one being derived for it.
-static Operation *getCustomRule(FunctionOpInterface func) {
-  auto attr = func->getAttrOfType<FlatSymbolRefAttr>("enzyme.custom_rule");
+static Operation *getSplitRule(FunctionOpInterface func) {
+  auto attr = func->getAttrOfType<FlatSymbolRefAttr>("enzyme.split_rule");
   if (!attr)
     return nullptr;
 
   return SymbolTable::lookupNearestSymbolFrom(func, attr);
 }
 
-// Split mode builds the callee's augmented primal and reverse out of a custom
-// reverse rule, whose signatures are spelled as builtin FunctionTypes (see
+// Split mode builds the callee's augmented primal and reverse out of a split
+// rule, whose signatures are spelled as builtin FunctionTypes (see
 // CreateSplitModeDiff). An llvm.func spells its signature as an
 // LLVMFunctionType, so a call to one still takes the combined-mode path
 // below.
@@ -891,7 +891,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
             : DIFFE_TYPE::OUT_DIFF);
   }
 
-  // A custom reverse rule spells its argument activities as enzyme_dup /
+  // A split rule spells its argument activities as enzyme_dup /
   // enzyme_active / enzyme_const, so dupnoneed is not distinguished here --
   // a dupnoneed pointer is passed as plain dup, which is conservative.
   std::vector<DIFFE_TYPE> ArgActivity;
@@ -911,11 +911,11 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
   }
 
   CallAugmentedPrimalOp primalCall;
-  CustomReverseRuleOp cr = nullptr;
-  if (Operation *crOp = getCustomRule(fn)) {
+  SplitRuleOp cr = nullptr;
+  if (Operation *crOp = getSplitRule(fn)) {
     // The primal was already replaced by an augmented primal in cacheValues;
     // point it at the rule the callee named.
-    cr = cast<CustomReverseRuleOp>(crOp);
+    cr = cast<SplitRuleOp>(crOp);
     primalCall = cast<CallAugmentedPrimalOp>(gutils->getNewFromOriginal(orig));
 
     auto diffeTypeToActivity = [](DIFFE_TYPE act) {
@@ -969,7 +969,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
     primalCall = cast<CallAugmentedPrimalOp>(gutils->getNewFromOriginal(orig));
     primalCall.setFnAttr(myCr);
 
-    cr = cast<CustomReverseRuleOp>(symbolTable.lookup(myCr.getValue()));
+    cr = cast<SplitRuleOp>(symbolTable.lookup(myCr.getValue()));
   }
 
   {
@@ -978,12 +978,12 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
 
     if (crArgActivity.size() != ArgActivity.size())
       return orig->emitError()
-             << "cannot apply custom rule for func " << fn.getNameAttr()
+             << "cannot apply split rule for func " << fn.getNameAttr()
              << " (wrong arg activity size)";
 
     if (crRetActivity.size() != RetActivity.size())
       return orig->emitError()
-             << "cannot apply custom rule to func " << fn.getNameAttr()
+             << "cannot apply split rule to func " << fn.getNameAttr()
              << " (wrong ret activity size)";
 
     for (auto [act, crAct] : llvm::zip(ArgActivity, crArgActivity)) {
@@ -996,7 +996,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
         continue;
 
       return orig->emitError(
-          "custom rule for function does not match operand activities");
+          "split rule for function does not match operand activities");
     }
 
     for (auto [act, crAct] : llvm::zip(RetActivity, crRetActivity)) {
@@ -1009,7 +1009,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
         continue;
 
       return orig->emitError(
-          "custom rule for function does not match result activities");
+          "split rule for function does not match result activities");
     }
   }
 
@@ -1044,7 +1044,7 @@ static LogicalResult callReverseHandlerSplit(Operation *orig,
     }
   }
 
-  auto revCall = CallCustomReverseOp::create(
+  auto revCall = CallReverseOp::create(
       builder, orig->getLoc(), resultTypes, cr.getSymName(), operands, tape);
 
   int didx = 0;
@@ -1076,8 +1076,8 @@ static SmallVector<Value> callCacheValuesSplit(Operation *orig,
   // The rule to call is only known once the adjoint has derived it; until
   // then the augmented primal names a placeholder.
   StringAttr symName = nullptr;
-  if (Operation *crOp = getCustomRule(fn)) {
-    symName = cast<CustomReverseRuleOp>(crOp).getSymNameAttr();
+  if (Operation *crOp = getSplitRule(fn)) {
+    symName = cast<SplitRuleOp>(crOp).getSymNameAttr();
   } else {
     symName = StringAttr::get(orig->getContext(), "<placeholder>");
   }
