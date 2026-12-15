@@ -270,6 +270,13 @@ class TriRankKUpdate<string _tmp> : BlasHelper<"callTriRankKUpdate"> {
   string unused = _tmp;
 }
 
+// (PotrsRev $layout, $uplo, $n, $nrhs, $A, lda, $B, ldb, dB, dA):
+// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
+// F F^T X = B (F = L or U^T), using post-primal X stored in B.
+class PotrsRev<string _tmp> : BlasHelper<"callPotrsRev", ["B"]> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -969,57 +976,12 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   >;
 
 
+let cacheAfterPrimal = 1 in
 def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
-                    (Seq<["tri", "triangular", "n"], []>
-
-                      (BlasCall<"syr2k"> $layout, Char<"U">, Char<"N">, $n, $nrhs, Constant<"1.0">, input<"B">, $n, (Shadow $B), Constant<"0.0">, use<"tri">, $n),
-                      (CopyLowerToUpper<""> $layout, Char<"U">, (Concat use<"tri">, $n), $n),
-
-                      (BlasCall<"trsm"> $layout, (uplo_to_rside $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-
-
-                      (For<"i", 0> $n,
-                        (BlasCall<"axpy">
-                            (Sub $n, $i),
-                            Constant<"-1.0">,
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"tri">, $n),
-                                    $i,
-                                    $i
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Shadow $A),
-                                    $i,
-                                    $i
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $lda),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            )
-                        )
-                     )
-                    ),
-                    (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
+                    /* A */ (PotrsRev<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $B), (Shadow $A)),
+                    /* B */ (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
                   ]
                   >;

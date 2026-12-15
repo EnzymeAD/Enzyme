@@ -2715,6 +2715,18 @@ void callTriRankKUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::ArrayRef<llvm::Value *> args,
                         llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
+/// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
+/// (potrs): F F^T X = B (F = L or U^T), using post-primal X. Uses a 5 n^2 r
+/// path with TriRankKUpdate (and trsv/trmv when nrhs == 1) when nrhs <= n, and
+/// a 4 n^2 r + n^3 syr2k + trmm path when nrhs > n.
+/// \p args are [layout or handle,] uplo, n, nrhs, A, lda, X, ldx, dB, lddb,
+/// dA, ldda.
+void callPotrsRev(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

@@ -2027,6 +2027,22 @@ __attribute__((noinline)) void cblas_dtrmv(char layout, char uplo, char trans,
   calls.push_back(call);
 }
 
+//  op( A )*x = b,
+__attribute__((noinline)) void cblas_dtrsv(char layout, char uplo, char trans,
+                                           char diag, int N, double *A, int lda,
+                                           double *X, int incx) {
+  (void)layout;
+  (void)uplo;
+  (void)trans;
+  (void)diag;
+  (void)N;
+  (void)A;
+  (void)lda;
+  (void)X;
+  (void)incx;
+  assert(0 && "unexpected cblas_dtrsv call");
+}
+
 //     B := alpha*op( A )*B,   or   B := alpha*B*op( A ),
 __attribute__((noinline)) void cblas_dtrmm(char layout, char side, char uplo,
                                            char trans, char diag, int M, int N,
