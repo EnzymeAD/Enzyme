@@ -2480,6 +2480,79 @@ void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                     Type *blasFPType, Type *blasIntType, Type *vecType,
+                     ArrayRef<Value *> args,
+                     ArrayRef<OperandBundleDef> bundles) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_mat_axpby", args, bundles);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  Value *lead = off ? F->getArg(0) : nullptr;
+  // Without beta this accumulates alpha * tri(X) into tri(Y) without scaling Y.
+  const bool hasBeta = F->arg_size() != off + 7;
+  assert((!hasBeta || F->arg_size() == off + 8) &&
+         "TriMatAxpby expects [layout/handle,] uplo, n, alpha, X, ldx, "
+         "[beta,] Y, ldy");
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
+  Value *X = F->getArg(idx++);
+  Value *ldx = F->getArg(idx++);
+  Value *beta = hasBeta ? F->getArg(idx++) : nullptr;
+  Value *Y = F->getArg(idx++);
+  Value *ldy = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *empty = EB.CreateICmpSLE(nVal, zero);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  // In column-major, lower column j starts at row j (length n - j) and upper
+  // column j starts at row 0 (length j + 1). Row-major swaps the two.
+  Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
+  Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
+  Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
+  Value *blasOne = abi.intArg(WB, one, "one");
+  emitBlasLoop(WB, nVal, "loop", [&](Value *j) {
+    Value *rem = WB.CreateSub(nVal, j);
+    Value *inc = WB.CreateAdd(j, one);
+    Value *len = WB.CreateSelect(startsAtDiag, rem, inc, "len");
+    Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
+    Value *blasLen = abi.intArg(WB, len, "len");
+    Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
+    if (hasBeta)
+      abi.call(WB, "scal", 0, lead, {blasLen, beta, Yj, blasOne});
+    Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, shift, j);
+    abi.call(WB, "axpy", 0, lead, {blasLen, alpha, Xj, blasOne, Yj, blasOne});
+  });
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callMemcpyStridedBlas(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                            llvm::ArrayRef<llvm::Value *> args,
                            llvm::Type *copy_retty,

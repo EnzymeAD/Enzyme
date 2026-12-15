@@ -210,6 +210,15 @@ class TriVecMulAdd<string _tmp> {
   string unused = _tmp;
 }
 
+// (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, beta, Y):
+// tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by uplo
+// of the n x n matrices X and Y.
+// (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, Y):
+// tri(Y) += alpha * tri(X).
+class TriMatAxpby<string _tmp> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -666,9 +675,12 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   /* C     */ (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>)
                   ],
                   (Seq<[], ["beta1"], 1>
-                    (BlasCall<"axpy"> (AssertingInactiveArg), (Shadow $beta), $C, (Shadow $C)),
                     (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $A), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"syrk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (FirstUse<"beta1">
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                    ),
                     (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>))
                   )
                   >;

@@ -1991,6 +1991,8 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     helper = "callTriMatMulAdd";
   if (Def->isSubClassOf("TriVecMulAdd"))
     helper = "callTriVecMulAdd";
+  if (Def->isSubClassOf("TriMatAxpby"))
+    helper = "callTriMatAxpby";
   if (helper) {
     assert(forward && "only implemented for forward mode");
     emit_if_rule_condition(pattern, ruleDag, "", "      ", os);

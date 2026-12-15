@@ -917,6 +917,71 @@ static void syrkTests() {
           // should be the same).
           checkMemoryTrace(inputs, "Found " + Test, foundCalls);
         }
+
+        {
+          int N = 7;
+          int K = 5;
+          BlasInfo betaInputs[6] = {
+              /*A*/ BlasInfo(A, layout, trans ? K : N, trans ? N : K, lda),
+              /*B*/ BlasInfo(),
+              /*C*/ BlasInfo(C, layout, N, N, incC),
+              BlasInfo(),
+              BlasInfo(),
+              BlasInfo(),
+          };
+          double dbeta = 2.71828;
+          bool lower = uplo == 'L' || uplo == 'l';
+          bool startsAtDiag = lower != (layout == CblasRowMajor);
+
+          std::string Test = "SYRK active beta, C ";
+          init();
+          __enzyme_fwddiff<void>(
+              (void *)my_dsyrk, enzyme_const, layout, enzyme_const, uplo,
+              enzyme_const, transA, enzyme_const, N, enzyme_const, K,
+              enzyme_const, alpha, enzyme_const, A, enzyme_const, lda,
+              enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+          foundCalls = calls;
+          init();
+
+          for (int j = 0; j < N; j++) {
+            int len = startsAtDiag ? N - j : j + 1;
+            int shift = startsAtDiag ? j : 0;
+            cblas_dscal(len, beta, dC + j * incC + shift, 1);
+            cblas_daxpy(len, dbeta, C + j * incC + shift, 1,
+                        dC + j * incC + shift, 1);
+          }
+          my_dsyrk(layout, uplo, (char)transA, N, K, alpha, A, lda, beta, C,
+                   incC);
+
+          checkTest(Test);
+          checkMemoryTrace(betaInputs, "Expected " + Test, calls);
+          checkMemoryTrace(betaInputs, "Found " + Test, foundCalls);
+
+          Test = "SYRK active A, beta, C ";
+          init();
+          __enzyme_fwddiff<void>(
+              (void *)my_dsyrk, enzyme_const, layout, enzyme_const, uplo,
+              enzyme_const, transA, enzyme_const, N, enzyme_const, K,
+              enzyme_const, alpha, enzyme_dup, A, dA, enzyme_const, lda,
+              enzyme_dup, beta, dbeta, enzyme_dup, C, dC, enzyme_const, incC);
+          foundCalls = calls;
+          init();
+
+          cblas_dsyr2k(layout, uplo, (char)transA, N, K, alpha, A, lda, dA, lda,
+                       beta, dC, incC);
+          for (int j = 0; j < N; j++) {
+            int len = startsAtDiag ? N - j : j + 1;
+            int shift = startsAtDiag ? j : 0;
+            cblas_daxpy(len, dbeta, C + j * incC + shift, 1,
+                        dC + j * incC + shift, 1);
+          }
+          my_dsyrk(layout, uplo, (char)transA, N, K, alpha, A, lda, beta, C,
+                   incC);
+
+          checkTest(Test);
+          checkMemoryTrace(betaInputs, "Expected " + Test, calls);
+          checkMemoryTrace(betaInputs, "Found " + Test, foundCalls);
+        }
       }
   }
 }
