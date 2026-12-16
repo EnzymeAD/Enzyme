@@ -2272,6 +2272,28 @@ static Value *asBlasElemPtr(IRBuilder<> &B, Value *V, Type *elemTy) {
   return ptr;
 }
 
+/// Emits a zero memset of \p bytes bytes starting at \p ptr.
+static void emitBlasZeroBytes(IRBuilder<> &B, Value *ptr, Value *bytes) {
+  LLVMContext &Ctx = B.getContext();
+  Module *M = B.GetInsertBlock()->getModule();
+  Value *dst = asBlasElemPtr(B, ptr, Type::getInt8Ty(Ctx));
+  Type *tys[] = {dst->getType(), bytes->getType()};
+  B.CreateCall(
+      getIntrinsicDeclaration(M, Intrinsic::memset, tys),
+      {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, B.getFalse()});
+}
+
+/// Emits a zero memset of \p count elements of \p fpType starting at \p ptr.
+static void emitBlasZero(IRBuilder<> &B, Type *fpType, Value *ptr,
+                         Value *count) {
+  const DataLayout &DL = B.GetInsertBlock()->getModule()->getDataLayout();
+  Type *sizeTy = DL.getIntPtrType(B.getContext());
+  Value *bytes =
+      B.CreateMul(B.CreateZExtOrTrunc(count, sizeTy),
+                  ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));
+  emitBlasZeroBytes(B, ptr, bytes);
+}
+
 /// Emits `for (i = start; i < end; i += step)` (when step > 0) or
 /// `for (i = start; i >= end; i += step)` (when step < 0) at \p B,
 /// handling empty ranges and nested control flow inside \p body.
@@ -2520,22 +2542,10 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         F->getParent()->getDataLayout().getTypeAllocSize(fpType);
     Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerY, sizeTy),
                                    ConstantInt::get(sizeTy, elemSize));
-    Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
     emitBlasLoop(WB, effOuterY, "zero", [&](Value *j) {
       Value *Yj =
           lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
-      Value *dst =
-          Yj->getType()->isIntegerTy()
-              ? WB.CreateIntToPtr(Yj, getInt8PtrTy(Ctx))
-              : castToBlasType(
-                    WB, Yj,
-                    getInt8PtrTy(
-                        Ctx,
-                        cast<PointerType>(Yj->getType())->getAddressSpace()));
-      Type *tys[] = {dst->getType(), rowBytes->getType()};
-      WB.CreateCall(
-          getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
-          {dst, zeroByte, rowBytes, WB.getFalse()});
+      emitBlasZeroBytes(WB, Yj, rowBytes);
     });
     if (hasX)
       emitAxpyLoop("zero.add");
@@ -2626,27 +2636,13 @@ void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                     memsetBB, loopBB);
 
     WB.SetInsertPoint(memsetBB);
-    const DataLayout &DL = F->getParent()->getDataLayout();
-    Type *sizeTy = DL.getIntPtrType(Ctx);
-    Value *bytes =
-        WB.CreateMul(WB.CreateZExtOrTrunc(nVal, sizeTy),
-                     ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));
-    Value *dst =
-        y->getType()->isIntegerTy()
-            ? WB.CreateIntToPtr(y, getInt8PtrTy(Ctx))
-            : castToBlasType(
-                  WB, y,
-                  getInt8PtrTy(
-                      Ctx, cast<PointerType>(y->getType())->getAddressSpace()));
-    Type *tys[] = {dst->getType(), bytes->getType()};
-    WB.CreateCall(
-        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
-        {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, WB.getFalse()});
+    emitBlasZero(WB, fpType, y, nVal);
     WB.CreateBr(exit);
 
     WB.SetInsertPoint(loopBB);
     Value *yPtr = asBlasElemPtr(WB, y, fpType);
-    const Align elemAlign = DL.getABITypeAlign(fpType->getScalarType());
+    const Align elemAlign = F->getParent()->getDataLayout().getABITypeAlign(
+        fpType->getScalarType());
     emitBlasLoop(WB, nVal, "zero", [&](Value *j) {
       Value *elem = WB.CreateInBoundsGEP(fpType, yPtr, WB.CreateMul(j, absInc));
       WB.CreateAlignedStore(Constant::getNullValue(fpType), elem, elemAlign);
@@ -3543,22 +3539,10 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         F->getParent()->getDataLayout().getTypeAllocSize(fpType);
     Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerB, sizeTy),
                                    ConstantInt::get(sizeTy, elemSize));
-    Value *zeroByte = ConstantInt::get(Type::getInt8Ty(Ctx), 0);
     emitBlasLoop(WB, effOuterB, "zero", [&](Value *j) {
       Value *dBj =
           lookup_with_layout(WB, fpType, nullptr, dB, lddbVal, j, nullptr);
-      Value *dst =
-          dBj->getType()->isIntegerTy()
-              ? WB.CreateIntToPtr(dBj, getInt8PtrTy(Ctx))
-              : castToBlasType(
-                    WB, dBj,
-                    getInt8PtrTy(
-                        Ctx,
-                        cast<PointerType>(dBj->getType())->getAddressSpace()));
-      Type *tys[] = {dst->getType(), rowBytes->getType()};
-      WB.CreateCall(
-          getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
-          {dst, zeroByte, rowBytes, WB.getFalse()});
+      emitBlasZeroBytes(WB, dBj, rowBytes);
     });
     WB.CreateBr(exit);
     WB.SetInsertPoint(solveBB);
@@ -4213,12 +4197,7 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     WB.SetInsertPoint(trailBB);
     // rem > 0 guarantees nb == kNB. Copy uplo triangle of dA[k:k1, k:k1] into
     // zeroed stack panel so gemm never reads the opposite triangle.
-    Value *panelI8 = asBlasElemPtr(WB, panel, Type::getInt8Ty(Ctx));
-    Type *mTys[] = {panelI8->getType(), sizeTy};
-    WB.CreateCall(
-        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, mTys),
-        {panelI8, ConstantInt::get(Type::getInt8Ty(Ctx), 0), panelBytes,
-         WB.getFalse()});
+    emitBlasZeroBytes(WB, panel, panelBytes);
     emitBlasFor(WB, zero, nb, 1, "pi", [&](Value *i) {
       Value *i1 = WB.CreateAdd(i, one);
       emitBlasFor(WB, zero, i1, 1, "pj", [&](Value *j) {
