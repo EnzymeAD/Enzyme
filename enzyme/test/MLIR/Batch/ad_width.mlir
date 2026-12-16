@@ -214,3 +214,63 @@ module {
 
 // CANON-LABEL: func.func @fold_inverse(%arg0: tensor<4x2x3xf64>) -> tensor<4x2x3xf64>
 // CANON-NEXT:    return %arg0 : tensor<4x2x3xf64>
+
+// -----
+
+// Forward-mode and reverse-mode differentiation of enzyme.transpose (width = 1 and width = 2).
+module {
+  func.func private @trans(%x: tensor<4x2x3xf64>) -> tensor<2x3x4xf64> {
+    %0 = enzyme.transpose %x <permutation = [1, 2, 0]> : tensor<4x2x3xf64> -> tensor<2x3x4xf64>
+    return %0 : tensor<2x3x4xf64>
+  }
+
+  func.func @fwd_trans(%x: tensor<4x2x3xf64>, %dx: tensor<4x2x3xf64>) -> tensor<2x3x4xf64> {
+    %0 = enzyme.fwddiff @trans(%x, %dx) <{
+      activity = [#enzyme.activity<enzyme_dup>],
+      ret_activity = [#enzyme.activity<enzyme_dupnoneed>]
+    }> : (tensor<4x2x3xf64>, tensor<4x2x3xf64>) -> tensor<2x3x4xf64>
+    return %0 : tensor<2x3x4xf64>
+  }
+
+  func.func @fwd_trans_vec(%x: tensor<4x2x3xf64>, %dx: tensor<5x4x2x3xf64>) -> tensor<5x2x3x4xf64> {
+    %0 = enzyme.fwddiff @trans(%x, %dx) <{
+      width = 5 : i64,
+      activity = [#enzyme.activity<enzyme_dup>],
+      ret_activity = [#enzyme.activity<enzyme_dupnoneed>]
+    }> : (tensor<4x2x3xf64>, tensor<5x4x2x3xf64>) -> tensor<5x2x3x4xf64>
+    return %0 : tensor<5x2x3x4xf64>
+  }
+
+  func.func @rev_trans(%x: tensor<4x2x3xf64>, %dy: tensor<2x3x4xf64>) -> tensor<4x2x3xf64> {
+    %0 = enzyme.autodiff @trans(%x, %dy) <{
+      activity = [#enzyme.activity<enzyme_active>],
+      ret_activity = [#enzyme.activity<enzyme_activenoneed>]
+    }> : (tensor<4x2x3xf64>, tensor<2x3x4xf64>) -> tensor<4x2x3xf64>
+    return %0 : tensor<4x2x3xf64>
+  }
+
+  func.func @rev_trans_vec(%x: tensor<4x2x3xf64>, %dy: tensor<5x2x3x4xf64>) -> tensor<5x4x2x3xf64> {
+    %0 = enzyme.autodiff @trans(%x, %dy) <{
+      width = 5 : i64,
+      activity = [#enzyme.activity<enzyme_active>],
+      ret_activity = [#enzyme.activity<enzyme_activenoneed>]
+    }> : (tensor<4x2x3xf64>, tensor<5x2x3x4xf64>) -> tensor<5x4x2x3xf64>
+    return %0 : tensor<5x4x2x3xf64>
+  }
+}
+
+// DIFF-LABEL: func.func private @fwddiffetrans(%arg0: tensor<4x2x3xf64>, %arg1: tensor<4x2x3xf64>) -> tensor<2x3x4xf64>
+// DIFF-NEXT:    %[[F1:.*]] = enzyme.transpose %arg1 <permutation = [1, 2, 0]> : tensor<4x2x3xf64> -> tensor<2x3x4xf64>
+// DIFF:         return %[[F1]] : tensor<2x3x4xf64>
+
+// DIFF-LABEL: func.func private @fwddiffe5trans(%arg0: tensor<4x2x3xf64>, %arg1: tensor<5x4x2x3xf64>) -> tensor<5x2x3x4xf64>
+// DIFF-NEXT:    %[[F5:.*]] = enzyme.transpose %arg1 <permutation = [0, 2, 3, 1]> : tensor<5x4x2x3xf64> -> tensor<5x2x3x4xf64>
+// DIFF:         return %[[F5]] : tensor<5x2x3x4xf64>
+
+// DIFF-LABEL: func.func private @diffetrans(%arg0: tensor<4x2x3xf64>, %arg1: tensor<2x3x4xf64>) -> tensor<4x2x3xf64>
+// DIFF:         %[[R1:.*]] = enzyme.transpose %{{.*}} <permutation = [2, 0, 1]> : tensor<2x3x4xf64> -> tensor<4x2x3xf64>
+// DIFF:         return
+
+// DIFF-LABEL: func.func private @diffe5trans(%arg0: tensor<4x2x3xf64>, %arg1: tensor<5x2x3x4xf64>) -> tensor<5x4x2x3xf64>
+// DIFF:         %[[R5:.*]] = enzyme.transpose %{{.*}} <permutation = [0, 3, 1, 2]> : tensor<5x2x3x4xf64> -> tensor<5x4x2x3xf64>
+// DIFF:         return

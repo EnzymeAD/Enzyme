@@ -171,6 +171,18 @@ def ForwardDiffOp : Enzyme_Op<"fwddiff",
       return ::mlir::enzyme::detail::filterGradInputs<ForwardDiffOp, true, true,
                                                       false>(*this);
     }
+
+    /// Collect OpOperands for all shadow inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          ForwardDiffOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<ForwardDiffOp, true>(
+          *this);
+    }
   }];
 }
 
@@ -205,6 +217,17 @@ def AutoDiffOp : Enzyme_Op<"autodiff",
     ::llvm::SmallVector<::mlir::Value> getDifferentialReturns() {
       return ::mlir::enzyme::detail::filterGradInputs<AutoDiffOp, true, false,
                                                       true>(*this);
+    }
+
+    /// Collect OpOperands for all shadow and differential-return inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          AutoDiffOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow/gradient outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<AutoDiffOp, true>(*this);
     }
   }];
 }
@@ -254,6 +277,18 @@ def AutoDiffRegionOp : Enzyme_Op<"autodiff_region", [AutomaticAllocationScope]> 
                                                       false, true>(*this);
     }
 
+    /// Collect OpOperands for all shadow and differential-return inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          AutoDiffRegionOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow/gradient outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<AutoDiffRegionOp, true>(
+          *this);
+    }
+
   }];
 }
 
@@ -281,6 +316,18 @@ def ForwardDiffRegionOp : Enzyme_Op<"fwddiff_region", [AutomaticAllocationScope]
     ::llvm::SmallVector<::mlir::Value> getShadows() {
       return ::mlir::enzyme::detail::filterGradInputs<ForwardDiffRegionOp, true,
                                                       true, false>(*this);
+    }
+
+    /// Collect OpOperands for all shadow inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          ForwardDiffRegionOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<ForwardDiffRegionOp,
+                                                       true>(*this);
     }
 
   }];

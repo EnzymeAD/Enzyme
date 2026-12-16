@@ -115,47 +115,6 @@ makeBatchWidthPerm(int64_t rank, int64_t numBatchDims, bool toWidthFirst) {
   return perm;
 }
 
-// Mark which operands and results of a differentiation op are shadow tensors
-// carrying the vector `width` dimension.
-static LogicalResult classifyDiffShadows(Operation *op, ArrayAttr activity,
-                                         ArrayAttr retActivity, bool isReverse,
-                                         SmallVectorImpl<bool> &isShadowIn,
-                                         SmallVectorImpl<bool> &isShadowOut) {
-  auto isDup = [](Activity a) {
-    return a == Activity::enzyme_dup || a == Activity::enzyme_dupnoneed;
-  };
-  auto isActive = [](Activity a) {
-    return a == Activity::enzyme_active || a == Activity::enzyme_activenoneed;
-  };
-
-  for (auto attr : activity) {
-    isShadowIn.push_back(false);
-    if (isDup(cast<ActivityAttr>(attr).getValue()))
-      isShadowIn.push_back(true);
-  }
-  if (isReverse) {
-    for (auto attr : retActivity)
-      if (isActive(cast<ActivityAttr>(attr).getValue()))
-        isShadowIn.push_back(true);
-  }
-
-  for (auto attr : retActivity) {
-    auto act = cast<ActivityAttr>(attr).getValue();
-    if (act == Activity::enzyme_active || act == Activity::enzyme_dup ||
-        act == Activity::enzyme_const)
-      isShadowOut.push_back(false);
-    if (!isReverse && act != Activity::enzyme_const &&
-        act != Activity::enzyme_constnoneed)
-      isShadowOut.push_back(true);
-  }
-  for (auto attr : activity)
-    if (isActive(cast<ActivityAttr>(attr).getValue()))
-      isShadowOut.push_back(true);
-
-  return success(isShadowIn.size() == op->getNumOperands() &&
-                 isShadowOut.size() == op->getNumResults());
-}
-
 // Batch a vector-mode (width > 1) differentiation op (call- or region-based),
 // permuting shadow operands/results between (batch..., width, inner...) and
 // (width, batch..., inner...).
@@ -167,8 +126,6 @@ static LogicalResult handleVectorDiffOp(
   constexpr bool isRegion =
       std::is_same_v<DiffOpTy, enzyme::ForwardDiffRegionOp> ||
       std::is_same_v<DiffOpTy, enzyme::AutoDiffRegionOp>;
-  constexpr bool isReverse = std::is_same_v<DiffOpTy, enzyme::AutoDiffOp> ||
-                             std::is_same_v<DiffOpTy, enzyme::AutoDiffRegionOp>;
 
   FunctionOpInterface calledFunc;
   if constexpr (!isRegion) {
@@ -178,11 +135,13 @@ static LogicalResult handleVectorDiffOp(
       return failure();
   }
 
-  SmallVector<bool> isShadowIn, isShadowOut;
-  if (failed(classifyDiffShadows(diffOp, diffOp.getActivity(),
-                                 diffOp.getRetActivity(), isReverse, isShadowIn,
-                                 isShadowOut)))
-    return failure();
+  SmallVector<bool> isShadowIn(diffOp->getNumOperands(), false);
+  for (OpOperand *opnd : diffOp.getShadowOperands())
+    isShadowIn[opnd->getOperandNumber()] = true;
+
+  SmallVector<bool> isShadowOut(diffOp->getNumResults(), false);
+  for (OpResult res : diffOp.getShadowResults())
+    isShadowOut[res.getResultNumber()] = true;
 
   int64_t numBatchDims = static_cast<int64_t>(batchSizes.size());
   for (auto [idx, operand] : llvm::enumerate(diffOp->getOperands())) {
@@ -280,20 +239,6 @@ void batchCloneBlock(
       if (succeeded(handleCallOp(callOp, builder, mapper, batchSizes,
                                  batchedFunctionCache)))
         continue;
-    }
-
-    if (auto transOp = dyn_cast<enzyme::TransposeOp>(&src)) {
-      int64_t numBatchDims = static_cast<int64_t>(batchSizes.size());
-      SmallVector<int64_t> perm;
-      perm.reserve(numBatchDims + transOp.getPermutation().size());
-      for (int64_t i = 0; i < numBatchDims; ++i)
-        perm.push_back(i);
-      for (int64_t d : transOp.getPermutation())
-        perm.push_back(d + numBatchDims);
-      auto newTrans = enzyme::TransposeOp::create(
-          builder, transOp.getLoc(), mapper.lookup(transOp.getInput()), perm);
-      mapper.map(transOp.getOutput(), newTrans.getOutput());
-      continue;
     }
 
     auto diffRes =
