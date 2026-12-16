@@ -5841,6 +5841,83 @@ public:
     CallInst *newCall = cast<CallInst>(gutils->getNewFromOriginal(&call));
     Module &M = *call.getParent()->getParent()->getParent();
 
+    if (called && !call.getCalledFunction()) {
+      FunctionType *calledFT = called->getFunctionType();
+      std::string mismatch;
+      raw_string_ostream mss(mismatch);
+      if (call.arg_size() != calledFT->getNumParams()) {
+        mss << "call passes " << call.arg_size()
+            << " argument(s), but callee expects " << calledFT->getNumParams();
+      } else {
+        for (unsigned i = 0; i < calledFT->getNumParams(); ++i) {
+          Type *argTy = call.getArgOperand(i)->getType();
+          Type *paramTy = calledFT->getParamType(i);
+          if (argTy == paramTy)
+            continue;
+          if (!CastInst::isBitCastable(argTy, paramTy) ||
+              !argTy->isPointerTy() || !paramTy->isPointerTy() ||
+              gutils->getWidth() != 1) {
+            mss << "argument " << i << " has type " << *argTy
+                << ", but callee expects " << *paramTy;
+            break;
+          }
+        }
+        if (mss.str().empty() && !call.getType()->isVoidTy() &&
+            call.getType() != calledFT->getReturnType()) {
+          mss << "call expects return type " << *call.getType()
+              << ", but callee returns " << *calledFT->getReturnType();
+        }
+      }
+
+      if (!mss.str().empty()) {
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Cannot differentiate call to '" << called->getName()
+           << "' with mismatched signature: " << mss.str() << "\n"
+           << "  call: " << call << "\n"
+           << "  call type: " << *call.getFunctionType() << "\n"
+           << "  callee type: " << *calledFT;
+
+        bool isForward = Mode == DerivativeMode::ForwardMode ||
+                         Mode == DerivativeMode::ForwardModeError ||
+                         Mode == DerivativeMode::ForwardModeSplit;
+        IRBuilder<> Builder2(&call);
+        IRBuilder<> *ErrBuilder = &BuilderZ;
+        if (isForward) {
+          getForwardBuilder(Builder2);
+          ErrBuilder = &Builder2;
+        } else if (Mode == DerivativeMode::ReverseModeGradient) {
+          getReverseBuilder(Builder2);
+          ErrBuilder = &Builder2;
+        }
+        Value *rval =
+            EmitNoDerivativeError(ss.str(), call, gutils, *ErrBuilder);
+        if (auto ifound = gutils->invertedPointers.find(&call);
+            ifound != gutils->invertedPointers.end()) {
+          if (isa<PHINode>(&*ifound->second))
+            resolveShadowPlaceholder(call, rval);
+        } else if (!gutils->isConstantValue(&call)) {
+          if (isForward) {
+            if (!rval)
+              rval =
+                  Constant::getNullValue(gutils->getShadowType(call.getType()));
+            setDiffe(&call, rval, *ErrBuilder);
+          } else if (Mode != DerivativeMode::ReverseModePrimal &&
+                     subretType == DIFFE_TYPE::OUT_DIFF) {
+            if (Mode == DerivativeMode::ReverseModeCombined)
+              getReverseBuilder(Builder2);
+            setDiffe(
+                &call,
+                Constant::getNullValue(gutils->getShadowType(call.getType())),
+                Builder2);
+          }
+        }
+        if (Mode != DerivativeMode::ReverseModePrimal)
+          eraseIfUnused(call);
+        return;
+      }
+    }
+
     bool foreignFunction = called == nullptr;
 
     FnTypeInfo nextTypeInfo(called);
@@ -6072,6 +6149,13 @@ public:
 
       auto Defs = gutils->getInvertedBundles(&call, BundleTypes, Builder2,
                                              /*lookup*/ false);
+
+      if (!call.getCalledFunction()) {
+        for (unsigned i = 0; i < args.size() && i < FT->getNumParams(); ++i)
+          if (args[i]->getType() != FT->getParamType(i) &&
+              CastInst::isBitCastable(args[i]->getType(), FT->getParamType(i)))
+            args[i] = Builder2.CreateBitCast(args[i], FT->getParamType(i));
+      }
 
       CallInst *diffes = Builder2.CreateCall(FT, newcalled, args, Defs);
       diffes->setCallingConv(call.getCallingConv());
@@ -6570,7 +6654,9 @@ public:
         for (unsigned i = 0; i < pre_args.size(); ++i) {
           if (pre_args[i]->getType() == FT->getParamType(i))
             continue;
-          else if (!call.getCalledFunction())
+          else if (!call.getCalledFunction() &&
+                   CastInst::isBitCastable(pre_args[i]->getType(),
+                                           FT->getParamType(i)))
             pre_args[i] =
                 BuilderZ.CreateBitCast(pre_args[i], FT->getParamType(i));
           else
@@ -7059,7 +7145,8 @@ public:
     for (unsigned i = 0; i < args.size(); ++i) {
       if (args[i]->getType() == FT->getParamType(i))
         continue;
-      else if (!call.getCalledFunction())
+      else if (!call.getCalledFunction() &&
+               CastInst::isBitCastable(args[i]->getType(), FT->getParamType(i)))
         args[i] = Builder2.CreateBitCast(args[i], FT->getParamType(i));
       else
         goto badfn;
