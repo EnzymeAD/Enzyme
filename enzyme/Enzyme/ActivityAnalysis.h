@@ -107,6 +107,11 @@ private:
   /// Values that may contain derivative information
   ScopedPtrSet<llvm::Value *, 2> ActiveValues;
 
+  /// Values currently assumed active by this or an enclosing hypothesis.
+  /// They must not be erased from ActiveValues and re-evaluated until the
+  /// hypothesis finishes and merges back into its parent.
+  ScopedPtrSet<llvm::Value *, 2> AssumedActiveValues;
+
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
   /// activity.
@@ -162,6 +167,7 @@ private:
         ConstantInstructions(Other.ConstantInstructions),
         ActiveInstructions(Other.ActiveInstructions),
         ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        AssumedActiveValues(Other.AssumedActiveValues),
         DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);

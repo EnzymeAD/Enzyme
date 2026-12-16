@@ -2096,6 +2096,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                 std::shared_ptr<ActivityAnalyzer>(
                     new ActivityAnalyzer(*this, directions));
             Hypothesis->ActiveValues.insert(Val);
+            Hypothesis->AssumedActiveValues.insert(Val);
             Instruction *LoadReval = nullptr;
             Value *ValReval = nullptr;
             if (Hypothesis->isValueInactiveFromUsers(TR, TmpOrig,
@@ -2217,6 +2218,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
               std::shared_ptr<ActivityAnalyzer>(
                   new ActivityAnalyzer(*this, directions));
           Hypothesis->ActiveValues.insert(Val);
+          Hypothesis->AssumedActiveValues.insert(Val);
           Instruction *LoadReval = nullptr;
           Value *ValLoadReval = nullptr;
           if (Hypothesis->isValueInactiveFromUsers(TR, TmpOrig,
@@ -2303,6 +2305,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
     auto Hypothesis = std::unique_ptr<ActivityAnalyzer>(
         new ActivityAnalyzer(*this, directions));
     Hypothesis->ActiveValues.insert(Val);
+    Hypothesis->AssumedActiveValues.insert(Val);
     if (auto VI = dyn_cast<Instruction>(Val)) {
       if (UpHypothesis->isInstructionInactiveFromOrigin(TR, VI, true)) {
         Hypothesis->DeducingPointers.insert(Val);
@@ -4047,6 +4050,10 @@ void ActivityAnalyzer::InsertConstantInstruction(TypeResults const &TR,
   auto set = std::move(ReEvaluateValueIfInactiveInst[I]);
   ReEvaluateValueIfInactiveInst.erase(I);
   for (auto toeval : set) {
+    if (AssumedActiveValues.count(toeval)) {
+      ReEvaluateValueIfInactiveInst[I].insert(toeval);
+      continue;
+    }
     if (!ActiveValues.count(toeval))
       continue;
     ActiveValues.erase(toeval);
@@ -4075,6 +4082,10 @@ void ActivityAnalyzer::InsertConstantValue(TypeResults const &TR,
       auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
       ReEvaluateValueIfInactiveValue.erase(V);
       for (auto toeval : set) {
+        if (AssumedActiveValues.count(toeval)) {
+          ReEvaluateValueIfInactiveValue[V].insert(toeval);
+          continue;
+        }
         if (!ActiveValues.count(toeval))
           continue;
         ActiveValues.erase(toeval);

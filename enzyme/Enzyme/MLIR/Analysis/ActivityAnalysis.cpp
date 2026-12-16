@@ -2202,6 +2202,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         std::shared_ptr<mlir::enzyme::ActivityAnalyzer>(
             new mlir::enzyme::ActivityAnalyzer(*this, directions));
     Hypothesis->ActiveValues.insert(Val);
+    Hypothesis->AssumedActiveValues.insert(Val);
     if (!getFunctionIfArgument(Val)) {
       for (Value V : DeducingPointers) {
         UpHypothesis->InsertConstantValue(TR, V);
@@ -3874,6 +3875,10 @@ void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
   auto set = std::move(ReEvaluateValueIfInactiveOp[I]);
   ReEvaluateValueIfInactiveOp.erase(I);
   for (Value toeval : set) {
+    if (AssumedActiveValues.count(toeval)) {
+      ReEvaluateValueIfInactiveOp[I].insert(toeval);
+      continue;
+    }
     if (!ActiveValues.count(toeval))
       continue;
     ActiveValues.erase(toeval);
@@ -3892,6 +3897,10 @@ void mlir::enzyme::ActivityAnalyzer::InsertConstantValue(MTypeResults const &TR,
     auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
     ReEvaluateValueIfInactiveValue.erase(V);
     for (auto toeval : set) {
+      if (AssumedActiveValues.count(toeval)) {
+        ReEvaluateValueIfInactiveValue[V].insert(toeval);
+        continue;
+      }
       if (!ActiveValues.count(toeval))
         continue;
       ActiveValues.erase(toeval);
