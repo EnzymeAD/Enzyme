@@ -2649,6 +2649,17 @@ void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
+/// Emit y = beta * y for the n elements of the vector y with increment incy,
+/// for the BLAS library called by \p calledName. Unlike scal, this clears y
+/// without reading it if beta is zero, and scales it if incy is negative.
+/// \p args are [handle,] n, beta, y, incy.
+void callVecScal(llvm::IRBuilder<> &B, BlasInfo blas,
+                 llvm::StringRef calledName, llvm::Type *blasFPType,
+                 llvm::Type *blasIntType, llvm::Type *vecType,
+                 llvm::ArrayRef<llvm::Value *> args,
+                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                 llvm::Value *cond = nullptr);
+
 /// Emit dB += alpha * op(tri(dA)) * B if side is left, and
 /// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
 /// that uplo selects, without its diagonal if diag is unit.

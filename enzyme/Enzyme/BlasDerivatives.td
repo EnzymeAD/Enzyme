@@ -213,6 +213,13 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
   string unused = _tmp;
 }
 
+// (VecScal $n, beta, y):
+// y = beta * y for the n elements of y. Unlike scal, this clears y without
+// reading it if beta is zero, and scales it if its increment is negative.
+class VecScal<string _tmp> : BlasHelper<"callVecScal"> {
+  string unused = _tmp;
+}
+
 // (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB[, guardAlpha]):
 // dB += alpha * op(tri(dA)) * B if side is left, and
 // dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
@@ -357,8 +364,8 @@ def axpby : CallBlasPattern<
                 [(BlasCall<"dot"> $n, (Shadow $y), $x),
                  (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
                  (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
-                 (BlasCall<"scal"> $n, $beta, (Shadow $y))],
-                (Seq<[], []> (BlasCall<"scal"> $n, $beta, (Shadow $y)),
+                 (VecScal<""> $n, $beta, (Shadow $y))],
+                (Seq<[], []> (VecScal<""> $n, $beta, (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y)),
                     (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))>;
@@ -392,7 +399,7 @@ def copy : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   ],
                   (Seq<[], ["beta1"]>
                     (BlasCall<"copy"> (FirstUse<"beta1"> $n, $n), (Shadow $x), (Shadow $y)),
-                    (FirstUse<"beta1"> (BlasCall<"scal"> $n, Constant<"0">, (Shadow $y)))
+                    (FirstUse<"beta1"> (VecScal<""> $n, Constant<"0.0">, (Shadow $y)))
                   )
                   >;
 
@@ -429,13 +436,13 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
                   /* A      */  (BlasCall<"ger">  $layout, $m, $n, $alpha, (Rows $transa, (Concat (Shadow $y), $x), (Concat $x, (Shadow $y))), (Shadow $A)),
                   /* x      */  (BlasCall<"gemv"> $layout, transpose<"transa">, $m, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $m, $m), (Shadow $y), Constant<"1.0">, (Shadow $x)),
                   /* beta   */  (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), input<"y">),
-                  /* y      */  (BlasCall<"scal"> (Rows $transa, $m, $n), $beta, (Shadow $y))
+                  /* y      */  (VecScal<""> (Rows $transa, $m, $n), $beta, (Shadow $y))
                   ],
                   (Seq<[], ["beta1"]>
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,                   $A, (ld $A, Char<"N">, $lda, $m, $m),  (Shadow $x), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,          (Shadow $A),                                             $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, (Shadow $alpha),          $A, (ld $A, Char<"N">, $lda, $m, $m),           $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
-                    (FirstUse<"beta1"> (BlasCall<"scal"> (Rows $transa, $m, $n), $beta, (Shadow $y))),
+                    (FirstUse<"beta1"> (VecScal<""> (Rows $transa, $m, $n), $beta, (Shadow $y))),
                     (BlasCall<"axpy"> (Rows $transa, $m, $n), (Shadow $beta), $y, (Shadow $y))
                   )
                   >;
@@ -684,7 +691,7 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                         ),
                         /*x*/ (BlasCall<"symv"> $layout, $uplo, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"1.0">, (Shadow $x)),
                         /*beta*/ (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
-                        /*y*/ (BlasCall<"scal"> $n, $beta, (Shadow $y))
+                        /*y*/ (VecScal<""> $n, $beta, (Shadow $y))
                    ],
                   // FWD: dy = dalpha A x + alpha dA x + alpha A dx + dbeta y + beta dy
 
@@ -699,7 +706,7 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                     (BlasCall<"symv"> $layout, $uplo, $n, (Shadow $alpha),                   $A, (ld $A, Char<"N">, $lda, $n, $n),  $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
 
                     // (beta dy)
-                    (FirstUse<"beta1"> (BlasCall<"scal"> $n, $beta, (Shadow $y))),
+                    (FirstUse<"beta1"> (VecScal<""> $n, $beta, (Shadow $y))),
 
                     // dbeta y
                     (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y))
@@ -790,7 +797,7 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                     (DiagUpdateSPMV<""> $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap))),
                   /* x     */ (BlasCall<"spmv"> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), Constant<"1.0">, (Shadow $x)),
                   /* beta  */ (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
-                  /* y     */ (BlasCall<"scal"> $n, $beta, (Shadow $y))
+                  /* y     */ (VecScal<""> $n, $beta, (Shadow $y))
                   ]
                   >;
 
