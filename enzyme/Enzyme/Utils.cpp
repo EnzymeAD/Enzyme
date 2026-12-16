@@ -3463,7 +3463,180 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
-static constexpr int64_t kTriRankKNB = 64;
+static constexpr int64_t kTriRankKNB = 128;
+
+/// Returns (creating if needed) an internal non-inlined wrapper that allocates
+/// a single stack-resident diagonal tile of size kTriRankKNB x kTriRankKNB and
+/// invokes a recursive divide-and-conquer helper accumulating
+/// alpha * op1 * op2^T (left) or alpha * op1^T * op2 (!left) into the uplo
+/// triangle of dA.
+static Function *getOrInsertTriRankKBlk(Module &M, const BlasHelperABI &abi,
+                                        ArrayRef<Value *> args) {
+  LLVMContext &Ctx = M.getContext();
+  std::string suffix =
+      "_" + abi.blas.prefix + abi.blas.floatType + abi.blas.suffix;
+  if (startsWith(abi.calledName, "ejl")) {
+    auto &&[ejlPrefix, ejlName, ejlPostfix] = tripleSplitDollar(abi.calledName);
+    (void)ejlName;
+    suffix += "_" + ejlPrefix.str() + "_" + ejlPostfix.str();
+  }
+  SmallVector<Type *, 20> blkTys;
+  for (Value *v : args) {
+    blkTys.push_back(v->getType());
+    appendTypeKey(suffix, v->getType());
+  }
+  std::string blkName = "__enzyme_tri_rank_k_blk" + suffix;
+  FunctionType *blkFT = FunctionType::get(Type::getVoidTy(Ctx), blkTys, false);
+  Function *FBlk =
+      cast<Function>(M.getOrInsertFunction(blkName, blkFT).getCallee());
+  if (!FBlk->empty())
+    return FBlk;
+
+  FBlk->setLinkage(Function::LinkageTypes::InternalLinkage);
+  FBlk->addFnAttr(Attribute::NoUnwind);
+  FBlk->addFnAttr(Attribute::NoInline);
+
+  // Recursive helper takes the same arguments plus the caller's diagTmp buffer.
+  SmallVector<Type *, 21> recTys(blkTys.begin(), blkTys.end());
+  recTys.push_back(abi.vecType);
+  std::string recName = "__enzyme_tri_rank_k_rec" + suffix;
+  FunctionType *recFT = FunctionType::get(Type::getVoidTy(Ctx), recTys, false);
+  Function *FRec =
+      cast<Function>(M.getOrInsertFunction(recName, recFT).getCallee());
+  if (FRec->empty()) {
+    FRec->setLinkage(Function::LinkageTypes::InternalLinkage);
+    FRec->addFnAttr(Attribute::NoUnwind);
+
+    Type *fpType = abi.fpType;
+    IntegerType *intType = abi.intType;
+    const DataLayout &DL = M.getDataLayout();
+    const Align elemAlign = DL.getABITypeAlign(fpType->getScalarType());
+    Value *zero = ConstantInt::get(intType, 0);
+    Value *one = ConstantInt::get(intType, 1);
+    Value *nbConst = ConstantInt::get(intType, kTriRankKNB);
+
+    unsigned idx = 0;
+    Value *lead = abi.cblas() ? FRec->getArg(idx++) : nullptr;
+    Value *layout = abi.cblas() ? lead : nullptr;
+    Value *left = FRec->getArg(idx++);
+    Value *lower = FRec->getArg(idx++);
+    Value *startsAtDiag = FRec->getArg(idx++);
+    Value *sz = FRec->getArg(idx++);
+    Value *blasP = FRec->getArg(idx++);
+    Value *alpha = FRec->getArg(idx++);
+    Value *op1 = FRec->getArg(idx++);
+    Value *ld1 = FRec->getArg(idx++);
+    Value *ld1Val = FRec->getArg(idx++);
+    Value *op2 = FRec->getArg(idx++);
+    Value *ld2 = FRec->getArg(idx++);
+    Value *ld2Val = FRec->getArg(idx++);
+    Value *dA = FRec->getArg(idx++);
+    Value *ldda = FRec->getArg(idx++);
+    Value *lddaVal = FRec->getArg(idx++);
+    Value *trans1 = FRec->getArg(idx++);
+    Value *trans2 = FRec->getArg(idx++);
+    Value *diagTmp = FRec->getArg(idx++);
+
+    BasicBlock *entry = BasicBlock::Create(Ctx, "entry", FRec);
+    BasicBlock *baseBB = BasicBlock::Create(Ctx, "base", FRec);
+    BasicBlock *recBB = BasicBlock::Create(Ctx, "recurse", FRec);
+    IRBuilder<> EB(entry);
+    EB.CreateCondBr(EB.CreateICmpSLE(sz, nbConst), baseBB, recBB);
+
+    // Base case (sz <= kTriRankKNB): single gemm into diagTmp + inline
+    // stride-1 triangular accumulation into dA.
+    IRBuilder<> BB(baseBB);
+    Value *blasSz = abi.intArg(BB, sz, "sz");
+    Value *fpZero = abi.fpArg(BB, 0.0, "fp.zero");
+    abi.call(BB, "gemm", 2, lead,
+             {trans1, trans2, blasSz, blasSz, blasP, alpha, op1, ld1, op2, ld2,
+              fpZero, diagTmp, blasSz});
+    Value *srcPtr = asBlasElemPtr(BB, diagTmp, fpType);
+    Value *dstPtr = asBlasElemPtr(BB, dA, fpType);
+    emitBlasFor(BB, zero, sz, 1, "trk.add.t", [&](Value *t) {
+      Value *lenFromDiag = BB.CreateSub(sz, t);
+      Value *lenToDiag = BB.CreateAdd(t, one);
+      Value *len = BB.CreateSelect(startsAtDiag, lenFromDiag, lenToDiag, "len");
+      Value *shift = BB.CreateSelect(startsAtDiag, t, zero, "shift");
+      Value *tSz = BB.CreateMul(t, sz);
+      Value *srcOff = BB.CreateAdd(shift, tSz);
+      Value *tLd = BB.CreateMul(t, lddaVal);
+      Value *dstOff = BB.CreateAdd(shift, tLd);
+      Value *srcBase = BB.CreateInBoundsGEP(fpType, srcPtr, srcOff);
+      Value *dstBase = BB.CreateInBoundsGEP(fpType, dstPtr, dstOff);
+      IRBuilder<>::FastMathFlagGuard FMFG(BB);
+      BB.setFastMathFlags(getFast());
+      emitBlasLoop(BB, len, "trk.add.i", [&](Value *i) {
+        Value *sElemPtr = BB.CreateInBoundsGEP(fpType, srcBase, i);
+        Value *sElem = BB.CreateAlignedLoad(fpType, sElemPtr, elemAlign);
+        Value *dElemPtr = BB.CreateInBoundsGEP(fpType, dstBase, i);
+        Value *dElem = BB.CreateAlignedLoad(fpType, dElemPtr, elemAlign);
+        Value *sum = BB.CreateFAdd(dElem, sElem);
+        BB.CreateAlignedStore(sum, dElemPtr, elemAlign);
+      });
+    });
+    BB.CreateRetVoid();
+
+    // Recursive case (sz > kTriRankKNB): split sz = m1 + m2, perform one
+    // large off-diagonal gemm, and recurse on both diagonal sub-triangles.
+    IRBuilder<> RB(recBB);
+    auto lookupOp = [&](Value *base, Value *ld, Value *pos) {
+      Value *r = RB.CreateSelect(left, pos, zero);
+      Value *c = RB.CreateSelect(left, zero, pos);
+      return lookup_with_layout(RB, fpType, layout, base, ld, r, c);
+    };
+    Value *m1 = RB.CreateLShr(sz, one, "m1");
+    Value *m2 = RB.CreateSub(sz, m1, "m2");
+    Value *op1R = lookupOp(op1, ld1Val, m1);
+    Value *op2R = lookupOp(op2, ld2Val, m1);
+    Value *blasM1 = abi.intArg(RB, m1, "m1");
+    Value *blasM2 = abi.intArg(RB, m2, "m2");
+    Value *fpOne = abi.fpArg(RB, 1.0, "fp.one");
+    Value *gmM = RB.CreateSelect(lower, blasM2, blasM1);
+    Value *gmN = RB.CreateSelect(lower, blasM1, blasM2);
+    Value *gmA = RB.CreateSelect(lower, op1R, op1);
+    Value *gmB = RB.CreateSelect(lower, op2, op2R);
+    Value *offR = RB.CreateSelect(lower, m1, zero);
+    Value *offC = RB.CreateSelect(lower, zero, m1);
+    Value *dAOff =
+        lookup_with_layout(RB, fpType, layout, dA, lddaVal, offR, offC);
+    abi.call(RB, "gemm", 2, lead,
+             {trans1, trans2, gmM, gmN, blasP, alpha, gmA, ld1, gmB, ld2, fpOne,
+              dAOff, ldda});
+
+    auto emitRecCall = [&](Value *subSz, Value *subOp1, Value *subOp2,
+                           Value *subDA) {
+      SmallVector<Value *, 21> recArgs;
+      if (abi.cblas())
+        recArgs.push_back(lead);
+      recArgs.append({left, lower, startsAtDiag, subSz, blasP, alpha, subOp1,
+                      ld1, ld1Val, subOp2, ld2, ld2Val, subDA, ldda, lddaVal,
+                      trans1, trans2, diagTmp});
+      RB.CreateCall(FRec, recArgs);
+    };
+    emitRecCall(m1, op1, op2, dA);
+    Value *dA11 = lookup_with_layout(RB, fpType, layout, dA, lddaVal, m1, m1);
+    emitRecCall(m2, op1R, op2R, dA11);
+    RB.CreateRetVoid();
+    verifyBlasHelper(FRec);
+  }
+
+  BasicBlock *blkEntry = BasicBlock::Create(Ctx, "entry", FBlk);
+  IRBuilder<> BB(blkEntry);
+  AllocaInst *diagTmp =
+      BB.CreateAlloca(ArrayType::get(abi.fpType, kTriRankKNB * kTriRankKNB),
+                      nullptr, "trk.diag.tmp");
+  diagTmp->setAlignment(Align(16));
+  Value *diagTmpArg = castToBlasType(BB, diagTmp, abi.vecType);
+  SmallVector<Value *, 21> recArgs;
+  for (Argument &arg : FBlk->args())
+    recArgs.push_back(&arg);
+  recArgs.push_back(diagTmpArg);
+  BB.CreateCall(FRec, recArgs);
+  BB.CreateRetVoid();
+  verifyBlasHelper(FBlk);
+  return FBlk;
+}
 
 /// Accumulates alpha * op1 * op2^T (left) or alpha * op1^T * op2 (!left) into
 /// the uplo triangle of k x k matrix dA, shifted by diagShift (0 or 1) to skip
@@ -3474,8 +3647,7 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
                                Value *alpha, Value *op1, Value *ld1,
                                Value *ld1Val, Value *op2, Value *ld2,
                                Value *ld2Val, Value *dA, Value *ldda,
-                               Value *lddaVal, Type *flagTy,
-                               AllocaInst *diagTmp) {
+                               Value *lddaVal, Type *flagTy) {
   LLVMContext &Ctx = WB.getContext();
   Function *F = WB.GetInsertBlock()->getParent();
   Type *fpType = abi.fpType;
@@ -3525,23 +3697,6 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
   Value *trans2 = WB.CreateSelect(left, transT, transN, "trans2");
   Value *blasP = abi.intArg(WB, pVal, "p");
 
-  auto emitTriAddLoop = [&](Value *srcBase, Value *srcLd, Value *dstBase,
-                            Value *sz, StringRef name) {
-    emitBlasLoop(WB, sz, name, [&](Value *t) {
-      Value *shift = WB.CreateSelect(startsAtDiag, t, zero, "shift");
-      Value *lenFromDiag = WB.CreateSub(sz, t);
-      Value *lenToDiag = WB.CreateAdd(t, one);
-      Value *len = WB.CreateSelect(startsAtDiag, lenFromDiag, lenToDiag, "len");
-      Value *blasLen = abi.intArg(WB, len, "len");
-      Value *src =
-          lookup_with_layout(WB, fpType, nullptr, srcBase, srcLd, shift, t);
-      Value *dst =
-          lookup_with_layout(WB, fpType, nullptr, dstBase, lddaVal, shift, t);
-      abi.call(WB, "axpy", 0, lead,
-               {blasLen, fpOne, src, blasOne, dst, blasOne});
-    });
-  };
-
   if (abi.onDevice()) {
     Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
     Value *kSz = WB.CreateZExtOrTrunc(effK, sizeTy);
@@ -3550,7 +3705,19 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
     abi.call(WB, "gemm", 2, lead,
              {trans1, trans2, blasK, blasK, blasP, alpha, op1Sub, ld1, op2Sub,
               ld2, fpZero, tri.arg, blasK});
-    emitTriAddLoop(tri.arg, effK, dASub, effK, "trk.add");
+    emitBlasLoop(WB, effK, "trk.add", [&](Value *t) {
+      Value *shift = WB.CreateSelect(startsAtDiag, t, zero, "shift");
+      Value *lenFromDiag = WB.CreateSub(effK, t);
+      Value *lenToDiag = WB.CreateAdd(t, one);
+      Value *len = WB.CreateSelect(startsAtDiag, lenFromDiag, lenToDiag, "len");
+      Value *blasLen = abi.intArg(WB, len, "len");
+      Value *src =
+          lookup_with_layout(WB, fpType, nullptr, tri.arg, effK, shift, t);
+      Value *dst =
+          lookup_with_layout(WB, fpType, nullptr, dASub, lddaVal, shift, t);
+      abi.call(WB, "axpy", 0, lead,
+               {blasLen, fpOne, src, blasOne, dst, blasOne});
+    });
     abi.freeTmp(WB, tri);
     WB.CreateBr(doneBB);
     WB.SetInsertPoint(doneBB);
@@ -3590,47 +3757,17 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
   });
   WB.CreateBr(doneBB);
 
-  // p > 1: blocked gemm with stack-allocated diagonal tile of size kTriRankKNB.
+  // p > 1: recursive divide-and-conquer gemm with a single stack-allocated
+  // kTriRankKNB x kTriRankKNB diagonal tile.
   WB.SetInsertPoint(blkBB);
-  Value *nbConst = ConstantInt::get(intType, kTriRankKNB);
-  Value *diagTmpArg = castToBlasType(WB, diagTmp, abi.vecType);
-  emitBlasFor(WB, zero, effK, kTriRankKNB, "trk.b", [&](Value *b) {
-    Value *avail = WB.CreateSub(effK, b);
-    Value *bs =
-        WB.CreateSelect(WB.CreateICmpSLT(avail, nbConst), avail, nbConst, "bs");
-    Value *b1 = WB.CreateAdd(b, bs);
-    Value *rem = WB.CreateSub(effK, b1, "rem");
-    Value *blasBs = abi.intArg(WB, bs, "bs");
-    Value *op1B = lookupOp(op1Sub, ld1Val, b);
-    Value *op2B = lookupOp(op2Sub, ld2Val, b);
-    abi.call(WB, "gemm", 2, lead,
-             {trans1, trans2, blasBs, blasBs, blasP, alpha, op1B, ld1, op2B,
-              ld2, fpZero, diagTmpArg, blasBs});
-    Value *dAB = lookup_with_layout(WB, fpType, layout, dASub, lddaVal, b, b);
-    emitTriAddLoop(diagTmpArg, bs, dAB, bs, "trk.diag");
-
-    BasicBlock *offBB = BasicBlock::Create(Ctx, "trk.off", F);
-    BasicBlock *contBB = BasicBlock::Create(Ctx, "trk.b.cont", F);
-    WB.CreateCondBr(WB.CreateICmpSGT(rem, zero), offBB, contBB);
-
-    WB.SetInsertPoint(offBB);
-    Value *blasRem = abi.intArg(WB, rem, "rem");
-    Value *op1R = lookupOp(op1Sub, ld1Val, b1);
-    Value *op2R = lookupOp(op2Sub, ld2Val, b1);
-    Value *gmM = WB.CreateSelect(lower, blasRem, blasBs);
-    Value *gmN = WB.CreateSelect(lower, blasBs, blasRem);
-    Value *gmA = WB.CreateSelect(lower, op1R, op1B);
-    Value *gmB = WB.CreateSelect(lower, op2B, op2R);
-    Value *offR = WB.CreateSelect(lower, b1, b);
-    Value *offC = WB.CreateSelect(lower, b, b1);
-    Value *dAOff =
-        lookup_with_layout(WB, fpType, layout, dASub, lddaVal, offR, offC);
-    abi.call(WB, "gemm", 2, lead,
-             {trans1, trans2, gmM, gmN, blasP, alpha, gmA, ld1, gmB, ld2, fpOne,
-              dAOff, ldda});
-    WB.CreateBr(contBB);
-    WB.SetInsertPoint(contBB);
-  });
+  SmallVector<Value *, 20> blkArgs;
+  if (abi.cblas())
+    blkArgs.push_back(lead);
+  blkArgs.append({left, lower, startsAtDiag, effK, blasP, alpha, op1Sub, ld1,
+                  ld1Val, op2Sub, ld2, ld2Val, dASub, ldda, lddaVal, trans1,
+                  trans2});
+  Function *FBlk = getOrInsertTriRankKBlk(*F->getParent(), abi, blkArgs);
+  WB.CreateCall(FBlk, blkArgs);
   WB.CreateBr(doneBB);
   WB.SetInsertPoint(doneBB);
 }
@@ -3672,13 +3809,6 @@ void callTriRankKUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
   IRBuilder<> WB(entry);
-  AllocaInst *diagTmp = nullptr;
-  if (!abi.onDevice()) {
-    diagTmp =
-        WB.CreateAlloca(ArrayType::get(abi.fpType, kTriRankKNB * kTriRankKNB),
-                        nullptr, "trk.diag.tmp");
-    diagTmp->setAlignment(Align(16));
-  }
   Value *zero = ConstantInt::get(intType, 0);
   Value *one = ConstantInt::get(intType, 1);
   Value *mVal = load_if_ref(WB, intType, m, byRef);
@@ -3703,7 +3833,7 @@ void callTriRankKUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   emitTriRankKUpdate(WB, abi, lead, left, lower, diagShift, kVal, pVal, alpha,
                      op1, ld1, ld1Val, op2, ld2, ld2Val, dA, ldda, lddaVal,
-                     uplo->getType(), diagTmp);
+                     uplo->getType());
   WB.CreateRetVoid();
   verifyBlasHelper(F);
 }
@@ -3829,14 +3959,6 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   //   (L, N): -W * X^T    (L, T): -X * W^T
   //   (R, N): -X^T * W    (R, T): -W^T * X
   WB.SetInsertPoint(updA);
-  AllocaInst *diagTmp = nullptr;
-  if (!abi.onDevice()) {
-    IRBuilder<> AllocaB(&F->getEntryBlock().front());
-    diagTmp =
-        AllocaB.CreateAlloca(ArrayType::get(fpType, kTriRankKNB * kTriRankKNB),
-                             nullptr, "trk.diag.tmp");
-    diagTmp->setAlignment(Align(16));
-  }
   Value *fpNegOne = abi.fpArg(WB, -1.0, "fp.negone");
   Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
   Value *wFirst = WB.CreateICmpEQ(left, normal, "w.first");
@@ -3848,7 +3970,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *ld2Val = WB.CreateSelect(wFirst, ldxVal, lddbVal, "ld2.val");
   emitTriRankKUpdate(WB, abi, lead, left, lower, diagShift, kVal, pVal,
                      fpNegOne, op1, ld1, ld1Val, op2, ld2, ld2Val, dA, ldda,
-                     lddaVal, transa->getType(), diagTmp);
+                     lddaVal, transa->getType());
   WB.CreateBr(scaleB);
 
   WB.SetInsertPoint(scaleB);
@@ -3912,12 +4034,6 @@ void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *one = ConstantInt::get(intType, 1);
 
   IRBuilder<> EB(entry);
-  AllocaInst *diagTmp = nullptr;
-  if (!abi.onDevice()) {
-    diagTmp = EB.CreateAlloca(ArrayType::get(fpType, kTriRankKNB * kTriRankKNB),
-                              nullptr, "potrs.diag.tmp");
-    diagTmp->setAlignment(Align(16));
-  }
   Value *nVal = load_if_ref(EB, intType, n, byRef);
   Value *nrhsVal = load_if_ref(EB, intType, nrhs, byRef);
   Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
@@ -3989,7 +4105,7 @@ void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *ld2V = WB.CreateSelect(lower, ldbV, ldaV);
     emitTriRankKUpdate(WB, abi, lead, WB.getTrue(), lower, zero, nVal, nrhsVal,
                        fpNegOne, op1, ld1, ld1V, op2, ld2, ld2V, dA, ldda,
-                       lddaVal, flagTy, diagTmp);
+                       lddaVal, flagTy);
   };
   emitSolveInPlace(transF, "s1");
   emitOuter(X, ldx, ldxVal, dB, lddb, lddbVal);
@@ -4286,7 +4402,7 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *ldda = F->getArg(off + 5);
   Value *info = F->getArg(off + 6);
 
-  constexpr int64_t kNB = 32;
+  constexpr int64_t kNB = 64;
   LLVMContext &Ctx = F->getContext();
   const DataLayout &DL = F->getParent()->getDataLayout();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -4296,13 +4412,21 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *zero = ConstantInt::get(intType, 0);
   Value *one = ConstantInt::get(intType, 1);
   Value *nbConst = ConstantInt::get(intType, kNB);
-  Value *twoReal = ConstantFP::get(realTy, 2.0);
+  Value *oneReal = ConstantFP::get(realTy, 1.0);
+  Value *negOneReal = ConstantFP::get(realTy, -1.0);
+  Value *halfReal = ConstantFP::get(realTy, 0.5);
   Value *zeroReal = ConstantFP::get(realTy, 0.0);
 
   IRBuilder<> EB(entry);
   AllocaInst *panel = EB.CreateAlloca(ArrayType::get(fpType, kNB * kNB),
                                       nullptr, "potrf.panel");
   panel->setAlignment(Align(16));
+  AllocaInst *vBuf =
+      EB.CreateAlloca(ArrayType::get(fpType, kNB), nullptr, "potrf.v");
+  vBuf->setAlignment(Align(16));
+  AllocaInst *dvBuf =
+      EB.CreateAlloca(ArrayType::get(fpType, kNB), nullptr, "potrf.dv");
+  dvBuf->setAlignment(Align(16));
   Value *nVal = load_if_ref(EB, intType, n, byRef);
   Value *empty = EB.CreateICmpSLE(nVal, zero);
   BasicBlock *nonEmpty = BasicBlock::Create(Ctx, "nonempty", F);
@@ -4323,9 +4447,19 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   IRBuilder<> WB(work);
   Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Value *rowMajor =
+      layout ? WB.CreateICmpEQ(layout, ConstantInt::get(layout->getType(), 101))
+             : WB.getFalse();
+  // In col-major lower or row-major upper, stored triangle slice j spans
+  // [j, nb); in col-major upper or row-major lower, it spans [p + 1, j + 1).
+  Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
+  Value *imSign =
+      isComplex ? WB.CreateSelect(startsAtDiag, oneReal, negOneReal) : nullptr;
   Value *ldaVal = load_if_ref(WB, intType, lda, byRef);
   Value *lddaVal = load_if_ref(WB, intType, ldda, byRef);
   Value *panelArg = castToBlasType(WB, panel, vecType);
+  Value *vBufPtr = asBlasElemPtr(WB, vBuf, fpType);
+  Value *dvBufPtr = asBlasElemPtr(WB, dvBuf, fpType);
   Value *blasNB = abi.intArg(WB, nbConst, "nb");
   Type *flagTy = uplo->getType();
   Value *sideL = abi.sideArg(WB, flagTy, /*isLeft=*/true);
@@ -4371,13 +4505,6 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *im = B.CreateFMul(cimag(B, z), s);
     return cmake(B, re, im);
   };
-  auto cdivReal = [&](IRBuilder<> &B, Value *z, Value *s) {
-    if (!isComplex)
-      return B.CreateFDiv(z, s);
-    Value *re = B.CreateFDiv(creal(B, z), s);
-    Value *im = B.CreateFDiv(cimag(B, z), s);
-    return cmake(B, re, im);
-  };
   auto cmulConj = [&](IRBuilder<> &B, Value *a, Value *b) {
     if (!isComplex)
       return B.CreateFMul(a, b);
@@ -4404,16 +4531,18 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *k1 = WB.CreateAdd(k, nb);
     Value *rem = WB.CreateSub(nVal, k1, "rem");
 
-    // Unblocked diagonal panel: A[k:k1, k:k1].
+    // Unblocked diagonal panel: A[k:k1, k:k1], caching v and dv on the stack
+    // and updating the trailing triangle with a single stride-1 inner loop.
     emitBlasFor(WB, zero, nb, 1, "diag", [&](Value *p) {
       Value *gp = WB.CreateAdd(k, p);
       Value *app = loadElem(WB, elemPtr(WB, A, ldaVal, gp, gp));
       Value *lpp = creal(WB, app);
+      Value *invLpp = WB.CreateFDiv(oneReal, lpp, "inv.lpp");
       Value *dAppPtr = elemPtr(WB, dA, lddaVal, gp, gp);
       Value *dApp = loadElem(WB, dAppPtr);
       Value *dAppRe = creal(WB, dApp);
-      Value *denom = WB.CreateFMul(twoReal, lpp);
-      Value *dpp = WB.CreateFDiv(dAppRe, denom);
+      Value *halfInv = WB.CreateFMul(halfReal, invLpp);
+      Value *dpp = WB.CreateFMul(dAppRe, halfInv);
       storeElem(WB, cfromReal(WB, dpp), dAppPtr);
 
       Value *p1 = WB.CreateAdd(p, one);
@@ -4424,30 +4553,48 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, r, c));
         Value *dviPtr = elemPtr(WB, dA, lddaVal, r, c);
         Value *dvi = loadElem(WB, dviPtr);
-        Value *upd =
-            cdivReal(WB, WB.CreateFSub(dvi, cscaleReal(WB, vi, dpp)), lpp);
+        Value *scaledVi = cscaleReal(WB, vi, dpp);
+        Value *diff = WB.CreateFSub(dvi, scaledVi);
+        Value *upd = cscaleReal(WB, diff, invLpp);
         storeElem(WB, upd, dviPtr);
+        Value *vSlot = WB.CreateInBoundsGEP(fpType, vBufPtr, i);
+        Value *dvSlot = WB.CreateInBoundsGEP(fpType, dvBufPtr, i);
+        WB.CreateAlignedStore(vi, vSlot, elemAlign);
+        WB.CreateAlignedStore(upd, dvSlot, elemAlign);
       });
       emitBlasFor(WB, p1, nb, 1, "rj", [&](Value *j) {
         Value *gj = WB.CreateAdd(k, j);
-        Value *rj = WB.CreateSelect(lower, gj, gp);
-        Value *cj = WB.CreateSelect(lower, gp, gj);
-        Value *vj = loadElem(WB, elemPtr(WB, A, ldaVal, rj, cj));
-        Value *dvj = loadElem(WB, elemPtr(WB, dA, lddaVal, rj, cj));
-        emitBlasFor(WB, j, nb, 1, "ri", [&](Value *i) {
-          Value *gi = WB.CreateAdd(k, i);
-          Value *ri = WB.CreateSelect(lower, gi, gp);
-          Value *ci = WB.CreateSelect(lower, gp, gi);
-          Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, ri, ci));
-          Value *dvi = loadElem(WB, elemPtr(WB, dA, lddaVal, ri, ci));
-          Value *tr = WB.CreateSelect(lower, gi, gj);
-          Value *tc = WB.CreateSelect(lower, gj, gi);
-          Value *dstPtr = elemPtr(WB, dA, lddaVal, tr, tc);
+        Value *vjSlot = WB.CreateInBoundsGEP(fpType, vBufPtr, j);
+        Value *dvjSlot = WB.CreateInBoundsGEP(fpType, dvBufPtr, j);
+        Value *vj = WB.CreateAlignedLoad(fpType, vjSlot, elemAlign);
+        Value *dvj = WB.CreateAlignedLoad(fpType, dvjSlot, elemAlign);
+        Value *iStart = WB.CreateSelect(startsAtDiag, j, p1);
+        Value *j1 = WB.CreateAdd(j, one);
+        Value *iEnd = WB.CreateSelect(startsAtDiag, nb, j1);
+        // Contiguous slice dA[k + i, gj] (col-major) or dA[gj, k + i]
+        // (row-major); both have base offset gj * ldda + k and stride 1 in i.
+        Value *colBase = asBlasElemPtr(
+            WB, lookup_with_layout(WB, fpType, nullptr, dA, lddaVal, k, gj),
+            fpType);
+        IRBuilder<>::FastMathFlagGuard FMFG(WB);
+        WB.setFastMathFlags(getFast());
+        emitBlasFor(WB, iStart, iEnd, 1, "ri", [&](Value *i) {
+          Value *viSlot = WB.CreateInBoundsGEP(fpType, vBufPtr, i);
+          Value *dviSlot = WB.CreateInBoundsGEP(fpType, dvBufPtr, i);
+          Value *vi = WB.CreateAlignedLoad(fpType, viSlot, elemAlign);
+          Value *dvi = WB.CreateAlignedLoad(fpType, dviSlot, elemAlign);
+          Value *dstPtr = WB.CreateInBoundsGEP(fpType, colBase, i);
           Value *cur = loadElem(WB, dstPtr);
           Value *t1 = cmulConj(WB, dvi, vj);
           Value *t2 = cmulConj(WB, vi, dvj);
           Value *delta = WB.CreateFAdd(t1, t2);
-          storeElem(WB, WB.CreateFSub(cur, delta), dstPtr);
+          if (isComplex) {
+            Value *dre = creal(WB, delta);
+            Value *dim = WB.CreateFMul(cimag(WB, delta), imSign);
+            delta = cmake(WB, dre, dim);
+          }
+          Value *res = WB.CreateFSub(cur, delta);
+          storeElem(WB, res, dstPtr);
         });
       });
     });
@@ -4543,7 +4690,7 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *dA = F->getArg(off + 4);
   Value *ldda = F->getArg(off + 5);
 
-  constexpr int64_t kNB = 32;
+  constexpr int64_t kNB = 64;
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
   BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
@@ -4730,16 +4877,22 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         Value *colBase = asBlasElemPtr(
             WB, lookup_with_layout(WB, fpType, nullptr, dA, lddaVal, k, gj),
             fpType);
+        IRBuilder<>::FastMathFlagGuard FMFG(WB);
+        WB.setFastMathFlags(getFast());
         emitBlasFor(WB, iStart, iEnd, 1, "di", [&](Value *i) {
-          Value *sij =
-              WB.CreateLoad(fpType, WB.CreateInBoundsGEP(fpType, colBase, i));
+          Value *sijPtr = WB.CreateInBoundsGEP(fpType, colBase, i);
+          Value *sij = WB.CreateLoad(fpType, sijPtr);
           Value *accIPtr = WB.CreateInBoundsGEP(fpType, accBufPtr, i);
           Value *accI = WB.CreateLoad(fpType, accIPtr);
-          WB.CreateStore(WB.CreateFSub(accI, WB.CreateFMul(sij, vj)), accIPtr);
-          Value *vi =
-              WB.CreateLoad(fpType, WB.CreateInBoundsGEP(fpType, vBufPtr, i));
+          Value *prodJ = WB.CreateFMul(sij, vj);
+          Value *newAccI = WB.CreateFSub(accI, prodJ);
+          WB.CreateStore(newAccI, accIPtr);
+          Value *viPtr = WB.CreateInBoundsGEP(fpType, vBufPtr, i);
+          Value *vi = WB.CreateLoad(fpType, viPtr);
           Value *dot = WB.CreateLoad(fpType, accSlot);
-          WB.CreateStore(WB.CreateFAdd(dot, WB.CreateFMul(sij, vi)), accSlot);
+          Value *prodI = WB.CreateFMul(sij, vi);
+          Value *newDot = WB.CreateFAdd(dot, prodI);
+          WB.CreateStore(newDot, accSlot);
         });
         Value *accJPtr = WB.CreateInBoundsGEP(fpType, accBufPtr, j);
         Value *accJ = WB.CreateLoad(fpType, accJPtr);

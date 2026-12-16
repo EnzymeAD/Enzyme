@@ -658,7 +658,7 @@ static void test_z(int n, char uplo) {
 }
 
 static void test_float_and_cfloat(void) {
-  int n = 35, lda = 37;
+  int n = 67, lda = 69;
   for (int iu = 0; iu < 2; iu++) {
     char u = iu ? 'U' : 'L';
     int lo = is_lower(u);

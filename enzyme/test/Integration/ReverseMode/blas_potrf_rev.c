@@ -454,7 +454,7 @@ static void test_case(int colMajor, int useCblas, int n, char uplo, int ow) {
 }
 
 static void test_float(void) {
-  int n = 35, lda = 37;
+  int n = 67, lda = 69;
   for (int iu = 0; iu < 2; iu++) {
     char u = iu ? 'U' : 'L';
     int lo = is_lower(u);
@@ -498,12 +498,12 @@ int main(void) {
     test_case(1, 0, sizes[s], 'L', 0);
     test_case(1, 0, sizes[s], 'U', 0);
   }
-  // Overwritten A and CBLAS row/col-major (including > NB=32).
+  // Overwritten A and CBLAS row/col-major (including > NB=64).
   test_case(1, 0, 5, 'L', 1);
-  test_case(1, 0, 35, 'U', 1);
+  test_case(1, 0, 67, 'U', 1);
   test_case(0, 1, 5, 'L', 0);
-  test_case(0, 1, 35, 'U', 0);
-  test_case(1, 1, 35, 'L', 0);
+  test_case(0, 1, 67, 'U', 0);
+  test_case(1, 1, 67, 'L', 0);
   test_float();
   printf("ALL PASSED\n");
   return 0;
