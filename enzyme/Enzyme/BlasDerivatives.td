@@ -158,11 +158,6 @@ class CopyLowerToUpper<string _tmp> {
   string unused = _tmp;
 }
 
-class MemcpyMatAdd<bit _shouldZero, list<string> _alsoUpdates = []> {
-  bit shouldZero = _shouldZero;
-  list<string> alsoUpdates = _alsoUpdates;
-}
-
 class For<string idx_, bit offset_> {
   string idx = idx_;
   bit offset = offset_;
@@ -218,6 +213,12 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
 // y = beta * y for the n elements of y. Unlike scal, this clears y without
 // reading it if beta is zero, and scales it if its increment is negative.
 class VecScal<string _tmp> : BlasHelper<"callVecScal"> {
+  string unused = _tmp;
+}
+
+// (LacpyRev $layout, $uplo, $m, $n, dA, dB):
+// Accumulates uplo(dA) += uplo(dB) and clears uplo(dB) = 0.
+class LacpyRev<string _tmp> : BlasHelper<"callLacpyRev", ["B"]> {
   string unused = _tmp;
 }
 
@@ -336,7 +337,7 @@ def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
 def lacpy : CallBlasPattern<(Op $layout, $uplo, $m, $n, $A, $lda, $B, $ldb),
                   ["B"],[cblas_layout, uplo, len, len, mld<["m", "n"]>, mld<["m", "n"]>],
                   [
-                  (MemcpyMatAdd<true, ["B"]> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B)),
+                  (LacpyRev<""> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B)),
                   (MatZero<""> $layout, $uplo, $m, $n, (Shadow $B)),
                   ],
                   (Seq<[], ["copied"]>

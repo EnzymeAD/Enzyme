@@ -1035,11 +1035,6 @@ llvm::Function *getOrInsertMemcpyMat(llvm::Module &M, llvm::Type *elementType,
                                      llvm::IntegerType *IT, unsigned dstalign,
                                      unsigned srcalign);
 
-llvm::Function *getOrInsertDifferentialFloatMemcpyMat(
-    llvm::Module &M, llvm::Type *elementType, llvm::PointerType *PT,
-    llvm::IntegerType *IT, llvm::IntegerType *CT, unsigned dstalign,
-    unsigned srcalign, bool zeroSrc);
-
 /// Create function for type that performs the derivative memmove on floating
 /// point memory
 llvm::Function *getOrInsertDifferentialFloatMemmove(
@@ -2699,6 +2694,18 @@ void callMatZero(llvm::IRBuilder<> &B, BlasInfo blas,
                  llvm::ArrayRef<llvm::Value *> args,
                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode adjoint for lacpy (B = uplo(A)): accumulates
+/// uplo(dA) += uplo(dB) and clears uplo(dB) = 0 for the upper or lower
+/// trapezoid (or full m x n matrix for any other uplo), handling Fortran,
+/// CBLAS (row- and column-major), and cuBLAS.
+/// \p args are [layout or handle,] uplo, m, n, dA, ldda, dB, lddb.
+void callLacpyRev(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by
