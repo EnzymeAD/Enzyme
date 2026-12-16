@@ -33,8 +33,9 @@ entry:
 ; beta is zero, so the shadow of C is cleared without being read.
 ; CHECK: zero.i:
 ; CHECK-NEXT: %zero.j.i = phi i32 [ 0, %invertentry ], [ %zero.next.i, %zero.i ]
-; CHECK-NEXT: %[[OFF:.+]] = mul i32 %zero.j.i, 3
-; CHECK-NEXT: %[[GEP:.+]] = getelementptr double, ptr %"C'", i32 %[[OFF]]
+; CHECK-NEXT: %[[SEXT:.+]] = sext i32 %zero.j.i to i64
+; CHECK-NEXT: %[[OFF:.+]] = mul i64 %[[SEXT]], 3
+; CHECK-NEXT: %[[GEP:.+]] = getelementptr double, ptr %"C'", i64 %[[OFF]]
 ; CHECK-NEXT: call void @llvm.memset.p0.i64(ptr %[[GEP]], i8 0, i64 72, i1 false)
 ; CHECK-NEXT: %zero.next.i = add nuw nsw i32 %zero.j.i, 1
 ; CHECK-NEXT: %[[DONE:.+]] = icmp eq i32 %zero.next.i, 1

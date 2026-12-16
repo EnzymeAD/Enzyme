@@ -930,6 +930,11 @@ struct BlasInfo {
   std::string function;
   bool is64;
 
+  bool isComplex() const {
+    return floatType == "c" || floatType == "C" || floatType == "z" ||
+           floatType == "Z";
+  }
+
   llvm::Type *fpType(llvm::LLVMContext &ctx, bool to_scalar = false) const;
   llvm::IntegerType *intType(llvm::LLVMContext &ctx) const;
 };
@@ -2619,11 +2624,6 @@ void addValueToCache(llvm::Value *arg, bool cache_arg, llvm::Type *ty,
 
 llvm::Value *load_if_ref(llvm::IRBuilder<> &B, llvm::Type *intType,
                          llvm::Value *V, bool byRef);
-
-void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
-                         BlasInfo blas, bool byRef, llvm::Value *layout,
-                         llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
-                         llvm::Value *N);
 
 /// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
 /// library called by \p calledName.
