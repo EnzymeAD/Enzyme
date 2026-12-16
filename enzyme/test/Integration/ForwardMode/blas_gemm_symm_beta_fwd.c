@@ -62,9 +62,11 @@ __attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
   for (int i = 0; i < *n; i++)
     x[i * *ix] *= *a;
 }
+static int daxpy_calls = 0;
 __attribute__((noinline)) void daxpy_(const int *n, const double *a,
                                       const double *x, const int *ix, double *y,
                                       const int *iy) {
+  daxpy_calls++;
   if (*n <= 0 || *a == 0.0)
     return;
   for (int i = 0; i < *n; i++)
@@ -626,6 +628,33 @@ int main(void) {
       check_zbuf("zsymm primal", C, Cr, clen);
       check_zbuf("zsymm deriv", dC, dCr, clen);
     }
+  }
+
+  // When beta != 0, 1 and dbeta == 0, MatAxpby must skip daxpy_ completely.
+  {
+    int m = 3, n = 4, k = 2, ld = 5;
+    double A[25], B[25], C[25], dC[25], dCr[25];
+    fill_mat(A, m, k, ld, 1, 0, 0, 1);
+    fill_mat(B, k, n, ld, 1, 0, 0, 10);
+    fill_mat(C, m, n, ld, 1, 0, 0, 20);
+    fill_mat(dC, m, n, ld, 1, 0, 0, 30);
+    memcpy(dCr, dC, sizeof(dC));
+    double al = 1.2, be = 2.5, dbe = 0.0;
+    for (int j = 0; j < n; j++)
+      for (int i = 0; i < m; i++)
+        dCr[i + j * ld] *= be;
+    daxpy_calls = 0;
+    __enzyme_fwddiff((void *)w_dgemm, enzyme_const, (int)'N', enzyme_const,
+                     (int)'N', enzyme_const, m, enzyme_const, n, enzyme_const,
+                     k, enzyme_const, &al, enzyme_const, A, enzyme_const, ld,
+                     enzyme_const, B, enzyme_const, ld, DUP(&be, &dbe),
+                     DUP(C, dC), enzyme_const, ld);
+    if (daxpy_calls != 0) {
+      fprintf(stderr, "FAIL dgemm dbeta=0 called daxpy_ %d times\n",
+              daxpy_calls);
+      abort();
+    }
+    check_buf("dgemm dbeta=0 deriv", dC, dCr, 25);
   }
   return 0;
 }

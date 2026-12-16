@@ -60,6 +60,12 @@ entry:
 ; CHECK-LABEL: define internal void @fwddiffef_cblas_trmm(
 ; CHECK: fcmp oeq double %alpha, 0.000000e+00
 ; CHECK: fcmp oeq double %alpha, 1.000000e+00
+; CHECK: beta.gen.i:
+; CHECK-NEXT: fcmp oeq double %"alpha'", 0.000000e+00
 ; CHECK: call void @llvm.memset.p0.i64(ptr %{{.+}}, i8 0,
+; CHECK: gen.scal.i:
+; CHECK: call void @cblas_dscal(
+; CHECK-NOT: call void @cblas_daxpy(
+; CHECK: loop.i:
 ; CHECK: call void @cblas_dscal(
 ; CHECK: call void @cblas_daxpy(
