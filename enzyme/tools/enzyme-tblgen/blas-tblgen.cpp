@@ -2765,11 +2765,6 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     const auto ty = typeMap.lookup(actArg);
     const auto opName = ruleDag->getOperator()->getAsString();
 
-    if (pattern.getName() == "lacpy") {
-      if (name == "B") {
-        extraCond = "!active_A";
-      }
-    }
     const std::string combinedUpdater = combinedUpdaters.lookup(name);
     if (!combinedUpdater.empty()) {
       if (!extraCond.empty())
@@ -2824,12 +2819,11 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     os << "      }\n";
     if (auto *opDef = dyn_cast<DefInit>(ruleDag->getOperator())) {
       const auto *def = opDef->getDef();
-      if (def->isSubClassOf("BlasHelper")) {
+      if (def->getValue("alsoUpdates")) {
         for (StringRef updated : def->getValueAsListOfStrings("alsoUpdates")) {
           if (!combinedUpdaters.try_emplace(updated, name).second)
             PrintFatalError(pattern.getLoc(),
-                            "Multiple BlasHelper rules declare alsoUpdates "
-                            "for " +
+                            "Multiple rules declare alsoUpdates for " +
                                 Twine(updated));
         }
       }
