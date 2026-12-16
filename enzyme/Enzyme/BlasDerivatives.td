@@ -58,47 +58,20 @@ class MagicInst : Inst<"blas">;
 def Rows : MagicInst; // given a transpose, normal rows, normal cols get the true rows, aka normal rows if N else normal cols
 def Concat : MagicInst;
 
-def ShadowNoInc : MagicInst;
-
 class Binop<string _s, list<string> _tys> {
   string s = _s;
   list<string> tys = _tys;
 }
-def BXor : Binop<"Xor", ["intType", "intType"]>;
-def BAnd : Binop<"And", ["intType", "intType"]>;
-def Not : Binop<"Not", ["intType", "intType"]>;
-def Sub : Binop<"Sub", ["intType", "intType"]>;
 def Add : Binop<"Add", ["intType", "intType"]>;
-def Mul : Binop<"Mul", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
-def BFDiv : Binop<"FDiv", ["fpType", "fpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
 def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
-def FSelect : Binop<"Select", ["Builder2.getInt1Ty()", "fpType", "fpType"]>;
 def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
-
-class BIntrinsic<string name_, list<string> _tys, list<int> types_ = [0]>  {
-  string s = name_;
-  list<string> tys = _tys;
-  list<int> types = types_;
-}
-
-def BSqrt : BIntrinsic<"sqrt", ["fpType"]>;
-
-class IntMatchers<string _inty, string _outty, list<string> _before, list<string> _after> {
-  string inty = _inty;
-  string outty = _outty;
-  list<string> before = _before;
-  list<string> after = _after;
-}
 
 def side_to_trans : MagicInst;
 
 def is_left : MagicInst;
-def is_lower : MagicInst;
-def is_zero : MagicInst;
-def is_nonunit : MagicInst;
 
 def First : MagicInst;
 def Lookup : MagicInst;
@@ -129,12 +102,6 @@ class input<string _name> {
   string name = _name;
 }
 
-// only applicable to triangular matrices, like a regular use of $A
-// except that the non-set terms are assured to be set to 0
-class zero_cached<string _name> {
-  string name = _name;
-}
-
 class Constant<string _value> {
   string value = _value;
 }
@@ -152,10 +119,6 @@ class transpose<string _name> {
 class Seq<list<string> _args = [], list<string> _vars = []> {
   list<string> args = _args;
   list<string> vars = _vars;
-}
-
-class CopyLowerToUpper<string _tmp> {
-  string unused = _tmp;
 }
 
 class For<string idx_, bit offset_> {
@@ -791,11 +754,6 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                   ]
                   >;
 
-def flip_uplo : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'U'", "'u'"],
-    ["'u'", "'U'", "'L'", "'l'"]
-    >;
 // B2 = inv(A^T) B
 // dB = inv(A^T) dB2
 // d(A^T) −= dB B2^T
@@ -881,28 +839,6 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                     )
                   )
                   >;
-
-def uplo_to_normal : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'U'", "'u'"],
-    ["'n'", "'N'", "'T'", "'t'"]
-    >;
-def uplo_to_trans : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'U'", "'u'"],
-    ["'t'", "'T'", "'N'", "'n'"]
-    >;
-def uplo_to_side : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'U'", "'u'"],
-    ["'L'", "'L'", "'R'", "'R'"]
-    >;
-def uplo_to_rside : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'U'", "'u'"],
-    ["'R'", "'R'", "'L'", "'L'"]
-    >;
-
 
 let cacheAfterPrimal = 1 in
 def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),

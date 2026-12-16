@@ -96,7 +96,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     if (argPos == 0 && lv23)
       continue;
     auto typeOfArg = argTypeMap.lookup(argPos);
-    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData) {
+    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
+        typeOfArg == ArgType::ap) {
       os << "  "
             "argTys.push_back(llvm::isa<llvm::PointerType>(prevFT->"
             "getParamType(argTys.size())) ? "
@@ -180,7 +181,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   for (size_t argPos = 0; argPos < numArgs; argPos++) {
     auto typeOfArg = argTypeMap.lookup(argPos);
     size_t i = (lv23 ? argPos - 1 : argPos);
-    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData) {
+    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
+        typeOfArg == ArgType::ap) {
       os << "  addFunctionNoCapture(F, " << i << " + offset);\n";
       if (mutableArgs.count(argPos) == 0) {
         // Only emit ReadOnly if the arg isn't mutable

@@ -1728,20 +1728,28 @@ Function *getOrInsertDifferentialFloatMemcpy(
 Value *lookup_with_layout(IRBuilder<> &B, Type *fpType, Value *layout,
                           Value *const base, Value *lda, Value *row,
                           Value *col) {
-  Type *intType = row->getType();
+  // Widen index arithmetic to the pointer index width so LP64 (i32) leading
+  // dimensions do not overflow on matrices with > 2^31 elements.
+  Type *idxTy = B.GetInsertBlock()->getModule()->getDataLayout().getIntPtrType(
+      B.getContext());
+  if (idxTy->getIntegerBitWidth() < row->getType()->getIntegerBitWidth())
+    idxTy = row->getType();
+  Value *ldaW = B.CreateSExtOrTrunc(lda, idxTy);
+  Value *rowW = B.CreateSExtOrTrunc(row, idxTy);
   Value *is_row_maj =
       layout ? B.CreateICmpEQ(layout, ConstantInt::get(layout->getType(), 101))
              : B.getFalse();
   Value *offset = nullptr;
   if (col) {
-    offset = B.CreateMul(
-        row, CreateSelect(B, is_row_maj, lda, ConstantInt::get(intType, 1)));
-    offset = B.CreateAdd(
-        offset,
-        B.CreateMul(col, CreateSelect(B, is_row_maj,
-                                      ConstantInt::get(intType, 1), lda)));
+    Value *colW = B.CreateSExtOrTrunc(col, idxTy);
+    Value *one = ConstantInt::get(idxTy, 1);
+    Value *rowStride = CreateSelect(B, is_row_maj, ldaW, one);
+    Value *rowOff = B.CreateMul(rowW, rowStride);
+    Value *colStride = CreateSelect(B, is_row_maj, one, ldaW);
+    Value *colOff = B.CreateMul(colW, colStride);
+    offset = B.CreateAdd(rowOff, colOff);
   } else {
-    offset = B.CreateMul(row, lda);
+    offset = B.CreateMul(rowW, ldaW);
   }
   if (!base)
     return offset;
@@ -1772,150 +1780,6 @@ Value *lookup_with_layout(IRBuilder<> &B, Type *fpType, Value *layout,
     ptr = B.CreatePointerCast(ptr, base->getType());
   }
   return ptr;
-}
-
-void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
-                         BlasInfo blas, bool byRef, llvm::Value *layout,
-                         llvm::Value *islower, llvm::Value *A, llvm::Value *lda,
-                         llvm::Value *N) {
-
-  const bool cublasv2 =
-      blas.prefix == "cublas" && StringRef(blas.suffix).contains("v2");
-
-  const bool cublas = blas.prefix == "cublas";
-  auto &M = *B.GetInsertBlock()->getParent()->getParent();
-
-  llvm::Type *intType = N->getType();
-  // add spmv diag update call if not already present
-  auto fnc_name = "__enzyme_copy_lower_to_upper" + blas.floatType +
-                  blas.prefix + blas.suffix;
-
-  SmallVector<Type *, 1> tys = {islower->getType(), A->getType(),
-                                lda->getType(), N->getType()};
-  if (layout)
-    tys.insert(tys.begin(), layout->getType());
-  auto ltuFT = FunctionType::get(B.getVoidTy(), tys, false);
-
-  auto F0 = M.getOrInsertFunction(fnc_name, ltuFT);
-
-  SmallVector<Value *, 1> args = {islower, A, lda, N};
-  if (layout)
-    args.insert(args.begin(), layout);
-  auto C = B.CreateCall(F0, args);
-  auto F = getFunctionFromCall(C);
-  assert(F);
-  if (!F->empty()) {
-    return;
-  }
-
-  // now add the implementation for the call
-  F->setLinkage(Function::LinkageTypes::InternalLinkage);
-#if LLVM_VERSION_MAJOR >= 16
-  F->setOnlyAccessesArgMemory();
-#else
-  F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-  F->addFnAttr(Attribute::NoUnwind);
-  F->addFnAttr(Attribute::AlwaysInline);
-  if (A->getType()->isPointerTy())
-    addFunctionNoCapture(F, 1 + ((bool)layout));
-
-  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
-  BasicBlock *loop = BasicBlock::Create(M.getContext(), "loop", F);
-  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
-
-  auto arg = F->arg_begin();
-  Argument *layoutarg = nullptr;
-  if (layout) {
-    layoutarg = arg;
-    layoutarg->setName("layout");
-    arg++;
-  }
-  auto islowerarg = arg;
-  islowerarg->setName("islower");
-  arg++;
-  auto Aarg = arg;
-  Aarg->setName("A");
-  arg++;
-  auto ldaarg = arg;
-  ldaarg->setName("lda");
-  arg++;
-  auto Narg = arg;
-  Narg->setName("N");
-
-  IRBuilder<> EB(entry);
-
-  auto one = ConstantInt::get(intType, 1);
-  auto zero = ConstantInt::get(intType, 0);
-
-  Value *N_minus_1 = EB.CreateSub(Narg, one);
-
-  IRBuilder<> LB(loop);
-
-  auto i = LB.CreatePHI(intType, 2);
-  i->addIncoming(zero, entry);
-  auto i_plus_one = LB.CreateAdd(i, one, "", true, true);
-  i->addIncoming(i_plus_one, loop);
-
-  // Each lookup_with_layout's two selects are bound in the order they are
-  // emitted; the array elements themselves stay in place, since a braced
-  // initializer is evaluated left to right.
-  Value *countArg = to_blas_callconv(LB, LB.CreateSub(N_minus_1, i), byRef,
-                                     cublas, nullptr, EB);
-
-  Value *aCol = CreateSelect(LB, islowerarg, i, i_plus_one);
-  Value *aRow = CreateSelect(LB, islowerarg, i_plus_one, i);
-  Value *aArg =
-      lookup_with_layout(LB, fpType, layoutarg, Aarg, ldaarg, aRow, aCol);
-
-  Value *incACol = CreateSelect(LB, islowerarg, zero, one);
-  Value *incARow = CreateSelect(LB, islowerarg, one, zero);
-  Value *incAArg =
-      to_blas_callconv(LB,
-                       lookup_with_layout(LB, fpType, layoutarg, nullptr,
-                                          ldaarg, incARow, incACol),
-                       byRef, cublas, nullptr, EB);
-
-  Value *bCol = CreateSelect(LB, islowerarg, i_plus_one, i);
-  Value *bRow = CreateSelect(LB, islowerarg, i, i_plus_one);
-  Value *bArg =
-      lookup_with_layout(LB, fpType, layoutarg, Aarg, ldaarg, bRow, bCol);
-
-  Value *incBCol = CreateSelect(LB, islowerarg, one, zero);
-  Value *incBRow = CreateSelect(LB, islowerarg, zero, one);
-  Value *incBArg =
-      to_blas_callconv(LB,
-                       lookup_with_layout(LB, fpType, layoutarg, nullptr,
-                                          ldaarg, incBRow, incBCol),
-                       byRef, cublas, nullptr, EB);
-
-  Value *copyArgs[] = {countArg, aArg, incAArg, bArg, incBArg};
-
-  Type *copyTys[] = {copyArgs[0]->getType(), copyArgs[1]->getType(),
-                     copyArgs[2]->getType(), copyArgs[3]->getType(),
-                     copyArgs[4]->getType()};
-
-  FunctionType *FT = FunctionType::get(B.getVoidTy(), copyTys, false);
-
-  auto copy_name = std::string(blas.prefix) + blas.floatType + "copy" +
-                   (cublasv2 ? "" : blas.suffix);
-
-  auto copyfn = M.getOrInsertFunction(copy_name, FT);
-  LB.CreateCall(copyfn, copyArgs);
-  if (auto F = GetFunctionFromValue(copyfn.getCallee()))
-    attributeKnownFunctions(*F);
-  LB.CreateCondBr(LB.CreateICmpEQ(i_plus_one, N_minus_1), end, loop);
-
-  EB.CreateCondBr(EB.CreateICmpSLE(N_minus_1, zero), end, loop);
-  {
-    IRBuilder<> B(end);
-    B.CreateRetVoid();
-  }
-
-  if (llvm::verifyFunction(*F, &llvm::errs())) {
-    llvm::errs() << *F << "\n";
-    report_fatal_error("helper function failed verification");
-  }
 }
 
 static Value *castToBlasType(IRBuilder<> &B, Value *V, Type *TargetTy) {
@@ -2825,8 +2689,9 @@ void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   // scal does nothing if the increment is negative, for which the vector
   // holds the same elements as for its absolute value.
   Value *incVal = load_if_ref(WB, intType, incy, byRef);
-  Value *absInc = WB.CreateSelect(WB.CreateICmpSLT(incVal, zero),
-                                  WB.CreateNeg(incVal), incVal, "abs.inc");
+  Value *negInc = WB.CreateNeg(incVal);
+  Value *incNeg = WB.CreateICmpSLT(incVal, zero);
+  Value *absInc = WB.CreateSelect(incNeg, negInc, incVal, "abs.inc");
   if (!abi.onDevice()) {
     // When beta == 0, clear y without reading it, so that a NaN in y, which
     // may be uninitialized, is not kept by scal(0, y). When beta == 1, skip
@@ -3468,14 +3333,18 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *uploVal = load_if_ref(WB, Type::getInt8Ty(Ctx), uplo, byRef);
     Type *uploTy = uploVal->getType();
     auto isUplo = [&](char upperChar, unsigned cblasEnum) {
-      Value *res = WB.CreateOr(
-          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar)),
-          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar + 32)));
+      Value *isLo =
+          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar + 32));
+      Value *isUp =
+          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar));
+      Value *res = WB.CreateOr(isUp, isLo);
       // Only match CBLAS_UPLO enum values (121='y', 122='z') when passed as a
       // wider integer; an i8 'y' or 'z' is an ordinary LAPACK general uplo.
-      if (!byRef && !uploTy->isIntegerTy(8))
-        res = WB.CreateOr(
-            res, WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, cblasEnum)));
+      if (!byRef && !uploTy->isIntegerTy(8)) {
+        Value *isEnum =
+            WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, cblasEnum));
+        res = WB.CreateOr(res, isEnum);
+      }
       return res;
     };
     lower = isUplo('L', 122);
@@ -3542,9 +3411,9 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Value *next = WB.CreateAdd(j, one);
     Value *end = WB.CreateSelect(WB.CreateICmpSLT(next, inner), next, inner);
     Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
-    Value *len =
-        WB.CreateSelect(startsAtDiag, WB.CreateSub(inner, j),
-                        WB.CreateSelect(endsAtDiag, end, effInner), "len");
+    Value *endOrFull = WB.CreateSelect(endsAtDiag, end, effInner);
+    Value *rem = WB.CreateSub(inner, j);
+    Value *len = WB.CreateSelect(startsAtDiag, rem, endOrFull, "len");
     Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
     emitBlasZero(WB, fpType, Yj, len);
   });
@@ -5616,8 +5485,9 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         Value *curDvi = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, ri, ci));
         Value *sii = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gi, gi));
         Value *diagTerm = WB.CreateFMul(WB.CreateFMul(twoFP, sii), vi);
-        WB.CreateStore(WB.CreateFSub(curDvi, diagTerm),
-                       WB.CreateInBoundsGEP(fpType, accBufPtr, i));
+        Value *subVal = WB.CreateFSub(curDvi, diagTerm);
+        Value *accPtr = WB.CreateInBoundsGEP(fpType, accBufPtr, i);
+        WB.CreateStore(subVal, accPtr);
       });
       emitBlasFor(WB, p1, nb, 1, "dj", [&](Value *j) {
         Value *gj = WB.CreateAdd(k, j);
@@ -8049,10 +7919,9 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
 #endif
 {
   static const char *extractable[] = {
-      "dot",   "scal",  "axpy", "axpby", "gemv",  "gemm",  "spmv",
-      "syrk",  "nrm2",  "trmm", "trmv",  "trsm",  "symm",  "potrf",
-      "potrs", "copy",  "spmv", "syr2k", "potrs", "getrf", "getrs",
-      "trtrs", "getri", "symv", "lacpy", "trsv",
+      "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",  "syrk",
+      "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf", "potrs", "copy",
+      "syr2k", "getrf", "getrs", "trtrs", "getri", "symv",  "lacpy", "trsv",
   };
   static const char *floatType[] = {"s", "d", "c", "z"};
   static const char *prefixes[] = {"" /*Fortran*/, "cblas_"};
@@ -8437,52 +8306,58 @@ llvm::Value *is_left(IRBuilder<> &B, llvm::Value *side, bool byRef,
 // However, if we ask openBlas c ABI,
 // it is one of the following 32 bit integers values:
 // enum CBLAS_TRANSPOSE {CblasNoTrans=111, CblasTrans=112, CblasConjTrans=113};
+static bool isComplexFloatType(StringRef floatType) {
+  return floatType == "c" || floatType == "C" || floatType == "z" ||
+         floatType == "Z";
+}
+
 llvm::Value *transpose(std::string floatType, IRBuilder<> &B, llvm::Value *V,
                        bool cublas) {
   llvm::Type *T = V->getType();
+  const bool isComplex = isComplexFloatType(floatType);
   if (cublas) {
     // CUBLAS_OP_N = 0, CUBLAS_OP_T = 1, CUBLAS_OP_C = 2.
     auto isT0 = B.CreateICmpEQ(V, ConstantInt::get(T, 0));
-    return B.CreateSelect(isT0, ConstantInt::get(T, 1), ConstantInt::get(T, 0));
+    return B.CreateSelect(isT0, ConstantInt::get(T, isComplex ? 2 : 1),
+                          ConstantInt::get(T, 0));
   } else if (T->isIntegerTy(8)) {
-    if (floatType == "z" || floatType == "c") {
-      auto isn = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'n'));
-      auto sel1 = B.CreateSelect(isn, ConstantInt::get(V->getType(), 'c'),
-                                 ConstantInt::get(V->getType(), 0));
+    if (isComplex) {
+      // Map 'n'->'c', 'N'->'C', 'c'/'t'->'n', 'C'/'T'->'N' (default 'N').
+      auto isn = B.CreateICmpEQ(V, ConstantInt::get(T, 'n'));
+      auto sel1 = B.CreateSelect(isn, ConstantInt::get(T, 'c'),
+                                 ConstantInt::get(T, 'N'));
 
-      auto isN = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'N'));
-      auto sel2 =
-          B.CreateSelect(isN, ConstantInt::get(V->getType(), 'C'), sel1);
+      auto isN = B.CreateICmpEQ(V, ConstantInt::get(T, 'N'));
+      auto sel2 = B.CreateSelect(isN, ConstantInt::get(T, 'C'), sel1);
 
-      auto ist = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'c'));
+      auto isc = B.CreateICmpEQ(V, ConstantInt::get(T, 'c'));
+      auto ist = B.CreateICmpEQ(V, ConstantInt::get(T, 't'));
       auto sel3 =
-          B.CreateSelect(ist, ConstantInt::get(V->getType(), 'n'), sel2);
+          B.CreateSelect(B.CreateOr(isc, ist), ConstantInt::get(T, 'n'), sel2);
 
-      auto isT = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'C'));
-      return B.CreateSelect(isT, ConstantInt::get(V->getType(), 'N'), sel3);
+      auto isC = B.CreateICmpEQ(V, ConstantInt::get(T, 'C'));
+      return B.CreateSelect(isC, ConstantInt::get(T, 'N'), sel3);
     } else {
       // the base case here of 'C' or 'c' becomes simply 'N'
-      auto isn = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'n'));
-      auto sel1 = B.CreateSelect(isn, ConstantInt::get(V->getType(), 't'),
-                                 ConstantInt::get(V->getType(), 'N'));
+      auto isn = B.CreateICmpEQ(V, ConstantInt::get(T, 'n'));
+      auto sel1 = B.CreateSelect(isn, ConstantInt::get(T, 't'),
+                                 ConstantInt::get(T, 'N'));
 
-      auto isN = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'N'));
-      auto sel2 =
-          B.CreateSelect(isN, ConstantInt::get(V->getType(), 'T'), sel1);
+      auto isN = B.CreateICmpEQ(V, ConstantInt::get(T, 'N'));
+      auto sel2 = B.CreateSelect(isN, ConstantInt::get(T, 'T'), sel1);
 
-      auto ist = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 't'));
-      auto sel3 =
-          B.CreateSelect(ist, ConstantInt::get(V->getType(), 'n'), sel2);
+      auto ist = B.CreateICmpEQ(V, ConstantInt::get(T, 't'));
+      auto sel3 = B.CreateSelect(ist, ConstantInt::get(T, 'n'), sel2);
 
-      auto isT = B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 'T'));
-      return B.CreateSelect(isT, ConstantInt::get(V->getType(), 'N'), sel3);
+      auto isT = B.CreateICmpEQ(V, ConstantInt::get(T, 'T'));
+      return B.CreateSelect(isT, ConstantInt::get(T, 'N'), sel3);
     }
 
   } else if (T->isIntegerTy(32)) {
-    // Map CblasNoTrans (111) -> CblasTrans (112); CblasTrans/CblasConjTrans ->
-    // CblasNoTrans (111), matching the i8 real case above.
+    // Map CblasNoTrans (111) -> CblasConjTrans (113, complex) / CblasTrans
+    // (112, real); CblasTrans/CblasConjTrans -> CblasNoTrans (111).
     auto is111 = B.CreateICmpEQ(V, ConstantInt::get(T, 111));
-    return B.CreateSelect(is111, ConstantInt::get(T, 112),
+    return B.CreateSelect(is111, ConstantInt::get(T, isComplex ? 113 : 112),
                           ConstantInt::get(T, 111));
   } else {
     std::string s;
@@ -8526,20 +8401,28 @@ llvm::Value *transpose(std::string floatType, llvm::IRBuilder<> &B,
                        llvm::IntegerType *julia_decl,
                        llvm::IRBuilder<> &entryBuilder,
                        const llvm::Twine &name) {
-
+  const bool isComplex = isComplexFloatType(floatType);
   if (!byRef) {
-    // Explicitly support 'N' always, since we use in the rule infra
+    // Explicitly support char flags, since we use them in the rule infra.
     if (auto CI = dyn_cast<ConstantInt>(V)) {
-      if (floatType == "c" || floatType == "z") {
+      if (isComplex) {
         if (CI->getValue() == 'N')
           return ConstantInt::get(CI->getType(), 'C');
-        if (CI->getValue() == 'c')
+        if (CI->getValue() == 'n')
           return ConstantInt::get(CI->getType(), 'c');
+        if (CI->getValue() == 'C' || CI->getValue() == 'T')
+          return ConstantInt::get(CI->getType(), 'N');
+        if (CI->getValue() == 'c' || CI->getValue() == 't')
+          return ConstantInt::get(CI->getType(), 'n');
       } else {
         if (CI->getValue() == 'N')
           return ConstantInt::get(CI->getType(), 'T');
         if (CI->getValue() == 'n')
           return ConstantInt::get(CI->getType(), 't');
+        if (CI->getValue() == 'T' || CI->getValue() == 'C')
+          return ConstantInt::get(CI->getType(), 'N');
+        if (CI->getValue() == 't' || CI->getValue() == 'c')
+          return ConstantInt::get(CI->getType(), 'n');
       }
     }
 
@@ -8547,7 +8430,7 @@ llvm::Value *transpose(std::string floatType, llvm::IRBuilder<> &B,
     if (!cublas)
       return B.CreateSelect(
           B.CreateICmpEQ(V, ConstantInt::get(V->getType(), 111)),
-          ConstantInt::get(V->getType(), 112),
+          ConstantInt::get(V->getType(), isComplex ? 113 : 112),
           ConstantInt::get(V->getType(), 111));
   }
 
