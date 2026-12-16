@@ -262,6 +262,14 @@ class TriMatAxpby<string _tmp> : BlasHelper<"callTriMatAxpby"> {
   string unused = _tmp;
 }
 
+// (SyrkRevA $layout, $uplo, $trans, $n, $k, $alpha, A, lda, dC, dA):
+// Updates dA += alpha * (dC + dC^T) * A if trans is normal, and
+// dA += alpha * A * (dC + dC^T) otherwise, where dC is stored in its uplo
+// triangle (so the diagonal contributes with weight 2).
+class SyrkRevA<string _tmp> : BlasHelper<"callSyrkRevA"> {
+  string unused = _tmp;
+}
+
 // (TriSolveAdjA $layout, $side, $uplo, $transa, transaT, $diag, $m, $n, $alpha,
 //               A, lda, X, ldx, dB, dA):
 // Reverse-mode adjoint w.r.t. A and B for op(A) X = alpha B (left) or
@@ -744,43 +752,7 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                       (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $n), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, $m),// TODO: check if last arg should be $m or $n
                       (FrobInnerProd<""> $m, $n, (Shadow $C), use<"AB">)),*/
                   /* A     */
-                  (Seq<[], []>
-                    (BlasCall<"symm">
-                        $layout,
-                        (Rows $trans, Char<"l">, Char<"r">),
-                        $uplo,
-                        (Rows $trans,
-                            (Concat $n, $k),
-                            (Concat $k, $n)),
-                        $alpha,
-                        (Shadow $C),
-                        $A, (ld $A, $trans, $lda, $k, $n),
-                        Constant<"1">,
-                        (Shadow $A)
-                    ),
-                    (For<"i", 0> $n,
-                        (BlasCall<"axpy">
-                            $k,
-                            (BFMul $alpha, (LoadLookup $layout, (Shadow $C), $i, $i)),
-                            (First
-                                (Lookup $layout,
-                                    (Concat $A, (ld $A, $trans, $lda, $k, $n)),
-                                    (Rows $trans, $i, ConstantInt<0>),
-                                    (Rows $trans, ConstantInt<0>, $i)
-                                )
-                            ),
-                            (Rows $trans, (ld $A, $trans, $lda, $k, $n), ConstantInt<1>),
-                            (First
-                                (Lookup $layout,
-                                    (Shadow $A),
-                                    (Rows $trans, $i, ConstantInt<0>),
-                                    (Rows $trans, ConstantInt<0>, $i)
-                                )
-                            ),
-                            (Rows $trans, $lda, ConstantInt<1>)
-                          )
-                    )
-                  ),
+                  (SyrkRevA<""> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C), (Shadow $A)),
                   /* beta  */ (AssertingInactiveArg),
                   /* C     */ (TriMatAxpby<""> $layout, $uplo, $n, $beta, (Shadow $C))
                   ],

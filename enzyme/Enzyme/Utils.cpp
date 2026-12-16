@@ -3463,6 +3463,142 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callSyrkRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_syrk_rev_a", args, bundles, cond);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const bool cublas = abi.cublas();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(F->arg_size() == off + 11 &&
+         "SyrkRevA expects [layout/handle,] uplo, trans, n, k, alpha, A, lda, "
+         "dC, lddc, dA, ldda");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *trans = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *k = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
+  Value *A = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+  Value *dC = F->getArg(idx++);
+  Value *lddc = F->getArg(idx++);
+  Value *dA = F->getArg(idx++);
+  Value *ldda = F->getArg(idx++);
+
+  F->addFnAttr(Attribute::NoRecurse);
+#if LLVM_VERSION_MAJOR >= 14
+  F->addFnAttr(Attribute::WillReturn);
+  F->addFnAttr(Attribute::MustProgress);
+#else
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
+#endif
+  F->addFnAttr(Attribute::NoFree);
+  if (!abi.onDevice())
+    F->addFnAttr(Attribute::NoSync);
+  const bool byRefFloat = abi.blasFPType != fpType;
+  bool allPtrMemArgs = !(abi.cublas() && off &&
+                         !F->getFunctionType()->getParamType(0)->isPointerTy());
+  auto markArg = [&](unsigned i, bool activePtr, bool isOutput) {
+    if (!activePtr)
+      return;
+    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
+      allPtrMemArgs = false;
+      return;
+    }
+    addFunctionNoCapture(F, i);
+    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
+  };
+  markArg(off + 0, byRef, /*isOutput=*/false);      // uplo
+  markArg(off + 1, byRef, /*isOutput=*/false);      // trans
+  markArg(off + 2, byRef, /*isOutput=*/false);      // n
+  markArg(off + 3, byRef, /*isOutput=*/false);      // k
+  markArg(off + 4, byRefFloat, /*isOutput=*/false); // alpha
+  markArg(off + 5, true, /*isOutput=*/false);       // A
+  markArg(off + 6, byRef, /*isOutput=*/false);      // lda
+  markArg(off + 7, true, /*isOutput=*/true);        // dC
+  markArg(off + 8, byRef, /*isOutput=*/false);      // lddc
+  markArg(off + 9, true, /*isOutput=*/true);        // dA
+  markArg(off + 10, byRef, /*isOutput=*/false);     // ldda
+  if (allPtrMemArgs) {
+    if (!abi.onDevice()) {
+#if LLVM_VERSION_MAJOR >= 16
+      F->setOnlyAccessesArgMemory();
+#else
+      F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+    } else {
+#if LLVM_VERSION_MAJOR >= 16
+      F->setOnlyAccessesInaccessibleMemOrArgMem();
+#else
+      F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
+#endif
+    }
+  }
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *kVal = load_if_ref(EB, intType, k, byRef);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *kEmpty = EB.CreateICmpSLE(kVal, zero);
+  Value *empty = EB.CreateOr(nEmpty, kEmpty);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  if (!abi.onDevice()) {
+    Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+    Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+    BasicBlock *nzBB = BasicBlock::Create(Ctx, "alpha.nz", F);
+    WB.CreateCondBr(alphaZero, exit, nzBB);
+    WB.SetInsertPoint(nzBB);
+  }
+
+  Value *normal = is_normal(WB, trans, byRef, cublas);
+  Type *flagTy = uplo->getType();
+  Value *sideL = abi.sideArg(WB, flagTy, /*isLeft=*/true);
+  Value *sideR = abi.sideArg(WB, flagTy, /*isLeft=*/false);
+  Value *side = WB.CreateSelect(normal, sideL, sideR, "side");
+  Value *symmM = WB.CreateSelect(normal, n, k, "symm.m");
+  Value *symmN = WB.CreateSelect(normal, k, n, "symm.n");
+  Value *lddcVal = load_if_ref(WB, intType, lddc, byRef);
+  Value *diagInc = WB.CreateAdd(lddcVal, one, "diag.inc");
+  Value *blasDiagInc = abi.intArg(WB, diagInc, "diag.inc");
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpTwo = abi.fpArg(WB, 2.0, "fp.two");
+  Value *fpHalf = abi.fpArg(WB, 0.5, "fp.half");
+
+  // dC + dC^T equals the symmetric matrix stored in tri(dC) with its diagonal
+  // doubled. Scale the diagonal by 2 around symm and restore it by 0.5 so that
+  // the entire update stays in multi-threaded BLAS on both CPU and cuBLAS.
+  abi.call(WB, "scal", 0, lead, {n, fpTwo, dC, blasDiagInc});
+  abi.call(
+      WB, "symm", 2, lead,
+      {side, uplo, symmM, symmN, alpha, dC, lddc, A, lda, fpOne, dA, ldda});
+  abi.call(WB, "scal", 0, lead, {n, fpHalf, dC, blasDiagInc});
+
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 static constexpr int64_t kTriRankKNB = 128;
 
 /// Returns (creating if needed) an internal non-inlined wrapper that allocates
