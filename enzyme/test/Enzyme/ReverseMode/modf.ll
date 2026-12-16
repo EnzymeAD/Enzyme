@@ -32,6 +32,19 @@ entry:
   ret double %call
 }
 
+; The caller reads the integral part, so the call has to stay.
+define double @testptr(double %x, double* %integral_part) {
+entry:
+  %fractional_part = call double @modf(double %x, double* %integral_part)
+  ret double %fractional_part
+}
+
+define double @dtestptr(double %x, double* %ip, double* %dip) {
+entry:
+  %call = call double (i8*, ...) @__enzyme_autodiff(i8* bitcast (double (double, double*)* @testptr to i8*), double %x, metadata !"enzyme_dup", double* %ip, double* %dip)
+  ret double %call
+}
+
 ; float
 declare float @modff(float, float*)
 define float @testintf(float %x) {
@@ -92,6 +105,8 @@ entry:
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"x'de" = alloca double, align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"x'de", align 8
+; CHECK-NEXT:   %integral_part = alloca double, align 8
+; CHECK-NEXT:   %fractional_part = call double @modf(double %x, double* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
@@ -106,6 +121,8 @@ entry:
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"fractional_part'de", align 8
 ; CHECK-NEXT:   %"x'de" = alloca double, align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"x'de", align 8
+; CHECK-NEXT:   %integral_part = alloca double, align 8
+; CHECK-NEXT:   %fractional_part = call double @modf(double %x, double* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
@@ -120,12 +137,35 @@ entry:
 ; CHECK-NEXT:   ret { double } %4
 ; CHECK-NEXT: }
 
+; CHECK: define internal { double } @diffetestptr(double %x, double* writeonly %integral_part, double* %"integral_part'", double %differeturn)
+; CHECK-NEXT: entry:
+; CHECK-NEXT:   %"fractional_part'de" = alloca double, align 8
+; CHECK-NEXT:   store double 0.000000e+00, double* %"fractional_part'de", align 8
+; CHECK-NEXT:   %"x'de" = alloca double, align 8
+; CHECK-NEXT:   store double 0.000000e+00, double* %"x'de", align 8
+; CHECK-NEXT:   %fractional_part = call double @modf(double %x, double* %integral_part)
+; CHECK-NEXT:   br label %invertentry
+
+; CHECK: invertentry:
+; CHECK-NEXT:   store double %differeturn, double* %"fractional_part'de", align 8
+; CHECK-NEXT:   %[[i0:.+]] = load double, double* %"fractional_part'de", align 8
+; CHECK-NEXT:   store double 0.000000e+00, double* %"fractional_part'de", align 8
+; CHECK-NEXT:   %[[i1:.+]] = load double, double* %"x'de", align 8
+; CHECK-NEXT:   %[[i2:.+]] = fadd fast double %[[i1]], %[[i0]]
+; CHECK-NEXT:   store double %[[i2]], double* %"x'de", align 8
+; CHECK-NEXT:   %[[i3:.+]] = load double, double* %"x'de", align 8
+; CHECK-NEXT:   %[[i4:.+]] = insertvalue { double } undef, double %[[i3]], 0
+; CHECK-NEXT:   ret { double } %[[i4]]
+; CHECK-NEXT: }
+
 ; float tests
 
 ; CHECK: define internal { float } @diffetestintf(float %x, float %differeturn)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"x'de" = alloca float, align 4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"x'de", align 4
+; CHECK-NEXT:   %integral_part = alloca float, align 4
+; CHECK-NEXT:   %fractional_part = call float @modff(float %x, float* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
@@ -140,6 +180,8 @@ entry:
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"fractional_part'de", align 4
 ; CHECK-NEXT:   %"x'de" = alloca float, align 4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %"x'de", align 4
+; CHECK-NEXT:   %integral_part = alloca float, align 4
+; CHECK-NEXT:   %fractional_part = call float @modff(float %x, float* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
@@ -160,6 +202,8 @@ entry:
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"x'de" = alloca x86_fp80, align 16
 ; CHECK-NEXT:   store x86_fp80 0xK00000000000000000000, x86_fp80* %"x'de", align 16
+; CHECK-NEXT:   %integral_part = alloca x86_fp80, align 8
+; CHECK-NEXT:   %fractional_part = call x86_fp80 @modfl(x86_fp80 %x, x86_fp80* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
@@ -174,6 +218,8 @@ entry:
 ; CHECK-NEXT:   store x86_fp80 0xK00000000000000000000, x86_fp80* %"fractional_part'de", align 16
 ; CHECK-NEXT:   %"x'de" = alloca x86_fp80, align 16
 ; CHECK-NEXT:   store x86_fp80 0xK00000000000000000000, x86_fp80* %"x'de", align 16
+; CHECK-NEXT:   %integral_part = alloca x86_fp80, align 8
+; CHECK-NEXT:   %fractional_part = call x86_fp80 @modfl(x86_fp80 %x, x86_fp80* %integral_part)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:
