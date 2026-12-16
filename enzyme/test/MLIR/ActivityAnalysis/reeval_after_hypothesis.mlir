@@ -7,12 +7,11 @@
 // not yet known constant, and registers the slot for re-evaluation once it is.
 // That store is then found constant in a hypothesis for the slot, which still
 // finds the slot active. Importing what that hypothesis found must re-evaluate
-// the slot.
-//
-// The slot's own annotation is not checked: it is printed from the answer to
-// the first query, which is given before the re-evaluation.
+// the slot, and the query that triggers re-evaluation must itself return
+// constant.
 
 // CHECK-LABEL: func.func @const_slot_reeval(
+// CHECK: llvm.alloca {{.*}}enzyme.ici = true, enzyme.res_icv0 = true
 // CHECK: llvm.load %{{.*}} {enzyme.ici = true, enzyme.res_icv0 = true} : !llvm.ptr -> !llvm.ptr
 // CHECK-NEXT: llvm.store %{{.*}}, %{{.*}} {enzyme.ici = true} : !llvm.ptr, !llvm.ptr
 func.func @const_slot_reeval(%x: !llvm.ptr {enzyme.const}) {

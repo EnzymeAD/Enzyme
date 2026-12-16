@@ -2587,8 +2587,15 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                    << " potentiallyActiveLoad=" << potentiallyActiveLoad
                    << " potentiallyActiveStore=" << potentiallyActiveStore
                    << " potentialStore=" << potentialStore << "\n";
+    if (Hypothesis->ConstantValues.count(Val)) {
+      InsertConstantValue(TR, Val);
+      insertConstantsFrom(TR, *Hypothesis);
+      return true;
+    }
     if (potentiallyActiveLoad && potentiallyActiveStore) {
       insertAllFrom(TR, *Hypothesis, Val);
+      if (ConstantValues.count(Val))
+        return true;
       // TODO have insertall dependence on this
       if (TmpOrig != Val)
         ReEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
@@ -2710,6 +2717,8 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         assert(Hypothesis->directions == directions);
         assert(Hypothesis->ActiveValues.count(Val));
         insertAllFrom(TR, *Hypothesis, Val);
+        if (ConstantValues.count(Val))
+          return true;
         if (TmpOrig != Val)
           ReEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
         return false;
