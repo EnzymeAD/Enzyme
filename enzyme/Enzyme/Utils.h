@@ -28,6 +28,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallString.h"
 
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -1568,6 +1569,187 @@ template <typename T> static inline llvm::Function *getFunctionFromCall(T *op) {
     break;
   }
   return called ? const_cast<llvm::Function *>(called) : nullptr;
+}
+
+/// An OpenCL C built-in that Enzyme knows by name.
+struct OpenCLBuiltin {
+  enum TagKind {
+    /// PreserveNVVM does not tag the built-in.
+    TK_None,
+    /// PreserveNVVM sets enzyme_math, so the derivative of Libm applies.
+    TK_Math,
+    /// The built-in is the libm function: as TK_Math, and calls to the libm
+    /// function or its LLVM intrinsic may be replaced by the built-in.
+    TK_Implements,
+  };
+  llvm::StringLiteral Name;
+  /// One letter per argument: F is a floating-point scalar, I an int and P a
+  /// pointer to either.
+  llvm::StringLiteral Args;
+  /// The libm function (without a type suffix) that has the same memory
+  /// behavior and, if tagged, the same derivative. If empty, the built-in
+  /// does not access memory.
+  llvm::StringLiteral Libm;
+  TagKind Tag;
+};
+
+/// Look up the OpenCL C built-in that Mangled names. A SPIR-V front end
+/// declares a built-in with the Itanium mangling of its OpenCL C signature:
+/// _Z<length><name>, then one code per argument, e.g. _Z4sqrtd, _Z3powff,
+/// _Z5ldexpDhi and _Z5frexpfPi. FPCode is set to the code of the
+/// floating-point type: f, d, or Dh for half.
+static inline const OpenCLBuiltin *
+getOpenCLBuiltin(llvm::StringRef Mangled, llvm::StringRef *FPCode = nullptr) {
+  using B = OpenCLBuiltin;
+  // sinh, cosh, lgamma and tgamma are not tagged: the derivative under their
+  // libm names calls cosh, sinh or digamma, which a device may not have.
+  // The native_ and half_ forms, powr, max and min differ from the libm
+  // function in accuracy or in special cases, so they do not implement it.
+  static constexpr OpenCLBuiltin Builtins[] = {
+      {"acos", "F", "acos", B::TK_Implements},
+      {"acosh", "F", "acosh", B::TK_Implements},
+      {"asin", "F", "asin", B::TK_Implements},
+      {"asinh", "F", "asinh", B::TK_Implements},
+      {"atan", "F", "atan", B::TK_Implements},
+      {"atan2", "FF", "atan2", B::TK_Implements},
+      {"atanh", "F", "atanh", B::TK_Implements},
+      {"cbrt", "F", "cbrt", B::TK_Implements},
+      {"ceil", "F", "ceil", B::TK_Implements},
+      {"clamp", "FFF", "", B::TK_None},
+      {"copysign", "FF", "copysign", B::TK_Implements},
+      {"cos", "F", "cos", B::TK_Implements},
+      {"cosh", "F", "cosh", B::TK_None},
+      {"cospi", "F", "cospi", B::TK_Implements},
+      {"erf", "F", "erf", B::TK_Implements},
+      {"erfc", "F", "erfc", B::TK_Implements},
+      {"exp", "F", "exp", B::TK_Implements},
+      {"exp10", "F", "exp10", B::TK_Implements},
+      {"exp2", "F", "exp2", B::TK_Implements},
+      {"expm1", "F", "expm1", B::TK_Implements},
+      {"fabs", "F", "fabs", B::TK_Implements},
+      {"fdim", "FF", "fdim", B::TK_Implements},
+      {"floor", "F", "floor", B::TK_Implements},
+      {"fma", "FFF", "fma", B::TK_Implements},
+      {"fmax", "FF", "fmax", B::TK_Implements},
+      {"fmin", "FF", "fmin", B::TK_Implements},
+      {"fmod", "FF", "fmod", B::TK_Implements},
+      {"frexp", "FP", "frexp", B::TK_Math},
+      {"half_cos", "F", "cos", B::TK_Math},
+      {"half_divide", "FF", "", B::TK_None},
+      {"half_exp", "F", "exp", B::TK_Math},
+      {"half_exp10", "F", "exp10", B::TK_Math},
+      {"half_exp2", "F", "exp2", B::TK_Math},
+      {"half_log", "F", "log", B::TK_Math},
+      {"half_log10", "F", "log10", B::TK_Math},
+      {"half_log2", "F", "log2", B::TK_Math},
+      {"half_powr", "FF", "pow", B::TK_Math},
+      {"half_recip", "F", "", B::TK_None},
+      {"half_rsqrt", "F", "rsqrt", B::TK_Math},
+      {"half_sin", "F", "sin", B::TK_Math},
+      {"half_sqrt", "F", "sqrt", B::TK_Math},
+      {"half_tan", "F", "tan", B::TK_Math},
+      {"hypot", "FF", "hypot", B::TK_Implements},
+      {"ilogb", "F", "ilogb", B::TK_None},
+      {"isequal", "FF", "", B::TK_None},
+      {"isfinite", "F", "isfinite", B::TK_None},
+      {"isgreater", "FF", "", B::TK_None},
+      {"isgreaterequal", "FF", "", B::TK_None},
+      {"isinf", "F", "isinf", B::TK_None},
+      {"isless", "FF", "", B::TK_None},
+      {"islessequal", "FF", "", B::TK_None},
+      {"islessgreater", "FF", "", B::TK_None},
+      {"isnan", "F", "isnan", B::TK_None},
+      {"isnormal", "F", "isnormal", B::TK_None},
+      {"isnotequal", "FF", "", B::TK_None},
+      {"isordered", "FF", "", B::TK_None},
+      {"isunordered", "FF", "", B::TK_None},
+      {"ldexp", "FI", "ldexp", B::TK_Math},
+      {"lgamma", "F", "lgamma", B::TK_None},
+      {"log", "F", "log", B::TK_Implements},
+      {"log10", "F", "log10", B::TK_Implements},
+      {"log1p", "F", "log1p", B::TK_Implements},
+      {"log2", "F", "log2", B::TK_Implements},
+      {"logb", "F", "logb", B::TK_Implements},
+      {"mad", "FFF", "fma", B::TK_Math},
+      {"max", "FF", "fmax", B::TK_Math},
+      {"min", "FF", "fmin", B::TK_Math},
+      {"native_cos", "F", "cos", B::TK_Math},
+      {"native_divide", "FF", "", B::TK_None},
+      {"native_exp", "F", "exp", B::TK_Math},
+      {"native_exp10", "F", "exp10", B::TK_Math},
+      {"native_exp2", "F", "exp2", B::TK_Math},
+      {"native_log", "F", "log", B::TK_Math},
+      {"native_log10", "F", "log10", B::TK_Math},
+      {"native_log2", "F", "log2", B::TK_Math},
+      {"native_powr", "FF", "pow", B::TK_Math},
+      {"native_recip", "F", "", B::TK_None},
+      {"native_rsqrt", "F", "rsqrt", B::TK_Math},
+      {"native_sin", "F", "sin", B::TK_Math},
+      {"native_sqrt", "F", "sqrt", B::TK_Math},
+      {"native_tan", "F", "tan", B::TK_Math},
+      {"nextafter", "FF", "nextafter", B::TK_Implements},
+      {"pow", "FF", "pow", B::TK_Implements},
+      {"pown", "FI", "powi", B::TK_Math},
+      {"powr", "FF", "pow", B::TK_Math},
+      {"remainder", "FF", "remainder", B::TK_Implements},
+      {"rint", "F", "rint", B::TK_Implements},
+      {"rootn", "FI", "", B::TK_None},
+      {"round", "F", "round", B::TK_Implements},
+      {"rsqrt", "F", "rsqrt", B::TK_Implements},
+      {"signbit", "F", "signbit", B::TK_None},
+      {"sin", "F", "sin", B::TK_Implements},
+      {"sinh", "F", "sinh", B::TK_None},
+      {"sinpi", "F", "sinpi", B::TK_Implements},
+      {"sqrt", "F", "sqrt", B::TK_Implements},
+      {"tan", "F", "tan", B::TK_Implements},
+      {"tanh", "F", "tanh", B::TK_Implements},
+      {"tgamma", "F", "tgamma", B::TK_None},
+      {"trunc", "F", "trunc", B::TK_Implements},
+  };
+  size_t Len;
+  if (!Mangled.consume_front("_Z") || Mangled.consumeInteger(10, Len) ||
+      Len >= Mangled.size())
+    return nullptr;
+  llvm::StringRef Name = Mangled.substr(0, Len);
+  llvm::StringRef Rest = Mangled.substr(Len);
+  llvm::StringRef FP;
+  auto ConsumeFP = [&]() {
+    for (llvm::StringRef Code : {"Dh", "f", "d"}) {
+      if (!Rest.consume_front(Code))
+        continue;
+      // All floating-point arguments of a scalar built-in have one type.
+      if (!FP.empty() && FP != Code)
+        return false;
+      FP = Code;
+      return true;
+    }
+    return false;
+  };
+  llvm::SmallString<8> Args;
+  while (!Rest.empty()) {
+    if (Rest.consume_front("P")) {
+      // An address space qualifier, e.g. PU3AS4i.
+      if (Rest.consume_front("U3AS"))
+        Rest = Rest.drop_front(std::min<size_t>(1, Rest.size()));
+      if (!Rest.consume_front("i") && !ConsumeFP())
+        return nullptr;
+      Args += 'P';
+    } else if (Rest.consume_front("i")) {
+      Args += 'I';
+    } else if (ConsumeFP()) {
+      Args += 'F';
+    } else {
+      return nullptr;
+    }
+  }
+  if (FP.empty())
+    return nullptr;
+  if (FPCode)
+    *FPCode = FP;
+  for (const OpenCLBuiltin &Builtin : Builtins)
+    if (Builtin.Name == Name && Builtin.Args == Args)
+      return &Builtin;
+  return nullptr;
 }
 
 static inline llvm::StringRef getFuncName(llvm::Function *called) {
