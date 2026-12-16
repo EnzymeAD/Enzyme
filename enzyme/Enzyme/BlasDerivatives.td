@@ -395,8 +395,8 @@ def nrm2 : CallBlasPattern<(Op $n, $x, $incx),
 def copy : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   ["y"],[len, vinc<["n"]>, vinc<["n"]>],
                   [
-                  (InactiveArg),// copy moves x into y, so x is never modified.
-                  (BlasCall<"axpy"> $n, Constant<"1.0">, (Shadow $y), (Shadow $x))
+                  (BlasCall<"axpy"> $n, Constant<"1.0">, (Shadow $y), (Shadow $x)),
+                  (VecScal<""> $n, Constant<"0.0">, (Shadow $y))
                   ],
                   (Seq<[], ["beta1"]>
                     (BlasCall<"copy"> (FirstUse<"beta1"> $n, $n), (Shadow $x), (Shadow $y)),
