@@ -420,15 +420,19 @@ int main(void) {
           test_solve_case(2, 0, left, lo, tr, unit, 1, 4, -0.5);
           test_solve_case(2, 0, left, lo, tr, unit, 4, 3, 2.0);
         }
-  // Multi-block (k = 70 > NB = 64) for trmm, trtrs, and row-major cblas_dtrsm.
+  // Multi-block and recursive (k = 140 > NB = 128, k = 260 > 2*NB) for trmm,
+  // trtrs, and row-major cblas_dtrsm.
   for (int lo = 0; lo < 2; lo++)
     for (int unit = 0; unit < 2; unit++) {
-      test_trmm_case(1, lo, 0, unit, 70, 5, 1.25);
-      test_trmm_case(0, lo, 1, unit, 5, 70, -0.5);
-      test_solve_case(0, 1, 1, lo, 0, unit, 70, 5, 1.0);
-      test_solve_case(2, 0, 1, lo, 1, unit, 70, 5, 1.5);
-      test_solve_case(2, 0, 0, lo, 0, unit, 5, 70, 1.5);
+      test_trmm_case(1, lo, 0, unit, 140, 3, 1.25);
+      test_trmm_case(0, lo, 1, unit, 3, 140, -0.5);
+      test_solve_case(0, 1, 1, lo, 0, unit, 140, 3, 1.0);
+      test_solve_case(2, 0, 1, lo, 1, unit, 140, 3, 1.5);
+      test_solve_case(2, 0, 0, lo, 0, unit, 3, 140, 1.5);
     }
+  test_trmm_case(1, 1, 0, 0, 260, 2, 1.25);
+  test_trmm_case(0, 0, 1, 1, 2, 260, -0.5);
+  test_solve_case(2, 0, 1, 1, 0, 0, 260, 2, 1.5);
   printf("ALL PASSED\n");
   return 0;
 }

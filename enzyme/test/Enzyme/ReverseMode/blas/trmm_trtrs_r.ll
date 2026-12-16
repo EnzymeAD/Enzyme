@@ -48,14 +48,26 @@ define void @active_cblas_trtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i
 ; CHECK-LABEL: define void @active_cblas_trtrs(
 ; CHECK: call void @[[CT:diffef_cblas_trtrs[^ (]*]](
 
-; trmm reverse: blocked TriRankKUpdate (dgemm + daxpy, no dgemv loop), then dtrmm_64_.
+; trmm reverse: recursive TriRankKUpdate helper (dgemm + inline add, no dgemv loop), then dtrmm_64_.
 ; CHECK: define internal void @[[TRMM]](
 ; CHECK-NOT: dgemv_64_
-; CHECK: alloca [4096 x double]
 ; CHECK: call void @dtrmm_64_(
-; CHECK: call void @dgemm_64_(
+; CHECK: call void @[[TRK_BLK:__enzyme_tri_rank_k_blk_d_64_[^ (]*]](
 ; CHECK: call void @daxpy_64_(
 ; CHECK: call void @dtrmm_64_(
+; CHECK: ret void
+
+; CHECK: define internal void @[[TRK_BLK]](
+; CHECK: alloca [16384 x double]
+; CHECK: call void @[[TRK_REC:__enzyme_tri_rank_k_rec_d_64_[^ (]*]](
+; CHECK: ret void
+
+; CHECK: define internal void @[[TRK_REC]](
+; CHECK: icmp sle i64 %{{.*}}, 128
+; CHECK: call void @dgemm_64_(
+; CHECK: call void @dgemm_64_(
+; CHECK: call void @[[TRK_REC]](
+; CHECK: call void @[[TRK_REC]](
 ; CHECK: ret void
 
 ; trtrs reverse: solves dB via dtrsm_64_ and updates dA via TriRankKUpdate (no malloc/dlacpy).
@@ -65,7 +77,7 @@ define void @active_cblas_trtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i
 ; CHECK: call void @dtrtrs_64_(
 ; CHECK-NOT: dtrtrs_64_
 ; CHECK: call void @dtrsm_64_(
-; CHECK: call void @dgemm_64_(
+; CHECK: call void @[[TRK_BLK]](
 ; CHECK: call void @daxpy_64_(
 ; CHECK: ret void
 
@@ -75,6 +87,19 @@ define void @active_cblas_trtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i
 ; CHECK: call void @cblas_dtrtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i32 %n, i32 %nrhs, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %info)
 ; CHECK-NOT: cblas_dtrtrs
 ; CHECK: call void @cblas_dtrsm(i32 %layout, i32 141, i32 %uplo,
-; CHECK: call void @cblas_dgemm(i32 %layout,
+; CHECK: call void @[[CTRK_BLK:__enzyme_tri_rank_k_blk_cblas_d_[^ (]*]](i32 %layout,
 ; CHECK: call void @cblas_daxpy(
+; CHECK: ret void
+
+; CHECK: define internal void @[[CTRK_BLK]](
+; CHECK: alloca [16384 x double]
+; CHECK: call void @[[CTRK_REC:__enzyme_tri_rank_k_rec_cblas_d_[^ (]*]](
+; CHECK: ret void
+
+; CHECK: define internal void @[[CTRK_REC]](i32 %[[LAY:[^,]+]],
+; CHECK: icmp sle i32 %{{.*}}, 128
+; CHECK: call void @cblas_dgemm(i32 %[[LAY]],
+; CHECK: call void @cblas_dgemm(i32 %[[LAY]],
+; CHECK: call void @[[CTRK_REC]](
+; CHECK: call void @[[CTRK_REC]](
 ; CHECK: ret void

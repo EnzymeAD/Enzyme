@@ -39,7 +39,7 @@ entry:
 ; CHECK: define internal void @diffef({{(ptr|i8\*)}} %A, {{(ptr|i8\*)}} %"A'")
 ; CHECK: entry:
 ; CHECK-NOT: @malloc
-; CHECK:   alloca [1024 x double]
+; CHECK:   alloca [4096 x double]
 ; CHECK:   call void @dpotrf_64_(
 
 ; CHECK: invertentry:
