@@ -2740,19 +2740,29 @@ void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  assert(!abi.onDevice() && "SpmvDiagUpdate is not implemented for cuBLAS");
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 8 &&
+         "SpmvDiagUpdate expects [layout,] uplo, n, alpha, x, incx, dy, incy, "
+         "dAP");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 9> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, SF, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadWrite});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_spmv_diag", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_spmv_diag", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
-  assert(!abi.onDevice() && "SpmvDiagUpdate is not implemented for cuBLAS");
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 8 &&
-         "SpmvDiagUpdate expects [layout,] uplo, n, alpha, x, incx, dy, incy, "
-         "dAP");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *uplo = F->getArg(off);
   Value *n = F->getArg(off + 1);
@@ -2762,44 +2772,6 @@ void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *dy = F->getArg(off + 5);
   Value *incy = F->getArg(off + 6);
   Value *dAP = F->getArg(off + 7);
-
-  F->addFnAttr(Attribute::NoRecurse);
-#if LLVM_VERSION_MAJOR >= 14
-  F->addFnAttr(Attribute::WillReturn);
-  F->addFnAttr(Attribute::MustProgress);
-#else
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
-#endif
-  F->addFnAttr(Attribute::NoFree);
-  F->addFnAttr(Attribute::NoSync);
-  const bool byRefFloat = abi.blasFPType != fpType;
-  bool allPtrMemArgs = true;
-  auto markArg = [&](unsigned i, bool activePtr, bool isOutput) {
-    if (!activePtr)
-      return;
-    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
-      allPtrMemArgs = false;
-      return;
-    }
-    addFunctionNoCapture(F, i);
-    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
-  };
-  markArg(off + 0, byRef, /*isOutput=*/false);      // uplo
-  markArg(off + 1, byRef, /*isOutput=*/false);      // n
-  markArg(off + 2, byRefFloat, /*isOutput=*/false); // alpha
-  markArg(off + 3, true, /*isOutput=*/false);       // x
-  markArg(off + 4, byRef, /*isOutput=*/false);      // incx
-  markArg(off + 5, true, /*isOutput=*/false);       // dy
-  markArg(off + 6, byRef, /*isOutput=*/false);      // incy
-  markArg(off + 7, true, /*isOutput=*/true);        // dAP
-  if (allPtrMemArgs) {
-#if LLVM_VERSION_MAJOR >= 16
-    F->setOnlyAccessesArgMemory();
-#else
-    F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-  }
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
