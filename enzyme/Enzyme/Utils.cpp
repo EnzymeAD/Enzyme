@@ -4000,6 +4000,15 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     return asBlasElemPtr(
         B, lookup_with_layout(B, fpType, layout, base, ld, r, c), fpType);
   };
+  // A complex element is represented as a vector, but is only aligned as its
+  // real type.
+  const Align elemAlign = DL.getABITypeAlign(realTy);
+  auto loadElem = [&](IRBuilder<> &B, Value *ptr) {
+    return B.CreateAlignedLoad(fpType, ptr, elemAlign);
+  };
+  auto storeElem = [&](IRBuilder<> &B, Value *val, Value *ptr) {
+    B.CreateAlignedStore(val, ptr, elemAlign);
+  };
   auto creal = [&](IRBuilder<> &B, Value *z) {
     return isComplex ? B.CreateExtractElement(z, uint64_t(0)) : z;
   };
@@ -4056,47 +4065,47 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     // Unblocked diagonal panel: A[k:k1, k:k1].
     emitBlasFor(WB, zero, nb, 1, "diag", [&](Value *p) {
       Value *gp = WB.CreateAdd(k, p);
-      Value *app = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gp, gp));
+      Value *app = loadElem(WB, elemPtr(WB, A, ldaVal, gp, gp));
       Value *lpp = creal(WB, app);
       Value *dAppPtr = elemPtr(WB, dA, lddaVal, gp, gp);
-      Value *dApp = WB.CreateLoad(fpType, dAppPtr);
+      Value *dApp = loadElem(WB, dAppPtr);
       Value *dAppRe = creal(WB, dApp);
       Value *denom = WB.CreateFMul(twoReal, lpp);
       Value *dpp = WB.CreateFDiv(dAppRe, denom);
-      WB.CreateStore(cfromReal(WB, dpp), dAppPtr);
+      storeElem(WB, cfromReal(WB, dpp), dAppPtr);
 
       Value *p1 = WB.CreateAdd(p, one);
       emitBlasFor(WB, p1, nb, 1, "col", [&](Value *i) {
         Value *gi = WB.CreateAdd(k, i);
         Value *r = WB.CreateSelect(lower, gi, gp);
         Value *c = WB.CreateSelect(lower, gp, gi);
-        Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, r, c));
+        Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, r, c));
         Value *dviPtr = elemPtr(WB, dA, lddaVal, r, c);
-        Value *dvi = WB.CreateLoad(fpType, dviPtr);
+        Value *dvi = loadElem(WB, dviPtr);
         Value *upd =
             cdivReal(WB, WB.CreateFSub(dvi, cscaleReal(WB, vi, dpp)), lpp);
-        WB.CreateStore(upd, dviPtr);
+        storeElem(WB, upd, dviPtr);
       });
       emitBlasFor(WB, p1, nb, 1, "rj", [&](Value *j) {
         Value *gj = WB.CreateAdd(k, j);
         Value *rj = WB.CreateSelect(lower, gj, gp);
         Value *cj = WB.CreateSelect(lower, gp, gj);
-        Value *vj = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, rj, cj));
-        Value *dvj = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, rj, cj));
+        Value *vj = loadElem(WB, elemPtr(WB, A, ldaVal, rj, cj));
+        Value *dvj = loadElem(WB, elemPtr(WB, dA, lddaVal, rj, cj));
         emitBlasFor(WB, j, nb, 1, "ri", [&](Value *i) {
           Value *gi = WB.CreateAdd(k, i);
           Value *ri = WB.CreateSelect(lower, gi, gp);
           Value *ci = WB.CreateSelect(lower, gp, gi);
-          Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, ri, ci));
-          Value *dvi = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, ri, ci));
+          Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, ri, ci));
+          Value *dvi = loadElem(WB, elemPtr(WB, dA, lddaVal, ri, ci));
           Value *tr = WB.CreateSelect(lower, gi, gj);
           Value *tc = WB.CreateSelect(lower, gj, gi);
           Value *dstPtr = elemPtr(WB, dA, lddaVal, tr, tc);
-          Value *cur = WB.CreateLoad(fpType, dstPtr);
+          Value *cur = loadElem(WB, dstPtr);
           Value *t1 = cmulConj(WB, dvi, vj);
           Value *t2 = cmulConj(WB, vi, dvj);
           Value *delta = WB.CreateFAdd(t1, t2);
-          WB.CreateStore(WB.CreateFSub(cur, delta), dstPtr);
+          storeElem(WB, WB.CreateFSub(cur, delta), dstPtr);
         });
       });
     });
@@ -4121,8 +4130,8 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         Value *c = WB.CreateSelect(lower, j, i);
         Value *gr = WB.CreateAdd(k, r);
         Value *gc = WB.CreateAdd(k, c);
-        Value *val = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gr, gc));
-        WB.CreateStore(val, elemPtr(WB, panelArg, nbConst, r, c));
+        Value *val = loadElem(WB, elemPtr(WB, dA, lddaVal, gr, gc));
+        storeElem(WB, val, elemPtr(WB, panelArg, nbConst, r, c));
       });
     });
 
@@ -7640,7 +7649,14 @@ llvm::Value *load_if_ref(llvm::IRBuilder<> &B, llvm::Type *intType,
     V = B.CreatePointerCast(
         V, getPointerType(intType,
                           cast<PointerType>(V->getType())->getAddressSpace()));
-  return B.CreateLoad(intType, V);
+  LoadInst *L = B.CreateLoad(intType, V);
+  // A complex number is represented as a vector, but is only aligned as its
+  // real type.
+  if (intType->isVectorTy())
+    L->setAlignment(
+        B.GetInsertBlock()->getModule()->getDataLayout().getABITypeAlign(
+            intType->getScalarType()));
+  return L;
 }
 
 SmallVector<llvm::Value *, 1> get_blas_row(llvm::IRBuilder<> &B,

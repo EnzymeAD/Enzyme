@@ -75,11 +75,14 @@ define void @active_cblas(i32 %layout, i32 %uplo, i32 %n, ptr %A, ptr %dA, i32 %
 ; CHECK: call void @dsyr2k_64_(
 ; CHECK: ret void
 
-; Complex Fortran: uses zher2k_64_ (not zsyr2k_64_) with real beta = 1.0.
+; Complex Fortran: uses zher2k_64_ (not zsyr2k_64_) with real beta = 1.0. The
+; elements are only aligned as their real type.
 ; CHECK: define internal void @[[CPLX]](
 ; CHECK-NOT: @malloc
 ; CHECK: call void @zpotrf_64_(
 ; CHECK-NOT: zsyr2k
+; CHECK: load <2 x double>, ptr %{{[0-9]+}}, align 8
+; CHECK: store <2 x double> %{{[0-9]+}}, ptr %{{[0-9]+}}, align 8
 ; CHECK: call void @zgemm_64_(
 ; CHECK: call void @ztrsm_64_(
 ; CHECK: call void @zher2k_64_(
