@@ -2197,6 +2197,103 @@ void TypeAnalyzer::visitLoadInst(LoadInst &I) {
     updateAnalysis(&I, getAnalysis(I.getOperand(0)).Lookup(LoadSize, DL), &I);
 }
 
+/// Bitmask returned by getSelfShiftingStoreMask:
+///   bit 0 (1): SI stores a pointer shifted by a positive constant byte offset
+///              from a pointer loaded from or stored to the same memory slot.
+///   bit 1 (2): SI stores a pointer shifted by a negative constant byte offset
+///              from a pointer loaded from or stored to the same memory slot.
+static unsigned getSelfShiftingStoreMask(const StoreInst &SI,
+                                         const DataLayout &DL) {
+  const Value *Val = SI.getValueOperand();
+  if (!Val->getType()->isPointerTy())
+    return 0;
+
+  // Quick exit if Val is neither a constant-offset GEP/cast nor a PHI/Select.
+  APInt InitOff(DL.getIndexTypeSizeInBits(Val->getType()), 0);
+  const Value *InitBase = Val->stripAndAccumulateConstantOffsets(
+      DL, InitOff, /*AllowNonInbounds*/ true);
+  if (InitOff.isZero() && !isa<PHINode>(InitBase) && !isa<SelectInst>(InitBase))
+    return 0;
+
+  const Value *StorePtr = SI.getPointerOperand();
+  APInt StoreOff(DL.getIndexTypeSizeInBits(StorePtr->getType()), 0);
+  const Value *StoreBase = StorePtr->stripAndAccumulateConstantOffsets(
+      DL, StoreOff, /*AllowNonInbounds*/ true);
+
+  auto sameSlot = [&](const Value *Ptr) {
+    APInt PtrOff(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+    const Value *PtrBase = Ptr->stripAndAccumulateConstantOffsets(
+        DL, PtrOff, /*AllowNonInbounds*/ true);
+    if (PtrBase != StoreBase)
+      return false;
+    unsigned MaxBits = std::max(PtrOff.getBitWidth(), StoreOff.getBitWidth());
+    return PtrOff.sext(MaxBits) == StoreOff.sext(MaxBits);
+  };
+
+  auto aliasesStoreSlot = [&](const Value *V) {
+    if (auto *LI = dyn_cast<LoadInst>(V))
+      if (sameSlot(LI->getPointerOperand()))
+        return true;
+    unsigned CheckedUsers = 0;
+    for (const User *U : V->users()) {
+      if (++CheckedUsers > 32)
+        break;
+      if (auto *OtherSI = dyn_cast<StoreInst>(U))
+        if (OtherSI != &SI && OtherSI->getValueOperand() == V &&
+            sameSlot(OtherSI->getPointerOperand()))
+          return true;
+    }
+    return false;
+  };
+
+  auto offSign = [](const APInt &Off) -> int {
+    return Off.isStrictlyPositive() ? 1 : (Off.isNegative() ? -1 : 0);
+  };
+
+  unsigned Mask = 0;
+  SmallVector<std::pair<const Value *, APInt>, 8> Worklist;
+  SmallDenseSet<std::pair<const Value *, int>, 16> Visited;
+  APInt InitOff64 = InitOff.sextOrTrunc(64);
+  Worklist.emplace_back(InitBase, InitOff64);
+  Visited.insert({InitBase, offSign(InitOff64)});
+
+  while (!Worklist.empty() && Mask != 3) {
+    auto [Cur, AccOff] = Worklist.pop_back_val();
+    if (!AccOff.isZero() && aliasesStoreSlot(Cur))
+      Mask |= (AccOff.isStrictlyPositive() ? 1u : 2u);
+    auto enqueue = [&](const Value *Next) {
+      if (!Next->getType()->isPointerTy() || Visited.size() >= 16)
+        return;
+      APInt StepOff(DL.getIndexTypeSizeInBits(Next->getType()), 0);
+      const Value *NextBase = Next->stripAndAccumulateConstantOffsets(
+          DL, StepOff, /*AllowNonInbounds*/ true);
+      APInt NextOff = AccOff.sadd_sat(StepOff.sextOrTrunc(64));
+      if (Visited.insert({NextBase, offSign(NextOff)}).second)
+        Worklist.emplace_back(NextBase, NextOff);
+    };
+    if (auto *PN = dyn_cast<PHINode>(Cur)) {
+      for (const Value *Inc : PN->incoming_values())
+        enqueue(Inc);
+    } else if (auto *Sel = dyn_cast<SelectInst>(Cur)) {
+      enqueue(Sel->getTrueValue());
+      enqueue(Sel->getFalseValue());
+    }
+  }
+  return Mask;
+}
+
+static TypeTree keepShiftInvariantTypes(const TypeTree &TT) {
+  bool Legal = true;
+  auto Kmo = TT.KeepMinusOne(Legal);
+  if (Legal)
+    return Kmo;
+  TypeTree Flat;
+  for (const auto &Pair : TT.getMapping())
+    if (Pair.first.size() == 1)
+      Flat.insert(Pair.first, Pair.second);
+  return Flat;
+}
+
 void TypeAnalyzer::visitStoreInst(StoreInst &I) {
   auto &DL = I.getParent()->getParent()->getParent()->getDataLayout();
   auto StoreSize =
@@ -2217,26 +2314,33 @@ void TypeAnalyzer::visitStoreInst(StoreInst &I) {
   if (!checkHypothesisPointerOperand(I.getPointerOperand(), &I))
     return;
 
-  // Only propagate mappings in range that aren't "Anything" into the pointer
-  auto ptr = TypeTree(BaseType::Pointer);
-  auto purged = getAnalysis(I.getValueOperand())
-                    .PurgeAnything()
-                    .ShiftIndices(DL, /*start*/ 0, StoreSize, /*addOffset*/ 0)
-                    .ReplaceMinus();
-  ptr |= purged;
-
   if (direction & UP) {
+    // If storing `*slot = *slot + C` (C != 0), propagating concrete pointee
+    // offsets across the store closes a shifting cycle (`load -> gep -> store`,
+    // or a GVN-forwarded `store -> gep -> store`) that clones pointee offsets
+    // across every multiple of |C| up to MaxTypeOffset. Keep only
+    // shift-invariant (`-1`) pointee entries along the expanding direction.
+    unsigned SelfShiftMask = getSelfShiftingStoreMask(I, DL);
+
+    // Only propagate mappings in range that aren't "Anything" into the pointer
+    auto ValTT = getAnalysis(I.getValueOperand()).PurgeAnything();
+    if (SelfShiftMask & 2u)
+      ValTT = keepShiftInvariantTypes(ValTT);
+    auto ptr = ValTT.ShiftIndices(DL, /*start*/ 0, StoreSize, /*addOffset*/ 0)
+                   .ReplaceMinus();
+    ptr |= TypeTree(BaseType::Pointer);
     updateAnalysis(I.getPointerOperand(), ptr.Only(-1, &I), &I);
 
     // Note that we also must purge anything from ptr => value in case we store
     // to a nullptr which has type [-1, -1]: Anything. While storing to a
     // nullptr is obviously bad, this doesn't mean the value we're storing is an
     // Anything
-    updateAnalysis(I.getValueOperand(),
-                   getAnalysis(I.getPointerOperand())
-                       .PurgeAnything()
-                       .Lookup(StoreSize, DL),
-                   &I);
+    auto Lk = getAnalysis(I.getPointerOperand())
+                  .PurgeAnything()
+                  .Lookup(StoreSize, DL);
+    if (SelfShiftMask & 1u)
+      Lk = keepShiftInvariantTypes(Lk);
+    updateAnalysis(I.getValueOperand(), Lk, &I);
   }
 }
 
