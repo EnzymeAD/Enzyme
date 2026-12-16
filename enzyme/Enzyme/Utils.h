@@ -997,12 +997,6 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
                              BlasInfo blas, llvm::ArrayRef<llvm::Value *> args,
                              llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
-/// Emit an inline helper scaling a general or triangular CBLAS matrix.
-void callLasclHelper(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
-                     llvm::ArrayRef<llvm::Value *> args,
-                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
-                     llvm::Value *cond = nullptr);
-
 void callSPMVDiagUpdate(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                         llvm::IntegerType *IT, llvm::Type *BlasCT,
                         llvm::Type *BlasFPT, llvm::Type *BlasPT,
@@ -2694,6 +2688,17 @@ void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::ArrayRef<llvm::Value *> args,
                         llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                         llvm::Value *cond = nullptr);
+
+/// Clear the part of the m x n matrix Y selected by uplo without reading it:
+/// the upper or the lower trapezoid, or all of Y for any other uplo, as for
+/// lacpy.
+/// \p args are [layout,] uplo, m, n, Y, ldy.
+void callMatZero(llvm::IRBuilder<> &B, BlasInfo blas,
+                 llvm::StringRef calledName, llvm::Type *blasFPType,
+                 llvm::Type *blasIntType, llvm::Type *vecType,
+                 llvm::ArrayRef<llvm::Value *> args,
+                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                 llvm::Value *cond = nullptr);
 
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by

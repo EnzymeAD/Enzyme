@@ -87,7 +87,8 @@ __attribute__((noinline)) void cblas_dgemm(int layout, int ta, int tb, int m,
                                            const double *B, int ldb,
                                            double beta, double *C, int ldc) {
   // Only column major is used below.
-  (void)layout;
+  if (layout != 102)
+    abort();
   char a = ta == 111 ? 'N' : 'T', b = tb == 111 ? 'N' : 'T';
   dgemm_(&a, &b, &m, &n, &k, &alpha, A, &lda, B, &ldb, &beta, C, &ldc, 1, 1);
 }
