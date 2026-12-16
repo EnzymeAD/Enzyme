@@ -1,4 +1,5 @@
 // RUN: %eopt %s --split-input-file --enzyme-batch | FileCheck %s --check-prefix=BATCH
+// RUN: %eopt %s --split-input-file --enzyme-batch --canonicalize | FileCheck %s --check-prefix=CANON
 // RUN: %eopt %s --split-input-file --enzyme-batch --enzyme | FileCheck %s --check-prefix=DIFF
 
 // Vector-mode forward diff (width = 2) with 1D batch_shape.
@@ -185,3 +186,31 @@ module {
 // BATCH-NEXT:    %[[T2:.*]] = enzyme.transpose %[[D]] <permutation = [1, 0, 2, 3]> : tensor<2x4x3x2xf64> -> tensor<4x2x3x2xf64>
 // BATCH-NEXT:    %[[T3:.*]] = enzyme.transpose %[[T2]] <permutation = [0, 2, 1, 3]> : tensor<4x2x3x2xf64> -> tensor<4x3x2x2xf64>
 // BATCH-NEXT:    return %[[T3]] : tensor<4x3x2x2xf64>
+
+// CANON-LABEL: func.func private @batched_batched_inner(%arg0: tensor<4x3x2xf64>, %arg1: tensor<4x3x2x2xf64>) -> tensor<4x3x2x2xf64>
+// CANON-NEXT:    %[[CT0:.*]] = enzyme.transpose %arg1 <permutation = [2, 0, 1, 3]> : tensor<4x3x2x2xf64> -> tensor<2x4x3x2xf64>
+// CANON-NEXT:    %[[CD:.*]] = enzyme.fwddiff @batched_batched_square(%arg0, %[[CT0]]) <activity = [#enzyme.activity<enzyme_dup>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>], width = 2> : (tensor<4x3x2xf64>, tensor<2x4x3x2xf64>) -> tensor<2x4x3x2xf64>
+// CANON-NEXT:    %[[CT1:.*]] = enzyme.transpose %[[CD]] <permutation = [1, 2, 0, 3]> : tensor<2x4x3x2xf64> -> tensor<4x3x2x2xf64>
+// CANON-NEXT:    return %[[CT1]] : tensor<4x3x2x2xf64>
+
+// -----
+
+// Transpose folding: identity transpose and inverse transpose pair.
+module {
+  func.func @fold_identity(%x: tensor<4x2x3xf64>) -> tensor<4x2x3xf64> {
+    %0 = enzyme.transpose %x <permutation = [0, 1, 2]> : tensor<4x2x3xf64> -> tensor<4x2x3xf64>
+    return %0 : tensor<4x2x3xf64>
+  }
+
+  func.func @fold_inverse(%x: tensor<4x2x3xf64>) -> tensor<4x2x3xf64> {
+    %0 = enzyme.transpose %x <permutation = [1, 2, 0]> : tensor<4x2x3xf64> -> tensor<2x3x4xf64>
+    %1 = enzyme.transpose %0 <permutation = [2, 0, 1]> : tensor<2x3x4xf64> -> tensor<4x2x3xf64>
+    return %1 : tensor<4x2x3xf64>
+  }
+}
+
+// CANON-LABEL: func.func @fold_identity(%arg0: tensor<4x2x3xf64>) -> tensor<4x2x3xf64>
+// CANON-NEXT:    return %arg0 : tensor<4x2x3xf64>
+
+// CANON-LABEL: func.func @fold_inverse(%arg0: tensor<4x2x3xf64>) -> tensor<4x2x3xf64>
+// CANON-NEXT:    return %arg0 : tensor<4x2x3xf64>

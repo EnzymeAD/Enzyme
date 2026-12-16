@@ -712,6 +712,40 @@ void TransposeOp::build(OpBuilder &builder, OperationState &result, Value input,
         builder.getDenseI64ArrayAttr(permutation));
 }
 
+OpFoldResult TransposeOp::fold(FoldAdaptor adaptor) {
+  auto isIdentity = [](ArrayRef<int64_t> perm) {
+    for (auto [idx, dim] : llvm::enumerate(perm))
+      if (dim != static_cast<int64_t>(idx))
+        return false;
+    return true;
+  };
+
+  ArrayRef<int64_t> perm = getPermutation();
+  if (isIdentity(perm) && getInput().getType() == getOutput().getType())
+    return getInput();
+
+  if (auto prev = getInput().getDefiningOp<TransposeOp>()) {
+    ArrayRef<int64_t> prevPerm = prev.getPermutation();
+    if (prevPerm.size() == perm.size()) {
+      SmallVector<int64_t> composed;
+      composed.reserve(perm.size());
+      for (int64_t d : perm) {
+        if (d < 0 || static_cast<size_t>(d) >= prevPerm.size())
+          return {};
+        composed.push_back(prevPerm[d]);
+      }
+      if (isIdentity(composed) &&
+          prev.getInput().getType() == getOutput().getType())
+        return prev.getInput();
+      getInputMutable().assign(prev.getInput());
+      setPermutationAttr(DenseI64ArrayAttr::get(getContext(), composed));
+      return getOutput();
+    }
+  }
+
+  return {};
+}
+
 /**
  *
  * Modifies activities for the AutoDiffOp.

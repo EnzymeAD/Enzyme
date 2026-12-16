@@ -522,6 +522,7 @@ def TransposeOp : Enzyme_Op<"transpose", [Pure]> {
   let builders = [
     OpBuilder<(ins "Value":$input, "ArrayRef<int64_t>":$permutation)>
   ];
+  let hasFolder = 1;
 }
 
 def IgnoreDerivativesOp : Enzyme_Op<"ignore_derivatives",
