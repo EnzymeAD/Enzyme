@@ -580,7 +580,7 @@ void emit_scalar_types(const TGPattern &pattern, raw_ostream &os) {
        << "  Value *valueR = nullptr;\n"
        << "  Value *valueL = nullptr;\n"
        << "  Value *valueU = nullptr;\n"
-       << "  if (cublas) {\n"
+       << "  if (cublas && !byRef) {\n"
        << "    valueN = ConstantInt::get(cublasEnumType, "
           "cublasOperation_t::CUBLAS_OP_N);\n"
        << "    valueT = ConstantInt::get(cublasEnumType, "
