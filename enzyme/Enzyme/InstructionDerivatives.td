@@ -544,6 +544,59 @@ def : CallPattern<(Op $x),
                   >;
 }
 
+// OpenCL rootn(x, n) = x^(1/n).
+def : CallPattern<(Op $x, $n),
+                  ["_Z5rootnfi", "_Z5rootndi", "_Z5rootnDhi"],
+                  [
+                    (FDiv (FMul (DiffeRet), (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $n)), (FMul (SIToFP $n, (TypeOf $x)), $x)),
+                    (InactiveArg)
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+// OpenCL clamp(x, lo, hi) = fmin(fmax(x, lo), hi).
+def : CallPattern<(Op $x, $lo, $hi),
+                  ["_Z5clampfff", "_Z5clampddd", "_Z5clampDhDhDh"],
+                  [
+                    (Select (FCmpOLT $x, $lo), (ConstantFP<"0"> $x), (Select (FCmpOLT $hi, $x), (ConstantFP<"0"> $x), (DiffeRet))),
+                    (Select (FCmpOLT $x, $lo), (DiffeRet), (ConstantFP<"0"> $x)),
+                    (Select (FCmpOLT $x, $lo), (ConstantFP<"0"> $x), (Select (FCmpOLT $hi, $x), (DiffeRet), (ConstantFP<"0"> $x)))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+// OpenCL native_divide(x, y) and half_divide(x, y) = x / y.
+def : CallPattern<(Op $x, $y),
+                  ["_Z13native_divideff", "_Z11half_divideff"],
+                  [
+                    (FDiv (DiffeRet), $y),
+                    (FNeg (FDiv (FMul (DiffeRet), $x), (FMul $y, $y)))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+// OpenCL native_recip(x) and half_recip(x) = 1 / x.
+def : CallPattern<(Op $x),
+                  ["_Z12native_recipf", "_Z10half_recipf"],
+                  [(FNeg (FDiv (DiffeRet), (FMul $x, $x)))],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+// nextafter(x, y) is x moved by one unit in the last place.
+def : CallPattern<(Op $x, $y),
+                  ["nextafter", "nextafterf", "nextafterl"],
+                  [
+                    (DiffeRet),
+                    (InactiveArg)
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
 def : CallPattern<(Op $x),
                   ["asinh", "asinhf", "asinhl", "__nv_asinh", "__nv_asinhf"],
                   [(FDiv (DiffeRet), (Intrinsic<"sqrt"> (FAdd (FMul $x, $x), (ConstantFP<"1.0"> $x)))  )] ,

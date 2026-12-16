@@ -529,6 +529,35 @@ static Function *getRegisteredFunction(GlobalVariable &G) {
   return dyn_cast<Function>(V);
 }
 
+/// If F is an OpenCL (SPIR-V) built-in whose derivative is that of a libm
+/// function, tag it with the libm name. Like the AIR functions, the half
+/// built-ins share the name of the float ones; there is no long double in
+/// OpenCL C. Return whether F is such a built-in.
+static bool tagOpenCLBuiltin(bool Begin, Function &F) {
+  StringRef FP;
+  const OpenCLBuiltin *Builtin = getOpenCLBuiltin(F.getName(), &FP);
+  if (!Builtin || Builtin->Tag == OpenCLBuiltin::TK_None)
+    return false;
+  bool IsHalf = FP == "Dh";
+  // Type analysis takes the argument types of frexp from the C declaration
+  // of frexpf, which a half does not match.
+  if (IsHalf && Builtin->Args.contains('P'))
+    return false;
+  if (!Begin)
+    return true;
+  std::string MathName = (Builtin->Libm + (FP == "d" ? "" : "f")).str();
+  if (Builtin->Tag == OpenCLBuiltin::TK_Implements) {
+    StringRef Suffix = IsHalf ? "f16" : FP == "f" ? "f32" : "f64";
+    F.addFnAttr("implements", ("llvm." + Builtin->Libm + "." + Suffix).str());
+    // Never replace a float libm call with a half-precision built-in.
+    if (!IsHalf)
+      F.addFnAttr("implements2", MathName);
+  }
+  F.addFnAttr("enzyme_math", MathName);
+  preserveLinkage(Begin, F);
+  return true;
+}
+
 bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
   bool changed = false;
   constexpr static const char gradient_handler_name[] =
@@ -1285,41 +1314,6 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
         Implements[airname] = std::make_pair(mathname, llname);
       }
     }
-    // OpenCL (SPIR-V) built-ins. A front end declares them with the Itanium
-    // mangling of the OpenCL C signature: _Z<length><name>, then one type code
-    // per argument (f, d, or Dh for half), e.g. _Z4sqrtd and _Z3powff. There is
-    // no long double in OpenCL C. Like the AIR functions, the half built-ins
-    // share the mathname of the float ones.
-    // sinh and cosh are left out: under their libm names, the derivative would
-    // call the libm cosh or sinh, which a device does not have. tgamma is left
-    // out because its derivative calls digamma, which OpenCL C does not have.
-    auto addOpenCL = [&](StringRef nameRef, unsigned nargs) {
-      std::string name = nameRef.str();
-      std::string prefix = "_Z" + std::to_string(name.size()) + name;
-      std::string mathname = name + T;
-      auto mangled = [&](const char *code) {
-        std::string res = prefix;
-        for (unsigned i = 0; i < nargs; i++)
-          res += code;
-        return res;
-      };
-      Implements[mangled(T == "f" ? "f" : "d")] = std::make_pair(
-          mathname, "llvm." + name + "." + (T == "f" ? "f32" : "f64"));
-      if (T == "f")
-        Implements[mangled("Dh")] =
-            std::make_pair(mathname, "llvm." + name + ".f16");
-    };
-    for (StringRef name :
-         {"acos",  "acosh", "asin",  "asinh", "atan",  "atanh", "cbrt",
-          "ceil",  "cos",   "cospi", "erf",   "erfc",  "exp",   "exp2",
-          "exp10", "expm1", "fabs",  "floor", "log",   "log2",  "log10",
-          "log1p", "logb",  "rint",  "round", "rsqrt", "sin",   "sinpi",
-          "sqrt",  "tan",   "tanh",  "trunc"})
-      addOpenCL(name, 1);
-    for (StringRef name : {"atan2", "copysign", "fdim", "fmax", "fmin", "fmod",
-                           "hypot", "pow", "remainder"})
-      addOpenCL(name, 2);
-    addOpenCL("fma", 3);
   }
 #if ENZYME_ENABLE_NVVM_ATTRIBUTION
   for (auto &F : llvm::make_early_inc_range(M)) {
@@ -1337,15 +1331,16 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
         // As a side effect, enforces arguments
         // cannot be erased.
         F.addFnAttr("implements", found->second.second);
-        // Half-precision AIR and OpenCL functions share mathname with f32 for
-        // enzyme_math dispatch; omit implements2 so
-        // ReplaceFunctionImplementation never replaces float libm calls with
-        // half-precision functions.
-        if (!endsWith(F.getName(), ".f16") && !endsWith(F.getName(), "Dh"))
+        // Half-precision AIR functions share mathname with f32 for enzyme_math
+        // dispatch; omit implements2 so ReplaceFunctionImplementation never
+        // replaces float libm calls with half-precision AIR functions.
+        if (!endsWith(F.getName(), ".f16"))
           F.addFnAttr("implements2", found->second.first);
         F.addFnAttr("enzyme_math", found->second.first);
         changed |= preserveLinkage(Begin, F);
       }
+    } else if (tagOpenCLBuiltin(Begin, F)) {
+      changed = true;
     } else if (F.getName() == "_ZL21__internal_float2halffRjS_" ||
                F.getName() == "_ZL4hlog6__half" ||
                F.getName() == "_ZL6__hdiv6__halfS_" ||
