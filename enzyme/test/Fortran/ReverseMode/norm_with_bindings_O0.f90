@@ -31,24 +31,14 @@ program main
 
 contains
 
+  ! TODO: Switch to assumed shape implementation once
+  !       https://github.com/EnzymeAD/Enzyme/issues/3914
+  !       has been addressed
   subroutine norm(n, x, y)
     integer, intent(in) :: n
     real, dimension(n), intent(in) :: x
     real, dimension(n), intent(out) :: y
-    real :: s
-    integer :: i
-    ! TODO: Use the `sum` intrinsic. Requires accounting for `_FortranASumReal4`
-    !       for this to work at -O0
-    ! TODO: Use an array assignment. Requires accounting for `_FortranAAssign`
-    !       for this to work at -O0
-    ! y(:) = x / sum(x)
-    s = 0.0
-    do i = 1, n
-      s = s + x(i)
-    end do
-    do i = 1, n
-      y(i) = x(i) / s
-    end do
+    y(:) = x / sum(x)
   end subroutine norm
 
 end program main
