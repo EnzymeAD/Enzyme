@@ -697,6 +697,21 @@ void BroadcastOp::build(OpBuilder &builder, OperationState &result, Value input,
   build(builder, result, resultTy, input, shapeAttr);
 }
 
+//===----------------------------------------------------------------------===//
+// TransposeOp
+//===----------------------------------------------------------------------===//
+
+void TransposeOp::build(OpBuilder &builder, OperationState &result, Value input,
+                        ArrayRef<int64_t> permutation) {
+  auto rtt = cast<RankedTensorType>(input.getType());
+  SmallVector<int64_t> outShape;
+  outShape.reserve(permutation.size());
+  for (int64_t dim : permutation)
+    outShape.push_back(rtt.getDimSize(dim));
+  build(builder, result, rtt.clone(outShape), input,
+        builder.getDenseI64ArrayAttr(permutation));
+}
+
 /**
  *
  * Modifies activities for the AutoDiffOp.

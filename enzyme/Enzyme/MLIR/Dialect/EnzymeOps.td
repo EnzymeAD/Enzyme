@@ -504,6 +504,26 @@ def BroadcastOp : Enzyme_Op<"broadcast"> {
   ];
 }
 
+def TransposeOp : Enzyme_Op<"transpose", [Pure]> {
+  let summary = "Transpose a ranked tensor according to a dimension permutation";
+  let description = [{
+    Permutes the dimensions of a ranked tensor `input` according to
+    `permutation`, where output dimension `i` corresponds to input dimension
+    `permutation[i]`.
+  }];
+
+  let arguments = (ins AnyRankedTensor:$input, DenseI64ArrayAttr:$permutation);
+  let results = (outs AnyRankedTensor:$output);
+
+  let assemblyFormat = [{
+    $input prop-dict attr-dict `:` type($input) `->` type($output)
+  }];
+
+  let builders = [
+    OpBuilder<(ins "Value":$input, "ArrayRef<int64_t>":$permutation)>
+  ];
+}
+
 def IgnoreDerivativesOp : Enzyme_Op<"ignore_derivatives",
     [Pure, SameOperandsAndResultElementType, SameOperandsAndResultShape]> {
   let summary = "Prevents the flow of gradients (and higher-order derivatives) by creating a new value that is detached from the original value. This is an identity operation on the primal.";
