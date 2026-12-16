@@ -39,11 +39,10 @@ entry:
 ; CHECK-NEXT:   ret { i8*, double } %3
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffesquare(double** readonly %x, double* readonly %y, double* %"y'", i1 %cond, double %differeturn, i8* noalias nocapture dereferenceable(8) %tapeArg)
+; CHECK: define internal void @diffesquare(double** readonly %x, double* readonly %y, double* %"y'", i1 %cond, double %differeturn, i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to double**
 ; CHECK-NEXT:   %ld0 = load double*, double** %0, align 8
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %"ad'ipc" = addrspacecast double* %ld0 to double addrspace(1)*
 ; CHECK-NEXT:   %1 = load double, double addrspace(1)* %"ad'ipc", align 8
 ; CHECK-NEXT:   %2 = fadd fast double %1, %differeturn

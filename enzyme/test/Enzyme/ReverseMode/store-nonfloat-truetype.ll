@@ -91,7 +91,6 @@ define void @caller(ptr %pp, ptr %dpp, ptr %q, ptr %dq, ptr %r, ptr %dr, i64 %n)
 ; CHECK-LABEL: define internal void @diffezero_double(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[dp:.+]] = load ptr, ptr %tapeArg, align 8
-; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   store i64 0, ptr %[[dp]], align 8
 ; CHECK-NEXT:   ret void
 

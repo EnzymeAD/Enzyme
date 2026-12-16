@@ -92,11 +92,10 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 !27 = !{!14, !15, !9, !17}
 !28 = !{!12, !14, !15, !9, !17}
 
-; CHECK: define internal void @diffejulia_set_params_870({} addrspace(10)* nocapture readonly align 8 %arg, {} addrspace(10)* nocapture align 8 %"arg'", {} addrspace(10)* nocapture readonly align 8 %arg1, {} addrspace(10)* nocapture align 8 %"arg1'", i1 %arg2, i8* noalias nocapture dereferenceable(8) %tapeArg)
+; CHECK: define internal void @diffejulia_set_params_870({} addrspace(10)* nocapture readonly align 8 %arg, {} addrspace(10)* nocapture align 8 %"arg'", {} addrspace(10)* nocapture readonly align 8 %arg1, {} addrspace(10)* nocapture align 8 %"arg1'", i1 %arg2, i8* noalias nocapture nofree readonly dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: bb:
 ; CHECK-NEXT:   %[[tape:.+]] = bitcast i8* %tapeArg to {} addrspace(10)**
-; CHECK-NEXT:   %"i90'ip_phi" = load {} addrspace(10)*, {} addrspace(10)** %[[tape]], align 8, !enzyme_mustcache !
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
+; CHECK-NEXT:   %"i90'ip_phi" = load {} addrspace(10)*, {} addrspace(10)** %[[tape]], align 8
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull dereferenceable(88) dereferenceable_or_null(88) i8* @malloc(i64 88)
 ; CHECK-NEXT:   %"i8'mi_malloccache" = bitcast i8* %malloccall to {} addrspace(10)**
 ; CHECK-NEXT:   br label %bb3

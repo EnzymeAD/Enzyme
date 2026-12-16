@@ -1,5 +1,7 @@
 ; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -enzyme-caller-free-tape=false -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s --check-prefix=CALLEEFREE
 ; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -passes="enzyme,verify" -S | %lli - | FileCheck %s --check-prefix=EVAL
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-max-tape-fields=1024 -enzyme-caller-free-tape=false -passes="enzyme,verify" -S | %lli - | FileCheck %s --check-prefix=EVAL
 ; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,instsimplify,%simplifycfg)" -S | FileCheck %s --check-prefix=DEFAULT
 
 ; The tape of @big holds 1280 scalars, more than -enzyme-max-tape-fields, so
@@ -121,6 +123,11 @@ run:
 ; d/dx sin(sin(x)) at x = 0.5 for @dcaller, then d/dx sin(x) for @dsplit.
 ; EVAL: 0.778644 0.778644 0.778644 0.778644 0.877583 0.877583
 
+; CHECK: define void @dsplit(
+; CHECK: call ptr @augmented_big(ptr %x, ptr %dx)
+; CHECK: call void @diffebig(ptr %x, ptr %dx, ptr %[[stape:.+]])
+; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %[[stape]])
+
 ; CHECK: define internal void @diffecaller(
 ; CHECK: %[[aug:.+]] = call ptr @augmented_big(ptr %x, ptr %"x'")
 ; CHECK: call {{.*}}<4 x double> @augmented_small(ptr %y, ptr %"y'")
@@ -128,6 +135,7 @@ run:
 ; CHECK: invertloop:
 ; CHECK: %[[tape:.+]] = load ptr, ptr %{{.+}}
 ; CHECK-NEXT: call void @diffebig(ptr %x, ptr %"x'", ptr %[[tape]])
+; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %[[tape]])
 
 ; CHECK: define internal <4 x double> @augmented_small(ptr {{.*}}%y, ptr {{.*}}%"y'")
 ; CHECK: ret <4 x double>
@@ -137,7 +145,24 @@ run:
 ; CHECK-NEXT: %malloccall = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
 ; CHECK: ret ptr %malloccall
 
-; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16384) %tapeArg)
+; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture )?}}nofree readonly {{(captures\(none\) )?}}dereferenceable(16384) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
-; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %tapeArg)
+
+; CALLEEFREE: define void @dsplit(
+; CALLEEFREE: call ptr @augmented_big(ptr %x, ptr %dx)
+; CALLEEFREE: call void @diffebig(ptr %x, ptr %dx, ptr %{{.+}})
+; CALLEEFREE-NOT: @free(
+; CALLEEFREE: ret void
+
+; CALLEEFREE: define internal void @diffecaller(
+; CALLEEFREE: invertloop:
+; CALLEEFREE: %[[cftape:.+]] = load ptr, ptr %{{.+}}
+; CALLEEFREE-NEXT: call void @diffebig(ptr %x, ptr %"x'", ptr %[[cftape]])
+; CALLEEFREE-NOT: @free(
+; CALLEEFREE: br
+
+; CALLEEFREE: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16384) %tapeArg)
+; CALLEEFREE-NEXT: entry:
+; CALLEEFREE-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
+; CALLEEFREE-NEXT: {{(tail )?}}call void @free(ptr nonnull %tapeArg)

@@ -4125,6 +4125,7 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .AtomicAdd = key.AtomicAdd,
                             .additionalType = key.additionalType,
                             .forceAnonymousTape = key.forceAnonymousTape,
+                            .callerFreesTape = key.callerFreesTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
                             .strongZero = key.strongZero},
@@ -4578,16 +4579,21 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
     // TODO VERIFY THIS
     if (augmenteddata->tapeType && (omp || key.forceAnonymousTape)) {
+      // Whether this function frees the tape. An empty tape is not allocated,
+      // and the caller may have taken over freeing a non-empty one.
+      bool calleeFrees = false;
       if (!omp && key.forceAnonymousTape) {
         auto *tapeArg = cast<Argument>(additionalValue);
         unsigned tapeArgNo = tapeArg->getArgNo();
         const DataLayout &DL = gutils->newFunc->getParent()->getDataLayout();
         uint64_t tapeSize =
             DL.getTypeAllocSize(augmenteddata->tapeType).getKnownMinValue();
+        calleeFrees =
+            gutils->FreeMemory && !key.callerFreesTape && tapeSize != 0;
         gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoAlias);
-        if (!gutils->FreeMemory || !CustomDeallocator)
+        if (!calleeFrees || !CustomDeallocator)
           addFunctionNoCapture(gutils->newFunc, tapeArgNo);
-        if (!gutils->FreeMemory) {
+        if (!calleeFrees) {
           gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoFree);
           if (!augmenteddata->tapeType->isEmptyTy())
             gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadOnly);
@@ -4615,14 +4621,11 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
 
-        if (!omp && gutils->FreeMemory) {
+        if (calleeFrees) {
           CreateDealloc(BuilderZ, additionalValue);
         }
         additionalValue = truetape;
       } else {
-        if (gutils->FreeMemory) {
-          CreateDealloc(BuilderZ, additionalValue);
-        }
         additionalValue = UndefValue::get(augmenteddata->tapeType);
       }
     }

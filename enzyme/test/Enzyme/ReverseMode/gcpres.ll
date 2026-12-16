@@ -35,9 +35,8 @@ entry:
 ; CHECK-NEXT:   ret i8* %2
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffef({} addrspace(10)* %z, {} addrspace(10)* %"z'", i8* noalias nocapture %tapeArg)
+; CHECK: define internal void @diffef({} addrspace(10)* %z, {} addrspace(10)* %"z'", i8* noalias nocapture nofree readnone %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %0 = call token (...) @llvm.julia.gc_preserve_begin({} addrspace(10)* %z, {} addrspace(10)* %"z'")
 ; CHECK-NEXT:   %"z_flt'ipc" = bitcast {} addrspace(10)* %"z'" to double addrspace(10)*
 ; CHECK-NEXT:   call void @llvm.julia.gc_preserve_end(token %0)

@@ -115,6 +115,11 @@ llvm::cl::opt<int> EnzymeMaxTapeFields(
     cl::desc("Keep a subcall tape with more scalar fields than this in heap "
              "memory and pass it by pointer, instead of returning it by value "
              "(-1: never)"));
+
+llvm::cl::opt<bool> EnzymeCallerFreeTape(
+    "enzyme-caller-free-tape", cl::init(true), cl::Hidden,
+    cl::desc("Free the heap tape of a directly called reverse pass in its "
+             "caller, after the call, instead of inside the reverse pass"));
 }
 
 #define addAttribute addAttributeAtIndex
