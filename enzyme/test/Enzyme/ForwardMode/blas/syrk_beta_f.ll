@@ -186,10 +186,11 @@ entry:
 ; CHECK: call void @cblas_dsyrk(i32 %layout, i32 %uplo, i32 %trans, i32 %n, i32 %k, double %alpha, ptr %A, i32 %lda, double %beta, ptr %C, i32 %ldc)
 ; CHECK-NEXT: ret void
 
-; cuBLAS syrk active beta only: passes handle to cublasDscal_v2 and cublasDaxpy_v2.
+; cuBLAS syrk active beta only: fuses beta * dC + dbeta * C via cublasDgeam.
 ; CHECK: define internal void @[[CUBLAS_SYRK]](
 ; CHECK: icmp eq i32 %uplo, 0
-; CHECK: call {{.*}}@cublasDscal_v2(ptr %handle, i32 %{{[^,]+}}, ptr %beta, ptr %{{[^,]+}}, i32 1)
-; CHECK: call {{.*}}@cublasDaxpy_v2(ptr %handle, i32 %{{[^,]+}}, ptr %"beta'", ptr %{{[^,]+}}, i32 1, ptr %{{[^,]+}}, i32 1)
+; CHECK-NOT: cublasDscal_v2
+; CHECK-NOT: cublasDaxpy_v2
+; CHECK: call {{.*}}@cublasDgeam(ptr %handle, i32 0, i32 0, i32 %{{[^,]+}}, i32 1, ptr %"beta'", ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %beta, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^)]+}})
 ; CHECK: call i32 @cublasDsyrk_v2(ptr %handle,
 ; CHECK-NEXT: ret void

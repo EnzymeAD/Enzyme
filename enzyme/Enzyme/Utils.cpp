@@ -1995,8 +1995,10 @@ struct BlasHelperABI {
   bool juliaDecl() const { return !vecType->isPointerTy(); }
   /// Whether functions take a CBLAS layout or cuBLAS handle first.
   bool hasLeadArg() const { return cblas() || cublas(); }
-  /// Whether vectors and matrices live in GPU memory, as for the cuBLAS C API.
-  bool onDevice() const { return blas.prefix == "cublas"; }
+  /// Whether vectors and matrices live in GPU memory (cuBLAS C or Fortran API).
+  bool onDevice() const { return cublas(); }
+  /// Whether trmm stores its output to a separate matrix C (cuBLAS C API).
+  bool outOfPlaceTrmm() const { return blas.prefix == "cublas"; }
 
   /// Passes the integer \p V the way the BLAS library expects it.
   Value *intArg(IRBuilder<> &B, Value *V, const Twine &name) const {
@@ -2140,6 +2142,19 @@ struct BlasHelperABI {
       }
     }
     return B.CreateCall(callee, callArgs);
+  }
+
+  /// Calls cuBLAS geam (Z = alpha * X + beta * Y). A matrix whose scalar is
+  /// zero is not read.
+  CallInst *geam(IRBuilder<> &B, Value *lead, Value *m, Value *n, Value *alpha,
+                 Value *X, Value *ldx, Value *beta, Value *Y, Value *ldy,
+                 Value *Z, Value *ldz) const {
+    LLVMContext &Ctx = B.getContext();
+    Type *flagTy = byRef() ? static_cast<Type *>(getInt8PtrTy(Ctx))
+                           : static_cast<Type *>(Type::getInt32Ty(Ctx));
+    Value *opN = transArg(B, flagTy, /*isTrans=*/false);
+    return call(B, "geam", byRef() ? 2 : 0, lead,
+                {opN, opN, m, n, alpha, X, ldx, beta, Y, ldy, Z, ldz});
   }
 
   /// Allocates a temporary buffer of \p count elements.
@@ -2471,12 +2486,10 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   if (abi.onDevice()) {
     // A single geam handles arbitrary leading dimensions. It does not read
     // a matrix whose scalar is zero, so scaling by zero clears Y.
-    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
     Value *geamAlpha = hasX ? alpha : abi.fpArg(WB, 0.0, "fp.zero");
     Value *geamBeta = hasBeta ? beta : abi.fpArg(WB, 1.0, "fp.one");
-    abi.call(WB, "geam", 0, lead,
-             {opN, opN, m, n, geamAlpha, hasX ? X : Y, hasX ? ldx : ldy,
-              geamBeta, Y, ldy, Z, ldz});
+    abi.geam(WB, lead, m, n, geamAlpha, hasX ? X : Y, hasX ? ldx : ldy,
+             geamBeta, Y, ldy, Z, ldz);
     WB.CreateBr(exit);
     ReturnInst::Create(Ctx, exit);
     verifyBlasHelper(F);
@@ -2782,16 +2795,14 @@ void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *count = WB.CreateMul(mSize, nSize, "tmp.count");
   BlasTmp tmp = abi.allocTmp(WB, count, "tmp_trmm");
   Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
-  if (abi.onDevice()) {
+  if (abi.outOfPlaceTrmm()) {
     // tmp = alpha * op(tri(dA)) * B with the out-of-place cuBLAS trmm, then
     // dB += tmp with a single geam.
     abi.call(WB, "trmm", 4, lead,
              {sideArg, uplo, trans, diagN, blasM, blasN, alpha, dASub, lda,
               BSub, ldb, tmp.arg, blasM});
-    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
-    abi.call(WB, "geam", 0, lead,
-             {opN, opN, blasM, blasN, fpOne, tmp.arg, blasM, fpOne, dBSub, lddb,
-              dBSub, lddb});
+    abi.geam(WB, lead, blasM, blasN, fpOne, tmp.arg, blasM, fpOne, dBSub, lddb,
+             dBSub, lddb);
     abi.freeTmp(WB, tmp);
     WB.CreateBr(exit);
     ReturnInst::Create(Ctx, exit);
@@ -3134,7 +3145,6 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       getOrInsertBlasHelper(B, abi, "__enzyme_mat_zero", args, bundles, cond);
   if (!F)
     return;
-  assert(!abi.onDevice() && "MatZero is not implemented for cuBLAS");
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
@@ -3142,7 +3152,7 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
   assert(F->arg_size() == off + 5 &&
-         "MatZero expects [layout,] uplo, m, n, Y, ldy");
+         "MatZero expects [layout/handle,] uplo, m, n, Y, ldy");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *m = F->getArg(idx++);
@@ -3169,21 +3179,31 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       abi.cblas()
           ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
           : WB.getFalse();
-  Value *uploVal = load_if_ref(WB, Type::getInt8Ty(Ctx), uplo, byRef);
-  Type *uploTy = uploVal->getType();
-  auto isUplo = [&](char upperChar, unsigned cblasEnum) {
-    Value *res = WB.CreateOr(
-        WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar)),
-        WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar + 32)));
-    // Only match CBLAS_UPLO enum values (121='y', 122='z') when passed as a
-    // wider integer; an i8 'y' or 'z' is an ordinary LAPACK general uplo.
-    if (!byRef && !uploTy->isIntegerTy(8))
-      res = WB.CreateOr(
-          res, WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, cblasEnum)));
-    return res;
-  };
-  Value *lower = isUplo('L', 122);
-  Value *upper = isUplo('U', 121);
+  Value *lower = nullptr;
+  Value *upper = nullptr;
+  if (abi.cublas() && !byRef) {
+    // CUBLAS_FILL_MODE_LOWER = 0, CUBLAS_FILL_MODE_UPPER = 1; any other value
+    // (such as CUBLAS_FILL_MODE_FULL = 2) selects all of Y.
+    Type *uploTy = uplo->getType();
+    lower = WB.CreateICmpEQ(uplo, ConstantInt::get(uploTy, 0));
+    upper = WB.CreateICmpEQ(uplo, ConstantInt::get(uploTy, 1));
+  } else {
+    Value *uploVal = load_if_ref(WB, Type::getInt8Ty(Ctx), uplo, byRef);
+    Type *uploTy = uploVal->getType();
+    auto isUplo = [&](char upperChar, unsigned cblasEnum) {
+      Value *res = WB.CreateOr(
+          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar)),
+          WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, upperChar + 32)));
+      // Only match CBLAS_UPLO enum values (121='y', 122='z') when passed as a
+      // wider integer; an i8 'y' or 'z' is an ordinary LAPACK general uplo.
+      if (!byRef && !uploTy->isIntegerTy(8))
+        res = WB.CreateOr(
+            res, WB.CreateICmpEQ(uploVal, ConstantInt::get(uploTy, cblasEnum)));
+      return res;
+    };
+    lower = isUplo('L', 122);
+    upper = isUplo('U', 121);
+  }
   Value *inner = WB.CreateSelect(rowMajor, nVal, mVal, "inner");
   Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
   // In column-major, lower column j starts at row j and upper column j ends
@@ -3192,6 +3212,40 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       WB.CreateSelect(rowMajor, upper, lower, "starts.at.diag");
   Value *endsAtDiag = WB.CreateSelect(rowMajor, lower, upper, "ends.at.diag");
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
+  if (abi.onDevice()) {
+    // geam does not read a matrix whose scalar is zero.
+    Value *fpZero = abi.fpArg(WB, 0.0, "fp.zero");
+    Value *full = WB.CreateNot(WB.CreateOr(startsAtDiag, endsAtDiag));
+    BasicBlock *fullBB = BasicBlock::Create(Ctx, "zero.full", F);
+    BasicBlock *triBB = BasicBlock::Create(Ctx, "zero.tri", F);
+    WB.CreateCondBr(full, fullBB, triBB);
+
+    WB.SetInsertPoint(fullBB);
+    abi.geam(WB, lead, m, n, fpZero, Y, ldy, fpZero, Y, ldy, Y, ldy);
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(triBB);
+    Value *blasOne = abi.intArg(WB, one, "one");
+    Value *minDim =
+        WB.CreateSelect(WB.CreateICmpSLT(outer, inner), outer, inner);
+    Value *loopOuter =
+        WB.CreateSelect(startsAtDiag, minDim, outer, "loop.outer");
+    emitBlasLoop(WB, loopOuter, "zero", [&](Value *j) {
+      Value *next = WB.CreateAdd(j, one);
+      Value *end = WB.CreateSelect(WB.CreateICmpSLT(next, inner), next, inner);
+      Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
+      Value *len =
+          WB.CreateSelect(startsAtDiag, WB.CreateSub(inner, j), end, "len");
+      Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
+      Value *blasLen = abi.intArg(WB, len, "len");
+      abi.geam(WB, lead, blasLen, blasOne, fpZero, Yj, blasLen, fpZero, Yj,
+               blasLen, Yj, blasLen);
+    });
+    WB.CreateBr(exit);
+    ReturnInst::Create(Ctx, exit);
+    verifyBlasHelper(F);
+    return;
+  }
   // Collapse a contiguous full matrix into a single memset.
   Value *smul =
       WB.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
@@ -3316,7 +3370,22 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   if (!hasBeta) {
     emitAxpyLoop("loop");
   } else if (abi.onDevice()) {
-    emitLoop("loop", Scale::Scal, hasX);
+    // geam does not read a matrix whose scalar is zero, so beta == 0 clears
+    // tri(Y) without propagating NaNs and fuses alpha * tri(X) when present.
+    Value *geamAlpha = hasX ? alpha : abi.fpArg(WB, 0.0, "fp.zero");
+    emitBlasLoop(WB, nVal, "loop", [&](Value *j) {
+      Value *rem = WB.CreateSub(nVal, j);
+      Value *inc = WB.CreateAdd(j, one);
+      Value *len = WB.CreateSelect(startsAtDiag, rem, inc, "len");
+      Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
+      Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
+      Value *Xj =
+          hasX ? lookup_with_layout(WB, fpType, nullptr, X, ldxVal, shift, j)
+               : Yj;
+      Value *blasLen = abi.intArg(WB, len, "len");
+      abi.geam(WB, lead, blasLen, blasOne, geamAlpha, Xj, blasLen, beta, Yj,
+               blasLen, Yj, blasLen);
+    });
   } else {
     // When beta == 0, zero tri(Y) with memset so that NaNs in Y, which may be
     // uninitialized, are not propagated by scal(0, Y). When beta == 1, skip
@@ -3743,9 +3812,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   WB.SetInsertPoint(scaleB);
   if (abi.onDevice()) {
-    Value *opN = ConstantInt::get(Type::getInt32Ty(Ctx), 0); // CUBLAS_OP_N
-    abi.call(WB, "geam", 0, lead,
-             {opN, opN, m, n, fpZero, dB, lddb, alpha, dB, lddb, dB, lddb});
+    abi.geam(WB, lead, m, n, fpZero, dB, lddb, alpha, dB, lddb, dB, lddb);
   } else {
     Value *alphaOne = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 1.0));
     BasicBlock *doScale = BasicBlock::Create(Ctx, "scale.loop", F);
@@ -4083,10 +4150,8 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       abi.intArg(WB, WB.CreateSelect(contigX, total, inner), "inner.x");
   auto subTmp = [&](StringRef tag) {
     if (abi.onDevice()) {
-      Value *cuN = ConstantInt::get(Type::getInt32Ty(Ctx), 0);
-      abi.call(
-          WB, "geam", 0, lead,
-          {cuN, cuN, n, nrhs, fpNegOne, tmp.arg, n, fpOne, dB, lddb, dB, lddb});
+      abi.geam(WB, lead, n, nrhs, fpNegOne, tmp.arg, n, fpOne, dB, lddb, dB,
+               lddb);
       return;
     }
     emitBlasLoop(WB, effOuterB, tag, [&](Value *j) {
@@ -4109,7 +4174,7 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   };
 
   // Step 1: dB = F^{-1} (dB - dF (F^H X)).
-  if (abi.onDevice()) {
+  if (abi.outOfPlaceTrmm()) {
     abi.call(WB, "trmm", 4, lead,
              {sideL, uplo, transFH, diagN, n, nrhs, fpOne, A, lda, X, ldx,
               tmp.arg, n});
@@ -4130,7 +4195,7 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
            {sideL, uplo, transF, diagN, n, nrhs, fpOne, A, lda, dB, lddb});
 
   // Step 2: dB = F^{-H} (dB - dF^H X).
-  if (abi.onDevice()) {
+  if (abi.outOfPlaceTrmm()) {
     abi.call(WB, "trmm", 4, lead,
              {sideL, uplo, transFH, diagN, n, nrhs, fpOne, dA, ldda, X, ldx,
               tmp.arg, n});
@@ -7436,7 +7501,7 @@ llvm::Value *to_blas_fp_callconv(IRBuilder<> &B, llvm::Value *V, bool byRef,
 }
 
 Value *is_lower(IRBuilder<> &B, Value *uplo, bool byRef, bool cublas) {
-  if (cublas) {
+  if (cublas && !byRef) {
     Value *isNormal = nullptr;
     isNormal = B.CreateICmpEQ(
         uplo, ConstantInt::get(uplo->getType(),
@@ -7470,7 +7535,7 @@ Value *is_lower(IRBuilder<> &B, Value *uplo, bool byRef, bool cublas) {
 }
 
 Value *is_nonunit(IRBuilder<> &B, Value *uplo, bool byRef, bool cublas) {
-  if (cublas) {
+  if (cublas && !byRef) {
     Value *isNormal = nullptr;
     isNormal =
         B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(),
@@ -7505,7 +7570,7 @@ Value *is_nonunit(IRBuilder<> &B, Value *uplo, bool byRef, bool cublas) {
 
 llvm::Value *is_normal(IRBuilder<> &B, llvm::Value *trans, bool byRef,
                        bool cublas) {
-  if (cublas) {
+  if (cublas && !byRef) {
     Value *isNormal = nullptr;
     isNormal = B.CreateICmpEQ(
         trans, ConstantInt::get(trans->getType(),
@@ -7541,7 +7606,7 @@ llvm::Value *is_normal(IRBuilder<> &B, llvm::Value *trans, bool byRef,
 
 llvm::Value *is_left(IRBuilder<> &B, llvm::Value *side, bool byRef,
                      bool cublas) {
-  if (cublas) {
+  if (cublas && !byRef) {
     Value *isNormal = nullptr;
     isNormal = B.CreateICmpEQ(
         side, ConstantInt::get(side->getType(),
@@ -7701,7 +7766,7 @@ llvm::Value *transpose(std::string floatType, llvm::IRBuilder<> &B,
     V = B.CreateLoad(charType, V, "ld." + name);
   }
 
-  V = transpose(floatType, B, V, cublas);
+  V = transpose(floatType, B, V, cublas && !byRef);
 
   return to_blas_callconv(B, V, byRef, cublas, julia_decl, entryBuilder,
                           "transpose." + name);
@@ -7739,7 +7804,7 @@ SmallVector<llvm::Value *, 1> get_blas_row(llvm::IRBuilder<> &B,
   }
 
   Value *cond = nullptr;
-  if (!cublas) {
+  if (!cublas || byRef) {
 
     if (!byRef) {
       cond = B.CreateICmpEQ(trans, ConstantInt::get(trans->getType(), 111));
