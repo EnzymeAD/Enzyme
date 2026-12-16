@@ -241,6 +241,8 @@ class TriRank1Update<string _tmp> : BlasHelper<"callTriRank1Update"> {
 // of the n x n matrices X and Y.
 // (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, Y):
 // tri(Y) += alpha * tri(X).
+// (TriMatAxpby $layout, $uplo, $n, beta, Y):
+// tri(Y) = beta * tri(Y)
 class TriMatAxpby<string _tmp> : BlasHelper<"callTriMatAxpby"> {
   string unused = _tmp;
 }
@@ -527,7 +529,7 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                       (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
                       (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
                     ),
-                    (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>))
+                    (FirstUse<"beta1"> (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C)))
                   )
                   >;
 
@@ -638,7 +640,7 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                       (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
                       (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
                     ),
-                    (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>))
+                    (FirstUse<"beta1"> (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C)))
                   )
                   >;
 
@@ -771,7 +773,7 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                       (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
                       (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
                     ),
-                    (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>))
+                    (FirstUse<"beta1"> (TriMatAxpby<""> $layout, $uplo, $n, $beta, (Shadow $C)))
                   )
                   >;
 

@@ -298,7 +298,7 @@ static void fill_zmat(zcomplex *M, int rows, int cols, int ld, int tri, int lo,
     fill_mat(C, m, n, ldc, 1, 0, 0, 161);                                      \
     fill_mat(dC, m, n, ldc, 1, 0, 0, 201);                                     \
     int clen = n * ldc;                                                        \
-    if (be0 == 0.0 && (fa || fb || fal))                                       \
+    if (be0 == 0.0)                                                            \
       for (int i = 0; i < clen; i++)                                           \
         dC[i] = NAN;                                                           \
     memcpy(Cr, C, clen * sizeof(double));                                      \
@@ -339,7 +339,7 @@ static void fill_zmat(zcomplex *M, int rows, int cols, int ld, int tri, int lo,
     fill_mat(C, m, n, ldc, 1, 0, 0, 163);                                      \
     fill_mat(dC, m, n, ldc, 1, 0, 0, 203);                                     \
     int clen = n * ldc;                                                        \
-    if (be0 == 0.0 && (fa || fb || fal))                                       \
+    if (be0 == 0.0)                                                            \
       for (int i = 0; i < clen; i++)                                           \
         dC[i] = NAN;                                                           \
     memcpy(Cr, C, clen * sizeof(double));                                      \
@@ -389,6 +389,7 @@ int main(void) {
         RUN_GEMM_F(DUP, DUP, DUP, DUP, DUP, 1, 1, 1, 1, 1);
         RUN_GEMM_F(CST, DUP, CST, CST, DUP, 0, 1, 0, 0, 1);
         RUN_GEMM_F(CST, CST, CST, DUP, CST, 0, 0, 0, 1, 0);
+        RUN_GEMM_F(CST, CST, CST, CST, DUP, 0, 0, 0, 0, 1);
 
         for (int li = 0; li < 2; li++) {
           int cm = (lays[li] == CblasColMajor), clen = (cm ? n : m) * ldc;
@@ -400,7 +401,7 @@ int main(void) {
             fill_mat(dB, tb ? n : k, tb ? k : n, ldb, cm, 0, 0, 125 + li);
             fill_mat(C, m, n, ldc, cm, 0, 0, 165 + li);
             fill_mat(dC, m, n, ldc, cm, 0, 0, 205 + li);
-            if (be0 == 0.0 && all)
+            if (be0 == 0.0)
               for (int i = 0; i < clen; i++)
                 dC[i] = NAN;
             memcpy(Cr, C, clen * sizeof(double));
@@ -447,6 +448,7 @@ int main(void) {
         RUN_SYMM_F(CST, DUP, CST, DUP, DUP, 0, 1, 0, 1, 1);
         RUN_SYMM_F(DUP, DUP, DUP, DUP, DUP, 1, 1, 1, 1, 1);
         RUN_SYMM_F(CST, CST, CST, DUP, CST, 0, 0, 0, 1, 0);
+        RUN_SYMM_F(CST, CST, CST, CST, DUP, 0, 0, 0, 0, 1);
 
         for (int li = 0; li < 2; li++) {
           int cm = (lays[li] == CblasColMajor), clen = (cm ? n : m) * ldc;
@@ -458,7 +460,7 @@ int main(void) {
             fill_mat(dB, m, n, 5, cm, 0, 0, 129 + li);
             fill_mat(C, m, n, ldc, cm, 0, 0, 169 + li);
             fill_mat(dC, m, n, ldc, cm, 0, 0, 209 + li);
-            if (be0 == 0.0 && all)
+            if (be0 == 0.0)
               for (int i = 0; i < clen; i++)
                 dC[i] = NAN;
             memcpy(Cr, C, clen * sizeof(double));

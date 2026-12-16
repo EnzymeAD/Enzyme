@@ -941,6 +941,21 @@ static void syrkTests() {
 
         {
 
+          // dC is only scaled by beta, one column (or row) of the triangle
+          // at a time, so N has to be a real size here.
+          int N = 7;
+          int K = 5;
+          BlasInfo scaleInputs[6] = {
+              /*A*/ BlasInfo(A, layout, trans ? K : N, trans ? N : K, lda),
+              /*B*/ BlasInfo(),
+              /*C*/ BlasInfo(C, layout, N, N, incC),
+              BlasInfo(),
+              BlasInfo(),
+              BlasInfo(),
+          };
+          bool lower = uplo == 'L' || uplo == 'l';
+          bool startsAtDiag = lower != (layout == CblasRowMajor);
+
           std::string Test = "SYRK active C ";
 
           init();
@@ -952,18 +967,22 @@ static void syrkTests() {
           foundCalls = calls;
           init();
 
-          cblas_dlascl(layout, uplo, 0, 0, 1.0, beta, N, N, dC, incC, 0);
+          for (int j = 0; j < N; j++) {
+            int len = startsAtDiag ? N - j : j + 1;
+            int shift = startsAtDiag ? j : 0;
+            cblas_dscal(len, beta, dC + j * incC + shift, 1);
+          }
           my_dsyrk(layout, uplo, (char)transA, N, K, alpha, A, lda, beta, C,
                    incC);
 
           checkTest(Test);
 
           // Check memory of primal of expected derivative
-          checkMemoryTrace(inputs, "Expected " + Test, calls);
+          checkMemoryTrace(scaleInputs, "Expected " + Test, calls);
 
           // Check memory of primal of our derivative (if equal above, it
           // should be the same).
-          checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          checkMemoryTrace(scaleInputs, "Found " + Test, foundCalls);
         }
 
         {

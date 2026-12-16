@@ -3049,17 +3049,20 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool cublas = abi.cublas();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  // Without beta this accumulates alpha * tri(X) into tri(Y) without scaling Y.
-  const bool hasBeta = F->arg_size() != off + 7;
-  assert((!hasBeta || F->arg_size() == off + 8) &&
-         "TriMatAxpby expects [layout/handle,] uplo, n, alpha, X, ldx, "
+  // Without alpha, X, and ldx this scales tri(Y); without beta it accumulates
+  // alpha * tri(X) into tri(Y) without scaling Y.
+  const size_t nArgs = F->arg_size() - off;
+  const bool hasX = nArgs != 5;
+  const bool hasBeta = nArgs != 7;
+  assert((nArgs == 5 || nArgs == 7 || nArgs == 8) &&
+         "TriMatAxpby expects [layout/handle,] uplo, n, [alpha, X, ldx,] "
          "[beta,] Y, ldy");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *n = F->getArg(idx++);
-  Value *alpha = F->getArg(idx++);
-  Value *X = F->getArg(idx++);
-  Value *ldx = F->getArg(idx++);
+  Value *alpha = hasX ? F->getArg(idx++) : nullptr;
+  Value *X = hasX ? F->getArg(idx++) : nullptr;
+  Value *ldx = hasX ? F->getArg(idx++) : nullptr;
   Value *beta = hasBeta ? F->getArg(idx++) : nullptr;
   Value *Y = F->getArg(idx++);
   Value *ldy = F->getArg(idx++);
@@ -3085,21 +3088,79 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   // In column-major, lower column j starts at row j (length n - j) and upper
   // column j starts at row 0 (length j + 1). Row-major swaps the two.
   Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
-  Value *ldxVal = load_if_ref(WB, intType, ldx, byRef);
+  Value *ldxVal = hasX ? load_if_ref(WB, intType, ldx, byRef) : nullptr;
   Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
   Value *blasOne = abi.intArg(WB, one, "one");
-  emitBlasLoop(WB, nVal, "loop", [&](Value *j) {
-    Value *rem = WB.CreateSub(nVal, j);
-    Value *inc = WB.CreateAdd(j, one);
-    Value *len = WB.CreateSelect(startsAtDiag, rem, inc, "len");
-    Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
-    Value *blasLen = abi.intArg(WB, len, "len");
-    Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
-    if (hasBeta)
-      abi.call(WB, "scal", 0, lead, {blasLen, beta, Yj, blasOne});
-    Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, shift, j);
-    abi.call(WB, "axpy", 0, lead, {blasLen, alpha, Xj, blasOne, Yj, blasOne});
-  });
+  enum class Scale { None, Zero, Scal };
+  auto emitLoop = [&](StringRef name, Scale scale) {
+    emitBlasLoop(WB, nVal, name, [&](Value *j) {
+      Value *rem = WB.CreateSub(nVal, j);
+      Value *inc = WB.CreateAdd(j, one);
+      Value *len = WB.CreateSelect(startsAtDiag, rem, inc, "len");
+      Value *shift = WB.CreateSelect(startsAtDiag, j, zero, "shift");
+      Value *blasLen = abi.intArg(WB, len, "len");
+      Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
+      if (scale == Scale::Scal) {
+        abi.call(WB, "scal", 0, lead, {blasLen, beta, Yj, blasOne});
+      } else if (scale == Scale::Zero) {
+        const DataLayout &DL = F->getParent()->getDataLayout();
+        Type *sizeTy = DL.getIntPtrType(Ctx);
+        Value *bytes =
+            WB.CreateMul(WB.CreateZExtOrTrunc(len, sizeTy),
+                         ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));
+        Value *dst =
+            Yj->getType()->isIntegerTy()
+                ? WB.CreateIntToPtr(Yj, getInt8PtrTy(Ctx))
+                : castToBlasType(
+                      WB, Yj,
+                      getInt8PtrTy(
+                          Ctx,
+                          cast<PointerType>(Yj->getType())->getAddressSpace()));
+        Type *tys[] = {dst->getType(), bytes->getType()};
+        WB.CreateCall(
+            getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+            {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes,
+             WB.getFalse()});
+      }
+      if (!hasX)
+        return;
+      Value *Xj = lookup_with_layout(WB, fpType, nullptr, X, ldxVal, shift, j);
+      abi.call(WB, "axpy", 0, lead, {blasLen, alpha, Xj, blasOne, Yj, blasOne});
+    });
+  };
+  if (!hasBeta) {
+    emitLoop("loop", Scale::None);
+  } else if (abi.onDevice()) {
+    emitLoop("loop", Scale::Scal);
+  } else {
+    // When beta == 0, zero tri(Y) with memset so that NaNs in Y, which may be
+    // uninitialized, are not propagated by scal(0, Y). When beta == 1, skip
+    // scaling altogether.
+    Value *betaVal = load_if_ref(WB, fpType, beta, abi.blasFPType != fpType);
+    Value *isZero = isBlasFPConst(WB, fpType, betaVal, 0.0);
+    BasicBlock *zeroBB = BasicBlock::Create(Ctx, "beta.zero", F);
+    BasicBlock *nonZeroBB = BasicBlock::Create(Ctx, "beta.nonzero", F);
+    BasicBlock *oneBB = hasX ? BasicBlock::Create(Ctx, "beta.one", F) : exit;
+    BasicBlock *genBB = BasicBlock::Create(Ctx, "beta.gen", F);
+    WB.CreateCondBr(isZero, zeroBB, nonZeroBB);
+
+    WB.SetInsertPoint(zeroBB);
+    emitLoop("zero", Scale::Zero);
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(nonZeroBB);
+    Value *isOne = isBlasFPConst(WB, fpType, betaVal, 1.0);
+    WB.CreateCondBr(isOne, oneBB, genBB);
+
+    if (hasX) {
+      WB.SetInsertPoint(oneBB);
+      emitLoop("one.loop", Scale::None);
+      WB.CreateBr(exit);
+    }
+
+    WB.SetInsertPoint(genBB);
+    emitLoop("loop", Scale::Scal);
+  }
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);

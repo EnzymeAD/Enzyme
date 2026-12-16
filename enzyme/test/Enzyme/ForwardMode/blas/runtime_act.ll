@@ -88,12 +88,13 @@ define void @df_cublas_trmm(ptr %h, i32 %s, i32 %u, i32 %t, i32 %d, i32 %m, i32 
 ; CHECK: select {{.*}}i1 %rt.active.x, double %{{.+}}, double 0.000000e+00
 ; CHECK: ret double
 
-; cblas_dgemm uses dynamic FirstUse (select on beta vs 1.0) and guards lascl helper.
+; cblas_dgemm uses dynamic FirstUse (select on beta vs 1.0) and guards the MatAxpby
+; helper that scales dC by beta if neither A nor B is active.
 ; CHECK-LABEL: define internal void @fwddiffef_gemm(
 ; CHECK: call void @cblas_dgemm(
 ; CHECK: select {{.*}}i1 %{{.+}}, double %be, double 1.000000e+00
 ; CHECK: call void @cblas_dgemm(
-; CHECK: call void @__enzyme_cblas_lascl_
+; CHECK: call void @__enzyme_mat_axpby_cblas_d_i32_i32_i32_f64_p0_i32(i32 102, i32 %m, i32 %n, double %be, ptr %"C'", i32 %m)
 ; CHECK: call void @cblas_dgemm(i32 102, i32 111, i32 111, i32 %m, i32 %n, i32 %k, double %al, ptr %A, i32 %m, ptr %B, i32 %k, double %be, ptr %C, i32 %m)
 ; CHECK: ret void
 
