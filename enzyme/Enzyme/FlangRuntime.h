@@ -21,7 +21,8 @@
 // Functions of the LLVM flang runtime (flang-rt) that act on Fortran
 // descriptors: allocation, pointer association, initialization and copies.
 // Their forward-mode derivative is the same call on the shadow descriptors.
-// Also an IR builder for calls to the runtime.
+// Also the IR builders for calls to the runtime and the reverse passes of
+// flang's assignment and SUM.
 //
 //===----------------------------------------------------------------------===//
 
@@ -297,5 +298,23 @@ struct FlangRuntimeCalls {
     CI->addParamAttr(3, llvm::Attribute::ZExt);
   }
 };
+
+/// Returns an internal always-inline function
+///   void (ptr sTo, ptr dTo, ptr dFrom, ptr old, ptr file, i32 line)
+/// that is the reverse pass of one lane of a flang assignment: it adds the
+/// adjoint of `to` to that of `from` (if `dFrom` is not null) and zeroes it,
+/// then restores the shadow allocation of `to` from before a reallocation (if
+/// `old` is not null). `dTo` and `dFrom` are the malloc'ed descriptors saved
+/// by the augmented forward pass, and are freed.
+llvm::Function *getOrInsertFlangAssignAdjoint(llvm::Module &M);
+
+/// Returns an internal always-inline function
+///   void (ptr dx, ptr mask, FT dret)
+/// that is the reverse pass of one lane of flang's SUM of the REAL array of
+/// \p FT elements described by `dx`, a malloc'ed descriptor of its shadow
+/// that is freed. It adds `dret` to the elements of the shadow that the
+/// contiguous copy `mask` of the mask selects, or to all elements if `mask`
+/// is null.
+llvm::Function *getOrInsertFlangSumAdjoint(llvm::Module &M, llvm::Type *FT);
 
 #endif // ENZYME_FLANG_RUNTIME_H

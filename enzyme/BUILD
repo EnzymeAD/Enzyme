@@ -237,6 +237,7 @@ cc_library(
         "Enzyme/DiffeGradientUtils.cpp",
         "Enzyme/DifferentialUseAnalysis.cpp",
         "Enzyme/EnzymeLogic.cpp",
+        "Enzyme/FlangRuntime.cpp",
         "Enzyme/FunctionUtils.cpp",
         "Enzyme/GradientUtils.cpp",
         "Enzyme/InstructionBatcher.cpp",
@@ -304,6 +305,7 @@ cc_library(
             "Enzyme/TraceUtils.cpp",
             "Enzyme/TraceInterface.cpp",
             "Enzyme/CallDerivatives.cpp",
+            "Enzyme/FlangRuntime.cpp",
         ],
     ),
     hdrs = glob(
