@@ -124,9 +124,16 @@ entry:
 ; CHECK-NEXT: call void @dpotrs_64_(ptr %uplo, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, ptr %{{.+}}, i64 1)
 ; CHECK-NEXT: ret void
 
-; Active A + B: primal dpotrs_64_ first, then 1 alloc + 3 dtrmm + 2 dtrsm (no second dpotrs).
+; Active A + B: primal dpotrs_64_ first, then nrhs==1 trmv/trsv fast path and general 3 dtrmm + 2 dtrsm path (no second dpotrs).
 ; CHECK: define internal void @[[AB]](
 ; CHECK: call void @dpotrs_64_(ptr %uplo, ptr %n, ptr %nrhs, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %info, i64 1)
+; CHECK: call void @dtrmv_64_(
+; CHECK: call void @dtrmv_64_(
+; CHECK: call void @daxpy_64_(
+; CHECK: call void @dtrsv_64_(
+; CHECK: call void @dtrmv_64_(
+; CHECK: call void @daxpy_64_(
+; CHECK: call void @dtrsv_64_(
 ; CHECK: call void @dtrmm_64_(
 ; CHECK: call void @dtrmm_64_(
 ; CHECK: call void @daxpy_64_(

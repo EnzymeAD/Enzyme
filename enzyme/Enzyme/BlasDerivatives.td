@@ -292,6 +292,13 @@ class TriRankKUpdate<string _tmp> : BlasHelper<"callTriRankKUpdate"> {
   string unused = _tmp;
 }
 
+// (TriSolve $layout, $uplo, trans, $diag, $n, $nrhs, A, lda, dB):
+// Solves op(A) X = dB in place in dB, dispatching to trsv when nrhs == 1 and
+// trsm otherwise.
+class TriSolve<string _tmp> : BlasHelper<"callTriSolve"> {
+  string unused = _tmp;
+}
+
 // (PotrsRev $layout, $uplo, $n, $nrhs, $A, lda, $B, ldb, dB, dA):
 // Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
 // F F^T X = B (F = L or U^T), using post-primal X stored in B.
@@ -798,12 +805,12 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
                   /* a     */ (TriRankKUpdate<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $A)),
-                  /* b     */ (BlasCall<"trsm"> $layout, Char<"L">, $uplo, transpose<"trans">, $diag, $n, $nrhs, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
+                  /* b     */ (TriSolve<""> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
                   ],
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal
                     (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
-                    (BlasCall<"trsm"> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"1.0">, $A, $lda, (Shadow $B))
+                    (TriSolve<""> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B))
                   )
                   >;
 
