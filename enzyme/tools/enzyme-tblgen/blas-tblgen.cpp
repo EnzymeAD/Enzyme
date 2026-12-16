@@ -951,6 +951,23 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << ", cache_" << matName << ", byRef, cublas)}";
         return;
       }
+      if (Def->getName() == "MatLD") {
+        if (Dag->getNumArgs() != 3)
+          PrintFatalError(pattern.getLoc(),
+                          "only 3-arg MatLD operands supported");
+        const auto layoutName = Dag->getArgNameStr(0);
+        const auto mName = Dag->getArgNameStr(1);
+        const auto nName = Dag->getArgNameStr(2);
+        os << "({ Value *res = arg_" << mName << ";\n"
+           << "if (cblas) {\n"
+           << "  Value *isRM = Builder2.CreateICmpEQ(arg_" << layoutName
+           << ", ConstantInt::get(type_" << layoutName << ", 101));\n"
+           << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
+           << mName << ");\n"
+           << "}\n"
+           << "SmallVector<Value *, 1>{res}; })";
+        return;
+      }
       if (Def->getName() == "is_left") {
         if (Dag->getNumArgs() != 1)
           PrintFatalError(pattern.getLoc(), "only 1-arg ld operands supported");
@@ -1832,15 +1849,17 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
   if (Def->isSubClassOf("FrobInnerProd")) {
-    assert(ruleDag->getNumArgs() == 4);
+    assert(ruleDag->getNumArgs() == 5 && "FrobInnerProd expects 5 arguments");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
-    auto ty = ArgType::fp;
     os << "        {\n";
     os << "      // FrobInnerProd\n";
     if (!forward && !runtimeChecked)
       emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
-    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
+    // Pass ArgType::len so rev_call_args does not append a cublasv2 output
+    // alloca; getorInsertInnerProd always returns the scalar dot product.
+    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ArgType::len,
+                  vars);
 
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
        << ValueType_helper(pattern, actArg, ruleDag)
@@ -1848,14 +1867,14 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
 
     os << "    auto derivcall_inner_prod = \n"
           "      getorInsertInnerProd(Builder2, "
-          "*gutils->oldFunc->getParent(), blas, intType, type_vec_like, "
-          "type_n, fpType, "
+          "*gutils->oldFunc->getParent(), blas, called->getName(), intType, "
+          "type_vec_like, type_n, fpType, "
        << "ArrayRef<Value *>(" << argPrefix
        << "), Defs, byRef, cublas, julia_decl);\n"
        << "        CallInst *cubcall = "
           "cast<CallInst>(derivcall_inner_prod);\n";
 
-    if (ty == ArgType::fp && !resultVarName.isTriviallyEmpty()) {
+    if (!resultVarName.isTriviallyEmpty()) {
       os << "        " << resultVarName << " = cubcall;\n";
     }
 

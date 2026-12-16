@@ -87,6 +87,10 @@ class FAdd<string _tmp=""> {
 // $rowsN if $transa is 'N' and $rowsT otherwise.
 def ld : MagicInst;
 
+// (MatLD $layout, $m, $n): the contiguous leading dimension of an m x n matrix
+// ($n for CblasRowMajor, $m otherwise).
+def MatLD : MagicInst;
+
 // placeholder name; when guardFlag and guardScalar are set on a forward-mode
 // call, skip the CPU call when that FirstUse flag has already been consumed
 // and both the scalar and its shadow (if active) are zero.
@@ -495,8 +499,8 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   [
                   
                   /* alpha */ (Seq<["AB", "product", "m", "n"], []>
-                      (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, $m),
-                      (FrobInnerProd<""> $m, $n, (Shadow $C), use<"AB">)),
+                      (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
+                      (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
                   /* A     */ (BlasCall<"gemm"> $layout, (Rows $transa, 
                                                     (Concat $transa, transpose<"transb">, $m, $k), 
                                                     (Concat $transb, $transa, $k, $m)),
@@ -514,7 +518,7 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                                                     (Concat $A, (ld $A, $transa, $lda, $k, $m), (Shadow $C)),
                                                     (Concat (Shadow $C), $A, (ld $A, $transa, $lda, $k, $m))),
                                                   Constant<"1.0">, (Shadow $B)),
-                  /* beta  */ (FrobInnerProd<""> $m, $n, (Shadow $C), input<"C">),
+                  /* beta  */ (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), input<"C">),
                   /* C     */ (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C))
                   ],
                   // FWD: dC = dalpha A B + alpha dA B + alpha A dB + dbeta C + beta dC 
