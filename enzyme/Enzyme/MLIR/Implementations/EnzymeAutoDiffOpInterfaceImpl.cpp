@@ -170,80 +170,6 @@ struct AffineAtomicRMWOpForwardInterface
   }
 };
 
-struct EnzymeTransposeOpForwardInterface
-    : public AutoDiffOpInterface::ExternalModel<
-          EnzymeTransposeOpForwardInterface, enzyme::TransposeOp> {
-  LogicalResult createForwardModeTangent(Operation *op, OpBuilder &builder,
-                                         MGradientUtils *gutils) const {
-    auto transOp = cast<enzyme::TransposeOp>(op);
-    gutils->eraseIfUnused(op);
-    if (gutils->isConstantInstruction(op) ||
-        gutils->isConstantValue(transOp.getOutput()))
-      return success();
-
-    if (gutils->isConstantValue(transOp.getInput())) {
-      auto iface = cast<AutoDiffTypeInterface>(
-          gutils->getShadowType(transOp.getOutput().getType()));
-      gutils->setDiffe(transOp.getOutput(),
-                       iface.createNullValue(builder, transOp.getLoc()),
-                       builder);
-      return success();
-    }
-
-    Value shadowIn = gutils->invertPointerM(transOp.getInput(), builder);
-    int64_t offset = gutils->width > 1 ? 1 : 0;
-    ArrayRef<int64_t> origPerm = transOp.getPermutation();
-    SmallVector<int64_t> perm;
-    perm.reserve(origPerm.size() + offset);
-    if (offset)
-      perm.push_back(0);
-    for (int64_t d : origPerm)
-      perm.push_back(d + offset);
-
-    auto shadowOut =
-        enzyme::TransposeOp::create(builder, transOp.getLoc(), shadowIn, perm);
-    gutils->setDiffe(transOp.getOutput(), shadowOut.getOutput(), builder);
-    return success();
-  }
-};
-
-struct EnzymeTransposeOpReverseInterface
-    : public ReverseAutoDiffOpInterface::ExternalModel<
-          EnzymeTransposeOpReverseInterface, enzyme::TransposeOp> {
-  LogicalResult createReverseModeAdjoint(Operation *op, OpBuilder &builder,
-                                         MGradientUtilsReverse *gutils,
-                                         SmallVector<Value> caches) const {
-    auto transOp = cast<enzyme::TransposeOp>(op);
-    if (gutils->isConstantValue(transOp.getOutput()))
-      return success();
-
-    Value dret = gutils->diffe(transOp.getOutput(), builder);
-    gutils->zeroDiffe(transOp.getOutput(), builder);
-    if (!gutils->isConstantValue(transOp.getInput())) {
-      int64_t offset = gutils->width > 1 ? 1 : 0;
-      ArrayRef<int64_t> origPerm = transOp.getPermutation();
-      SmallVector<int64_t> invPerm(origPerm.size() + offset, 0);
-      for (auto [i, d] : llvm::enumerate(origPerm))
-        invPerm[d + offset] = static_cast<int64_t>(i) + offset;
-
-      auto dInput =
-          enzyme::TransposeOp::create(builder, transOp.getLoc(), dret, invPerm);
-      gutils->addToDiffe(transOp.getInput(), dInput.getOutput(), builder);
-    }
-    return success();
-  }
-
-  SmallVector<Value> cacheValues(Operation *op,
-                                 MGradientUtilsReverse *gutils) const {
-    return {};
-  }
-
-  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
-                                   MGradientUtilsReverse *gutils) const {
-    return success();
-  }
-};
-
 struct EnzymeTransposeOpBatchInterface
     : public BatchOpInterface::ExternalModel<EnzymeTransposeOpBatchInterface,
                                              enzyme::TransposeOp> {
@@ -277,10 +203,6 @@ void mlir::enzyme::registerEnzymeDialectAutoDiffInterface(
         AffineAtomicRMWOpInterfaceReverse>(*context);
     enzyme::AffineAtomicRMWOp::attachInterface<
         AffineAtomicRMWOpForwardInterface>(*context);
-    enzyme::TransposeOp::attachInterface<EnzymeTransposeOpForwardInterface>(
-        *context);
-    enzyme::TransposeOp::attachInterface<EnzymeTransposeOpReverseInterface>(
-        *context);
     enzyme::TransposeOp::attachInterface<EnzymeTransposeOpBatchInterface>(
         *context);
   });
