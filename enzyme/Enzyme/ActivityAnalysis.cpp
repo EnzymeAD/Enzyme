@@ -2663,6 +2663,23 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
         llvm::errs() << potentialStore;
       llvm::errs() << "\n";
     }
+    // The search above ran in Hypothesis, which assumes that Val is active.
+    // Importing a nested hypothesis into Hypothesis can find constant something
+    // Val was waiting on there, as the origin of a value the search asked
+    // about, and that re-evaluates Val within Hypothesis itself. If it is then
+    // found constant, Hypothesis no longer holds the assumption, and what the
+    // search found is not a statement about an active Val. The re-evaluation
+    // is a query like any other, and the constants of Hypothesis are imported
+    // whatever the outcome below, so Val is constant here as well.
+    if (!Hypothesis->ActiveValues.count(Val) &&
+        Hypothesis->ConstantValues.count(Val)) {
+      if (EnzymePrintActivity)
+        llvm::errs() << " @@MEMSEARCH" << (int)directions << ">" << *Val
+                     << " found constant while assumed active\n";
+      insertConstantsFrom(TR, *Hypothesis);
+      InsertConstantValue(TR, Val);
+      return true;
+    }
     if (potentiallyActiveLoad && potentiallyActiveStore) {
       if (EnzymeEnableRecursiveHypotheses) {
         ReEvaluateValueIfInactiveInst[potentiallyActiveLoad].insert(Val);
