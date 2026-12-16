@@ -3112,6 +3112,21 @@ void init() {
   calls.clear();
 }
 
+// The calls with which Enzyme scales the triangle of the N x N matrix Y
+// selected by uplo by a beta that is neither zero nor one: one scal per column,
+// or per row if row major. Tests that use this need dimensions that fit the
+// leading dimension, unlike the mock M, N and K above.
+void expectTriScal(char layout, char uplo, int N, double beta, double *Y,
+                   int ldy) {
+  bool lower = uplo == 'L' || uplo == 'l';
+  bool startsAtDiag = lower != (layout == CblasRowMajor);
+  for (int j = 0; j < N; j++) {
+    int len = startsAtDiag ? N - j : j + 1;
+    int shift = startsAtDiag ? j : 0;
+    cblas_dscal(len, beta, Y + (size_t)j * ldy + shift, 1);
+  }
+}
+
 void checkTest(std::string name) {
   if (foundCalls.size() != calls.size()) {
     printf("Test %s failed: Expected %zu calls, found %zu\n", name.c_str(),
