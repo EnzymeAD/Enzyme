@@ -12,15 +12,15 @@ extern int enzyme_dup;
 extern int enzyme_dupnoneed;
 extern int enzyme_out;
 extern int enzyme_const;
+extern int enzyme_runtime_activity;
 
-void __enzyme_autodiff(void *, int *, double *, double *, int *, double *,
-                       double *, int *, char);
+void __enzyme_autodiff(void *, ...);
 
 int ROWS = 20;
 int COLS = 10;
 
-__attribute__((noinline)) void simulate(double *dst, double *src, char uplo) {
-  int one = 1;
+__attribute__((noinline)) void simulate(double *dst, double *src, int uplo_i) {
+  char uplo = (char)uplo_i;
   dlacpy_(&uplo, &ROWS, &COLS, src, &ROWS, dst, &ROWS);
 }
 
@@ -102,8 +102,8 @@ int main(int argc, char **argv) {
 
     set(dx, dy);
 
-    __enzyme_autodiff((void *)simulate, &enzyme_dup, (double*)&ty, (double*)&dy, &enzyme_dup, (double*)&tx,
-                      (double*)&dx, &enzyme_const, uplo);
+    __enzyme_autodiff((void *)simulate, enzyme_dup, (double*)&ty, (double*)&dy, enzyme_dup, (double*)&tx,
+                      (double*)&dx, enzyme_const, (int)uplo);
 
     for (int i = 0; i < ROWS; i++) {
       for (int j = 0; j < COLS; j++) {
@@ -137,6 +137,38 @@ int main(int argc, char **argv) {
         } else {
           APPROX_EQ(IDX(dy, i, j), 0.0, 1e-10);
         }
+      }
+    }
+
+    // Runtime activity: src inactive (shadow == primal), dst active.
+    // src must stay unchanged and the copied region of dy must be zeroed.
+    set(tx, ty);
+    set(dx, dy);
+    __enzyme_autodiff((void *)simulate, enzyme_runtime_activity, enzyme_dup,
+                      (double *)ty, (double *)dy, enzyme_dup, (double *)tx,
+                      (double *)tx, enzyme_const, (int)uplo);
+    for (int i = 0; i < ROWS; i++) {
+      for (int j = 0; j < COLS; j++) {
+        bool old = false;
+        if (uplo == 'U')
+          old = i > min(j, ROWS);
+        else if (uplo == 'L')
+          old = i < j;
+        APPROX_EQ(IDX(tx, i, j), IDX(dx0, i, j), 1e-10);
+        APPROX_EQ(IDX(dy, i, j), old ? IDX(dy0, i, j) : 0.0, 1e-10);
+      }
+    }
+
+    // Runtime activity: dst inactive (shadow == primal), src active.
+    // dx must stay unchanged.
+    set(tx, ty);
+    set(dx, dy);
+    __enzyme_autodiff((void *)simulate, enzyme_runtime_activity, enzyme_dup,
+                      (double *)ty, (double *)ty, enzyme_dup, (double *)tx,
+                      (double *)dx, enzyme_const, (int)uplo);
+    for (int i = 0; i < ROWS; i++) {
+      for (int j = 0; j < COLS; j++) {
+        APPROX_EQ(IDX(dx, i, j), IDX(dx0, i, j), 1e-10);
       }
     }
   }

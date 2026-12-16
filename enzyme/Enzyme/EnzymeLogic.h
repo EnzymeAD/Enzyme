@@ -134,6 +134,9 @@ public:
 
   bool isComplete;
 
+  //! The `enzyme_truetype` of the tape, if every byte of it is known.
+  llvm::MDNode *tapeTrueType = nullptr;
+
   AugmentedReturn(
       llvm::Function *fn, llvm::Type *tapeType,
       std::map<std::pair<llvm::Instruction *, CacheType>, int> tapeIndices,

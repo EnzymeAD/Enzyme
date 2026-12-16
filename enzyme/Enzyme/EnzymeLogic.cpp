@@ -2131,6 +2131,67 @@ void restoreCache(
   }
 }
 
+/// The `enzyme_truetype` of the tape value \p V, which caches the value or
+/// shadow of \p origInst. Null if not known: a tape value is only given a type
+/// if the instruction has an `enzyme_truetype`, or is a float or an integer
+/// throughout.
+static MDNode *getTapeTrueType(const Value *V, Instruction *origInst,
+                               const TypeResults &TR) {
+  // A cache within a loop or per OpenMP thread is a pointer to what is cached,
+  // and the shadow of a vector mode derivative an array of it.
+  Type *T = V->getType();
+  if (isa<UndefValue>(V) || T->isPointerTy() || T != origInst->getType())
+    return nullptr;
+  if (MDNode *MD = hasMetadata(origInst, "enzyme_truetype"))
+    return MD;
+  ConcreteType CT = TR.query(origInst)[{-1}];
+  if (!CT.isFloat() && CT != BaseType::Integer)
+    return nullptr;
+  LLVMContext &Ctx = T->getContext();
+  return MDNode::get(Ctx, {MDString::get(Ctx, CT.str()),
+                           ConstantAsMetadata::get(
+                               ConstantInt::get(Type::getInt64Ty(Ctx), 0))});
+}
+
+/// The `enzyme_truetype` of a tape of type \p tapeType (unwrapped if
+/// \p removeTapeStruct) whose slots have `enzyme_truetype`s \p slotTrueTypes.
+/// Null if any slot has no type or the struct has padding, so that no byte of
+/// the tape is left unknown.
+static MDNode *combineTapeTrueTypes(ArrayRef<MDNode *> slotTrueTypes,
+                                    Type *tapeType, bool removeTapeStruct,
+                                    const DataLayout &DL) {
+  if (slotTrueTypes.empty())
+    return nullptr;
+  if (removeTapeStruct)
+    return slotTrueTypes[0];
+
+  auto *ST = cast<StructType>(tapeType);
+  const StructLayout *SL = DL.getStructLayout(ST);
+  LLVMContext &Ctx = tapeType->getContext();
+  Type *I64 = Type::getInt64Ty(Ctx);
+  SmallVector<Metadata *, 8> entries;
+  uint64_t expectedOff = 0;
+  for (unsigned i = 0; i < ST->getNumElements(); ++i) {
+    MDNode *slotMD = slotTrueTypes[i];
+    uint64_t off = SL->getElementOffset(i);
+    uint64_t sz = (DL.getTypeSizeInBits(ST->getElementType(i)) + 7) / 8;
+    if (!slotMD || slotMD->getNumOperands() < 2 || sz == 0 ||
+        off != expectedOff)
+      return nullptr;
+    for (unsigned j = 0; j + 1 < slotMD->getNumOperands(); j += 2) {
+      auto *offMD = cast<ConstantAsMetadata>(slotMD->getOperand(j + 1));
+      uint64_t subOff = cast<ConstantInt>(offMD->getValue())->getZExtValue();
+      entries.push_back(slotMD->getOperand(j));
+      entries.push_back(
+          ConstantAsMetadata::get(ConstantInt::get(I64, off + subOff)));
+    }
+    expectedOff = off + sz;
+  }
+  if (entries.empty() || expectedOff != SL->getSizeInBytes())
+    return nullptr;
+  return MDNode::get(Ctx, entries);
+}
+
 //! return structtype if recursive function
 const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     RequestContext context, Function *todiff, DIFFE_TYPE retType,
@@ -2890,6 +2951,14 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   if (!nonRecursiveUse)
     MallocTypes.clear();
 
+  // The `enzyme_truetype` of each tape value, null if not known.
+  SmallVector<MDNode *, 4> tapeTrueTypes(gutils->getTapeValues().size());
+  for (const auto &pair :
+       AugmentedCachedFunctions.find(tup)->second.tapeIndices)
+    if (pair.second >= 0 && pair.first.second != CacheType::Tape)
+      tapeTrueTypes[pair.second] = getTapeTrueType(
+          gutils->getTapeValues()[pair.second], pair.first.first, gutils->TR);
+
   Type *tapeType = StructType::get(nf->getContext(), MallocTypes);
 
   bool removeTapeStruct = MallocTypes.size() == 1;
@@ -2903,6 +2972,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         entry.second = -1;
     }
   }
+
+  if (!MallocTypes.empty())
+    AugmentedCachedFunctions.find(tup)->second.tapeTrueType =
+        combineTapeTrueTypes(tapeTrueTypes, tapeType, removeTapeStruct,
+                             nf->getParent()->getDataLayout());
 
   // A large tape is kept in heap memory like the tape of a recursive function,
   // so that the augmented function returns only a pointer to it.
@@ -3135,6 +3209,8 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           gep = ib.CreateInBoundsGEP(tapeType, tapeMemory, Idxs, "");
         }
         auto storeinst = ib.CreateStore(VMap[v], gep);
+        if (tapeTrueTypes[i])
+          storeinst->setMetadata("enzyme_truetype", tapeTrueTypes[i]);
         PostCacheStore(storeinst, ib);
       }
       ++i;
@@ -4001,6 +4077,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         auto truetape = bb.CreateLoad(aug.tapeType, tapep, "tapeld");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (aug.tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", aug.tapeTrueType);
 
         if (key.freeMemory) {
           auto size = NewF->getParent()->getDataLayout().getTypeAllocSizeInBits(
@@ -4614,6 +4692,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
             BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (augmenteddata->tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", augmenteddata->tapeTrueType);
 
         if (!omp && gutils->FreeMemory) {
           CreateDealloc(BuilderZ, additionalValue);
@@ -5320,6 +5400,9 @@ Function *EnzymeLogic::CreateForwardDiff(
               BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
           truetape->setMetadata("enzyme_mustcache",
                                 MDNode::get(truetape->getContext(), {}));
+          if (augmenteddata->tapeTrueType)
+            truetape->setMetadata("enzyme_truetype",
+                                  augmenteddata->tapeTrueType);
 
           if (!omp && gutils->FreeMemory) {
             CreateDealloc(BuilderZ, additionalValue);

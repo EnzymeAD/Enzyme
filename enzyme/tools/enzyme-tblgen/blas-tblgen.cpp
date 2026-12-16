@@ -1620,15 +1620,14 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
   }
   os << "        if (byRef) {\n";
   int n = 0;
-  if (func == "gemv" || func == "lascl" || func == "potrs" || func == "potrf" ||
-      func == "lacpy" || func == "spmv" || func == "spr2" || func == "symv")
-    n = 1;
-  if (func == "gemm" || func == "syrk" || func == "syr2k" || func == "symm")
-    n = 2;
-  if (func == "trmv" || func == "trsv" || func == "trtrs")
-    n = 3;
-  if (func == "trmm" || func == "trsm")
-    n = 4;
+  if (callee) {
+    for (const auto &entry : callee->getArgTypeMap()) {
+      ArgType at = entry.second;
+      if (at == ArgType::trans || at == ArgType::uplo || at == ArgType::diag ||
+          at == ArgType::side)
+        n++;
+    }
+  }
   if (n != 0) {
     os << "    auto tmpF_" << func
        << " = gutils->oldFunc->getParent()->getFunction(\n"
@@ -2765,11 +2764,6 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     const auto ty = typeMap.lookup(actArg);
     const auto opName = ruleDag->getOperator()->getAsString();
 
-    if (pattern.getName() == "lacpy") {
-      if (name == "B") {
-        extraCond = "!active_A";
-      }
-    }
     const std::string combinedUpdater = combinedUpdaters.lookup(name);
     if (!combinedUpdater.empty()) {
       if (!extraCond.empty())
@@ -2824,12 +2818,11 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     os << "      }\n";
     if (auto *opDef = dyn_cast<DefInit>(ruleDag->getOperator())) {
       const auto *def = opDef->getDef();
-      if (def->isSubClassOf("BlasHelper")) {
+      if (def->getValue("alsoUpdates")) {
         for (StringRef updated : def->getValueAsListOfStrings("alsoUpdates")) {
           if (!combinedUpdaters.try_emplace(updated, name).second)
             PrintFatalError(pattern.getLoc(),
-                            "Multiple BlasHelper rules declare alsoUpdates "
-                            "for " +
+                            "Multiple rules declare alsoUpdates for " +
                                 Twine(updated));
         }
       }
