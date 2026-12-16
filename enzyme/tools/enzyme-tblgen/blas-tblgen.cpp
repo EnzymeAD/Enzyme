@@ -2210,43 +2210,6 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
       os << "        }\n";
     return;
   }
-  if (Def->isSubClassOf("MemcpyMatAdd")) {
-
-    assert(!forward);
-    if (forward)
-      emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
-    auto ty = ArgType::len;
-    os << "        {\n";
-    if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
-    os << "      // MemcpyMatAdd\n";
-    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
-    os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
-       << ValueType_helper(pattern, actArg, ruleDag)
-       << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
-
-    for (int i : {0, 1, 2, 4, 6})
-      os << "        " << argPrefix << "[" << i << "] = load_if_ref(Builder2, "
-         << ((i == 0) ? "charType" : "intType") << ", " << argPrefix << "[" << i
-         << "], byRef);\n";
-
-    os << "        auto dmemcpymat = "
-          "getOrInsertDifferentialFloatMemcpyMat(*gutils->oldFunc->getParent(),"
-          " fpType, cast<PointerType>("
-       << argPrefix << "[" << argPrefix
-       << ".size() - 2]->getType()), intType, charType, 0, 0, "
-       << Def->getValueAsBit("shouldZero") << ");\n";
-
-    os << "    auto cubcall = cast<CallInst>(Builder2.CreateCall(dmemcpymat, "
-       << argPrefix << ", Defs));\n";
-
-    if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
-    os << "        }\n";
-    if (forward)
-      os << "        }\n";
-    return;
-  }
   if (Def->getName() == "FirstUse" || Def->isSubClassOf("FirstUse")) {
     auto var = Def->getValueAsString("var");
     os << "        {\n";
@@ -2653,7 +2616,7 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
      << "    }\n";
 
   os << "    Value *alloc = nullptr;\n"
-     << "    if (byRef && !cublas) {\n"
+     << "    if (byRef && !cublasv2) {\n"
      << "      alloc = allocationBuilder.CreateAlloca(fpType, nullptr, "
         "\"ret\");\n"
      << "    }\n\n";

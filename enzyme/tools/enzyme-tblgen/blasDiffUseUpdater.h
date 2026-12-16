@@ -28,6 +28,9 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
     os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
+  os << "  const bool cublasv2 = blas.prefix == \"cublas\" && "
+        "llvm::StringRef(blas.suffix).contains(\"v2\");\n";
+  os << "  (void)cublasv2;\n";
   // lv 2 or 3 functions have an extra arg under the cblas_ abi
   os << "  const int offset = (";
   if (lv23) {
@@ -132,7 +135,7 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
     size_t ptrRetArg = typeMap.size();
     auto retarg =
         "CI->getArgOperand(" + std::to_string(ptrRetArg) + " + offset)";
-    os << "  if (cublas) {\n";
+    os << "  if (cublasv2) {\n";
     os << "    if (!gutils->isConstantValue(" << retarg << "))\n";
     os << "      if ((shadow || gutils->runtimeActivity) && val == " << retarg
        << ") return true;\n";
