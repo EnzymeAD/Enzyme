@@ -414,16 +414,17 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
        << name << ", arg_" << name << ", \"rt.tmp.inactive.\" \"" << name
        << "\");\n"
        << "      else {\n"
-       << "        for (size_t i=0; i<gutils->getWidth(); i++) {\n"
+       << "        Type *rtArrTy = ArrayType::get(BuilderZ.getInt1Ty(), "
+          "gutils->getWidth());\n"
+       << "        rt_inactive_" << name << " = UndefValue::get(rtArrTy);\n"
+       << "        for (size_t i = 0; i < gutils->getWidth(); i++) {\n"
        << "          auto rt_inactive_" << name
        << "_tmp = BuilderZ.CreateICmpEQ(gutils->extractMeta(BuilderZ, shadow_"
        << name << ", i), arg_" << name << ", \"rt.tmp.inactive.\" \"" << name
        << ".\" + std::to_string(i));\n"
-       << "          if (i == 0) rt_inactive_" << name << " = rt_inactive_"
-       << name << "_tmp;\n"
-       << "          else rt_inactive_" << name
-       << " = BuilderZ.CreateOr(rt_inactive_" << name << ", rt_inactive_"
-       << name << "_tmp);\n"
+       << "          rt_inactive_" << name
+       << " = BuilderZ.CreateInsertValue(rt_inactive_" << name
+       << ", rt_inactive_" << name << "_tmp, {(unsigned)i});\n"
        << "        }\n"
        << "      }\n"
        << "    }\n";
@@ -437,22 +438,44 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
       os << "    Value *rt_inactive_out = nullptr;\n";
       os << "    if (active_" << name << ") {\n"
          << "      rt_inactive_out = rt_inactive_" << name << ";\n"
-         << "    } else {\n"
+         << "    } else if (gutils->getWidth() == 1) {\n"
          << "      rt_inactive_out = "
             "ConstantInt::getTrue(BuilderZ.getContext());\n"
+         << "    } else {\n"
+         << "      rt_inactive_out = ConstantArray::get(\n"
+         << "          ArrayType::get(BuilderZ.getInt1Ty(), "
+            "gutils->getWidth()),\n"
+         << "          SmallVector<Constant *, 4>(gutils->getWidth(),\n"
+         << "                                     "
+            "ConstantInt::getTrue(BuilderZ.getContext())));\n"
          << "    }\n";
       break;
     }
     for (size_t i = 0; i < actArgs.size(); i++) {
       auto name = nameVec[actArgs[i]];
-      // floats are passed by calue, except of the Fortran Abi (byRef)
-      auto ty = argTypeMap.lookup(actArgs[i]);
-      os << "    if (";
-      if (ty == ArgType::fp)
-        os << "byRefFloat && ";
-      os << "active_" << name << ") {\n"
-         << "      rt_inactive_" << name << " = BuilderZ.CreateOr(rt_inactive_"
-         << name << ", rt_inactive_out, \"rt.inactive.\" \"" << name << "\");\n"
+      os << "    if (active_" << name << ") {\n"
+         << "      if (!rt_inactive_" << name << ") {\n"
+         << "        rt_inactive_" << name << " = rt_inactive_out;\n"
+         << "      } else if (gutils->getWidth() == 1) {\n"
+         << "        rt_inactive_" << name
+         << " = BuilderZ.CreateOr(rt_inactive_" << name
+         << ", rt_inactive_out, \"rt.inactive.\" \"" << name << "\");\n"
+         << "      } else {\n"
+         << "        Value *combined = UndefValue::get(rt_inactive_" << name
+         << "->getType());\n"
+         << "        for (size_t i = 0; i < gutils->getWidth(); i++) {\n"
+         << "          Value *lane = BuilderZ.CreateOr(\n"
+         << "              gutils->extractMeta(BuilderZ, rt_inactive_" << name
+         << ", i),\n"
+         << "              gutils->extractMeta(BuilderZ, rt_inactive_out, "
+            "i),\n"
+         << "              \"rt.inactive.\" \"" << name
+         << ".\" + std::to_string(i));\n"
+         << "          combined = BuilderZ.CreateInsertValue(combined, lane, "
+            "{(unsigned)i});\n"
+         << "        }\n"
+         << "        rt_inactive_" << name << " = combined;\n"
+         << "      }\n"
          << "    }\n";
     }
   }
@@ -843,28 +866,25 @@ SmallString<80> ValueType_helper(const TGPattern &pattern, ssize_t actPos,
 // todo: update rt_active_<X> to use actual dag requirements,
 // possibly by or-ing them
 void emit_runtime_condition(const DagInit *ruleDag, StringRef name,
-                            StringRef tab, StringRef B, bool isFP,
-                            raw_ostream &os) {
+                            StringRef tab, StringRef B, raw_ostream &os) {
   os << tab << "BasicBlock *nextBlock_" << name << " = nullptr;\n"
-     << tab << "if (gutils->runtimeActivity && cacheMode"
-     << (isFP ? " && byRefFloat" : "") << ") {\n"
+     << tab << "if (gutils->runtimeActivity && cacheMode && lane_rt_inactive_"
+     << name << ") {\n"
      << tab << "  BasicBlock *current = Builder2.GetInsertBlock();\n"
      << tab << "  auto activeBlock = gutils->addReverseBlock(current,"
      << "bb_name + \"." << name << ".active\");\n"
      << tab << "  nextBlock_" << name << " = gutils->addReverseBlock("
      << "activeBlock, bb_name + \"." << name
      << ".done\", /*fork*/true, /*push*/false);\n"
-     << tab << "  " << B << ".CreateCondBr(rt_inactive_" << name
+     << tab << "  " << B << ".CreateCondBr(lane_rt_inactive_" << name
      << ", nextBlock_" << name << ", activeBlock);\n"
      << tab << "  " << B << ".SetInsertPoint(activeBlock);\n"
      << tab << "}\n";
 }
 
 void emit_runtime_continue(const DagInit *ruleDag, StringRef name,
-                           StringRef tab, StringRef B, bool isFP,
-                           raw_ostream &os) {
-  os << tab << "if (nextBlock_" << name << (isFP ? " && byRefFloat" : "")
-     << ") {\n"
+                           StringRef tab, StringRef B, raw_ostream &os) {
+  os << tab << "if (nextBlock_" << name << ") {\n"
      << tab << "  " << B << ".CreateBr(nextBlock_" << name << ");\n"
      << tab << "  " << B << ".SetInsertPoint(nextBlock_" << name << ");\n"
      << "      {\n"
@@ -1931,8 +1951,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     if (forward)
       emit_fwd_call_cond(pattern, ruleDag, condVar, os);
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2",
-                             (ty == ArgType::fp), os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
     os << "      // BlasCall " << dfnc_name << "\n";
     const StringRef guardFlag = Def->getValueAsString("guardFlag");
     const StringRef guardScalar = Def->getValueAsString("guardScalar");
@@ -2021,8 +2040,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
       os << "      }\n";
 
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2",
-                            (ty == ArgType::fp), os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
     os << "        }\n";
     if (forward)
       os << "        }\n";
@@ -2036,8 +2054,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "        {\n";
     os << "      // DiagUpdateSPMV\n";
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", true,
-                             os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
     rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
 
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
@@ -2052,7 +2069,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
        << "), "
           "Defs, byRef, julia_decl);\n";
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", true, os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
     os << "        }\n";
     if (forward)
       os << "        }\n";
@@ -2066,8 +2083,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "        {\n";
     os << "      // FrobInnerProd\n";
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", true,
-                             os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
     rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
 
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
@@ -2088,7 +2104,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     }
 
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", true, os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
 
     os << "        }\n";
     if (forward)
@@ -2101,8 +2117,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "      // Seq\n";
 
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", true,
-                             os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
 
     // We might need to create a tmp vec or matrix
     emit_tmp_creation(Def, os, "Builder2");
@@ -2127,7 +2142,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     emit_tmp_free(Def, os, "Builder2");
 
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", true, os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
     os << "        }\n";
     return;
   }
@@ -2176,8 +2191,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     if (forward)
       emit_fwd_call_cond(pattern, ruleDag, condVar, os);
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", false,
-                             os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
     rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ArgType::len,
                   vars);
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
@@ -2190,8 +2204,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     if (forward)
       os << "      }\n";
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", false,
-                            os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
     os << "        }\n";
     if (forward)
       os << "        }\n";
@@ -2205,8 +2218,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     auto ty = ArgType::len;
     os << "        {\n";
     if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2",
-                             (ty == ArgType::fp), os);
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
     os << "      // MemcpyMatAdd\n";
     rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
@@ -2229,8 +2241,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
        << argPrefix << ", Defs));\n";
 
     if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2",
-                            (ty == ArgType::fp), os);
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
     os << "        }\n";
     if (forward)
       os << "        }\n";
@@ -2440,6 +2451,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
 
     os << "        {\n";
     os << "      // For\n";
+    if (!runtimeChecked)
+      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
 
     os << "      auto lim_ar = ";
 
@@ -2476,7 +2489,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     vars.insert(std::make_pair(idx, "phi_b_" + llvm::Twine(idx)));
     emit_dag(patternMap, forward, "for_res", cast<DagInit>(ruleDag->getArg(1)),
              argName + "_" + std::to_string(0), os, argName, actArg, pattern,
-             /*runtimeChecked*/ false, vars);
+             /*runtimeChecked*/ true, vars);
     vars.erase(idx);
 
     os << "      phi_" << idx << "->addIncoming(phi_" << idx
@@ -2494,6 +2507,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "        assert(vec.size());\n";
     os << "        vec.push_back(endBlock);\n";
     os << "      }\n";
+    if (!runtimeChecked)
+      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
 
     os << "        }\n";
     return;
@@ -2682,16 +2697,10 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     }
   }
 
-  os << "  if(gutils->runtimeActivity && cacheMode) {\n";
+  os << "  if (gutils->runtimeActivity && cacheMode) {\n";
   for (size_t i = 0; i < activeArgs.size(); i++) {
     auto name = nameVec[activeArgs[i]];
-
-    // floats are passed by calue, except of the Fortran Abi (byRef)
-    auto ty = typeMap.lookup(activeArgs[i]);
-    os << "    if (";
-    if (ty == ArgType::fp)
-      os << "byRef && ";
-    os << "active_" << name << ") {\n"
+    os << "    if (rt_inactive_" << name << ") {\n"
        << "      rt_inactive_" << name << " = lookup(rt_inactive_" << name
        << ", Builder2);\n"
        << "    }\n";
@@ -2721,6 +2730,11 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
        << "d_" + name;
     first = false;
   }
+  for (auto arg : activeArgs) {
+    const auto name = nameVec[arg];
+    os << ((first) ? "" : ", ") << "Value *lane_rt_inactive_" << name;
+    first = false;
+  }
 
   if (hasDiffeRetVal) {
     os << ((first) ? "" : ", ") << "Value *dif) {\n"
@@ -2731,6 +2745,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
   } else {
     os << ") {\n";
   }
+  for (auto arg : activeArgs)
+    os << "      (void)lane_rt_inactive_" << nameVec[arg] << ";\n";
 
   // just make this const one available now to have less variable name repition
   os << "Value * const_one = to_blas_callconv(Builder2, "
@@ -2761,14 +2777,15 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
 
     emit_if_rule_condition(pattern, ruleDag, name, "      ", os, extraCond);
     if (!combinedUpdater.empty()) {
-      os << "        Value *saved_rt_inactive_" << name << " = rt_inactive_"
-         << name << ";\n"
+      os << "        Value *saved_rt_inactive_" << name
+         << " = lane_rt_inactive_" << name << ";\n"
          << "        if (gutils->runtimeActivity && active_" << combinedUpdater
          << " && cacheMode &&\n"
-         << "            rt_inactive_" << combinedUpdater << ")\n"
-         << "          rt_inactive_" << name << " = Builder2.CreateOr(\n"
-         << "              rt_inactive_" << name
-         << ", Builder2.CreateNot(rt_inactive_" << combinedUpdater << "),\n"
+         << "            lane_rt_inactive_" << combinedUpdater << ")\n"
+         << "          lane_rt_inactive_" << name << " = Builder2.CreateOr(\n"
+         << "              lane_rt_inactive_" << name
+         << ", Builder2.CreateNot(lane_rt_inactive_" << combinedUpdater
+         << "),\n"
          << "              \"rt.skip." << name << "\");\n";
     }
     os << "        Value *toadd = nullptr;\n";
@@ -2800,8 +2817,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
          << "        }\n";
     }
     if (!combinedUpdater.empty())
-      os << "        rt_inactive_" << name << " = saved_rt_inactive_" << name
-         << ";\n";
+      os << "        lane_rt_inactive_" << name << " = saved_rt_inactive_"
+         << name << ";\n";
     os << "      }\n";
     if (auto *opDef = dyn_cast<DefInit>(ruleDag->getOperator())) {
       const auto *def = opDef->getDef();
@@ -2843,6 +2860,11 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     if (ty == ArgType::fp)
       continue;
     os << ((first) ? "" : ", ") << "d_" + name;
+    first = false;
+  }
+  for (auto arg : activeArgs) {
+    const auto name = nameVec[arg];
+    os << ((first) ? "" : ", ") << "rt_inactive_" << name;
     first = false;
   }
   if (hasDiffeRetVal) {
