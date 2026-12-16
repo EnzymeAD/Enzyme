@@ -1,0 +1,196 @@
+# Builds Enzyme with the Poseidon plugin and runs check-poseidon, on a change to
+# the paths below, against the apt LLVM releases and against the LLVM commit
+# the MLIR workflow pins, which is ahead of the releases. No CUDA or
+# ROCm is installed, so the tests that need them are unsupported;
+# check-poseidon-integration launches CUDA kernels, which these runners
+# cannot. A merge group cannot be filtered by path, so there the first step
+# compares the group with its base and skips the rest when no path below
+# changed.
+name: Poseidon CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/poseidon.yml'
+      - '.github/workflows/enzyme-mlir.yml'
+      - 'enzyme/Enzyme/**'
+      - 'enzyme/Poseidon/**'
+      - 'enzyme/test/Poseidon/**'
+      - 'enzyme/cmake/**'
+      - 'enzyme/CMakeLists.txt'
+  pull_request:
+    paths:
+      - '.github/workflows/poseidon.yml'
+      - '.github/workflows/enzyme-mlir.yml'
+      - 'enzyme/Enzyme/**'
+      - 'enzyme/Poseidon/**'
+      - 'enzyme/test/Poseidon/**'
+      - 'enzyme/cmake/**'
+      - 'enzyme/CMakeLists.txt'
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+jobs:
+  build-linux:
+    name: Poseidon CI LLVM ${{ matrix.llvm }} ${{ matrix.build }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: ["21", "22"]
+        build: ["Release"]
+        os: [ubuntu-22.04]
+
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout Enzyme repository
+      uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      with:
+        persist-credentials: false
+
+    # The paths of the push and pull_request filters above.
+    - name: Check for changes to Poseidon
+      id: changes
+      env:
+        EVENT: ${{ github.event_name }}
+        BASE: ${{ github.event.merge_group.base_sha }}
+      run: |
+          if [ "$EVENT" = merge_group ]; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+            if git diff --quiet "$BASE" HEAD -- .github/workflows/poseidon.yml \
+                .github/workflows/enzyme-mlir.yml \
+                enzyme/Enzyme enzyme/Poseidon \
+                enzyme/test/Poseidon enzyme/cmake enzyme/CMakeLists.txt; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+    - name: Install dependencies
+      if: steps.changes.outputs.run == 'true'
+      run: |
+          wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key|sudo apt-key add -
+          sudo apt-add-repository "deb http://apt.llvm.org/`lsb_release -c | cut -f2`/ llvm-toolchain-`lsb_release -c | cut -f2`-${{ matrix.llvm }} main" || true
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc g++ llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} libclang-${{ matrix.llvm }}-dev lld-${{ matrix.llvm }} libzstd-dev libmpfr-dev
+          sudo python3 -m pip install --upgrade pip lit
+
+    - name: Configure
+      if: steps.changes.outputs.run == 'true'
+      run: |
+          cmake -G Ninja -S enzyme -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build }} \
+            -DLLVM_DIR=/usr/lib/llvm-${{ matrix.llvm }}/lib/cmake/llvm \
+            -DLLVM_EXTERNAL_LIT=`which lit` \
+            -DENZYME_POSEIDON=ON
+
+    - name: Build
+      if: steps.changes.outputs.run == 'true'
+      run: cmake --build build
+
+    - name: check-poseidon
+      if: steps.changes.outputs.run == 'true'
+      run: cmake --build build --target check-poseidon
+
+  # LLVM's main branch, at the commit enzyme-mlir.yml checks out, read from that
+  # file so that it is pinned in one place. This LLVM has the three targets the
+  # tests compile for; its build is cached by commit and configuration.
+  build-linux-llvm-main:
+    name: Poseidon CI LLVM main Release linux-x86-n4-32
+    if: github.event_name != 'merge_group'
+    runs-on: linux-x86-n4-32
+
+    timeout-minutes: 300
+
+    env:
+      # Part of the cache key, so a change here rebuilds LLVM.
+      LLVM_CMAKE_ARGS: >-
+        -DLLVM_ENABLE_PROJECTS=clang;lld
+        -DLLVM_TARGETS_TO_BUILD=X86;NVPTX;AMDGPU
+        -DLLVM_USE_LINKER=gold -DLLVM_PARALLEL_LINK_JOBS=2 -DLLVM_PARALLEL_COMPILE_JOBS=16
+        -DCLANG_ENABLE_STATIC_ANALYZER=OFF
+        -DLLVM_OPTIMIZED_TABLEGEN=ON
+
+    container:
+      image: ghcr.io/enzymead/reactant-docker-images@sha256:91e1edb7a7c869d5a70db06e417f22907be0e67ca86641d48adcea221fedc674
+
+    steps:
+    # CMake as enzyme-mlir.yml installs it: LLVM's main needs a newer one than
+    # the image's distribution has.
+    - name: Install dependencies
+      run: |
+          apt-get update
+          apt-get install -y binutils ninja-build gcc g++ python3 python3-dev python3-pip libmpfr-dev libzstd-dev wget ca-certificates
+          python3 -m pip install --break-system-packages 'cmake>=3.31,<4'
+
+    - name: Checkout Enzyme repository
+      uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      with:
+        persist-credentials: false
+        path: 'Enzyme'
+
+    - name: Read the pinned LLVM commit
+      id: pin
+      run: |
+          ref=$(sed -n "/repository: 'llvm\/llvm-project'/,/path:/s/.*ref: '\([0-9a-f]\{40\}\)'.*/\1/p" Enzyme/.github/workflows/enzyme-mlir.yml)
+          test -n "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "key=$(printf '%s' "$ref" | cut -c1-12)-$(printf '%s' "${LLVM_CMAKE_ARGS}" | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+    - name: Checkout LLVM repository
+      uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      with:
+        persist-credentials: false
+        repository: 'llvm/llvm-project'
+        ref: ${{ steps.pin.outputs.ref }}
+        path: 'llvm-project'
+
+    # `${GITHUB_WORKSPACE}`, since `github.workspace` is another path inside a
+    # container (https://github.com/actions/runner/issues/2058).
+    - name: Set BASE_DIR
+      run: echo "BASE_DIR=${GITHUB_WORKSPACE}" >> ${GITHUB_ENV}
+
+    - name: Cache LLVM
+      id: cache-llvm
+      uses: wsmoses/gcp-cache@de1c6ace48843c74192d90af6117e5d131ebc21a # main
+      with:
+        path: ${{ env.BASE_DIR }}/llvm-project/build
+        key: Release-linux-x86-n4-32-poseidon-${{ steps.pin.outputs.key }}
+        gcp-bucket: enzyme-ci-transient
+        gcp-prefix: enzyme-poseidon/
+
+    - name: LLVM build
+      if: steps.cache-llvm.outputs.cache-hit != 'true'
+      working-directory: ${{ env.BASE_DIR }}/llvm-project
+      run: |
+          cmake -S llvm -B build -GNinja -DCMAKE_BUILD_TYPE=Release ${LLVM_CMAKE_ARGS}
+          ninja -C build
+
+    - name: Configure
+      working-directory: ${{ env.BASE_DIR }}/Enzyme
+      run: |
+          cmake -G Ninja -S enzyme -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR="${BASE_DIR}/llvm-project/build" \
+            -DClang_DIR="${BASE_DIR}/llvm-project/build/lib/cmake/clang" \
+            -DENZYME_POSEIDON=ON
+
+    - name: Build
+      working-directory: ${{ env.BASE_DIR }}/Enzyme
+      run: cmake --build build
+
+    - name: check-poseidon
+      working-directory: ${{ env.BASE_DIR }}/Enzyme
+      run: cmake --build build --target check-poseidon

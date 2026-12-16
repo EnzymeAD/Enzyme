@@ -1,0 +1,152 @@
+# The CUDA architecture the tests compile for: the CUDA runtimes' first, else
+# sm_120.
+set(POSEIDON_TEST_GPU_ARCH sm_120)
+if(POSEIDON_HAS_CUDA AND POSEIDON_CUDA_ARCH)
+  set(POSEIDON_TEST_GPU_ARCH ${POSEIDON_CUDA_ARCH})
+endif()
+message(STATUS "Poseidon: integration tests target ${POSEIDON_TEST_GPU_ARCH}")
+
+# The tests price from made-up cost models written into the build tree. No test
+# prices from a measurement.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(POSEIDON_TEST_COST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/cost_models)
+set(_generator ${CMAKE_CURRENT_SOURCE_DIR}/Inputs/make_cost_models.py)
+# The CPU a host compile names when it names none, as clang passes it to cc1:
+# the tests that compile for the host price from a model filed under it.
+execute_process(
+  COMMAND
+    ${LLVM_TOOLS_BINARY_DIR}/clang
+    "-###"
+    -c
+    -x
+    c
+    /dev/null
+    -o
+    /dev/null
+  ERROR_VARIABLE _host_jobs OUTPUT_QUIET)
+if(NOT _host_jobs MATCHES "\"-target-cpu\" \"([^\"]+)\"")
+  message(
+    FATAL_ERROR
+      "Poseidon tests: ${LLVM_TOOLS_BINARY_DIR}/clang names no -target-cpu "
+      "for a host compile, so no host cost model can be filed under it")
+endif()
+set(POSEIDON_TEST_HOST_CPU ${CMAKE_MATCH_1})
+set(_outputs "")
+foreach(
+  _model
+  cpu_native
+  cpu_host
+  cpu_foreign
+  cpu_noarch
+  cpu_missing
+  gfx942_synthetic
+  sm_120_synthetic_library
+  sm_120_synthetic_tcec
+  sm_120_synthetic_half
+  sm_120_synthetic_floor_subnormal
+  sm_120_synthetic_floor_normal
+  gfx90a_synthetic_floor_subnormal
+  gfx90a_synthetic_floor_normal
+  sm_120_synthetic_stream
+  sm_120_synthetic_stream_partial)
+  list(APPEND _outputs ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
+endforeach()
+foreach(_model sm_120_synthetic sm_90_synthetic gpu_synthetic)
+  set(_csv ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
+  list(APPEND _outputs ${_csv})
+endforeach()
+add_custom_command(
+  OUTPUT ${_outputs}
+  COMMAND
+    ${Python3_EXECUTABLE} ${_generator} ${POSEIDON_TEST_COST_MODELS}
+    ${POSEIDON_TEST_GPU_ARCH} ${POSEIDON_TEST_HOST_CPU}
+  DEPENDS ${_generator}
+  COMMENT "Writing the cost models of the Poseidon tests")
+add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
+
+# Programs tests run: drivers of pass sources. What they print is checked
+# against what clang computes from them by default, so assertions stay on in
+# every build type and floating-point contraction is clang's default with any
+# compiler. They are built for the tests only (poseidon-test-programs), not
+# with the compiler.
+set(POSEIDON_TEST_PROGRAM_OPTIONS -UNDEBUG)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  list(APPEND POSEIDON_TEST_PROGRAM_OPTIONS -ffp-contract=on)
+endif()
+set(POSEIDON_TEST_PROGRAM_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
+
+function(poseidon_configure_test_program name)
+  target_include_directories(
+    ${name}
+    PRIVATE ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
+  target_compile_options(${name} PRIVATE ${POSEIDON_TEST_PROGRAM_OPTIONS})
+  set_target_properties(
+    ${name}
+    PROPERTIES
+      EXCLUDE_FROM_ALL ON RUNTIME_OUTPUT_DIRECTORY ${POSEIDON_TEST_PROGRAM_DIR}
+      LIBRARY_OUTPUT_DIRECTORY ${POSEIDON_TEST_PROGRAM_DIR})
+endfunction()
+
+function(poseidon_add_test_program name)
+  set(LLVM_LINK_COMPONENTS Core Support)
+  add_llvm_executable(${name} ${ARGN})
+  poseidon_configure_test_program(${name})
+endfunction()
+
+poseidon_add_test_program(
+  poseidon-test-round-to-prec Core/round_to_prec_apfloat.cpp
+  ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
+set(POSEIDON_TEST_PROGRAMS poseidon-test-round-to-prec)
+add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
+
+# The Enzyme plugin comes in two builds: ClangEnzyme for -fpass-plugin and
+# LLVMEnzyme for opt's -load-pass-plugin.
+set(POSEIDON_ENZYME_OPT_PLUGIN
+    "${ENZYME_BINARY_DIR}/Enzyme/LLVMEnzyme-${LLVM_VERSION_MAJOR}${LLVM_SHLIBEXT}")
+
+# The CUDA libraries the integration tests link, from the toolkit the build
+# found.
+find_package(CUDAToolkit QUIET)
+# What the build has, for the features of the lit configuration.
+set(POSEIDON_TEST_HAS_CUDA ${POSEIDON_HAS_CUDA})
+set(POSEIDON_TEST_HAS_HIP ${POSEIDON_HAS_HIP})
+llvm_canonicalize_cmake_booleans(POSEIDON_TEST_HAS_CUDA POSEIDON_TEST_HAS_HIP)
+
+configure_lit_site_cfg(
+  ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
+  ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py MAIN_CONFIG
+  ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py)
+
+set(POSEIDON_TEST_DEPS
+    Poseidon-${LLVM_VERSION_MAJOR} poseidon_profile poseidon_profile_shadows
+    poseidon-test-cost-models poseidon-test-programs
+    LLVMEnzyme-${LLVM_VERSION_MAJOR})
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  list(APPEND POSEIDON_TEST_DEPS ClangEnzyme-${LLVM_VERSION_MAJOR})
+endif()
+if(TARGET poseidon_profile_cuda)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_profile_cuda)
+endif()
+if(TARGET poseidon_profile_hip)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_profile_hip)
+endif()
+
+# What the tests read besides the compiler, for a tool that runs part of the
+# suite (utils/update_profile_hashes.py).
+add_custom_target(poseidon-test-deps DEPENDS ${POSEIDON_TEST_DEPS})
+
+# check-poseidon needs no device; the tests under Integration/ compile and
+# launch CUDA kernels and have their own target.
+add_lit_testsuite(
+  check-poseidon
+  "Running Poseidon regression tests"
+  ${CMAKE_CURRENT_BINARY_DIR}
+  DEPENDS
+  ${POSEIDON_TEST_DEPS}
+  ARGS
+  -v
+  --filter-out
+  "Integration/")
+set_target_properties(check-poseidon PROPERTIES FOLDER "Tests")
+
+add_subdirectory(Integration)
