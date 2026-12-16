@@ -37,20 +37,18 @@ attributes #0 = { allocsize(1) }
 ; CHECK: define internal fastcc { ptr, ptr addrspace(10), ptr addrspace(10) } @augmented_julia_mlogloss_core_3044(ptr addrspace(10) readonly %"pred::Array", ptr addrspace(10) %"pred::Array'", ptr nocapture readonly %tl, ptr nocapture %"tl'")
 ; CHECK-NEXT: top:
 ; CHECK-NEXT:   [[I0:%.+]] = alloca { ptr, ptr addrspace(10), ptr addrspace(10) }, align 8
-; CHECK-NEXT:   [[MALLOC:%.+]] = tail call noalias nonnull dereferenceable(24) dereferenceable_or_null(24) ptr @malloc(i64 24)
+; CHECK-NEXT:   [[MALLOC:%.+]] = tail call noalias nonnull dereferenceable(16) dereferenceable_or_null(16) ptr @malloc(i64 16)
 ; CHECK-NEXT:   [[I1:%.+]] = getelementptr inbounds { ptr, ptr addrspace(10), ptr addrspace(10) }, ptr [[I0]], i32 0, i32 0
 ; CHECK-NEXT:   store ptr [[MALLOC]], ptr [[I1]], align 8
 ; CHECK-NEXT:   [[SIZE:%.+]] = load i64, ptr %tl, align 8
 ; CHECK-NEXT:   [[TRUNC:%.+]] = trunc i64 [[SIZE]] to i32
-; CHECK-NEXT:   [[GEP2:%.+]] = getelementptr inbounds { ptr addrspace(10), ptr addrspace(10), i32 }, ptr [[MALLOC]], i32 0, i32 2
+; CHECK-NEXT:   [[GEP2:%.+]] = getelementptr inbounds { ptr addrspace(10), i32 }, ptr [[MALLOC]], i32 0, i32 1
 ; CHECK-NEXT:   store i32 [[TRUNC]], ptr [[GEP2]], align 4
 ; CHECK-NEXT:   [[ZEXT:%.+]] = zext i32 [[TRUNC]] to i64
 ; CHECK-NEXT:   [[SHADOW_MEM:%.+]] = call noalias nonnull ptr addrspace(10) @julia.gc_alloc_obj(ptr null, i64 [[ZEXT]])
-; CHECK-NEXT:   [[GEP3:%.+]] = getelementptr inbounds { ptr addrspace(10), ptr addrspace(10), i32 }, ptr [[MALLOC]], i32 0, i32 0
-; CHECK-NEXT:   store ptr addrspace(10) [[SHADOW_MEM]], ptr [[GEP3]], align 8
 ; CHECK-NEXT:   call void @llvm.memset.p10.i64(ptr addrspace(10) nonnull [[SHADOW_MEM]], i8 0, i64 [[ZEXT]], i1 false)
 ; CHECK-NEXT:   [[PRIMAL_MEM:%.+]] = call ptr addrspace(10) @julia.gc_alloc_obj(ptr null, i64 [[ZEXT]])
-; CHECK-NEXT:   [[GEP4:%.+]] = getelementptr inbounds { ptr addrspace(10), ptr addrspace(10), i32 }, ptr [[MALLOC]], i32 0, i32 1
+; CHECK-NEXT:   [[GEP4:%.+]] = getelementptr inbounds { ptr addrspace(10), i32 }, ptr [[MALLOC]], i32 0, i32 0
 ; CHECK-NEXT:   store ptr addrspace(10) [[PRIMAL_MEM]], ptr [[GEP4]], align 8
 ; CHECK-NEXT:   [[NEW_ARRAY:%.+]] = call ptr addrspace(10) @julia.gc_alloc_obj(ptr null, i64 1)
 ; CHECK-NEXT:   [[I7:%.+]] = addrspacecast ptr addrspace(10) [[NEW_ARRAY]] to ptr addrspace(11)
@@ -75,14 +73,13 @@ attributes #0 = { allocsize(1) }
 ; CHECK-NEXT:   [[I12:%.+]] = load { ptr, ptr addrspace(10), ptr addrspace(10) }, ptr [[I0]], align 8
 ; CHECK-NEXT:   ret { ptr, ptr addrspace(10), ptr addrspace(10) } [[I12]]
 
-; CHECK: define internal fastcc void @diffejulia_mlogloss_core_3044(ptr addrspace(10) readonly %"pred::Array", ptr addrspace(10) %"pred::Array'", ptr nocapture readonly %tl, ptr nocapture %"tl'", ptr %tapeArg)
+; CHECK: define internal fastcc void @diffejulia_mlogloss_core_3044(ptr addrspace(10) readonly %"pred::Array", ptr addrspace(10) %"pred::Array'", ptr nocapture readonly %tl, ptr nocapture %"tl'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: top:
-; CHECK-NEXT:   [[TRUETAPE:%.+]] = load { ptr addrspace(10), ptr addrspace(10), i32 }, ptr %tapeArg, align 8
+; CHECK-NEXT:   [[TRUETAPE:%.+]] = load { ptr addrspace(10), i32 }, ptr %tapeArg, align 8
 ; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
-; CHECK-NEXT:   [[E2:%.+]] = extractvalue { ptr addrspace(10), ptr addrspace(10), i32 } [[TRUETAPE]], 2
+; CHECK-NEXT:   [[E2:%.+]] = extractvalue { ptr addrspace(10), i32 } [[TRUETAPE]], 1
 ; CHECK-NEXT:   [[ZEXT2:%.+]] = zext i32 [[E2]] to i64
-; CHECK-NEXT:   [[SHADOW_MEM2:%.+]] = extractvalue { ptr addrspace(10), ptr addrspace(10), i32 } [[TRUETAPE]], 0
-; CHECK-NEXT:   [[PRIMAL_MEM2:%.+]] = extractvalue { ptr addrspace(10), ptr addrspace(10), i32 } [[TRUETAPE]], 1
+; CHECK-NEXT:   [[PRIMAL_MEM2:%.+]] = extractvalue { ptr addrspace(10), i32 } [[TRUETAPE]], 0
 ; CHECK-NEXT:   [[NEW_ARRAY2:%.+]] = call ptr addrspace(10) @julia.gc_alloc_obj(ptr null, i64 1)
 ; CHECK-NEXT:   [[I13:%.+]] = addrspacecast ptr addrspace(10) [[NEW_ARRAY2]] to ptr addrspace(11)
 ; CHECK-NEXT:   store ptr addrspace(10) [[PRIMAL_MEM2]], ptr addrspace(11) [[I13]], align 8

@@ -31,7 +31,7 @@ define void @caller() {
 ; CHECK-NEXT:   ret { i8*, { double } } %3
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffefoo2(double %i13, { double } %differeturn, i8* %tapeArg)
+; CHECK: define internal { double } @diffefoo2(double %i13, { double } %differeturn, i8* noalias nocapture %tapeArg)
 ; CHECK-NEXT: bb:
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   ret { double } %differeturn

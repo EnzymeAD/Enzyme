@@ -515,10 +515,17 @@ static inline TypeTree parseTBAA(const llvm::AAMDNodes &AATags,
 }
 
 /// Given an llvm::Instruction, return a TypeTree representing any
-/// types that can be derived from TBAA metadata attached
+/// types that can be derived from TBAA metadata attached. The type a frontend
+/// gives for the value a store writes, as `enzyme_stored_type`, comes first.
 static inline TypeTree parseTBAA(llvm::Instruction &I,
                                  const llvm::DataLayout &DL,
                                  std::shared_ptr<llvm::ModuleSlotTracker> MST) {
+  if (llvm::isa<llvm::StoreInst>(I))
+    if (auto MD = I.getMetadata("enzyme_stored_type")) {
+      TypeTree Result = TypeTree::fromMD(MD);
+      Result |= TypeTree(BaseType::Pointer);
+      return Result;
+    }
   return parseTBAA(I.getAAMetadata(), I, DL, MST);
 }
 

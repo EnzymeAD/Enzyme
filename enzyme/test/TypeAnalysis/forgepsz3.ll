@@ -39,7 +39,7 @@ for.cond.cleanup:                                 ; preds = %for.body
 ; CHECK-NEXT:   br label %for.body: {}
 ; CHECK-NEXT: for.body
 ; CHECK-NEXT:   %indvars.iv = phi i64 [ -102, %entry ], [ %indvars.iv.next, %for.body ]: {[-1]:Integer}
-; CHECK-NEXT:   %sub = sub i64 0, %indvars.iv: {[-1]:Anything}
+; CHECK-NEXT:   %sub = sub i64 0, %indvars.iv: {[-1]:Integer}
 ; CHECK-NEXT:   %np = getelementptr i64, i64* %p, i64 %sub: {[-1]:Pointer, [-1,0]:Float@double}
 ; CHECK-NEXT:   %ld = load i64, i64* %np, align 8, !tbaa !2: {[-1]:Float@double}
 ; CHECK-NEXT:   %indvars.iv.next = add nuw i64 %indvars.iv, 1: {[-1]:Integer}

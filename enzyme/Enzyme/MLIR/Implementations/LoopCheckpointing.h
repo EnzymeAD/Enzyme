@@ -1232,7 +1232,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(term))) {
       if (active) {
-        gutils->addToDiffe(operand, adjArgs[revIdx], builder);
+        if (!gutils->isConstantValue(operand))
+          gutils->addToDiffe(operand, adjArgs[revIdx], builder);
         revIdx++;
       }
     }
@@ -1420,7 +1421,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      if (active)
+      if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
   }
@@ -1440,7 +1441,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      if (active)
+      if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
   }
@@ -1763,7 +1764,9 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
       if (active) {
-        gutils->addToDiffe(operand, revLoopBody->getArgument(revIdx), builder);
+        if (!gutils->isConstantValue(operand))
+          gutils->addToDiffe(operand, revLoopBody->getArgument(revIdx),
+                             builder);
         revIdx++;
       }
     }

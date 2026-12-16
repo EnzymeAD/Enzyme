@@ -97,7 +97,7 @@ void emit_input_caching(const TGPattern &pattern, raw_ostream &os) {
     for (auto &toCache : get_input_mat(ruleDag)) {
       os << "  // we cache the following matrix,\n"
          << "  // since one rule uses input<" << toCache.getKey() << ">\n"
-         << "  if (active_" << name << ") {\n"
+         << "  if (cacheMode && active_" << name << ") {\n"
          << "    need_" << toCache.getKey() << " = true;\n"
          << "    cache_" << toCache.getKey() << " = true;\n"
          << "  }\n";
@@ -346,8 +346,13 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
 << "  if ((Mode == DerivativeMode::ReverseModeCombined ||\n"
 << "       Mode == DerivativeMode::ReverseModePrimal) && cachetype) {\n"
 << "    SmallVector<Value *, 2> cacheValues;\n";
-if (pattern.getName() == "potrf" || pattern.getName() == "trtrs") {
-os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
+if (pattern.cacheAfterPrimal()) {
+  for (const auto &rule : rules) {
+    if (!get_input_mat(rule.getRuleDag()).empty())
+      PrintFatalError(pattern.getLoc(),
+                      "cacheAfterPrimal cannot be combined with input<...>");
+  }
+  os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
   os << "    if (byRef) {\n";
   for (size_t i = 0; i < nameVec.size(); i++) {
@@ -357,7 +362,8 @@ os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode())
     const char* scalType;
     if (ty == ArgType::len || ty == ArgType::vincInc || ty == ArgType::mldLD) {
       scalType = "intType";
-    } else if (ty == ArgType::trans) {
+    } else if (ty == ArgType::trans || ty == ArgType::uplo ||
+               ty == ArgType::diag || ty == ArgType::side) {
       scalType = "charType";
     } else if (ty == ArgType::fp) {
       scalType = "fpType";

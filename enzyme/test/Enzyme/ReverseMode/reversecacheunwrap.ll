@@ -88,8 +88,8 @@ attributes #4 = { "enzyme_inactive" }
 
 ; SHARED: define internal void @diffemat_mult(i64* noalias readonly %ncols12, double* noalias %tmp10, double* %"tmp10'", { i64*, double** } %tapeArg)
 ; SHARED-NEXT: entry:
-; SHARED-DAG:   %[[i0:.+]] = extractvalue { i64*, double** } %tapeArg, 0
-; SHARED-DAG:   %[[i1:.+]] = extractvalue { i64*, double** } %tapeArg, 1
+; SHARED-NEXT:   %[[i0:.+]] = extractvalue { i64*, double** } %tapeArg, 0
+; SHARED-NEXT:   %[[i1:.+]] = extractvalue { i64*, double** } %tapeArg, 1
 ; SHARED:   br label %for.cond8.preheader
 
 ; SHARED: for.cond8.preheader:                              ; preds = %for.inc30, %entry
@@ -110,11 +110,11 @@ attributes #4 = { "enzyme_inactive" }
 ; SHARED-NEXT:   br i1 %exitcond70, label %invertfor.inc30, label %for.cond8.preheader
 
 ; SHARED: invertentry:                                      ; preds = %invertfor.cond8.preheader
-; SHARED-DAG:   %[[a3:.+]] = bitcast i64* %[[i0]] to i8*
-; SHARED-DAG:   tail call void @free(i8* nonnull %[[a3]])
-; SHARED-DAG:   %[[a4:.+]] = bitcast double** %[[i1]] to i8*
-; SHARED-DAG:   tail call void @free(i8* nonnull %[[a4]])
-; SHARED-DAG:   ret void
+; SHARED-NEXT:   %[[a3:.+]] = bitcast i64* %[[i0]] to i8*
+; SHARED-NEXT:   tail call void @free(i8* nonnull %[[a3]])
+; SHARED-NEXT:   %[[a4:.+]] = bitcast double** %[[i1]] to i8*
+; SHARED-NEXT:   tail call void @free(i8* nonnull %[[a4]])
+; SHARED-NEXT:   ret void
 
 ; SHARED: invertfor.cond8.preheader:                        ; preds = %invertfor.body15
 ; SHARED-NEXT:   %5 = icmp eq i64 %"iv'ac.0", 0

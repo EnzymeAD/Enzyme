@@ -1,4 +1,5 @@
 // RUN: %eopt --enzyme %s | FileCheck %s
+// RUN: %eopt --enzyme="dataflow=true" %s | FileCheck %s
 
 module {
   func.func @matvec(%arg0: memref<?x?xf64>, %arg1: memref<?xf64>, %arg2: memref<?xf64>) {

@@ -61,8 +61,38 @@ define { float, float } @gradient_32(float %y, float %x) {
 ; CHECK-NEXT: ret { float, float } %[[S32]]
 ; CHECK-NEXT: }
 
-; At (y, x) = (1, 2), seed 1 gives (dy, dx) = (0.4, -0.2).
+define double @atan2_sz(double %y, double %x) {
+entry:
+  %v = call double @llvm.atan2.f64(double %y, double %x)
+  ret double %v
+}
+
+define { double, double } @gradient_sz(double %y, double %x) {
+  %d = call { double, double } (ptr, ...) @__enzyme_autodiff(ptr @atan2_sz, metadata !"enzyme_strong_zero", double %y, double %x)
+  ret { double, double } %d
+}
+
+; CHECK-LABEL: define internal { double, double } @diffeatan2_sz(
+; CHECK-NEXT: entry:
+; CHECK-DAG: %[[SYSZ:.+]] = fmul fast double %differeturn, %x
+; CHECK-DAG: %[[QYSZ:.+]] = fdiv fast double %[[SYSZ]], %[[DENSZ:.+]]
+; CHECK-DAG: %[[ZYSZ:.+]] = fcmp fast oeq double %[[SYSZ]], 0.000000e+00
+; CHECK-DAG: %[[DYSZ:.+]] = select fast i1 %[[ZYSZ]], double 0.000000e+00, double %[[QYSZ]]
+; CHECK-DAG: %[[SXSZ:.+]] = fmul fast double %differeturn, %y
+; CHECK-DAG: %[[QXSZ:.+]] = fdiv fast double %[[SXSZ]], %[[DENSZ]]
+; CHECK-DAG: %[[ZXSZ:.+]] = fcmp fast oeq double %[[SXSZ]], 0.000000e+00
+; CHECK-DAG: %[[GXSZ:.+]] = select fast i1 %[[ZXSZ]], double 0.000000e+00, double %[[QXSZ]]
+; CHECK: ret { double, double }
+
+; At (y, x) = (1, 2), seed 1 gives (dy, dx) = (0.4, -0.2). With strong zero
+; the gradient at (0, 0) is (0, 0).
 define i32 @main() {
+  %dsz = call { double, double } @gradient_sz(double 0.0, double 0.0)
+  %ysz = extractvalue { double, double } %dsz, 0
+  %xsz = extractvalue { double, double } %dsz, 1
+  %yzero = fcmp oeq double %ysz, 0.0
+  %xzero = fcmp oeq double %xsz, 0.0
+  %oksz = and i1 %yzero, %xzero
   %d64 = call { double, double } @gradient_64(double 1.0, double 2.0)
   %y64 = extractvalue { double, double } %d64, 0
   %x64 = extractvalue { double, double } %d64, 1
@@ -85,7 +115,8 @@ define i32 @main() {
   %c = and i1 %ylo32, %yhi32
   %d = and i1 %xlo32, %xhi32
   %ok32 = and i1 %c, %d
-  %ok = and i1 %ok64, %ok32
+  %ok6432 = and i1 %ok64, %ok32
+  %ok = and i1 %ok6432, %oksz
   %status = select i1 %ok, i32 0, i32 1
   ret i32 %status
 }

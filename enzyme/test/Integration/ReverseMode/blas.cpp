@@ -131,6 +131,20 @@ void ow_trtrs(char layout, char uplo, char trans, char diag, int N, int Nrhs,
   inDerivative = true;
 }
 
+void my_trsm(char layout, char side, char uplo, char trans, char diag, int M,
+             int N, double alpha, double *__restrict__ A, int lda,
+             double *__restrict__ B, int ldb) {
+  cblas_dtrsm(layout, side, uplo, trans, diag, M, N, alpha, A, lda, B, ldb);
+  inDerivative = true;
+}
+
+void ow_trsm(char layout, char side, char uplo, char trans, char diag, int M,
+             int N, double alpha, double *A, int lda, double *B, int ldb) {
+  cblas_dtrsm(layout, side, uplo, trans, diag, M, N, alpha, A, lda, B, ldb);
+  cblas_dscal(1, 0.0, A, lda);
+  inDerivative = true;
+}
+
 void my_symm(char layout, char side, char uplo,
                                            int M, int N, double alpha,
                                            double * __restrict__ A, int lda, double * __restrict__ B,
@@ -798,8 +812,7 @@ static void trmvTests() {
   int N = 7;
   double* B = (double*)malloc(sizeof(double*)*incB*N);
   double* dB = (double*)malloc(sizeof(double*)*incB*N);
-  // TODO row major
-  for (char layout : { CblasColMajor, /*CblasRowMajor */}) {
+  for (char layout : {CblasColMajor, CblasRowMajor}) {
   
   for (auto uplo : {'U', 'u', 'L', 'l'})
   
@@ -900,33 +913,22 @@ static void trmvTests() {
         inDerivative = true;
 
         auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-
-        #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-        if (is_normal(transA)) {
-          if (uplo == 'u' || uplo == 'U') {
-            for (int i=1; i<=N; i++) {
-              cblas_daxpy(i-d, B0[i-1], dB, incB, &Aa(1, i), 1);
-            }
-          } else {
-            // A is lower triangular
-            for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, B0[i-1], &dB[(i+d-1)*incB], incB, &Aa(i+d,i), 1);
-          }
-        } else {
-          // BLAS operation
-          //   x := A'*x where A is triangular
-          // RMD operation
-          //   Aa += x*xa'
-          if( uplo == 'u' || uplo == 'U') {
-            // A is upper triangular
-            for (int i=1; i<=N; i++)
-              cblas_daxpy(i-d, dB[(i-1)*incB], B0, 1, &Aa(1, i), 1);
-          } else {
-            // A is lower triangular
-            for (int i=1; i<=N-d; i++)
-              cblas_daxpy(N-i+1-d, dB[(i-1)*incB], &B0[i+d-1], 1, &Aa(i+d,i), 1);
-          }
+        bool rowMajor = (layout == CblasRowMajor);
+        bool lower = (uplo == 'l' || uplo == 'L');
+        bool normal = is_normal(transA);
+        bool vecIsU = (normal != rowMajor);
+        bool startsAtDiag = (lower != rowMajor);
+        int effN = N - d;
+        double *p = vecIsU ? dB : B0;
+        int incp = vecIsU ? incB : 1;
+        double *q = vecIsU ? B0 : dB;
+        int incq = vecIsU ? 1 : incB;
+        for (int t = 0; t < effN; t++) {
+          int col = startsAtDiag ? t : t + d;
+          int shift = startsAtDiag ? t + d : 0;
+          int len = startsAtDiag ? effN - t : t + 1;
+          cblas_daxpy(len, 1.0 * q[col * incq], &p[shift * incp], incp,
+                      &dA[shift + col * lda], 1);
         }
 
         cblas_dtrmv(layout, uplo, (char)transpose(transA), diag, N, A, lda, dB, incB);
@@ -946,6 +948,50 @@ static void trmvTests() {
   }
   }
   REALCOPY = false;
+}
+
+static void expectTriRankK(char layout, bool left, char uplo, char transA,
+                           char diag, int M, int N, double alpha, double *dB,
+                           int lddb, double *B, int ldb, double *dA, int ldda,
+                           size_t gemmIdx, BlasInfo *triSlot) {
+  bool rowMajor = (layout == CblasRowMajor);
+  bool lower = (uplo == 'L' || uplo == 'l');
+  int d = (diag == 'U' || diag == 'u') ? 1 : 0;
+  int K = left ? M : N;
+  int P = left ? N : M;
+  int effK = K - d;
+  if (effK <= 0 || P <= 0)
+    return;
+  bool startsAtDiag = (lower != rowMajor);
+  int rowShift = lower ? d : 0;
+  int colShift = lower ? 0 : d;
+  bool wFirst = (left == is_normal((CBLAS_TRANSPOSE)transA));
+  double *op1 = wFirst ? dB : B;
+  int ld1 = wFirst ? lddb : ldb;
+  double *op2 = wFirst ? B : dB;
+  int ld2 = wFirst ? ldb : lddb;
+  auto off = [&](int ld, int r, int c) {
+    return r * (rowMajor ? ld : 1) + c * (rowMajor ? 1 : ld);
+  };
+  double *dASub = dA + off(ldda, rowShift, colShift);
+  double *op1Sub = op1 + off(ld1, left ? rowShift : 0, left ? 0 : rowShift);
+  double *op2Sub = op2 + off(ld2, left ? colShift : 0, left ? 0 : colShift);
+  char trans1 = left ? 'N' : 'T';
+  char trans2 = left ? 'T' : 'N';
+  assert(effK <= 64 && P > 1);
+  assert(foundCalls.size() > gemmIdx);
+  assert(foundCalls[gemmIdx].type == CallType::GEMM);
+  double *tri = (double *)foundCalls[gemmIdx].pout_arg1;
+  if (triSlot)
+    *triSlot = BlasInfo(tri, layout, effK, effK, effK);
+  cblas_dgemm(layout, trans1, trans2, effK, effK, P, alpha, op1Sub, ld1, op2Sub,
+              ld2, 0.0, tri, effK);
+  for (int t = 0; t < effK; t++) {
+    int shift = startsAtDiag ? t : 0;
+    int len = startsAtDiag ? (effK - t) : (t + 1);
+    cblas_daxpy(len, 1.0, &tri[shift + t * effK], 1, &dASub[shift + t * ldda],
+                1);
+  }
 }
 
 static void trmmTests() {
@@ -1036,86 +1082,8 @@ static void trmmTests() {
         assert(foundCalls[0].type == CallType::LACPY);
         inDerivative = true;
 
-        auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-
-    #define B0(r,c) cacheB[(r-1)*(layout == CblasRowMajor ? M : 1) + (c-1)*(layout == CblasRowMajor ? 1 : M) ]
-    #define Ba(r,c) dB[(r-1)*(layout == CblasRowMajor ? incB : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : incB) ]
-    #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-    auto ldb = incB;
-
-    char toTrans;
-    if (side == 'l')
-        toTrans = 'n';
-    else if (side == 'L')
-        toTrans = 'N';
-    else if (side == 'r')
-        toTrans = 't';
-    else if (side == 'R')
-        toTrans = 'T';
-
-    if (side == 'l' || side == 'L') {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*A*B0
-        // RMD operation
-        // Aa += alpha*Ba*B0'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,dB,incB,&B0(i, 1),M,1.0,&Aa(1, i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&Ba(i+d,1),ldb,&B0(i,1),M,1.0, &Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*A'*B0
-        // RMD operation
-        // Aa += alpha*B*Ba'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,&B0(1,1),M,&Ba(i,1),ldb,1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&B0(i+d,1),M,&Ba(i,1),ldb,1.0, &Aa(i+d,i),1);
-        }
-      }
-    } else {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*B0*A
-        // RMD operation
-        // Aa += alpha*B0'*Ba
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&B0(1,1),M,&Ba(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&B0(1,i+d),M,&Ba(1,i),1, 1.0, &
-                Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*B0*A'
-        // RMD operation
-        // Aa += alpha*Ba'*B0
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&Ba(1,1),ldb,&B0(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&Ba(1,i+d),ldb,&B0(1,i),1, 1.0, &Aa(i+d,i),1);
-        }
-      }
-    }
+        expectTriRankK(layout, is_left(side), uplo, (char)transA, diag, M, N,
+                       alpha, dB, incB, cacheB, M, dA, lda, 2, &inputs[3]);
 
         cblas_dtrmm(layout, side, uplo, (char)transpose(transA), diag, M, N, alpha, A, lda, dB, incB);
 
@@ -1187,86 +1155,8 @@ static void trmmTests() {
         assert(foundCalls[0].type == CallType::LACPY);
         inDerivative = true;
 
-        auto d = (diag == 'n' || diag == 'N') ? 0 : 1;
-
-    #define B0(r,c) cacheB[(r-1)*(layout == CblasRowMajor ? M : 1) + (c-1)*(layout == CblasRowMajor ? 1 : M) ]
-    #define Ba(r,c) dB[(r-1)*(layout == CblasRowMajor ? incB : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : incB) ]
-    #define Aa(r,c) dA[(r-1)*(layout == CblasRowMajor ? lda : 1)  + (c-1)*(layout == CblasRowMajor ? 1 : lda) ]
-
-    auto ldb = incB;
-
-    char toTrans;
-    if (side == 'l')
-        toTrans = 'n';
-    else if (side == 'L')
-        toTrans = 'N';
-    else if (side == 'r')
-        toTrans = 't';
-    else if (side == 'R')
-        toTrans = 'T';
-
-    if (side == 'l' || side == 'L') {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*A*B0
-        // RMD operation
-        // Aa += alpha*Ba*B0'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,dB,incB,&B0(i, 1),M,1.0,&Aa(1, i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&Ba(i+d,1),ldb,&B0(i,1),M,1.0, &Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*A'*B0
-        // RMD operation
-        // Aa += alpha*B*Ba'
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=M; i++)
-            cblas_dgemv(layout, toTrans,i-d,N, alpha,&B0(1,1),M,&Ba(i,1),ldb,1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=M-d; i++)
-            cblas_dgemv(layout, toTrans,M-i+1-d,N,alpha,&B0(i+d,1),M,&Ba(i,1),ldb,1.0, &Aa(i+d,i),1);
-        }
-      }
-    } else {
-      if (is_normal(transA)) {
-        // BLAS operation
-        // B = alpha*B0*A
-        // RMD operation
-        // Aa += alpha*B0'*Ba
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&B0(1,1),M,&Ba(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&B0(1,i+d),M,&Ba(1,i),1, 1.0, &
-                Aa(i+d,i),1);
-        }
-      } else {
-        // BLAS operation
-        // B = alpha*B0*A'
-        // RMD operation
-        // Aa += alpha*Ba'*B0
-        if(uplo == 'u' || uplo == 'U') {
-          // A is upper triangular
-          for (int i=1; i<=N; i++)
-            cblas_dgemv(layout, toTrans,M,i-d,alpha,&Ba(1,1),ldb,&B0(1,i),1, 1.0,&Aa(1,i),1);
-        } else {
-          // A is lower triangular
-          for (int i=1; i<=N-d; i++)
-            cblas_dgemv(layout, toTrans,M,N-i+1-d,alpha,&Ba(1,i+d),ldb,&B0(1,i),1, 1.0, &Aa(i+d,i),1);
-        }
-      }
-    }
+        expectTriRankK(layout, is_left(side), uplo, (char)transA, diag, M, N,
+                       alpha, dB, incB, cacheB, M, dA, lda, 3, &inputs[3]);
 
         cblas_dtrmm(layout, side, uplo, (char)transpose(transA), diag, M, N, alpha, cacheA, is_left(side) ? M : N, dB, incB);
 
@@ -1430,209 +1320,121 @@ static void syrkTests() {
 }
 
 static void potrfTests() {
-  int N = 17;
-  // N means normal matrix, T means transposed
-  for (char layout : {CblasColMajor, CblasRowMajor}) {
-    for (auto uplo : {'U', 'u', 'L', 'l'})
-
-    {
-      BlasInfo inputs[6] = {
-          /*A*/ BlasInfo(A, layout, N, N, lda),
-          /*B*/ BlasInfo(),
-          /*C*/ BlasInfo(),
-          BlasInfo(),
-          BlasInfo(),
-          BlasInfo(),
-      };
-      {
-
-        std::string Test = "POTRF active A ";
-        init();
-
-        my_potrf(layout, uplo, N, A, lda);
-
-        assert(calls.size() == 1);
-        assert(calls[0].inDerivative == false);
-        assert(calls[0].type == CallType::POTRF);
-        assert(calls[0].pout_arg1 == A);
-        assert(calls[0].pin_arg1 == UNUSED_POINTER);
-        assert(calls[0].pin_arg2 == UNUSED_POINTER);
-        assert(calls[0].farg1 == UNUSED_DOUBLE);
-        assert(calls[0].farg2 == UNUSED_DOUBLE);
-        assert(calls[0].layout == layout);
-        assert(calls[0].targ1 == UNUSED_TRANS);
-        assert(calls[0].targ2 == UNUSED_TRANS);
-        assert(calls[0].iarg1 == N);
-        assert(calls[0].iarg2 == UNUSED_INT);
-        assert(calls[0].iarg3 == UNUSED_INT);
-        assert(calls[0].iarg4 == lda);
-        assert(calls[0].iarg5 == UNUSED_INT);
-        assert(calls[0].iarg6 == UNUSED_INT);
-        assert(calls[0].side == UNUSED_TRANS);
-        assert(calls[0].uplo == uplo);
-        assert(calls[0].diag == UNUSED_TRANS);
-
-        // Check memory of primal on own.
-        checkMemoryTrace(inputs, "Primal " + Test, calls);
-
-        init();
-        __enzyme_autodiff((void *)my_potrf, enzyme_const, layout, enzyme_const,
-                          uplo, enzyme_const, N, enzyme_dup, A, dA,
-                          enzyme_const, lda);
-        foundCalls = calls;
-        init();
-
-        my_potrf(layout, uplo, N, A, lda);
-
-        inDerivative = true;
-
-        assert(foundCalls.size() >= 2);
-        assert(foundCalls[1].type == CallType::LACPY);
-        double *tri = (double *)foundCalls[1].pout_arg1;
-        inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-        cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-        cblas_dtrmm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-
-        assert(foundCalls.size() >= 5);
-        assert(foundCalls[3].type == CallType::COPY);
-        double *tmp = (double *)foundCalls[3].pout_arg1;
-        inputs[4] = BlasInfo(tmp, N, 1);
-
-        cblas_dcopy(N, tri, N + 1, tmp, 1);
-        cblas_dscal(N, 0.5, tmp, 1);
-        cblas_dlascl(layout, flip_uplo(uplo), 0, 0, 1.0, 0.0, N, N, tri, N, 0);
-        cblas_dcopy(N, tmp, 1, tri, N + 1);
-
-        cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'N', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-        cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    A, lda, tri, N);
-#define triv(r, c)                                                               \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        int upperinc = (&triv(0, 1) - &triv(0,0));
-        int lowerinc = (&triv(1, 0) - &triv(0,0));
-        if (layout == CblasColMajor) {
-            assert(upperinc == N);
-            assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
-        }
+  double *origA = A;
+  double *origdA = dA;
+  const int NB = 32;
+  for (int N : {17, 40}) {
+    int plda = N + 3;
+    A = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    dA = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    for (int i = 0; i < plda * N; i++) {
+      A[i] = 1.0;
+      dA[i] = 0.25;
+    }
+    for (char layout : {CblasColMajor, CblasRowMajor}) {
+      for (auto uplo : {'U', 'u', 'L', 'l'}) {
         bool is_lower = uplo == 'L' || uplo == 'l';
-        for (int i = 0; i < N - 1; i++) {
-          cblas_daxpy(N - i - 1, 1.0,
-                      is_lower ? &triv(i, i + 1) : &triv(i + 1, i),
-                      is_lower ? upperinc : lowerinc,
-                      is_lower ? &triv(i + 1, i) : &triv(i, i + 1),
-                      is_lower ? lowerinc : upperinc);
+        auto off = [&](int ld, int r, int c) {
+          return r * (layout == CblasRowMajor ? ld : 1) +
+                 c * (layout == CblasRowMajor ? 1 : ld);
+        };
+        auto emitExpectedRev = [&](double *srcA, int srcLd, size_t firstIdx,
+                                   BlasInfo inputs[6]) {
+          if (N <= NB)
+            return;
+          int rem = N - NB;
+          assert(foundCalls.size() > firstIdx + 2);
+          assert(foundCalls[firstIdx + 2].type == CallType::GEMM);
+          double *panel = (double *)foundCalls[firstIdx + 2].pout_arg1;
+          inputs[3] = BlasInfo(panel, layout, NB, NB, NB);
+          if (is_lower) {
+            cblas_dsymm(layout, 'L', uplo, rem, NB, -1.0,
+                        dA + off(plda, NB, NB), plda, srcA + off(srcLd, NB, 0),
+                        srcLd, 1.0, dA + off(plda, NB, 0), plda);
+            cblas_dtrsm(layout, 'R', uplo, 'N', 'N', rem, NB, 1.0, srcA, srcLd,
+                        dA + off(plda, NB, 0), plda);
+            cblas_dgemm(layout, 'T', 'N', NB, NB, rem, -1.0,
+                        dA + off(plda, NB, 0), plda, srcA + off(srcLd, NB, 0),
+                        srcLd, 0.0, panel, NB);
+          } else {
+            cblas_dsymm(layout, 'R', uplo, NB, rem, -1.0,
+                        dA + off(plda, NB, NB), plda, srcA + off(srcLd, 0, NB),
+                        srcLd, 1.0, dA + off(plda, 0, NB), plda);
+            cblas_dtrsm(layout, 'L', uplo, 'N', 'N', NB, rem, 1.0, srcA, srcLd,
+                        dA + off(plda, 0, NB), plda);
+            cblas_dgemm(layout, 'N', 'T', NB, NB, rem, -1.0,
+                        srcA + off(srcLd, 0, NB), srcLd, dA + off(plda, 0, NB),
+                        plda, 0.0, panel, NB);
+          }
+        };
+        BlasInfo inputs[6] = {
+            /*A*/ BlasInfo(A, layout, N, N, plda),
+            /*B*/ BlasInfo(),
+            /*C*/ BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+        };
+        {
+          std::string Test = "POTRF active A N=" + std::to_string(N) + " ";
+          init();
+          my_potrf(layout, uplo, N, A, plda);
+          assert(calls.size() == 1);
+          assert(calls[0].inDerivative == false);
+          assert(calls[0].type == CallType::POTRF);
+          assert(calls[0].pout_arg1 == A);
+          if (N <= 20)
+            checkMemoryTrace(inputs, "Primal " + Test, calls);
+
+          init();
+          __enzyme_autodiff((void *)my_potrf, enzyme_const, layout,
+                            enzyme_const, uplo, enzyme_const, N, enzyme_dup, A,
+                            dA, enzyme_const, plda);
+          foundCalls = calls;
+          init();
+          my_potrf(layout, uplo, N, A, plda);
+          inDerivative = true;
+          emitExpectedRev(A, plda, 1, inputs);
+          checkTest(Test);
+          if (N <= 20) {
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
         }
+        {
+          std::string Test = "POTRF overwrite A N=" + std::to_string(N) + " ";
+          init();
+          ow_potrf(layout, uplo, N, A, plda);
+          if (N <= 20)
+            checkMemoryTrace(inputs, "Primal " + Test, calls);
 
-        cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
-
-        checkTest(Test);
-
-        SkipVecIncCheck = true;
-        // Check memory of primal of expected derivative
-        checkMemoryTrace(inputs, "Expected " + Test, calls);
-
-        // Check memory of primal of our derivative (if equal above, it
-        // should be the same).
-        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
-        SkipVecIncCheck = false;
-      }
-      {
-
-        std::string Test = "POTRF overwrite A ";
-        init();
-
-        ow_potrf(layout, uplo, N, A, lda);
-
-        // Check memory of primal on own.
-        checkMemoryTrace(inputs, "Primal " + Test, calls);
-
-        init();
-        __enzyme_autodiff((void *)ow_potrf, enzyme_const, layout, enzyme_const,
-                          uplo, enzyme_const, N, enzyme_dup, A, dA,
-                          enzyme_const, lda);
-        foundCalls = calls;
-        init();
-
-        cblas_dpotrf(layout, uplo, N, A, lda, nullptr);
-        double *cacheA = (double *)foundCalls[1].pout_arg1;
-        inputs[5] = BlasInfo(cacheA, (char)layout, N, N, N);
-        assert(inputs[5].ty == ValueType::Matrix);
-        cblas_dlacpy(layout, uplo, N, N, A, lda, cacheA, N);
-        cblas_dscal(1, 0.0, A, lda);
-
-        inDerivative = true;
-        cblas_dscal(1, 0.0, dA, lda);
-
-        assert(foundCalls.size() >= 2);
-        assert(foundCalls[4].type == CallType::LACPY);
-        double *tri = (double *)foundCalls[4].pout_arg1;
-        inputs[3] = BlasInfo(tri, (char)layout, N, N, N);
-
-        cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-        cblas_dtrmm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-
-        assert(foundCalls.size() >= 5);
-        assert(foundCalls[6].type == CallType::COPY);
-        double *tmp = (double *)foundCalls[6].pout_arg1;
-        inputs[4] = BlasInfo(tmp, N, 1);
-
-        cblas_dcopy(N, tri, N + 1, tmp, 1);
-        cblas_dscal(N, 0.5, tmp, 1);
-        cblas_dlascl(layout, flip_uplo(uplo), 0, 0, 1.0, 0.0, N, N, tri, N, 0);
-        cblas_dcopy(N, tmp, 1, tri, N + 1);
-
-        cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'N', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-        cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0,
-                    cacheA, N, tri, N);
-#define triv(r, c)                                                             \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                                \
-      (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        int upperinc = (&triv(0, 1) - &triv(0, 0));
-        int lowerinc = (&triv(1, 0) - &triv(0, 0));
-        if (layout == CblasColMajor) {
-          assert(upperinc == N);
-          assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
+          init();
+          __enzyme_autodiff((void *)ow_potrf, enzyme_const, layout,
+                            enzyme_const, uplo, enzyme_const, N, enzyme_dup, A,
+                            dA, enzyme_const, plda);
+          foundCalls = calls;
+          init();
+          cblas_dpotrf(layout, uplo, N, A, plda, nullptr);
+          double *cacheA = (double *)foundCalls[1].pout_arg1;
+          inputs[5] = BlasInfo(cacheA, (char)layout, N, N, N);
+          cblas_dlacpy(layout, uplo, N, N, A, plda, cacheA, N);
+          cblas_dscal(1, 0.0, A, plda);
+          inDerivative = true;
+          cblas_dscal(1, 0.0, dA, plda);
+          emitExpectedRev(cacheA, N, 4, inputs);
+          checkTest(Test);
+          if (N <= 20) {
+            checkMemoryTrace(inputs, "Expected " + Test, calls);
+            checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          }
         }
-        bool is_lower = uplo == 'L' || uplo == 'l';
-        for (int i = 0; i < N - 1; i++) {
-          cblas_daxpy(N - i - 1, 1.0,
-                      is_lower ? &triv(i, i + 1) : &triv(i + 1, i),
-                      is_lower ? upperinc : lowerinc,
-                      is_lower ? &triv(i + 1, i) : &triv(i, i + 1),
-                      is_lower ? lowerinc : upperinc);
-        }
-
-        cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
-
-        checkTest(Test);
-
-        SkipVecIncCheck = true;
-        // Check memory of primal of expected derivative
-        checkMemoryTrace(inputs, "Expected " + Test, calls);
-
-        // Check memory of primal of our derivative (if equal above, it
-        // should be the same).
-        checkMemoryTrace(inputs, "Found " + Test, foundCalls);
-        SkipVecIncCheck = false;
       }
     }
+    free(A);
+    free(dA);
   }
+  A = origA;
+  dA = origdA;
 }
 
 static void potrsTests() {
@@ -1689,70 +1491,45 @@ static void potrsTests() {
         foundCalls = calls;
         init();
 
-        assert(foundCalls[0].type == CallType::LACPY);
-        double *inpB = (double *)foundCalls[0].pout_arg1;
-        inputs[3] = BlasInfo(inpB, layout, N, Nrhs, N);
-        cblas_dlacpy(layout, '\0', N, Nrhs, B, incB, inpB, N);
-
         my_potrs(layout, uplo, N, Nrhs, A, lda, B, incB);
 
         inDerivative = true;
 
-        assert(foundCalls[2].type == CallType::SYR2K);
-        double *tri = (double *)foundCalls[2].pout_arg1;
+        bool rowMajor = (layout == CblasRowMajor);
+        bool is_lower = uplo == 'L' || uplo == 'l';
+        bool startsAtDiag = (is_lower != rowMajor);
+        char transF = is_lower ? 'N' : 'T';
+        char transFT = is_lower ? 'T' : 'N';
+        cblas_dtrsm(layout, 'L', uplo, transF, 'N', N, Nrhs, 1.0, A, lda, dB,
+                    incB);
+        cblas_dtrsm(layout, 'L', uplo, transFT, 'N', N, Nrhs, 1.0, A, lda, dB,
+                    incB);
+
+        assert(foundCalls.size() > 3);
+        assert(foundCalls[3].type == CallType::SYR2K);
+        double *tri = (double *)foundCalls[3].pout_arg1;
         inputs[4] = BlasInfo(tri, layout, N, N, N);
-        cblas_dsyr2k(layout, 'U', 'N', N, Nrhs, 1.0, inpB, N, dB, incB, 0.0,
+        cblas_dsyr2k(layout, uplo, 'N', N, Nrhs, -1.0, B, incB, dB, incB, 0.0,
                      tri, N);
 
-#define triv(r, c)                                                               \
-  tri[(r) * (layout == CblasRowMajor ? N : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : N)]
-
-        bool is_lower = uplo == 'L' || uplo == 'l';
-        int upperinc = (&triv(0, 1) - &triv(0,0));
-        int lowerinc = (&triv(1, 0) - &triv(0,0));
-        if (layout == CblasColMajor) {
-            assert(upperinc == N);
-            assert(lowerinc == 1);
-        } else {
-          assert(upperinc == 1);
-          assert(lowerinc == N);
-        }
-          for (int i = 0; i < N - 1; i++) {
-            cblas_dcopy(N - i - 1, &triv(i, i + 1), upperinc, &triv(i + 1, i),
-                        lowerinc);
-          }
-
-          cblas_dtrsm(layout, uplo_to_rside(uplo), uplo, 'T', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-          
-          cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'N', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-          
-          cblas_dtrsm(layout, uplo_to_side(uplo), uplo, 'T', 'N', N, N, 1.0, A,
-                      lda, tri, N);
-
-
-#define Av(r, c)                                                               \
-  dA[(r) * (layout == CblasRowMajor ? lda : 1) +                            \
-    (c) * (layout == CblasRowMajor ? 1 : lda)]
-        
-        int Aupperinc = (&Av(0, 1) - &Av(0,0));
-        int Alowerinc = (&Av(1, 0) - &Av(0,0));
-        if (layout == CblasColMajor) {
-            assert(Aupperinc == lda);
-            assert(Alowerinc == 1);
-        } else {
-          assert(Aupperinc == 1);
-          assert(Alowerinc == lda);
+        for (int i = 0; i < N - 1; i++) {
+          int len = N - 1 - i;
+          double *pContig = &tri[(i + 1) + i * N];
+          double *pStrided = &tri[i + (i + 1) * N];
+          cblas_dcopy(len, startsAtDiag ? pContig : pStrided,
+                      startsAtDiag ? 1 : N, startsAtDiag ? pStrided : pContig,
+                      startsAtDiag ? N : 1);
         }
 
-        for (int i = 0; i < N; i++) {
-          cblas_daxpy(N - i, -1.0, &triv(i, i), is_lower ? lowerinc : upperinc,
-                      &Av(i, i), is_lower ? Alowerinc : Aupperinc);
-        }
+        cblas_dtrmm(layout, is_lower ? 'R' : 'L', uplo, 'N', 'N', N, N, 1.0, A,
+                    lda, tri, N);
 
-        cblas_dpotrs(layout, uplo, N, Nrhs, A, lda, dB, incB, nullptr);
+        for (int t = 0; t < N; t++) {
+          int shift = startsAtDiag ? t : 0;
+          int len = startsAtDiag ? (N - t) : (t + 1);
+          cblas_daxpy(len, 1.0, &tri[shift + t * N], 1, &dA[shift + t * lda],
+                      1);
+        }
 
         checkTest(Test);
 
@@ -1797,7 +1574,7 @@ static void potrsTests() {
 
 static void trtrsTests() {
   int N = 17;
-  int Nrhs = M;
+  int Nrhs = 11;
   // N means normal matrix, T means transposed
   for (char layout : {CblasColMajor, CblasRowMajor}) {
     for (auto uplo : {'U', 'u', 'L', 'l'})
@@ -1858,24 +1635,12 @@ static void trtrsTests() {
 
             inDerivative = true;
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         A, lda, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, A, lda, dB, incB);
 
-            assert(foundCalls[2].type == CallType::LACPY);
-            double *tri = (double *)foundCalls[2].pout_arg1;
-            inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-            cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-            cblas_dgemm(
-                layout, 'N', 'T', N, N, Nrhs, -1.0, is_normal(transA) ? dB : B,
-                is_normal(transA) ? incB : incB, is_normal(transA) ? B : dB,
-                is_normal(transA) ? incB : incB, 1.0, tri, N);
-
-            cblas_dcopy((diag == 'U' || diag == 'u') ? N : 0, dA, lda + 1, tri,
-                        N + 1);
-
-            cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
+            expectTriRankK(layout, /*left=*/true, uplo, (char)transA, diag, N,
+                           Nrhs, -1.0, dB, incB, B, incB, dA, lda, 2,
+                           &inputs[3]);
 
             checkTest(Test);
 
@@ -1906,8 +1671,8 @@ static void trtrsTests() {
 
             inDerivative = true;
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         A, lda, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, A, lda, dB, incB);
 
             // Check memory of primal of expected derivative
             checkMemoryTrace(inputs, "Expected " + Test, calls);
@@ -1973,25 +1738,12 @@ static void trtrsTests() {
 
             cblas_dscal(1, 0.0, dA, lda);
 
-            cblas_dtrtrs(layout, uplo, (char)transpose(transA), diag, N, Nrhs,
-                         cacheA, N, dB, incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transpose(transA), diag, N,
+                        Nrhs, 1.0, cacheA, N, dB, incB);
 
-            assert(foundCalls[6].type == CallType::LACPY);
-            double *tri = (double *)foundCalls[6].pout_arg1;
-            inputs[3] = BlasInfo(tri, layout, N, N, N);
-
-            cblas_dlacpy(layout, uplo, N, N, dA, lda, tri, N);
-
-            cblas_dgemm(layout, 'N', 'T', N, N, Nrhs, -1.0,
-                        is_normal(transA) ? dB : cacheB,
-                        is_normal(transA) ? incB : N,
-                        is_normal(transA) ? cacheB : dB,
-                        is_normal(transA) ? N : incB, 1.0, tri, N);
-
-            cblas_dcopy((diag == 'U' || diag == 'u') ? N : 0, dA, lda + 1, tri,
-                        N + 1);
-
-            cblas_dlacpy(layout, uplo, N, N, tri, N, dA, lda);
+            expectTriRankK(layout, /*left=*/true, uplo, (char)transA, diag, N,
+                           Nrhs, -1.0, dB, incB, cacheB, N, dA, lda, 6,
+                           &inputs[3]);
 
             checkTest(Test);
 
@@ -2005,6 +1757,187 @@ static void trtrsTests() {
             SkipVecIncCheck = false;
           }
         }
+  }
+}
+
+static void trsmTests() {
+  int M = 13;
+  int N = 7;
+  for (char layout : {CblasColMajor, CblasRowMajor}) {
+    bool rowMajor = (layout == CblasRowMajor);
+    int inner = rowMajor ? N : M;
+    int outer = rowMajor ? M : N;
+    for (auto side : {'L', 'l', 'R', 'r'})
+      for (auto uplo : {'U', 'u', 'L', 'l'})
+        for (auto diag : {'U', 'u', 'N', 'n'})
+          for (auto transA :
+               {CBLAS_TRANSPOSE::CblasNoTrans, CBLAS_TRANSPOSE::CblasTrans}) {
+            bool left = is_left(side);
+            bool lower = (uplo == 'L' || uplo == 'l');
+            int diagShift = (diag == 'U' || diag == 'u') ? 1 : 0;
+            int K = left ? M : N;
+            int P = left ? N : M;
+            int effK = K - diagShift;
+            bool startsAtDiag = (lower != rowMajor);
+            char trans1 = left ? 'N' : 'T';
+            char trans2 = left ? 'T' : 'N';
+            bool wFirst = (left == is_normal(transA));
+
+            BlasInfo inputs[6] = {
+                /*A*/ BlasInfo(A, layout, K, K, lda),
+                /*B*/ BlasInfo(B, layout, M, N, incB),
+                /*C*/ BlasInfo(),
+                BlasInfo(),
+                BlasInfo(),
+                BlasInfo(),
+            };
+
+            {
+              std::string Test = "TRSM active A, B";
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              assert(calls.size() == 1);
+              assert(calls[0].inDerivative == false);
+              assert(calls[0].type == CallType::TRSM);
+              assert(calls[0].pout_arg1 == B);
+              assert(calls[0].pin_arg1 == A);
+              assert(calls[0].pin_arg2 == UNUSED_POINTER);
+              assert(calls[0].farg1 == alpha);
+              assert(calls[0].farg2 == UNUSED_DOUBLE);
+              assert(calls[0].layout == layout);
+              assert(calls[0].targ1 == (char)transA);
+              assert(calls[0].targ2 == UNUSED_TRANS);
+              assert(calls[0].iarg1 == M);
+              assert(calls[0].iarg2 == N);
+              assert(calls[0].iarg3 == UNUSED_INT);
+              assert(calls[0].iarg4 == lda);
+              assert(calls[0].iarg5 == incB);
+              assert(calls[0].iarg6 == UNUSED_INT);
+              assert(calls[0].side == side);
+              assert(calls[0].uplo == uplo);
+              assert(calls[0].diag == diag);
+
+              checkMemoryTrace(inputs, "Primal " + Test, calls);
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, 1.0, A, lda, dB, incB);
+
+              expectTriRankK(layout, left, uplo, (char)transA, diag, M, N, -1.0,
+                             dB, incB, B, incB, dA, lda, 2, &inputs[4]);
+
+              for (int j = 0; j < outer; j++)
+                cblas_dscal(inner, alpha, &dB[j * incB], 1);
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM active B";
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_const, A, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, alpha, A, lda, dB, incB);
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM active A";
+
+              init();
+              __enzyme_autodiff((void *)my_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_const, B, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              my_trsm(layout, side, uplo, (char)transA, diag, M, N, alpha, A,
+                      lda, B, incB);
+
+              inDerivative = true;
+
+              checkTest(Test);
+              checkMemoryTrace(inputs, "Expected " + Test, calls);
+              checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+            }
+            {
+              std::string Test = "TRSM OW active A, B";
+
+              init();
+              __enzyme_autodiff((void *)ow_trsm, enzyme_const, layout,
+                                enzyme_const, side, enzyme_const, uplo,
+                                enzyme_const, (char)transA, enzyme_const, diag,
+                                enzyme_const, M, enzyme_const, N, enzyme_const,
+                                alpha, enzyme_dup, A, dA, enzyme_const, lda,
+                                enzyme_dup, B, dB, enzyme_const, incB);
+              foundCalls = calls;
+              init();
+
+              cblas_dtrsm(layout, side, uplo, (char)transA, diag, M, N, alpha,
+                          A, lda, B, incB);
+              assert(foundCalls[1].type == CallType::LACPY);
+              double *cacheA = (double *)foundCalls[1].pout_arg1;
+              cblas_dlacpy(layout, '\0', K, K, A, lda, cacheA, K);
+
+              assert(foundCalls[2].type == CallType::LACPY);
+              double *cacheB = (double *)foundCalls[2].pout_arg1;
+              cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, M);
+
+              cblas_dscal(1, 0.0, A, lda);
+
+              inDerivative = true;
+
+              cblas_dscal(1, 0.0, dA, lda);
+
+              cblas_dtrsm(layout, side, uplo, (char)transpose(transA), diag, M,
+                          N, 1.0, cacheA, K, dB, incB);
+
+              expectTriRankK(layout, left, uplo, (char)transA, diag, M, N, -1.0,
+                             dB, incB, cacheB, M, dA, lda, 6, nullptr);
+
+              for (int j = 0; j < outer; j++)
+                cblas_dscal(inner, alpha, &dB[j * incB], 1);
+
+              checkTest(Test);
+            }
+          }
   }
 }
 
@@ -2224,7 +2157,9 @@ int main() {
   potrsTests();
 
   trtrsTests();
-  
+
+  trsmTests();
+
   symmTests();
 
   symvTests();

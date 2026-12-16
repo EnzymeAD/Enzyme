@@ -28,7 +28,7 @@ class blas_modes<list<string> _modes> : BLASType<1, 0> {
   list<string> modes = _modes;
 }
 
-// cblas_layout must(!) allways be called layout, or the world will burn
+// cblas_layout must(!) always be called layout, or the world will burn
 def cblas_layout  : blas_modes<["CblasRowMajor","CblasColMajor"]>;
 def uplo          : blas_modes<["U","L","G"]> ;
 def cblas_uplo    : blas_modes<["CblasUpper","CblasLower"]> ;
@@ -48,6 +48,9 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   list<dag> ArgDerivatives = resultOps;
   list<string> mutable = mutables;
   dag ArgDuals = forwardOps;
+  bit cacheAfterPrimal = 0;
+  // Emit reverse-mode ArgDerivatives in reverse argument order.
+  bit reverseRuleOrder = 0;
 }
 
 
@@ -90,17 +93,7 @@ class IntMatchers<string _inty, string _outty, list<string> _before, list<string
   list<string> after = _after;
 }
 
-def side_to_trans : IntMatchers<
-    "charType", "charType",
-    ["'l'", "'L'", "'R'", "'r'"],
-    ["'n'", "'N'", "'T'", "'t'"]
-    >;
-
-def is_diag_int : IntMatchers<
-    "charType", "intType",
-    ["'u'", "'U'", "'N'", "'n'"],
-    ["1", "1", "0", "0"]
-    >;
+def side_to_trans : MagicInst;
 
 def is_left : MagicInst;
 def is_lower : MagicInst;
@@ -121,9 +114,13 @@ class FAdd<string _tmp=""> {
 // else use $n
 def ld : MagicInst; // (ld $A, $transa $lda, $m, $n): 
 
-// placeholder name
-class BlasCall<string _s> {
+// placeholder name; when guardFlag and guardScalar are set on a forward-mode
+// call, skip the CPU call when that FirstUse flag has already been consumed
+// and both the scalar and its shadow (if active) are zero.
+class BlasCall<string _s, string _guardFlag = "", string _guardScalar = ""> {
   string s = _s;
+  string guardFlag = _guardFlag;
+  string guardScalar = _guardScalar;
 }
 
 // only applicable to arguments being modified
@@ -132,7 +129,7 @@ class input<string _name> {
   string name = _name;
 }
 
-// only applicable to triangular matricies, like a regular use of $A
+// only applicable to triangular matrices, like a regular use of $A
 // except that the non-set terms are assured to be set to 0
 class zero_cached<string _name> {
   string name = _name;
@@ -152,10 +149,9 @@ class transpose<string _name> {
   string name = _name;
 }
 
-class Seq<list<string> _args = [], list<string> _vars = [], bit _start = 1> {
+class Seq<list<string> _args = [], list<string> _vars = []> {
   list<string> args = _args;
   list<string> vars = _vars;
-  bit start = _start;
 }
 
 class CopyLowerToUpper<string _tmp> {
@@ -175,6 +171,15 @@ class FirstUse<string var_> {
   string var = var_;
 }
 
+// Forward mode only: emits its operands after the call being differentiated.
+def AfterPrimal;
+
+// Forward mode only: emits its operands if all of the arguments named in req
+// are active.
+class GuardedSeq<list<string> _req> {
+  list<string> req = _req;
+}
+
 class use<string _name> {
   string name = _name;
 }
@@ -187,6 +192,111 @@ class DiagUpdateSPMV<string _tmp> {
   string unused = _tmp;
 }
 
+// Helper function in Utils.cpp invoked with the DAG's arguments.
+// alsoUpdates lists additional primal arguments whose shadows the helper
+// updates in place, so their later standalone reverse rules are skipped when
+// this rule's target argument is active.
+class BlasHelper<string _fn, list<string> _alsoUpdates = []> {
+  string fn = _fn;
+  list<string> alsoUpdates = _alsoUpdates;
+}
+
+// (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y):
+// Y = beta * Y + alpha * X for m x n matrices.
+// (MatAxpby $layout, $m, $n, alpha, X, ldx, Y):
+// Y += alpha * X for m x n matrices.
+// (MatAxpby $layout, $m, $n, beta, Y):
+// Y = beta * Y
+// (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y, Z):
+// Z = beta * Y + alpha * X (cuBLAS C API only)
+class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
+  string unused = _tmp;
+}
+
+// (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB[, guardAlpha]):
+// dB += alpha * op(tri(dA)) * B if side is left, and
+// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+// selected by uplo, without its diagonal if diag is unit.
+class TriMatMulAdd<string _tmp> : BlasHelper<"callTriMatMulAdd"> {
+  string unused = _tmp;
+}
+
+// (TriVecMulAdd $layout, $uplo, $trans, $diag, $n, alpha, dA, x, dx):
+// dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA selected
+// by uplo, without its diagonal if diag is unit.
+class TriVecMulAdd<string _tmp> : BlasHelper<"callTriVecMulAdd"> {
+  string unused = _tmp;
+}
+
+// (TriRank1Update $layout, $uplo, $trans, $diag, $n, alpha, u, v, dA):
+// dA += alpha * tri(u * v^T) if trans is normal, and
+// dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
+// dA, skipping the diagonal if diag is unit.
+class TriRank1Update<string _tmp> : BlasHelper<"callTriRank1Update"> {
+  string unused = _tmp;
+}
+
+// (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, beta, Y):
+// tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by uplo
+// of the n x n matrices X and Y.
+// (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, Y):
+// tri(Y) += alpha * tri(X).
+class TriMatAxpby<string _tmp> : BlasHelper<"callTriMatAxpby"> {
+  string unused = _tmp;
+}
+
+// (TriSolveAdjA $layout, $side, $uplo, $transa, transaT, $diag, $m, $n, $alpha,
+//               A, lda, X, ldx, dB, dA):
+// Reverse-mode adjoint w.r.t. A and B for op(A) X = alpha B (left) or
+// X op(A) = alpha B (right). Solves dB := op(A)^{-T} dB (or dB op(A)^{-T}) in
+// place, accumulates dA -= tri(dB X^T) (and transposed/right variants) into the
+// uplo triangle of dA (skipping the diagonal if diag is unit), and scales dB
+// by alpha.
+class TriSolveAdjA<string _tmp> : BlasHelper<"callTriSolveAdjA", ["B"]> {
+  string unused = _tmp;
+}
+
+// (TriRankKUpdate $layout, side, $uplo, $transa, $diag, $m, $n, alpha,
+//                 dB, B, ldb, dA):
+// Accumulates alpha * op1 * op2 into the uplo triangle of dA (skipping the
+// diagonal if diag is unit), where (op1, op2) is:
+//   (L, N): (dB, B^T)   (L, T): (B, dB^T)
+//   (R, N): (B^T, dB)   (R, T): (dB^T, B)
+class TriRankKUpdate<string _tmp> : BlasHelper<"callTriRankKUpdate"> {
+  string unused = _tmp;
+}
+
+// (PotrsRev $layout, $uplo, $n, $nrhs, $A, lda, $B, ldb, dB, dA):
+// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
+// F F^T X = B (F = L or U^T), using post-primal X stored in B.
+class PotrsRev<string _tmp> : BlasHelper<"callPotrsRev", ["B"]> {
+  string unused = _tmp;
+}
+
+// (PotrsFwd $layout, $uplo, $n, $nrhs, A, lda, dA, X, ldx, dB):
+// Forward-mode tangent for potrs with F F^H X = B (F = L if uplo is 'L',
+// F = U^H if uplo is 'U'), called after the primal overwrites B with X:
+// dX = F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X), written in place to dB.
+class PotrsFwd<string _tmp> : BlasHelper<"callPotrsFwd"> {
+  string unused = _tmp;
+}
+
+// (PotrfFwd $layout, $uplo, $n, $A, $lda, (Shadow $A), $info):
+// Forward-mode tangent for Cholesky factorization A = L L^H or U^H U,
+// computing dL (or dU) in place in the uplo triangle of dA using a blocked
+// Murray (2016) algorithm (supports real and complex s/d/c/z).
+class PotrfFwd<string _tmp> : BlasHelper<"callPotrfFwd"> {
+  string unused = _tmp;
+}
+
+// (PotrfRev $layout, $uplo, $n, $A, lda, (Shadow $A)):
+// Reverse-mode adjoint for real Cholesky factorization A = L L^T or U^T U,
+// updating the uplo triangle of dA in place using a blocked Murray (2016)
+// algorithm (triangle-only storage convention matching spotrf_rmd).
+class PotrfRev<string _tmp> : BlasHelper<"callPotrfRev"> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -195,11 +305,11 @@ class DiagUpdateSPMV<string _tmp> {
 def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
                   ["x"],[len, fp, vinc<["n"]>],
                   [
-                  // dot must preceed scal, because scal modifies (Shadow $x)
+                  // dot must precede scal, because scal modifies (Shadow $x)
                   (BlasCall<"dot"> $n, $x, (Shadow $x)),
                   (BlasCall<"scal"> $n, $alpha, (Shadow $x))
                   ],
-                  (Seq<[], [], 1> (BlasCall<"scal"> $n, $alpha, (Shadow $x)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $x)))
+                  (Seq<[], []> (BlasCall<"scal"> $n, $alpha, (Shadow $x)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $x)))
                   >;
 
 // B is dst, A is src, B .= A
@@ -212,8 +322,9 @@ def lacpy : CallBlasPattern<(Op $layout, $uplo, $m, $n, $A, $lda, $B, $ldb),
                   (MemcpyMatAdd<true> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B)),
                   (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>),
                   ],
-                  (Seq<[], [], 1>
-                    (BlasCall<"lacpy"> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B))
+                  (Seq<[], ["copied"]>
+                    (BlasCall<"lacpy"> $layout, $uplo, (FirstUse<"copied"> $m, $m), $n, (Shadow $A), (Shadow $B)),
+                    (FirstUse<"copied"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>))
                   )
                   >;
 
@@ -235,7 +346,7 @@ def axpy : CallBlasPattern<(Op $n, $alpha, $x, $incx, $y, $incy),
                   (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
                   (InactiveArg) // y = alpha*x + y, so nothing to do here
                   ],
-                  (Seq<[], [], 1> (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))
+                  (Seq<[], []> (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))
                   >;
 
 // y = alpha * x + beta * y
@@ -247,7 +358,7 @@ def axpby : CallBlasPattern<
                  (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
                  (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
                  (BlasCall<"scal"> $n, $beta, (Shadow $y))],
-                (Seq<[], [], 1> (BlasCall<"scal"> $n, $beta, (Shadow $y)),
+                (Seq<[], []> (BlasCall<"scal"> $n, $beta, (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y)),
                     (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))>;
@@ -279,7 +390,7 @@ def copy : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   (InactiveArg),// copy moves x into y, so x is never modified.
                   (BlasCall<"axpy"> $n, Constant<"1.0">, (Shadow $y), (Shadow $x))
                   ],
-                  (Seq<[], ["beta1"], 1>
+                  (Seq<[], ["beta1"]>
                     (BlasCall<"copy"> (FirstUse<"beta1"> $n, $n), (Shadow $x), (Shadow $y)),
                     (FirstUse<"beta1"> (BlasCall<"scal"> $n, Constant<"0">, (Shadow $y)))
                   )
@@ -306,7 +417,7 @@ def asum : CallBlasPattern<(Op $n, $x, $incx),
 def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $incx, $beta, $y, $incy),
                   ["y"], [cblas_layout, trans,  len, len,  fp,   mld<["m", "n"]>,      vinc<["transa", "n", "m"]>,      fp,    vinc<["transa", "m", "n"]>],
                   [
-                  /* alpha  */  (Seq<["Ax", "is_normal", "transa", "m", "n"], [], 1>
+                  /* alpha  */  (Seq<["Ax", "is_normal", "transa", "m", "n"], []>
                       (BlasCall<"gemv"> $layout, $transa, $m, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $m, $m), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
                       (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), use<"Ax">, ConstantInt<1>)),
 
@@ -320,12 +431,12 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
                   /* beta   */  (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), input<"y">),
                   /* y      */  (BlasCall<"scal"> (Rows $transa, $m, $n), $beta, (Shadow $y))
                   ],
-                  (Seq<[], ["beta1"], 1>
-                    (BlasCall<"axpy"> (Rows $transa, $m, $n), (Shadow $beta), $y, (Shadow $y)),
+                  (Seq<[], ["beta1"]>
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,                   $A, (ld $A, Char<"N">, $lda, $m, $m),  (Shadow $x), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,          (Shadow $A),                                             $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, (Shadow $alpha),          $A, (ld $A, Char<"N">, $lda, $m, $m),           $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
-                    (FirstUse<"beta1"> (BlasCall<"scal"> (Rows $transa, $m, $n), $beta, (Shadow $y)))
+                    (FirstUse<"beta1"> (BlasCall<"scal"> (Rows $transa, $m, $n), $beta, (Shadow $y))),
+                    (BlasCall<"axpy"> (Rows $transa, $m, $n), (Shadow $beta), $y, (Shadow $y))
                   )
                   >;
 
@@ -334,20 +445,32 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
 def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans,  diag, len,  mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
-                  /* A      */  (For<"i", 1> (ISelect (is_lower $uplo), (Sub $n, (is_diag_int $diag)), $n),
-                    (BlasCall<"axpy"> 
-                    (ISelect (is_lower $uplo), 
-                        (Add (Sub (Sub $n, (is_diag_int $diag)), $i), ConstantInt<1>),
-                        (Sub $i, (is_diag_int $diag))
-                    ),
-                    (LoadLookup $layout, (Rows $trans, input<"x">, (Shadow $x)), (Sub $i, ConstantInt<1>)),
-                    (Lookup $layout, (Rows $trans, (Shadow $x), input<"x">), (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>)),
-                    (First (Lookup $layout, (Shadow $A), (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>), (Sub $i, ConstantInt<1>))),
-                    ConstantInt<1>
-                  )
-                  ),
+                  /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $x), input<"x">, (Shadow $A)),
                   /* x      */  (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
-                  ]
+                  ],
+                  // FWD: dx = op(A) dx + op(tri(dA)) x
+                  (Seq<[], []>
+                    (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x)),
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $A), $x, (Shadow $x))
+                  )
+                  >;
+
+// op(A) x = b (x overwritten with solution)
+let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
+def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
+                  ["x"], [cblas_layout, uplo, trans, diag, len, mld<["uplo", "n", "n"]>, vinc<["n"]>],
+                  [
+                  // Processed in reverse order (x before A): first solve
+                  // dx := op(A)^{-T} dx, then accumulate dA -= tri(dx * x^T)
+                  // (or tri(x * dx^T) when transposed) using post-primal x.
+                  /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $x), $x, (Shadow $A)),
+                  /* x      */  (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
+                  ],
+                  // FWD, after the primal: dx = op(A) \ (dx - op(tri(dA)) x)
+                  (AfterPrimal
+                    (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $A), $x, (Shadow $x)),
+                    (BlasCall<"trsv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x))
+                  )
                   >;
 // 
 def ger : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
@@ -372,7 +495,7 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   [cblas_layout, trans, trans, len, len, len, fp, mld<["transa", "m", "k"]>, mld<["transb", "k", "n"]>, fp, mld<["m", "n"]>],
                   [
                   
-                  /* alpha */ (Seq<["AB", "product", "m", "n"], [], 1> 
+                  /* alpha */ (Seq<["AB", "product", "m", "n"], []>
                       (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $k, $n), Constant<"0.0">, use<"AB">, $m),// TODO: check if last arg should be $m or $n
                       (FrobInnerProd<""> $m, $n, (Shadow $C), use<"AB">)),
                   /* A     */ (BlasCall<"gemm"> $layout, (Rows $transa, 
@@ -396,11 +519,14 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   /* C     */ (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>)
                   ],
                   // FWD: dC = dalpha A B + alpha dA B + alpha A dB + dbeta C + beta dC 
-                  (Seq<[], ["beta1"], 1>
-                    (BlasCall<"axpy"> (AssertingInactiveArg), (Shadow $beta), $C, (Shadow $C)),
+                  (Seq<[], ["beta1"]>
                     (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, $alpha, $A, (ld $A, $transa, $lda, $k, $m),          (Shadow $B),                        (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, $alpha, (Shadow $A),                                 $B, (ld $B, $transb, $ldb, $n, $k), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, (Shadow $alpha), $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (FirstUse<"beta1">
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                    ),
                     (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>))
                   )
                   >;
@@ -411,39 +537,50 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /*alpha*/ (AssertingInactiveArg),
-                    /* A      */  (For<"i", 1> (Sub (ISelect (is_left $side), $m, $n), (ISelect (is_lower $uplo), (is_diag_int $diag), ConstantInt<0>)),
-                    (BlasCall<"gemv">
-                    $layout,
-                    (side_to_trans $side),
-                    (ISelect (is_left $side),
-                        (Concat 
-                            (ISelect (is_lower $uplo),
-                                     (Sub $m, (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>)),
-                                     (Sub $i, (is_diag_int $diag))),
-                          $n),
-                        (Concat $m,
-                            (ISelect (is_lower $uplo),
-                                     (Sub $n, (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>)),
-                                     (Sub $i, (is_diag_int $diag)))
-                        )
-                    ),
-                    $alpha,
-                    (Lookup $layout, (ISelect (BXor (is_left $side), (Not (Rows $transa))), (Shadow $B), (Concat input<"B">, $m)),
-                        (ISelect (BAnd (is_left $side), (is_lower $uplo)), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>),
-                        (ISelect (BAnd (Not (is_left $side)), (is_lower $uplo)), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>)),
-                    (First (Lookup $layout, (ISelect (BXor (is_left $side), (Not (Rows $transa))), (Concat input<"B">, $m), (Shadow $B)),
-                        (ISelect (is_left $side), (Sub $i, ConstantInt<1>), ConstantInt<0>),
-                        (ISelect (is_left $side), ConstantInt<0>, (Sub $i, ConstantInt<1>)))),
-                    (ISelect (is_left $side), (ISelect (BXor (is_left $side), (Not (Rows $transa))), $m, $ldb), ConstantInt<1>),
-                    Constant<"1">,
-                    (First (Lookup $layout, (Shadow $A),
-                        (ISelect (is_lower $uplo), (Sub (Add $i, (is_diag_int $diag)), ConstantInt<1>), ConstantInt<0>),
-                        (Sub $i, ConstantInt<1>))),
-                    ConstantInt<1>
-                    )
-                    ),
+                    /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, $m, (Shadow $A)),
                     /* B   */ (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
-                  ]
+                  ],
+                  // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
+                  // (and multiplied from the right for side 'R').
+                  (Seq<[], ["dalpha"]>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
+                    (BlasCall<"trmm", "dalpha", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                  )
+                  >;
+
+// The trmm of the cuBLAS C API: C := alpha*op( A )*B, or C := alpha*B*op( A ),
+// where C may be B.
+def trmm_oop : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb, $C, $ldc),
+                  ["C"],
+                  [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, mld<["m", "n"]>],
+                  [
+                    /* alpha */ (AssertingInactiveArg),
+                    /* A     */ (AssertingInactiveArg),
+                    /* B     */ (AssertingInactiveArg),
+                    /* C     */ (AssertingInactiveArg)
+                  ],
+                  // FWD: dC = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
+                  // (and multiplied from the right for side 'R'), emitted
+                  // before the call so that B is still available if C is B.
+                  // The first of the products to be emitted overwrites dC,
+                  // which is cleared if there is none.
+                  (Seq<[], ["initC"]>
+                    (GuardedSeq<["alpha", "B", "C"]>
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, $alpha, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C))),
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, $lda, (Shadow $C), (Shadow $C))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (FirstUse<"initC">
+                      (MatAxpby<""> $layout, $m, $n, Constant<"0.0">, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                    ),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $C))
+                  )
                   >;
 
 def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $B, $ldb, $beta, $C, $ldc),
@@ -451,7 +588,7 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                           [cblas_layout, side, uplo, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, fp, mld<["m", "n"]>],
                    [
                         /*alpha*/ (AssertingInactiveArg),
-                        /*A*/ (Seq<["tmp", "is_left", "side", "m", "n"], [], 1>
+                        /*A*/ (Seq<["tmp", "is_left", "side", "m", "n"], []>
                             (BlasCall<"copy">
                               (ISelect (is_left $side), $m, $n),
                               (First (Shadow $A)),
@@ -493,11 +630,14 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                         /*C*/ (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>)
                    ],
                   // FWD: dC = dalpha A B + alpha dA B + alpha A dB + dbeta C + beta dC 
-                  (Seq<[], ["beta1"], 1>
-                    (BlasCall<"axpy"> (AssertingInactiveArg), (Shadow $beta), $C, (Shadow $C)),
+                  (Seq<[], ["beta1"]>
                     (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m),          (Shadow $B),                        (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, (Shadow $A),                                 $B, (ld $B, Char<"N">, $ldb, $m, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, (Shadow $alpha), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $m, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (FirstUse<"beta1">
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                    ),
                     (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>))
                   )
                   >;
@@ -520,11 +660,11 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                           ["y"],
                           [cblas_layout, uplo, len, fp, mld<["uplo", "n", "n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                    [
-                        /*alpha*/ (Seq<["Ax", "vector", "n"], [], 1>
+                        /*alpha*/ (Seq<["Ax", "vector", "n"], []>
                           (BlasCall<"symv"> $layout, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
                           (BlasCall<"dot"> $n, (Shadow $y), use<"Ax">, ConstantInt<1>)
                           ),
-                        /*A*/ (Seq<["tmp", "vector", "n"], [], 1>
+                        /*A*/ (Seq<["tmp", "vector", "n"], []>
                             // Save the diagonal as we shouldn't add syr2 into it
                             (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
 
@@ -545,10 +685,7 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                    ],
                   // FWD: dy = dalpha A x + alpha dA x + alpha A dx + dbeta y + beta dy
 
-                  (Seq<[], ["beta1"], 1>
-                    // dbeta y
-                    (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y)),
-
+                  (Seq<[], ["beta1"]>
                     // alpha A dx  (optional + beta dy)
                     (BlasCall<"symv"> $layout, $uplo, $n, $alpha,                   $A, (ld $A, Char<"N">, $lda, $n, $n),  (Shadow $x), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
 
@@ -559,7 +696,10 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                     (BlasCall<"symv"> $layout, $uplo, $n, (Shadow $alpha),                   $A, (ld $A, Char<"N">, $lda, $n, $n),  $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
 
                     // (beta dy)
-                    (FirstUse<"beta1"> (BlasCall<"scal"> $n, $beta, (Shadow $y)))
+                    (FirstUse<"beta1"> (BlasCall<"scal"> $n, $beta, (Shadow $y))),
+
+                    // dbeta y
+                    (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y))
                   )
                   >;
 
@@ -580,11 +720,11 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   [cblas_layout, uplo, trans, len, len, fp, mld<["trans", "n", "k"]>, fp, mld<["n", "n"]>],
                   [
                   
-                  /* alpha */ (AssertingInactiveArg), /*(Seq<["AB", "product", "m", "n"], [], true> 
+                  /* alpha */ (AssertingInactiveArg), /*(Seq<["AB", "product", "m", "n"], [], true>
                       (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $n), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, $m),// TODO: check if last arg should be $m or $n
                       (FrobInnerProd<""> $m, $n, (Shadow $C), use<"AB">)),*/
                   /* A     */
-                  (Seq<[], [], 1>
+                  (Seq<[], []>
                     (BlasCall<"symm">
                         $layout,
                         (Rows $trans, Char<"l">, Char<"r">),
@@ -624,10 +764,13 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   /* beta  */ (AssertingInactiveArg),
                   /* C     */ (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>)
                   ],
-                  (Seq<[], ["beta1"], 1>
-                    (BlasCall<"axpy"> (AssertingInactiveArg), (Shadow $beta), $C, (Shadow $C)),
+                  (Seq<[], ["beta1"]>
                     (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $A), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"syrk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (FirstUse<"beta1">
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                    ),
                     (FirstUse<"beta1"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>))
                   )
                   >;
@@ -636,10 +779,10 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                   ["y"],
                   [cblas_layout, uplo, len, fp, ap<["n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                   [
-                  /* alpha */ (Seq<["y0", "triangular", "n"], [], 1>
+                  /* alpha */ (Seq<["y0", "triangular", "n"], []>
                     (BlasCall<"spmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, $x, Constant<"0.0">, use<"y0">, ConstantInt<1>),
                     (BlasCall<"dot"> $n, (Shadow $y), use<"y0">, ConstantInt<1>)),
-                  /* ap    */ (Seq<[], [], 1>
+                  /* ap    */ (Seq<[], []>
                     (BlasCall<"spr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)),
                     (DiagUpdateSPMV<""> $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap))),
                   /* x     */ (BlasCall<"spmv"> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), Constant<"1.0">, (Shadow $x)),
@@ -656,39 +799,19 @@ def flip_uplo : IntMatchers<
 // B2 = inv(A^T) B
 // dB = inv(A^T) dB2
 // d(A^T) −= dB B2^T
+let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
 def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
-                  /* a     */ 
-                    (Seq<["tri", "triangular", "n"], [], 1>
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, (Shadow $A), use<"tri">, $n),
-                      (BlasCall<"gemm">
-                        $layout,
-                        Char<"N">,
-                        Char<"C">,
-                        $n,
-                        $n,
-                        $nrhs,
-                        Constant<"-1">,
-                        (Rows $trans,
-                          (Shadow $B),
-                          (Concat $B, (ld $B, Char<"N">, $ldb, $n, $n))),
-                        (Rows $trans,
-                          (Concat $B, (ld $B, Char<"N">, $ldb, $n, $n)),
-                          (Shadow $B)),
-                        Constant<"1">,
-                        use<"tri">, $n),
-
-                      (BlasCall<"copy"> 
-                          (ISelect (is_nonunit $diag), ConstantInt<0>, $n),
-                          (First (Shadow $A)), (Add $lda, ConstantInt<1>),
-                          use<"tri">, (Add $n, ConstantInt<1>)),
-
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"tri">, $n, (Shadow $A))
-                      ),
-                  /* b     */ (BlasCall<"trtrs"> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>),
-                  ]
+                  /* a     */ (TriRankKUpdate<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $A)),
+                  /* b     */ (BlasCall<"trsm"> $layout, Char<"L">, $uplo, transpose<"trans">, $diag, $n, $nrhs, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
+                  ],
+                  // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
+                  (AfterPrimal
+                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
+                    (BlasCall<"trsm"> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"1.0">, $A, $lda, (Shadow $B))
+                  )
                   >;
 
 def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy, $ap),
@@ -732,14 +855,31 @@ def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
 // 
 
 //  Solve op( A )*X = alpha*B,   or   X*op( A ) = alpha*B,
+let cacheAfterPrimal = 1 in
 def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb),
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /* alpha */ (AssertingInactiveArg),
-                    /* A     */ (AssertingInactiveArg),
-                    /* B     */ (AssertingInactiveArg),
-                  ]
+                    /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
+                    /* B     */ (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                  ],
+                  // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
+                  // (and divided from the right for side 'R'). B is scaled
+                  // before the call overwrites it with X. If only B is active
+                  // the scaling is left to the solve.
+                  (Seq<[], ["scaled"]>
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B)),
+                    (FirstUse<"scaled">
+                      (GuardedSeq<["A", "B"]>
+                        (MatAxpby<""> $layout, $m, $n, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B))
+                      )
+                    ),
+                    (AfterPrimal
+                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B), $alpha),
+                      (BlasCall<"trsm", "scaled", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
+                    )
+                  )
                   >;
 
 def uplo_to_normal : IntMatchers<
@@ -764,147 +904,37 @@ def uplo_to_rside : IntMatchers<
     >;
 
 
+let cacheAfterPrimal = 1 in
 def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   ["A"],
                   [cblas_layout, uplo, len, mld<["uplo", "n", "n"]>, info],
                   [
-                    /* A     */ 
-                  (Seq<["ztri", "zerotriangular", "n"], [], 1>
-                      (BlasCall<"lacpy"> $layout, $uplo, $n, $n, (Shadow $A), use<"ztri">, $n),
-                      
-                      (BlasCall<"trmm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n),
-
-                      (Seq<["tmp", "vector", "n"], [], 1>
-                        
-                        // Zero out flipped side again
-                        (BlasCall<"copy"> $n, use<"ztri">, (Add $n, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-                        (BlasCall<"scal"> $n, Constant<"0.5">, use<"tmp">, ConstantInt<1>),
-
-                        (BlasCall<"lascl"> $layout, (flip_uplo $uplo), ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $n, $n, use<"ztri">, $n, Alloca<1>),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, use<"ztri">, (Add $n, ConstantInt<1>))
-                      ),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_rside $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"ztri">, $n) ,
-
-                      (For<"i", 0> (ISelect (is_zero $n), ConstantInt<0>, (Sub $n, ConstantInt<1>)),
-                        (BlasCall<"axpy">
-                            (Sub (Sub $n, ConstantInt<1>), $i),
-                            Constant<"1.0">,
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"ztri">, $n),
-                                    (ISelect (is_lower $uplo), $i, (Add $i, ConstantInt<1>)),
-                                    (ISelect (is_lower $uplo), (Add $i, ConstantInt<1>), $i)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"ztri">, $n),
-                                    (ISelect (is_lower $uplo), (Add $i, ConstantInt<1>), $i),
-                                    (ISelect (is_lower $uplo), $i, (Add $i, ConstantInt<1>))
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            )
-                        )
-                      ),
-                     (BlasCall<"lacpy"> $layout, $uplo, $n, $n, use<"ztri">, $n, (Shadow $A))
-                  )
+                    /* A     */ (PotrfRev<""> $layout, $uplo, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A))
                   ],
-                  (Seq<["tri", "triangular", "n"], [], 0>
-                      (BlasCall<"lacpy"> $layout, (flip_uplo $uplo), $n, $n, (Shadow $A), use<"tri">, $n),
-                      
-                      (CopyLowerToUpper<""> $layout, $uplo, (Shadow $A), $n),
-                      
-                      // Actual Math
-                      (BlasCall<"trsm"> $layout, Char<"L">, $uplo, (uplo_to_normal $uplo), Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),
-                      (BlasCall<"trsm"> $layout, Char<"R">, $uplo, (uplo_to_trans $uplo), Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),
-                      (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-
-                     (Seq<["tmp", "vector", "n"], [], 1>
-
-                        // Zero out flipped side again
-                        (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-
-                        (BlasCall<"lascl"> $layout, (flip_uplo $uplo), ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $n, $n, (Shadow $A), Alloca<1>),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-
-                        // More math
-                        (BlasCall<"trmm"> $layout, (uplo_to_side $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, $lda, (Shadow $A)),    
-                        // Restore the flipped side, but saving our computed diagonal
-                        (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-                        (BlasCall<"lacpy"> $layout, (flip_uplo $uplo), $n, $n, use<"tri">, $n, (Shadow $A)),
-                        (BlasCall<"copy"> $n, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>))
-                    )
+                  (AfterPrimal
+                    (PotrfFwd<""> $layout, $uplo, $n, $A, $lda, (Shadow $A), $info)
                   )
                   >;
 
 
+let cacheAfterPrimal = 1 in
 def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
-                    (Seq<["tri", "triangular", "n"], [], 1>
-
-                      (BlasCall<"syr2k"> $layout, Char<"U">, Char<"N">, $n, $nrhs, Constant<"1.0">, input<"B">, $n, (Shadow $B), Constant<"0.0">, use<"tri">, $n),
-                      (CopyLowerToUpper<""> $layout, Char<"U">, (Concat use<"tri">, $n), $n),
-
-                      (BlasCall<"trsm"> $layout, (uplo_to_rside $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"N">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-                      
-                      (BlasCall<"trsm"> $layout, (uplo_to_side $uplo), $uplo, Char<"T">, Char<"N">, $n, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), use<"tri">, $n),
-
-
-                      (For<"i", 0> $n,
-                        (BlasCall<"axpy">
-                            (Sub $n, $i),
-                            Constant<"-1.0">,
-                            (First
-                                (Lookup $layout,
-                                    (Concat use<"tri">, $n),
-                                    $i,
-                                    $i
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $n),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Shadow $A),
-                                    $i,
-                                    $i
-                                )
-                            ),
-                            (First
-                                (Lookup $layout,
-                                    (Concat ConstantInt<0>, $lda),
-                                    (ISelect (is_lower $uplo), ConstantInt<1>, ConstantInt<0>),
-                                    (ISelect (is_lower $uplo), ConstantInt<0>, ConstantInt<1>)
-                                )
-                            )
-                        )
-                     )
-                    ),
-                    (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
-                  ]
+                    /* A */ (PotrsRev<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), $B, (ld $B, Char<"N">, $ldb, $n, $n), (Shadow $B), (Shadow $A)),
+                    /* B */ (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
+                  ],
+                  // FWD, after the primal (with F = L for 'L', F = U^H for 'U'):
+                  // dX = F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X)
+                  (AfterPrimal
+                    (Seq<[], ["solved"]>
+                      (GuardedSeq<["A", "B"]>
+                        (PotrsFwd<""> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $A), $B, $ldb, (FirstUse<"solved"> (Shadow $B), (Shadow $B)))
+                      ),
+                      (FirstUse<"solved">
+                        (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                      )
+                    )
+                  )
                   >;

@@ -126,46 +126,13 @@ public:
 
 class GradientUtils;
 
-static inline void
-getExitBlocks(const llvm::Loop *L,
-              llvm::SmallPtrSetImpl<llvm::BasicBlock *> &ExitBlocks) {
+static inline void getExitBlocks(
+    const llvm::Loop *L, llvm::SmallPtrSetImpl<llvm::BasicBlock *> &ExitBlocks,
+    const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &GuaranteedUnreachable) {
   llvm::SmallVector<llvm::BasicBlock *, 8> PotentialExitBlocks;
   L->getExitBlocks(PotentialExitBlocks);
   for (auto a : PotentialExitBlocks) {
-
-    llvm::SmallVector<llvm::BasicBlock *, 4> tocheck;
-    llvm::SmallPtrSet<llvm::BasicBlock *, 4> checked;
-    tocheck.push_back(a);
-
-    bool isExit = false;
-
-    while (tocheck.size()) {
-      auto foo = tocheck.back();
-      tocheck.pop_back();
-      if (checked.count(foo)) {
-        isExit = true;
-        goto exitblockcheck;
-      }
-      checked.insert(foo);
-      if (isAnyBranch(foo->getTerminator())) {
-        auto *bTerm = foo->getTerminator();
-        // Instruction::successors() postdates some supported majors; index.
-        for (unsigned i = 0, e = bTerm->getNumSuccessors(); i < e; ++i) {
-          auto *nb = bTerm->getSuccessor(i);
-          if (L->contains(nb))
-            continue;
-          tocheck.push_back(nb);
-        }
-      } else if (llvm::isa<llvm::UnreachableInst>(foo->getTerminator())) {
-        continue;
-      } else {
-        isExit = true;
-        goto exitblockcheck;
-      }
-    }
-
-  exitblockcheck:
-    if (isExit) {
+    if (!GuaranteedUnreachable.count(a)) {
       ExitBlocks.insert(a);
     }
   }

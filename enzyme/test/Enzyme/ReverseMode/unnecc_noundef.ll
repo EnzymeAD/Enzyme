@@ -46,17 +46,20 @@ entry:
 
 ; CHECK: define internal void @diffemat(ptr nocapture writeonly %dst, ptr nocapture %"dst'", ptr nocapture readonly align 8 %rhs, ptr nocapture align 8 %"rhs'", { ptr, ptr } %tapeArg)
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   %malloccall = alloca { ptr, i32 }, i64 1, align 8
 ; CHECK-NEXT:   %"malloccall'mi" = alloca { ptr, i32 }, i64 1, align 8 
 ; CHECK-NEXT:   call void @llvm.memset.p0.i64(ptr nonnull dereferenceable(16) dereferenceable_or_null(16) %"malloccall'mi", i8 0, i64 16, i1 false)
-; CHECK-NEXT:   %malloccall = extractvalue { ptr, ptr } %tapeArg, 1
 ; CHECK-NEXT:   %"i15'il_phi" = extractvalue { ptr, ptr } %tapeArg, 0
+; CHECK-NEXT:   %i15 = extractvalue { ptr, ptr } %tapeArg, 1
 ; CHECK-NEXT:   store ptr %"i15'il_phi", ptr %"malloccall'mi", align 8
+; CHECK-NEXT:   store ptr %i15, ptr %malloccall, align 8
 ; CHECK-NEXT:   %"g2'ipg" = getelementptr { ptr, i32 }, ptr %"malloccall'mi", i64 0, i32 1
+; CHECK-NEXT:   %g2 = getelementptr { ptr, i32 }, ptr %malloccall, i64 0, i32 1
 ; CHECK-NEXT:   store i32 0, ptr %"g2'ipg", align 8
+; CHECK-NEXT:   store i32 0, ptr %g2, align 8
 ; CHECK-NEXT:   %0 = load <2 x double>, ptr %"dst'", align 1
 ; CHECK-NEXT:   store <2 x double> zeroinitializer, ptr %"dst'"
 ; CHECK-NEXT:   call void @diffelast(ptr %malloccall, ptr %"malloccall'mi", <2 x double> %0)
-; CHECK-NEXT:   call void @free(ptr %malloccall)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 

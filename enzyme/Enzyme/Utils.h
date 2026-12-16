@@ -96,6 +96,25 @@ static inline void resetClonedGUID(llvm::Function *F) {
 #endif
 }
 
+/// Undo on a clone what PreserveNVVM's begin pass did to the function it was
+/// cloned from: restore its inlining attributes and drop the prev_* attributes,
+/// so that the end pass does not give the clone the original's linkage.
+static inline void dropPreservedLinkage(llvm::Function *F) {
+  if (!F->hasFnAttribute("prev_fixup"))
+    return;
+  F->removeFnAttr("prev_fixup");
+  if (F->hasFnAttribute("prev_always_inline")) {
+    F->addFnAttr(llvm::Attribute::AlwaysInline);
+    F->removeFnAttr("prev_always_inline");
+  }
+  if (F->hasFnAttribute("prev_no_inline"))
+    F->removeFnAttr("prev_no_inline");
+  else
+    F->removeFnAttr(llvm::Attribute::NoInline);
+  F->removeFnAttr("prev_linkage");
+  F->removeFnAttr("prev_compiler_used");
+}
+
 /// The condition of a branch isConditionalBranch says yes to.
 static inline llvm::Value *getBranchCondition(llvm::Value *V) {
 #if LLVM_VERSION_MAJOR >= 24
@@ -208,9 +227,11 @@ extern "C" {
 /// Print additional debug info relevant to performance
 extern llvm::cl::opt<bool> EnzymePrintPerf;
 extern llvm::cl::opt<bool> EnzymeNonPower2Cache;
+extern llvm::cl::opt<int> EnzymeMaxTapeFields;
 extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
+extern llvm::cl::opt<bool> EnzymeRuntimeError;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -245,6 +266,12 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
                                 bool ZeroMem = false);
 
 llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
+
+/// Whether a tape of type \p T has more scalar fields than
+/// -enzyme-max-tape-fields allows to be returned by value. Such a tape is kept
+/// in heap memory and passed around by pointer, since code generation cannot
+/// lower aggregates with very many fields. Disabled by default.
+bool isLargeTapeType(llvm::Type *T);
 
 class GradientUtils;
 extern llvm::StringMap<std::function<llvm::Value *(
@@ -409,8 +436,28 @@ llvm::Value *EmitNoDerivativeError(const std::string &message,
 bool EmitNoDerivativeError(const std::string &message, llvm::Value *todiff,
                            RequestContext &ctx);
 
+/// Report that a type needed to differentiate could not be deduced. val is
+/// the value whose type is unknown, which need not be an instruction (e.g. an
+/// argument), and Loc is where to report the error, in the function of val if
+/// it is an instruction and the one gutils is differentiating otherwise.
+void EmitNoTypeError(const std::string &, llvm::Value &val,
+                     const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                     llvm::IRBuilder<> &B);
+
+/// As above, reported at the location of inst.
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
+
+/// Report that a shadow value could not be found for val. val need not be an
+/// instruction (e.g. it may be an argument, global variable, or constant), and
+/// Loc is where to report the error, in the function of val if it is an
+/// instruction and the one gutils is differentiating otherwise. Returns the
+/// shadow value supplied by a custom error handler, or nullptr if none was
+/// supplied.
+llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
+                               const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                               llvm::IRBuilder<> &B,
+                               llvm::StringRef RemarkName = "NoShadow");
 
 /// Get LLVM fast math flags
 llvm::FastMathFlags getFast();
@@ -876,21 +923,6 @@ static inline bool endsWith(llvm::StringRef string, llvm::StringRef suffix) {
 #endif // LLVM_VERSION_MAJOR
 }
 
-static inline bool isCertainPrint(const llvm::StringRef name) {
-  if (name == "printf" || name == "puts" || name == "fprintf" ||
-      name == "putchar" || name == "fputc" ||
-      startsWith(name,
-                 "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_") ||
-      startsWith(name, "_ZNSolsE") || startsWith(name, "_ZNSo9_M_insert") ||
-      startsWith(name, "_ZSt16__ostream_insert") ||
-      startsWith(name, "_ZNSo3put") || startsWith(name, "_ZSt4endl") ||
-      startsWith(name, "_ZN3std2io5stdio6_print") ||
-      startsWith(name, "_ZNSo5flushEv") || startsWith(name, "_ZN4core3fmt") ||
-      name == "vprintf")
-    return true;
-  return false;
-}
-
 struct BlasInfo {
   std::string floatType;
   std::string prefix;
@@ -908,9 +940,6 @@ std::optional<BlasInfo> extractBLAS(llvm::StringRef in);
 llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in);
 #endif
 
-std::vector<std::tuple<llvm::Type *, size_t, size_t>>
-parseTrueType(const llvm::MDNode *, DerivativeMode, bool const_src);
-
 /// Restrict an `enzyme_truetype` annotation describing a memory region to the
 /// byte range [start, start + length), rebasing its offsets to that range.
 /// Returns nullptr if no type information covers the range.
@@ -918,6 +947,26 @@ llvm::MDNode *sliceTrueType(const llvm::MDNode *md, size_t start,
                             size_t length);
 
 bool isAtomic(llvm::Value *origptr, bool AtomicAdd, llvm::Function *newFunc);
+
+/// Returns the synchronization scope for Enzyme-synthesized atomic adjoint
+/// accumulations on the target of \p M. On GPU architectures, adjoint
+/// accumulations only synchronize threads on the same device, avoiding
+/// system-scope atomics that are slower or unsupported on platforms without
+/// host-native atomics (e.g., NVPTX before sm_60, Pascal GPUs under
+/// Windows/WDDM, and Tegra before sm_72).
+static inline llvm::SyncScope::ID getAtomicSyncScope(const llvm::Module &M) {
+  auto &Ctx = M.getContext();
+  auto TT = llvm::Triple(M.getTargetTriple());
+  auto Arch = TT.getArch();
+  if (TT.isNVPTX() || TT.isSPIR() || TT.isSPIRV() ||
+      startsWith(TT.getArchName(), "air64")) {
+    return Ctx.getOrInsertSyncScopeID("device");
+  }
+  if (Arch == llvm::Triple::amd_target) {
+    return Ctx.getOrInsertSyncScopeID("agent");
+  }
+  return llvm::SyncScope::System;
+}
 
 /// Create function for type that performs the derivative memcpy on floating
 /// point memory
@@ -951,7 +1000,8 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 /// Emit an inline helper scaling a general or triangular CBLAS matrix.
 void callLasclHelper(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                      llvm::ArrayRef<llvm::Value *> args,
-                     llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
 
 void callSPMVDiagUpdate(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                         llvm::IntegerType *IT, llvm::Type *BlasCT,
@@ -974,6 +1024,16 @@ llvm::Function *getOrInsertMemcpyStrided(llvm::Module &M,
                                          llvm::Type *elementType,
                                          llvm::PointerType *T, llvm::Type *IT,
                                          unsigned dstalign, unsigned srcalign);
+
+/// Create function that copies `num` values of type `elementType`, which
+/// are `stride` bytes apart starting at `src`, to the consecutive elements
+/// of `dst`. The stride may be negative, and need not be a multiple of the
+/// size of the type.
+llvm::Function *
+getOrInsertMemcpyByteStrided(llvm::Module &M, llvm::Type *elementType,
+                             llvm::PointerType *DstT, llvm::PointerType *SrcT,
+                             llvm::IntegerType *IT, unsigned dstalign,
+                             unsigned srcalign);
 
 /// Turned out to be a faster alternatives to lapacks lacpy function
 llvm::Function *getOrInsertMemcpyMat(llvm::Module &M, llvm::Type *elementType,
@@ -1236,6 +1296,22 @@ static inline llvm::Loop *getAncestor(llvm::Loop *R1, llvm::Loop *R2) {
       }
     }
   return nullptr;
+}
+
+/// Whether BB executes on every iteration of L: it dominates every latch of L
+/// and every block that L exits into, other than those in Unreachable (the
+/// blocks which only lead to unreachable).
+static inline bool executesEveryIteration(
+    const llvm::BasicBlock *BB, const llvm::Loop *L,
+    const llvm::DominatorTree &DT,
+    const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &Unreachable) {
+  llvm::SmallVector<llvm::BasicBlock *, 4> Blocks;
+  L->getLoopLatches(Blocks);
+  L->getExitBlocks(Blocks);
+  for (llvm::BasicBlock *Block : Blocks)
+    if (!Unreachable.count(Block) && !DT.dominates(BB, Block))
+      return false;
+  return true;
 }
 
 // Add all of the stores which may execute after the instruction `inst`
@@ -2031,6 +2107,40 @@ static inline llvm::ModRefInfo getModRefInfo(llvm::AAResults &AA,
     res = llvm::intersectModRef(
         res, AA.getModRefInfo(I, llvm::MemoryLocation::getBeforeOrAfter(base)));
 #endif
+    if (llvm::isNoModRef(res))
+      return res;
+  }
+  // Prior to LLVM 23 (llvm-project#205010), BasicAA::aliasGEP gives up with
+  // MayAlias when both accesses have unknown size and the other pointer is not
+  // a GEP (e.g., gep(phi(...)) vs an allocation with beforeOrAfterPointer()).
+  // Also strip Enzyme-specific pointer wrappers (via getBaseObject) from the
+  // instruction's pointer operand.
+  if (loc.Ptr) {
+    if (auto iloc = llvm::MemoryLocation::getOrNone(I); iloc && iloc->Ptr) {
+      bool hasSyncEffects = false;
+      if (I->isAtomic()) {
+        if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(LI->getOrdering());
+        else if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(SI->getOrdering());
+        else if (auto *RMW = llvm::dyn_cast<llvm::AtomicRMWInst>(I))
+          hasSyncEffects = llvm::isStrongerThanMonotonic(RMW->getOrdering());
+        else if (auto *CX = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(I))
+          hasSyncEffects =
+              llvm::isStrongerThanMonotonic(CX->getMergedOrdering());
+      }
+      if (!hasSyncEffects) {
+        const llvm::Value *ibase = getBaseObject(iloc->Ptr);
+        if (ibase && ibase != iloc->Ptr && ibase->getType()->isPointerTy()) {
+          auto ibaseLoc = llvm::MemoryLocation::getBeforeOrAfter(ibase);
+          if (AA.isNoAlias(ibaseLoc, loc) ||
+              (base && base != loc.Ptr && base->getType()->isPointerTy() &&
+               AA.isNoAlias(ibaseLoc,
+                            llvm::MemoryLocation::getBeforeOrAfter(base))))
+            return llvm::ModRefInfo::NoModRef;
+        }
+      }
+    }
   }
   return res;
 }
@@ -2335,116 +2445,7 @@ static inline bool isNoAlias(const llvm::Value *val) {
 /// inquiries and comparison, and MOD/MODULO.
 bool isFlangRuntimeNoFree(llvm::StringRef name);
 
-static inline bool isNoEscapingAllocation(const llvm::Function *F) {
-  if (F->hasFnAttribute("enzyme_no_escaping_allocation"))
-    return true;
-  if (F->getName() == "llvm.enzyme.lifetime_start" ||
-      F->getName() == "llvm.enzyme.lifetime_end") {
-    return true;
-  }
-  using namespace llvm;
-  switch (F->getIntrinsicID()) {
-  case Intrinsic::memset:
-  case Intrinsic::memcpy:
-  case Intrinsic::memmove:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::experimental_noalias_scope_decl:
-#endif
-  case Intrinsic::objectsize:
-  case Intrinsic::floor:
-  case Intrinsic::ceil:
-  case Intrinsic::trunc:
-  case Intrinsic::rint:
-  case Intrinsic::lrint:
-  case Intrinsic::llrint:
-  case Intrinsic::nearbyint:
-  case Intrinsic::round:
-  case Intrinsic::roundeven:
-  case Intrinsic::lround:
-  case Intrinsic::llround:
-#if LLVM_VERSION_MAJOR <= 20
-  case Intrinsic::nvvm_barrier0:
-#else
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_sync_aligned_count:
-#endif
-#if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
-  case Intrinsic::nvvm_barrier0_popc:
-  case Intrinsic::nvvm_barrier0_and:
-  case Intrinsic::nvvm_barrier0_or:
-#else
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
-  case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
-#endif
-  case Intrinsic::nvvm_membar_cta:
-  case Intrinsic::nvvm_membar_gl:
-  case Intrinsic::nvvm_membar_sys:
-  case Intrinsic::amdgcn_s_barrier:
-  case Intrinsic::assume:
-  case Intrinsic::lifetime_start:
-  case Intrinsic::lifetime_end:
-#if LLVM_VERSION_MAJOR <= 16
-  case Intrinsic::dbg_addr:
-#endif
-
-  case Intrinsic::dbg_declare:
-  case Intrinsic::dbg_value:
-  case Intrinsic::dbg_label:
-#if LLVM_VERSION_MAJOR >= 20
-  case Intrinsic::fake_use:
-#endif
-  case Intrinsic::invariant_start:
-  case Intrinsic::invariant_end:
-  case Intrinsic::var_annotation:
-  case Intrinsic::ptr_annotation:
-  case Intrinsic::annotation:
-  case Intrinsic::codeview_annotation:
-  case Intrinsic::expect:
-  case Intrinsic::type_test:
-  case Intrinsic::donothing:
-  case Intrinsic::prefetch:
-  case Intrinsic::trap:
-  case Intrinsic::is_constant:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::smax:
-  case Intrinsic::smin:
-  case Intrinsic::umax:
-  case Intrinsic::umin:
-#endif
-  case Intrinsic::ctlz:
-  case Intrinsic::cttz:
-  case Intrinsic::sadd_with_overflow:
-  case Intrinsic::uadd_with_overflow:
-  case Intrinsic::ssub_with_overflow:
-  case Intrinsic::usub_with_overflow:
-  case Intrinsic::smul_with_overflow:
-  case Intrinsic::umul_with_overflow:
-#if LLVM_VERSION_MAJOR >= 12
-  case Intrinsic::abs:
-#endif
-  case Intrinsic::sqrt:
-  case Intrinsic::exp:
-  case Intrinsic::cos:
-  case Intrinsic::sin:
-#if LLVM_VERSION_MAJOR >= 19
-  case Intrinsic::tanh:
-  case Intrinsic::cosh:
-  case Intrinsic::sinh:
-#endif
-  case Intrinsic::copysign:
-  case Intrinsic::fabs:
-    return true;
-  default:
-    break;
-  }
-  // if (F->empty())
-  //  llvm::errs() << "  may escape:" << F->getName() << "\n";
-  return false;
-}
+bool isNoEscapingAllocation(const llvm::Function *F);
 static inline bool isNoEscapingAllocation(const llvm::CallBase *call) {
   auto AttrList =
       call->getAttributes().getAttributes(llvm::AttributeList::FunctionIndex);
@@ -2635,6 +2636,140 @@ void copy_lower_to_upper(llvm::IRBuilder<> &B, llvm::Type *fpType,
                          llvm::Value *uplo, llvm::Value *A, llvm::Value *lda,
                          llvm::Value *N);
 
+/// Emit Y = beta * Y + alpha * X for the m x n matrices X and Y, for the BLAS
+/// library called by \p calledName.
+/// \p args are [layout or handle,] m, n, [alpha, X, ldx,] [beta,] Y, ldy
+/// [, Z, ldz], where Y is only scaled if X is left out, and Y is not scaled
+/// if beta is left out. With the cuBLAS C API the result is stored to Z rather
+/// than to Y if Z is given.
+void callMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Emit dB += alpha * op(tri(dA)) * B if side is left, and
+/// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
+/// that uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] side, uplo, trans, diag, m, n, alpha, dA,
+/// lda, B, ldb, dB, lddb.
+void callTriMatMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
+
+/// Emit dx += alpha * op(tri(dA)) * x, where tri(dA) is the triangle of dA that
+/// uplo selects, without its diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, alpha, dA, lda, x,
+/// incx, dx, incdx.
+void callTriVecMulAdd(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
+
+/// Emit dA += alpha * tri(u * v^T) if trans is normal, and
+/// dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
+/// dA and skipping the diagonal if diag is unit.
+/// \p args are [layout or handle,] uplo, trans, diag, n, alpha, u, incu, v,
+/// incv, dA, ldda.
+void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
+
+/// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
+/// uplo of the n x n matrices X and Y, for the BLAS library called by
+/// \p calledName.
+/// \p args are [layout or handle,] uplo, n, alpha, X, ldx, [beta,] Y, ldy,
+/// where Y is not scaled if beta is left out.
+void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
+
+/// Reverse-mode adjoint with respect to A and B for trsm:
+/// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
+/// Solves dB := op(A)^{-T} * dB (or dB * op(A)^{-T}) in place, accumulates
+/// dA -= tri(dB * X^T) (and transposed/right variants) into the uplo triangle
+/// of dA (skipping the diagonal if diag is unit), and scales dB by alpha.
+/// \p args are [layout or handle,] side, uplo, transa, transaT, diag, m, n,
+/// alpha, A, lda, X, ldx, dB, lddb, dA, ldda.
+void callTriSolveAdjA(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
+
+/// Blocked triangular rank-k update for reverse-mode trmm/trtrs/trsm adjoints
+/// w.r.t. A: accumulates alpha * op1 * op2 into the uplo triangle of dA
+/// (skipping the diagonal if diag is unit). Uses a stack-allocated diagonal
+/// tile (NB = 64) on host with a contiguous axpy fast path when p == 1.
+/// \p args are [layout or handle,] side, uplo, transa, diag, m, n, alpha,
+/// dB, lddb, B, ldb, dA, ldda.
+void callTriRankKUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
+
+/// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
+/// (potrs): F F^T X = B (F = L or U^T), using post-primal X. Uses a 5 n^2 r
+/// path with TriRankKUpdate (and trsv/trmv when nrhs == 1) when nrhs <= n, and
+/// a 4 n^2 r + n^3 syr2k + trmm path when nrhs > n.
+/// \p args are [layout or handle,] uplo, n, nrhs, A, lda, X, ldx, dB, lddb,
+/// dA, ldda.
+void callPotrsRev(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Forward-mode tangent for potrs (F F^H X = B, F = L for 'L' or U^H for 'U'),
+/// called after the primal overwrites B with X:
+/// dB := F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X).
+/// \p args are [layout or handle,] uplo, n, nrhs, A, lda, dA, ldda, X, ldx,
+/// dB, lddb.
+void callPotrsFwd(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Forward-mode tangent for Cholesky factorization (potrf): A = L L^H or U^H U.
+/// Updates the uplo triangle of dA in place using a blocked Murray (2016)
+/// algorithm (real and complex s/d/c/z), skipping execution when *info != 0.
+/// \p args are [layout or handle,] uplo, n, A, lda, dA, ldda, info.
+void callPotrfFwd(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode adjoint for real Cholesky factorization (potrf): A = L L^T or
+/// U^T U. Updates the uplo triangle of dA in place using a blocked Murray
+/// (2016) algorithm (triangle-only storage convention, zero heap allocation).
+/// \p args are [layout or handle,] uplo, n, A, lda, dA, ldda.
+void callPotrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,
@@ -2645,6 +2780,66 @@ llvm::Value *to_blas_fp_callconv(llvm::IRBuilder<> &B, llvm::Value *V,
                                  bool byRef, llvm::Type *julia_decl,
                                  llvm::IRBuilder<> &entryBuilder,
                                  llvm::Twine const & = "");
+
+/// Create the BLAS floating-point constant `val` of type `fpType`. Complex
+/// BLAS types are represented as `<2 x fp>` vectors holding `{re, im}`, for
+/// which `ConstantFP::get` would splat `val` into both lanes and produce
+/// `val + val*im`. Here the real lane holds `val` and the imaginary lane zero.
+llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val);
+
+/// Return an i1 checking whether BLAS scalar value \p val of type \p fpType
+/// equals the real constant \p c (with imaginary part 0 for `<2 x fp>`).
+llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                           llvm::Value *val, double c);
+
+static inline bool isKnownFalse(llvm::Value *V) {
+  auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
+  return CI && CI->isZero();
+}
+
+static inline bool isKnownTrue(llvm::Value *V) {
+  auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
+  return CI && CI->isOne();
+}
+
+static inline llvm::Value *andCond(llvm::IRBuilder<> &B, llvm::Value *A,
+                                   llvm::Value *BVal) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return CA->isOne() ? BVal : A;
+  if (auto *CB = llvm::dyn_cast<llvm::ConstantInt>(BVal))
+    return CB->isOne() ? A : BVal;
+  return A == BVal ? A : B.CreateAnd(A, BVal);
+}
+
+static inline llvm::Value *orCond(llvm::IRBuilder<> &B, llvm::Value *A,
+                                  llvm::Value *BVal) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return CA->isOne() ? A : BVal;
+  if (auto *CB = llvm::dyn_cast<llvm::ConstantInt>(BVal))
+    return CB->isOne() ? BVal : A;
+  return A == BVal ? A : B.CreateOr(A, BVal);
+}
+
+static inline llvm::Value *notCond(llvm::IRBuilder<> &B, llvm::Value *A) {
+  if (auto *CA = llvm::dyn_cast<llvm::ConstantInt>(A))
+    return B.getInt1(CA->isZero());
+  return B.CreateNot(A);
+}
+
+/// Emit a call to \p callee guarded by an AlwaysInline helper when \p cond is a
+/// non-constant i1, avoiding splitting the caller's basic block mid-forward-
+/// pass. Returns the call result (or null/zero when \p cond is false for
+/// non-void callees). Emits a direct call when \p cond is null or constant 1.
+llvm::Value *callIfBlasCond(llvm::IRBuilder<> &B, llvm::Value *cond,
+                            llvm::FunctionCallee callee, llvm::StringRef tag,
+                            llvm::ArrayRef<llvm::Value *> args,
+                            llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Return an i1 that is true unless \p alpha (and, if non-null, \p dalpha)
+/// equals zero (preserving IEEE NaN comparisons without fast-math flags).
+llvm::Value *isBlasFPNonZero(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                             llvm::Type *blasFPType, llvm::Value *alpha,
+                             llvm::Value *dalpha);
 
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
@@ -3228,5 +3423,12 @@ static bool hasTerminator(llvm::BasicBlock *BB) {
 const llvm::SCEV *evaluateAtIterationWithoutExt(const llvm::SCEVAddRecExpr *AR,
                                                 const llvm::SCEV *It,
                                                 llvm::ScalarEvolution &SE);
+
+/// The initializer of the shadow of \p GV when this module defines \p GV with
+/// external linkage and that shadow is not all zero: \p GV has a nonzero
+/// initializer whose every byte the `enzyme_type` metadata of \p GV types as
+/// non-pointer data. Floating-point bytes become zero and integer bytes keep
+/// their value. Returns nullptr otherwise.
+llvm::Constant *getInitializedGlobalShadowInit(llvm::GlobalVariable &GV);
 
 #endif // ENZYME_UTILS_H

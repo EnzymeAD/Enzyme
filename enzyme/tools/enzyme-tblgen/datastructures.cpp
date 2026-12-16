@@ -519,3 +519,11 @@ ArgType TGPattern::getTypeOfArg(StringRef argName) const {
 const DagInit *TGPattern::getDuals() const {
   return record->getValueAsDag("ArgDuals");
 }
+
+bool TGPattern::cacheAfterPrimal() const {
+  return record->getValueAsBit("cacheAfterPrimal");
+}
+
+bool TGPattern::reverseRuleOrder() const {
+  return record->getValueAsBit("reverseRuleOrder");
+}

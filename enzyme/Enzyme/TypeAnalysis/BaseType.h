@@ -26,6 +26,7 @@
 #define ENZYME_TYPE_ANALYSIS_BASE_TYPE_H 1
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/ErrorHandling.h"
 #include <string>
 
 /// Categories of potential types
@@ -60,19 +61,36 @@ static inline std::string to_string(BaseType t) {
   return "<Invalid IntType>";
 }
 
+/// Try to convert string to BaseType, returning false if unrecognized.
+static inline bool tryParseBaseType(llvm::StringRef str, BaseType &out) {
+  if (str == "Integer") {
+    out = BaseType::Integer;
+    return true;
+  }
+  if (str == "Float") {
+    out = BaseType::Float;
+    return true;
+  }
+  if (str == "Pointer") {
+    out = BaseType::Pointer;
+    return true;
+  }
+  if (str == "Anything") {
+    out = BaseType::Anything;
+    return true;
+  }
+  if (str == "Unknown") {
+    out = BaseType::Unknown;
+    return true;
+  }
+  return false;
+}
+
 /// Convert string to BaseType
 static inline BaseType parseBaseType(llvm::StringRef str) {
-  if (str == "Integer")
-    return BaseType::Integer;
-  if (str == "Float")
-    return BaseType::Float;
-  if (str == "Pointer")
-    return BaseType::Pointer;
-  if (str == "Anything")
-    return BaseType::Anything;
-  if (str == "Unknown")
-    return BaseType::Unknown;
-  assert(0 && "Unknown BaseType string");
-  return BaseType::Unknown;
+  BaseType out = BaseType::Unknown;
+  if (tryParseBaseType(str, out))
+    return out;
+  llvm_unreachable("Unknown BaseType string");
 }
 #endif
