@@ -2589,6 +2589,102 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                 Type *blasFPType, Type *blasIntType, Type *vecType,
+                 ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                 Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_vec_scal", args, bundles, cond);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  // The level 1 routines take no layout under CBLAS.
+  const unsigned off = abi.cublas() ? 1 : 0;
+  assert(F->arg_size() == off + 4 &&
+         "VecScal expects [handle,] n, beta, y, incy");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  Value *n = F->getArg(off);
+  Value *beta = F->getArg(off + 1);
+  Value *y = F->getArg(off + 2);
+  Value *incy = F->getArg(off + 3);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  EB.CreateCondBr(EB.CreateICmpSLE(nVal, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  // scal does nothing if the increment is negative, for which the vector
+  // holds the same elements as for its absolute value.
+  Value *incVal = load_if_ref(WB, intType, incy, byRef);
+  Value *absInc = WB.CreateSelect(WB.CreateICmpSLT(incVal, zero),
+                                  WB.CreateNeg(incVal), incVal, "abs.inc");
+  if (!abi.onDevice()) {
+    // When beta == 0, clear y without reading it, so that a NaN in y, which
+    // may be uninitialized, is not kept by scal(0, y). When beta == 1, skip
+    // the scaling altogether.
+    Value *betaVal = load_if_ref(WB, fpType, beta, abi.blasFPType != fpType);
+    BasicBlock *zeroBB = BasicBlock::Create(Ctx, "beta.zero", F);
+    BasicBlock *nonZeroBB = BasicBlock::Create(Ctx, "beta.nonzero", F);
+    BasicBlock *genBB = BasicBlock::Create(Ctx, "beta.gen", F);
+    WB.CreateCondBr(isBlasFPConst(WB, fpType, betaVal, 0.0), zeroBB, nonZeroBB);
+
+    WB.SetInsertPoint(zeroBB);
+    BasicBlock *memsetBB = BasicBlock::Create(Ctx, "zero.memset", F);
+    BasicBlock *loopBB = BasicBlock::Create(Ctx, "zero.strided", F);
+    WB.CreateCondBr(WB.CreateICmpEQ(absInc, ConstantInt::get(intType, 1)),
+                    memsetBB, loopBB);
+
+    WB.SetInsertPoint(memsetBB);
+    const DataLayout &DL = F->getParent()->getDataLayout();
+    Type *sizeTy = DL.getIntPtrType(Ctx);
+    Value *bytes =
+        WB.CreateMul(WB.CreateZExtOrTrunc(nVal, sizeTy),
+                     ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));
+    Value *dst =
+        y->getType()->isIntegerTy()
+            ? WB.CreateIntToPtr(y, getInt8PtrTy(Ctx))
+            : castToBlasType(
+                  WB, y,
+                  getInt8PtrTy(
+                      Ctx, cast<PointerType>(y->getType())->getAddressSpace()));
+    Type *tys[] = {dst->getType(), bytes->getType()};
+    WB.CreateCall(
+        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+        {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, WB.getFalse()});
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(loopBB);
+    Value *yPtr = asBlasElemPtr(WB, y, fpType);
+    const Align elemAlign = DL.getABITypeAlign(fpType->getScalarType());
+    emitBlasLoop(WB, nVal, "zero", [&](Value *j) {
+      Value *elem = WB.CreateInBoundsGEP(fpType, yPtr, WB.CreateMul(j, absInc));
+      WB.CreateAlignedStore(Constant::getNullValue(fpType), elem, elemAlign);
+    });
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(nonZeroBB);
+    WB.CreateCondBr(isBlasFPConst(WB, fpType, betaVal, 1.0), exit, genBB);
+
+    WB.SetInsertPoint(genBB);
+  }
+  abi.call(WB, "scal", 0, lead,
+           {n, beta, y, abi.intArg(WB, absInc, "abs.inc")});
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
@@ -4020,6 +4116,15 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     return asBlasElemPtr(
         B, lookup_with_layout(B, fpType, layout, base, ld, r, c), fpType);
   };
+  // A complex element is represented as a vector, but is only aligned as its
+  // real type.
+  const Align elemAlign = DL.getABITypeAlign(realTy);
+  auto loadElem = [&](IRBuilder<> &B, Value *ptr) {
+    return B.CreateAlignedLoad(fpType, ptr, elemAlign);
+  };
+  auto storeElem = [&](IRBuilder<> &B, Value *val, Value *ptr) {
+    B.CreateAlignedStore(val, ptr, elemAlign);
+  };
   auto creal = [&](IRBuilder<> &B, Value *z) {
     return isComplex ? B.CreateExtractElement(z, uint64_t(0)) : z;
   };
@@ -4076,47 +4181,47 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     // Unblocked diagonal panel: A[k:k1, k:k1].
     emitBlasFor(WB, zero, nb, 1, "diag", [&](Value *p) {
       Value *gp = WB.CreateAdd(k, p);
-      Value *app = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, gp, gp));
+      Value *app = loadElem(WB, elemPtr(WB, A, ldaVal, gp, gp));
       Value *lpp = creal(WB, app);
       Value *dAppPtr = elemPtr(WB, dA, lddaVal, gp, gp);
-      Value *dApp = WB.CreateLoad(fpType, dAppPtr);
+      Value *dApp = loadElem(WB, dAppPtr);
       Value *dAppRe = creal(WB, dApp);
       Value *denom = WB.CreateFMul(twoReal, lpp);
       Value *dpp = WB.CreateFDiv(dAppRe, denom);
-      WB.CreateStore(cfromReal(WB, dpp), dAppPtr);
+      storeElem(WB, cfromReal(WB, dpp), dAppPtr);
 
       Value *p1 = WB.CreateAdd(p, one);
       emitBlasFor(WB, p1, nb, 1, "col", [&](Value *i) {
         Value *gi = WB.CreateAdd(k, i);
         Value *r = WB.CreateSelect(lower, gi, gp);
         Value *c = WB.CreateSelect(lower, gp, gi);
-        Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, r, c));
+        Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, r, c));
         Value *dviPtr = elemPtr(WB, dA, lddaVal, r, c);
-        Value *dvi = WB.CreateLoad(fpType, dviPtr);
+        Value *dvi = loadElem(WB, dviPtr);
         Value *upd =
             cdivReal(WB, WB.CreateFSub(dvi, cscaleReal(WB, vi, dpp)), lpp);
-        WB.CreateStore(upd, dviPtr);
+        storeElem(WB, upd, dviPtr);
       });
       emitBlasFor(WB, p1, nb, 1, "rj", [&](Value *j) {
         Value *gj = WB.CreateAdd(k, j);
         Value *rj = WB.CreateSelect(lower, gj, gp);
         Value *cj = WB.CreateSelect(lower, gp, gj);
-        Value *vj = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, rj, cj));
-        Value *dvj = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, rj, cj));
+        Value *vj = loadElem(WB, elemPtr(WB, A, ldaVal, rj, cj));
+        Value *dvj = loadElem(WB, elemPtr(WB, dA, lddaVal, rj, cj));
         emitBlasFor(WB, j, nb, 1, "ri", [&](Value *i) {
           Value *gi = WB.CreateAdd(k, i);
           Value *ri = WB.CreateSelect(lower, gi, gp);
           Value *ci = WB.CreateSelect(lower, gp, gi);
-          Value *vi = WB.CreateLoad(fpType, elemPtr(WB, A, ldaVal, ri, ci));
-          Value *dvi = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, ri, ci));
+          Value *vi = loadElem(WB, elemPtr(WB, A, ldaVal, ri, ci));
+          Value *dvi = loadElem(WB, elemPtr(WB, dA, lddaVal, ri, ci));
           Value *tr = WB.CreateSelect(lower, gi, gj);
           Value *tc = WB.CreateSelect(lower, gj, gi);
           Value *dstPtr = elemPtr(WB, dA, lddaVal, tr, tc);
-          Value *cur = WB.CreateLoad(fpType, dstPtr);
+          Value *cur = loadElem(WB, dstPtr);
           Value *t1 = cmulConj(WB, dvi, vj);
           Value *t2 = cmulConj(WB, vi, dvj);
           Value *delta = WB.CreateFAdd(t1, t2);
-          WB.CreateStore(WB.CreateFSub(cur, delta), dstPtr);
+          storeElem(WB, WB.CreateFSub(cur, delta), dstPtr);
         });
       });
     });
@@ -4141,8 +4246,8 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
         Value *c = WB.CreateSelect(lower, j, i);
         Value *gr = WB.CreateAdd(k, r);
         Value *gc = WB.CreateAdd(k, c);
-        Value *val = WB.CreateLoad(fpType, elemPtr(WB, dA, lddaVal, gr, gc));
-        WB.CreateStore(val, elemPtr(WB, panelArg, nbConst, r, c));
+        Value *val = loadElem(WB, elemPtr(WB, dA, lddaVal, gr, gc));
+        storeElem(WB, val, elemPtr(WB, panelArg, nbConst, r, c));
       });
     });
 
@@ -4956,7 +5061,7 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
         B4.CreateCall(FDot, {blasm, AiDot, blasOne, BiDot, blasOne});
 
     Value *Anext = B4.CreateNUWAdd(Aidx, lda, "Aidx.next");
-    Value *Bnext = B4.CreateNUWAdd(Aidx, m, "Bidx.next");
+    Value *Bnext = B4.CreateNUWAdd(Bidx, m, "Bidx.next");
     Value *iternext = B4.CreateAdd(iter, ConstantInt::get(IT, 1), "iter.next");
     Value *sumnext = B4.CreateFAdd(sum, newDot);
 
@@ -4965,12 +5070,12 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
     Bidx->addIncoming(Bnext, body);
     sum->addIncoming(sumnext, body);
 
-    B4.CreateCondBr(B4.CreateICmpEQ(iter, n), end, body);
+    B4.CreateCondBr(B4.CreateICmpEQ(iternext, n), end, body);
 
     IRBuilder<> B5(end);
     PHINode *res = B5.CreatePHI(fpTy, 3, "res");
     res->addIncoming(ConstantFP::get(fpTy, 0.0), entry);
-    res->addIncoming(sum, body);
+    res->addIncoming(sumnext, body);
     res->addIncoming(fastSum, fastPath);
     B5.CreateRet(res);
   }
@@ -7660,7 +7765,14 @@ llvm::Value *load_if_ref(llvm::IRBuilder<> &B, llvm::Type *intType,
     V = B.CreatePointerCast(
         V, getPointerType(intType,
                           cast<PointerType>(V->getType())->getAddressSpace()));
-  return B.CreateLoad(intType, V);
+  LoadInst *L = B.CreateLoad(intType, V);
+  // A complex number is represented as a vector, but is only aligned as its
+  // real type.
+  if (intType->isVectorTy())
+    L->setAlignment(
+        B.GetInsertBlock()->getModule()->getDataLayout().getABITypeAlign(
+            intType->getScalarType()));
+  return L;
 }
 
 SmallVector<llvm::Value *, 1> get_blas_row(llvm::IRBuilder<> &B,
