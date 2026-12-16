@@ -137,6 +137,7 @@ entry:
 ; CHECK-NEXT:   call void @llvm.lifetime.end.p0i8(i64 8, i8* %[[le3]])
 ; CHECK-NEXT:   call void @llvm.lifetime.end.p0i8(i64 1, i8* %byref.side.R.i)
 ; CHECK-NEXT:   call void @llvm.lifetime.end.p0i8(i64 1, i8* %byref.side.L.i)
+; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl(metadata !{{[0-9]+}})
 ; CHECK-NEXT:  %[[ma0:.+]] = bitcast i64* %byref.len.i to i8*
 ; CHECK-NEXT:  call void @llvm.lifetime.start.p0i8(i64 8, i8* %[[ma0]])
 ; CHECK-NEXT:  %[[ma1:.+]] = bitcast i64* %byref.one.i to i8*

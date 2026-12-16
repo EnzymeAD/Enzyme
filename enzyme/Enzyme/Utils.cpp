@@ -1987,6 +1987,7 @@ struct BlasHelperABI {
         intType(blas.intType(Ctx)) {}
 
   bool byRef() const { return blas.prefix == "" || blas.prefix == "cublas_"; }
+  bool byRefFloat() const { return blasFPType != fpType; }
   bool cblas() const { return blas.prefix == "cblas_"; }
   bool cublas() const {
     return blas.prefix == "cublas_" || blas.prefix == "cublas";
@@ -2205,6 +2206,87 @@ struct BlasHelperABI {
 };
 } // namespace
 
+enum class BlasArgAccess : uint8_t {
+  /// Non-pointer scalar or opaque cuBLAS handle.
+  Value,
+  /// Pointer read by the helper (byRef scalar or read-only matrix/vector).
+  ReadOnly,
+  /// Disjoint pointer read and written by the helper (noalias nocapture).
+  ReadWrite,
+  /// Disjoint pointer only written by the helper (writeonly noalias nocapture).
+  WriteOnly,
+  /// Modified pointer that may alias another pointer argument (nocapture only).
+  ReadWriteMayAlias,
+};
+
+static void setBlasHelperAttrs(Function *F, const BlasHelperABI &abi,
+                               ArrayRef<BlasArgAccess> accesses,
+                               bool mayAllocTmp, bool isRecursive = false) {
+  assert(accesses.size() == F->arg_size() &&
+         "BlasArgAccess count must match helper argument count");
+  F->addFnAttr(Attribute::NoUnwind);
+  if (!isRecursive)
+    F->addFnAttr(Attribute::NoRecurse);
+#if LLVM_VERSION_MAJOR >= 14
+  F->addFnAttr(Attribute::WillReturn);
+  F->addFnAttr(Attribute::MustProgress);
+#else
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
+#endif
+  if (!mayAllocTmp)
+    F->addFnAttr(Attribute::NoFree);
+  if (!abi.onDevice())
+    F->addFnAttr(Attribute::NoSync);
+
+  bool allPtrMemArgs = !(abi.cublas() && abi.hasLeadArg() &&
+                         !F->getFunctionType()->getParamType(0)->isPointerTy());
+  for (unsigned i = 0; i < accesses.size(); ++i) {
+    BlasArgAccess acc = accesses[i];
+    if (acc == BlasArgAccess::Value)
+      continue;
+    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
+      // Julia can pass BLAS pointers as integers reached via inttoptr, in
+      // which case pointer parameter attributes and ArgMemOnly do not apply.
+      allPtrMemArgs = false;
+      continue;
+    }
+    addFunctionNoCapture(F, i);
+    switch (acc) {
+    case BlasArgAccess::ReadOnly:
+      F->addParamAttr(i, Attribute::ReadOnly);
+      break;
+    case BlasArgAccess::WriteOnly:
+      F->addParamAttr(i, Attribute::WriteOnly);
+      F->addParamAttr(i, Attribute::NoAlias);
+      break;
+    case BlasArgAccess::ReadWrite:
+      F->addParamAttr(i, Attribute::NoAlias);
+      break;
+    case BlasArgAccess::ReadWriteMayAlias:
+      break;
+    case BlasArgAccess::Value:
+      llvm_unreachable("handled above");
+    }
+  }
+
+  if (allPtrMemArgs) {
+    if (!mayAllocTmp && !abi.onDevice()) {
+#if LLVM_VERSION_MAJOR >= 16
+      F->setOnlyAccessesArgMemory();
+#else
+      F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+    } else {
+#if LLVM_VERSION_MAJOR >= 16
+      F->setOnlyAccessesInaccessibleMemOrArgMem();
+#else
+      F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
+#endif
+    }
+  }
+}
+
 /// Emits a call to the internal helper \p base, specialized for the BLAS
 /// library described by \p abi and for the types of \p args. The call only
 /// runs if \p cond, when given, holds. Returns the helper if its body has yet
@@ -2212,7 +2294,9 @@ struct BlasHelperABI {
 static Function *getOrInsertBlasHelper(IRBuilder<> &B, const BlasHelperABI &abi,
                                        StringRef base, ArrayRef<Value *> args,
                                        ArrayRef<OperandBundleDef> bundles,
-                                       Value *cond) {
+                                       Value *cond,
+                                       ArrayRef<BlasArgAccess> accesses,
+                                       bool mayAllocTmp) {
   if (isKnownFalse(cond))
     return nullptr;
   Module &M = *B.GetInsertBlock()->getModule();
@@ -2231,14 +2315,17 @@ static Function *getOrInsertBlasHelper(IRBuilder<> &B, const BlasHelperABI &abi,
 
   FunctionType *FT = FunctionType::get(B.getVoidTy(), tys, false);
   FunctionCallee callee = M.getOrInsertFunction(name, FT);
-  callIfBlasCond(B, cond, callee, name, args, bundles);
   Function *F = cast<Function>(callee.getCallee());
-  if (!F->empty())
-    return nullptr;
-  F->setLinkage(Function::LinkageTypes::InternalLinkage);
-  F->addFnAttr(Attribute::NoUnwind);
-  F->addFnAttr(Attribute::AlwaysInline);
-  return F;
+  const bool isNew = F->empty();
+  if (isNew) {
+    F->setLinkage(Function::LinkageTypes::InternalLinkage);
+    F->addFnAttr(Attribute::AlwaysInline);
+    setBlasHelperAttrs(F, abi, accesses, mayAllocTmp);
+  }
+  // Emit the conditional call after attributing F so callIfBlasCond can
+  // propagate F's attributes to its wrapper.
+  callIfBlasCond(B, cond, callee, name, args, bundles);
+  return isNew ? F : nullptr;
 }
 
 static void verifyBlasHelper(Function *F) {
@@ -2388,6 +2475,63 @@ llvm::Value *callIfBlasCond(IRBuilder<> &B, Value *cond, FunctionCallee callee,
   F->setLinkage(Function::LinkageTypes::InternalLinkage);
   F->addFnAttr(Attribute::NoUnwind);
   F->addFnAttr(Attribute::AlwaysInline);
+  if (auto *CF = dyn_cast<Function>(callee.getCallee()->stripPointerCasts())) {
+    for (Attribute::AttrKind AK :
+         {Attribute::NoRecurse, Attribute::NoFree, Attribute::NoSync}) {
+      if (CF->hasFnAttribute(AK))
+        F->addFnAttr(AK);
+    }
+#if LLVM_VERSION_MAJOR >= 14
+    for (Attribute::AttrKind AK :
+         {Attribute::WillReturn, Attribute::MustProgress}) {
+      if (CF->hasFnAttribute(AK))
+        F->addFnAttr(AK);
+    }
+#else
+    for (Attribute::AttrKind AK :
+         {Attribute::WillReturn, Attribute::MustProgress}) {
+      if (CF->hasFnAttribute(AK))
+        F->addAttribute(AttributeList::FunctionIndex, AK);
+    }
+#endif
+    if (CF->hasFnAttribute("enzyme_no_escaping_allocation"))
+      F->addFnAttr("enzyme_no_escaping_allocation");
+
+    if (CF->arg_size() == args.size()) {
+      bool ptrTypesMatch = true;
+      for (unsigned i = 0; i < args.size(); ++i) {
+        bool cfPtr = CF->getFunctionType()->getParamType(i)->isPointerTy();
+        bool wPtr = F->getFunctionType()->getParamType(i + 1)->isPointerTy();
+        if (cfPtr != wPtr)
+          ptrTypesMatch = false;
+        if (!wPtr)
+          continue;
+        if (CF->getArg(i)->hasNoCaptureAttr())
+          addFunctionNoCapture(F, i + 1);
+        if (CF->hasParamAttribute(i, Attribute::ReadOnly))
+          F->addParamAttr(i + 1, Attribute::ReadOnly);
+        if (CF->hasParamAttribute(i, Attribute::WriteOnly))
+          F->addParamAttr(i + 1, Attribute::WriteOnly);
+        if (CF->hasParamAttribute(i, Attribute::NoAlias))
+          F->addParamAttr(i + 1, Attribute::NoAlias);
+      }
+      if (ptrTypesMatch) {
+#if LLVM_VERSION_MAJOR >= 16
+        MemoryEffects ME = CF->getMemoryEffects();
+        if (ME != MemoryEffects::unknown())
+          F->setMemoryEffects(ME);
+#else
+        for (Attribute::AttrKind AK :
+             {Attribute::ArgMemOnly, Attribute::InaccessibleMemOnly,
+              Attribute::InaccessibleMemOrArgMemOnly, Attribute::ReadOnly,
+              Attribute::ReadNone, Attribute::WriteOnly}) {
+          if (CF->hasFnAttribute(AK))
+            F->addFnAttr(AK);
+        }
+#endif
+      }
+    }
+  }
 
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
   BasicBlock *work = BasicBlock::Create(Ctx, "run", F);
@@ -2436,26 +2580,44 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_mat_axpby", args, bundles, cond);
-  if (!F)
-    return;
-
-  Type *fpType = abi.fpType;
-  IntegerType *intType = abi.intType;
   const bool byRef = abi.byRef();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  Value *lead = off ? F->getArg(0) : nullptr;
   // Without alpha, X, and ldx this scales Y; without beta it accumulates
   // alpha * X into Y without scaling Y. With Z and ldz the result is stored
   // to Z rather than to Y.
-  const size_t nArgs = F->arg_size() - off;
+  const size_t nArgs = args.size() - off;
   const bool hasX = nArgs != 5;
   const bool hasBeta = nArgs != 7;
   const bool hasZ = nArgs == 10;
   assert((nArgs == 5 || nArgs == 7 || nArgs == 8 || nArgs == 10) &&
          "MatAxpby expects [layout/handle,] m, n, [alpha, X, ldx,] [beta,] "
          "Y, ldy[, Z, ldz]");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S});
+  if (hasX)
+    acc.append({SF, BlasArgAccess::ReadOnly, S});
+  if (hasBeta)
+    acc.push_back(SF);
+  // Out-of-place cuBLAS trmm allows Z == Y, so only mark Z noalias when
+  // in-place.
+  acc.append({hasZ ? BlasArgAccess::ReadOnly : BlasArgAccess::ReadWrite, S});
+  if (hasZ)
+    acc.append({BlasArgAccess::ReadWriteMayAlias, S});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_mat_axpby", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  Value *lead = off ? F->getArg(0) : nullptr;
   unsigned idx = off;
   Value *m = F->getArg(idx++);
   Value *n = F->getArg(idx++);
@@ -2622,18 +2784,27 @@ void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  // The level 1 routines take no layout under CBLAS.
+  const unsigned off = abi.cublas() ? 1 : 0;
+  assert(args.size() == off + 4 &&
+         "VecScal expects [handle,] n, beta, y, incy");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 5> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, SF, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_vec_scal", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_vec_scal", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
-  // The level 1 routines take no layout under CBLAS.
-  const unsigned off = abi.cublas() ? 1 : 0;
-  assert(F->arg_size() == off + 4 &&
-         "VecScal expects [handle,] n, beta, y, incy");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *n = F->getArg(off);
   Value *beta = F->getArg(off + 1);
@@ -2704,20 +2875,31 @@ void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  const bool hasGuard = args.size() == off + 14;
+  assert((args.size() == off + 13 || hasGuard) &&
+         "TriMatMulAdd expects [layout/handle,] side, uplo, trans, diag, m, n, "
+         "alpha, dA, lda, B, ldb, dB, lddb[, guardAlpha]");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 16> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
+  if (hasGuard)
+    acc.push_back(SF);
   Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_matmul_add", args,
-                                      bundles, cond);
+                                      bundles, cond, acc, /*mayAllocTmp=*/true);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  const bool hasGuard = F->arg_size() == off + 14;
-  assert((F->arg_size() == off + 13 || hasGuard) &&
-         "TriMatMulAdd expects [layout/handle,] side, uplo, trans, diag, m, n, "
-         "alpha, dA, lda, B, ldb, dB, lddb[, guardAlpha]");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   Value *side = F->getArg(off);
@@ -2930,19 +3112,28 @@ void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "TriVecMulAdd expects [layout/handle,] uplo, trans, diag, n, alpha, "
+         "dA, lda, x, incx, dx, incdx");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
   Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_vecmul_add", args,
-                                      bundles, cond);
+                                      bundles, cond, acc, /*mayAllocTmp=*/true);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 11 &&
-         "TriVecMulAdd expects [layout/handle,] uplo, trans, diag, n, alpha, "
-         "dA, lda, x, incx, dx, incdx");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   Value *uplo = F->getArg(off);
@@ -3027,20 +3218,30 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank1_update", args,
-                                      bundles, cond);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "TriRank1Update expects [layout/handle,] uplo, trans, diag, n, alpha, "
+         "u, incu, v, incv, dA, ldda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank1_update", args, bundles,
+                            cond, acc, /*mayAllocTmp=*/abi.onDevice());
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 11 &&
-         "TriRank1Update expects [layout/handle,] uplo, trans, diag, n, alpha, "
-         "u, incu, v, incv, dA, ldda");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *trans = F->getArg(idx++);
@@ -3210,18 +3411,25 @@ void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 5 &&
+         "MatZero expects [layout/handle,] uplo, m, n, Y, ldy");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 6> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, BlasArgAccess::WriteOnly, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_mat_zero", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_mat_zero", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 5 &&
-         "MatZero expects [layout/handle,] uplo, m, n, Y, ldy");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *m = F->getArg(idx++);
@@ -3351,18 +3559,26 @@ void callLacpyRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 7 &&
+         "LacpyRev expects [layout/handle,] uplo, m, n, dA, ldda, dB, lddb");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 8> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append(
+      {S, S, S, BlasArgAccess::ReadWrite, S, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_lacpy_rev", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_lacpy_rev", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 7 &&
-         "LacpyRev expects [layout/handle,] uplo, m, n, dA, ldda, dB, lddb");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *m = F->getArg(idx++);
@@ -3371,52 +3587,6 @@ void callLacpyRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *ldda = F->getArg(idx++);
   Value *dB = F->getArg(idx++);
   Value *lddb = F->getArg(idx++);
-
-  F->addFnAttr(Attribute::NoRecurse);
-#if LLVM_VERSION_MAJOR >= 14
-  F->addFnAttr(Attribute::WillReturn);
-  F->addFnAttr(Attribute::MustProgress);
-#else
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
-#endif
-  F->addFnAttr(Attribute::NoFree);
-  if (!abi.onDevice())
-    F->addFnAttr(Attribute::NoSync);
-  bool allPtrMemArgs = !(abi.cublas() && off &&
-                         !F->getFunctionType()->getParamType(0)->isPointerTy());
-  auto markPtrArg = [&](unsigned i, bool isOutput) {
-    if (!isOutput && !byRef)
-      return;
-    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
-      allPtrMemArgs = false;
-      return;
-    }
-    addFunctionNoCapture(F, i);
-    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
-  };
-  markPtrArg(off + 0, /*isOutput*/ false); // uplo
-  markPtrArg(off + 1, /*isOutput*/ false); // m
-  markPtrArg(off + 2, /*isOutput*/ false); // n
-  markPtrArg(off + 3, /*isOutput*/ true);  // dA
-  markPtrArg(off + 4, /*isOutput*/ false); // ldda
-  markPtrArg(off + 5, /*isOutput*/ true);  // dB
-  markPtrArg(off + 6, /*isOutput*/ false); // lddb
-  if (allPtrMemArgs) {
-    if (!abi.onDevice()) {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesArgMemory();
-#else
-      F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-    } else {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesInaccessibleMemOrArgMem();
-#else
-      F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
-#endif
-    }
-  }
 
   LLVMContext &Ctx = F->getContext();
   const DataLayout &DL = F->getParent()->getDataLayout();
@@ -3575,25 +3745,39 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                      Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_mat_axpby", args,
-                                      bundles, cond);
-  if (!F)
-    return;
-
-  Type *fpType = abi.fpType;
-  IntegerType *intType = abi.intType;
   const bool byRef = abi.byRef();
-  const bool cublas = abi.cublas();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  Value *lead = off ? F->getArg(0) : nullptr;
   // Without alpha, X, and ldx this scales tri(Y); without beta it accumulates
   // alpha * tri(X) into tri(Y) without scaling Y.
-  const size_t nArgs = F->arg_size() - off;
+  const size_t nArgs = args.size() - off;
   const bool hasX = nArgs != 5;
   const bool hasBeta = nArgs != 7;
   assert((nArgs == 5 || nArgs == 7 || nArgs == 8) &&
          "TriMatAxpby expects [layout/handle,] uplo, n, [alpha, X, ldx,] "
          "[beta,] Y, ldy");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 10> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S});
+  if (hasX)
+    acc.append({SF, BlasArgAccess::ReadOnly, S});
+  if (hasBeta)
+    acc.push_back(SF);
+  acc.append({BlasArgAccess::ReadWrite, S});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_mat_axpby", args, bundles,
+                            cond, acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool cublas = abi.cublas();
+  Value *lead = off ? F->getArg(0) : nullptr;
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *n = F->getArg(idx++);
@@ -3738,19 +3922,29 @@ void callSyrkRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "SyrkRevA expects [layout/handle,] uplo, trans, n, k, alpha, A, lda, "
+         "dC, lddc, dA, ldda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadWrite, S, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_syrk_rev_a", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_syrk_rev_a", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 11 &&
-         "SyrkRevA expects [layout/handle,] uplo, trans, n, k, alpha, A, lda, "
-         "dC, lddc, dA, ldda");
   Value *lead = off ? F->getArg(0) : nullptr;
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
@@ -3764,57 +3958,6 @@ void callSyrkRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *lddc = F->getArg(idx++);
   Value *dA = F->getArg(idx++);
   Value *ldda = F->getArg(idx++);
-
-  F->addFnAttr(Attribute::NoRecurse);
-#if LLVM_VERSION_MAJOR >= 14
-  F->addFnAttr(Attribute::WillReturn);
-  F->addFnAttr(Attribute::MustProgress);
-#else
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
-#endif
-  F->addFnAttr(Attribute::NoFree);
-  if (!abi.onDevice())
-    F->addFnAttr(Attribute::NoSync);
-  const bool byRefFloat = abi.blasFPType != fpType;
-  bool allPtrMemArgs = !(abi.cublas() && off &&
-                         !F->getFunctionType()->getParamType(0)->isPointerTy());
-  auto markArg = [&](unsigned i, bool activePtr, bool isOutput) {
-    if (!activePtr)
-      return;
-    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
-      allPtrMemArgs = false;
-      return;
-    }
-    addFunctionNoCapture(F, i);
-    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
-  };
-  markArg(off + 0, byRef, /*isOutput=*/false);      // uplo
-  markArg(off + 1, byRef, /*isOutput=*/false);      // trans
-  markArg(off + 2, byRef, /*isOutput=*/false);      // n
-  markArg(off + 3, byRef, /*isOutput=*/false);      // k
-  markArg(off + 4, byRefFloat, /*isOutput=*/false); // alpha
-  markArg(off + 5, true, /*isOutput=*/false);       // A
-  markArg(off + 6, byRef, /*isOutput=*/false);      // lda
-  markArg(off + 7, true, /*isOutput=*/true);        // dC
-  markArg(off + 8, byRef, /*isOutput=*/false);      // lddc
-  markArg(off + 9, true, /*isOutput=*/true);        // dA
-  markArg(off + 10, byRef, /*isOutput=*/false);     // ldda
-  if (allPtrMemArgs) {
-    if (!abi.onDevice()) {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesArgMemory();
-#else
-      F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-    } else {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesInaccessibleMemOrArgMem();
-#else
-      F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
-#endif
-    }
-  }
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -3897,9 +4040,22 @@ static Function *getOrInsertTriRankKBlk(Module &M, const BlasHelperABI &abi,
   if (!FBlk->empty())
     return FBlk;
 
+  const BlasArgAccess S =
+      abi.byRef() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 20> blkAcc;
+  if (abi.cblas())
+    blkAcc.push_back(BlasArgAccess::Value);
+  blkAcc.append({BlasArgAccess::Value, BlasArgAccess::Value,
+                 BlasArgAccess::Value, BlasArgAccess::Value, S, SF,
+                 BlasArgAccess::ReadOnly, S, BlasArgAccess::Value,
+                 BlasArgAccess::ReadOnly, S, BlasArgAccess::Value,
+                 BlasArgAccess::ReadWrite, S, BlasArgAccess::Value, S, S});
   FBlk->setLinkage(Function::LinkageTypes::InternalLinkage);
-  FBlk->addFnAttr(Attribute::NoUnwind);
   FBlk->addFnAttr(Attribute::NoInline);
+  setBlasHelperAttrs(FBlk, abi, blkAcc, /*mayAllocTmp=*/false,
+                     /*isRecursive=*/false);
 
   // Recursive helper takes the same arguments plus the caller's diagTmp buffer.
   SmallVector<Type *, 21> recTys(blkTys.begin(), blkTys.end());
@@ -3910,7 +4066,10 @@ static Function *getOrInsertTriRankKBlk(Module &M, const BlasHelperABI &abi,
       cast<Function>(M.getOrInsertFunction(recName, recFT).getCallee());
   if (FRec->empty()) {
     FRec->setLinkage(Function::LinkageTypes::InternalLinkage);
-    FRec->addFnAttr(Attribute::NoUnwind);
+    SmallVector<BlasArgAccess, 21> recAcc(blkAcc.begin(), blkAcc.end());
+    recAcc.push_back(BlasArgAccess::ReadWrite);
+    setBlasHelperAttrs(FRec, abi, recAcc, /*mayAllocTmp=*/false,
+                       /*isRecursive=*/true);
 
     Type *fpType = abi.fpType;
     IntegerType *intType = abi.intType;
@@ -4183,18 +4342,28 @@ void callTriRankKUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 13 &&
+         "TriRankKUpdate expects [layout/handle,] side, uplo, transa, diag, "
+         "m, n, alpha, dB, lddb, B, ldb, dA, ldda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 15> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank_k", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank_k", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/abi.onDevice());
   if (!F)
     return;
 
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 13 &&
-         "TriRankKUpdate expects [layout/handle,] side, uplo, transa, diag, "
-         "m, n, alpha, dB, lddb, B, ldb, dA, ldda");
   Value *lead = off ? F->getArg(0) : nullptr;
   unsigned idx = off;
   Value *side = F->getArg(idx++);
@@ -4249,17 +4418,25 @@ void callTriSolve(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 9 &&
+         "TriSolve expects [layout/handle,] uplo, trans, diag, n, nrhs, A, "
+         "lda, B, ldb");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 10> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append(
+      {S, S, S, S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 9 &&
-         "TriSolve expects [layout/handle,] uplo, trans, diag, n, nrhs, A, "
-         "lda, B, ldb");
   Value *lead = off ? F->getArg(0) : nullptr;
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
@@ -4271,54 +4448,6 @@ void callTriSolve(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *lda = F->getArg(idx++);
   Value *Bmat = F->getArg(idx++);
   Value *ldb = F->getArg(idx++);
-
-  F->addFnAttr(Attribute::NoRecurse);
-#if LLVM_VERSION_MAJOR >= 14
-  F->addFnAttr(Attribute::WillReturn);
-  F->addFnAttr(Attribute::MustProgress);
-#else
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
-  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
-#endif
-  F->addFnAttr(Attribute::NoFree);
-  if (!abi.onDevice())
-    F->addFnAttr(Attribute::NoSync);
-  bool allPtrMemArgs = !(abi.cublas() && off &&
-                         !F->getFunctionType()->getParamType(0)->isPointerTy());
-  auto markArg = [&](unsigned i, bool activePtr, bool isOutput) {
-    if (!activePtr)
-      return;
-    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
-      allPtrMemArgs = false;
-      return;
-    }
-    addFunctionNoCapture(F, i);
-    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
-  };
-  markArg(off + 0, byRef, /*isOutput=*/false); // uplo
-  markArg(off + 1, byRef, /*isOutput=*/false); // trans
-  markArg(off + 2, byRef, /*isOutput=*/false); // diag
-  markArg(off + 3, byRef, /*isOutput=*/false); // n
-  markArg(off + 4, byRef, /*isOutput=*/false); // nrhs
-  markArg(off + 5, true, /*isOutput=*/false);  // A
-  markArg(off + 6, byRef, /*isOutput=*/false); // lda
-  markArg(off + 7, true, /*isOutput=*/true);   // B
-  markArg(off + 8, byRef, /*isOutput=*/false); // ldb
-  if (allPtrMemArgs) {
-    if (!abi.onDevice()) {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesArgMemory();
-#else
-      F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-    } else {
-#if LLVM_VERSION_MAJOR >= 16
-      F->setOnlyAccessesInaccessibleMemOrArgMem();
-#else
-      F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
-#endif
-    }
-  }
 
   LLVMContext &Ctx = F->getContext();
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
@@ -4369,20 +4498,31 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve_adj_a", args,
-                                      bundles, cond);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 16 &&
+         "TriSolveAdjA expects [layout/handle,] side, uplo, transa, transaT, "
+         "diag, m, n, alpha, A, lda, X, ldx, dB, lddb, dA, ldda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 18> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S,
+              BlasArgAccess::ReadWrite, S});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve_adj_a", args, bundles,
+                            cond, acc, /*mayAllocTmp=*/abi.onDevice());
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 16 &&
-         "TriSolveAdjA expects [layout/handle,] side, uplo, transa, transaT, "
-         "diag, m, n, alpha, A, lda, X, ldx, dB, lddb, dA, ldda");
   unsigned idx = off;
   Value *side = F->getArg(idx++);
   Value *uplo = F->getArg(idx++);
@@ -4548,19 +4688,28 @@ void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_rev", args, bundles, cond);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "PotrsRev expects [layout/handle,] uplo, n, nrhs, A, lda, X, ldx, "
+         "dB, lddb, dA, ldda");
+  const BlasArgAccess scalarAcc =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({scalarAcc, scalarAcc, scalarAcc, BlasArgAccess::ReadOnly,
+              scalarAcc, BlasArgAccess::ReadOnly, scalarAcc,
+              BlasArgAccess::ReadWrite, scalarAcc, BlasArgAccess::ReadWrite,
+              scalarAcc});
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_potrs_rev", args,
+                                      bundles, cond, acc, /*mayAllocTmp=*/true);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 11 &&
-         "PotrsRev expects [layout/handle,] uplo, n, nrhs, A, lda, X, ldx, "
-         "dB, lddb, dA, ldda");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   unsigned idx = off;
@@ -4753,20 +4902,27 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_fwd", args, bundles, cond);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "PotrsFwd expects [layout/handle,] uplo, n, nrhs, A, lda, dA, ldda, "
+         "X, ldx, dB, lddb");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_potrs_fwd", args,
+                                      bundles, cond, acc, /*mayAllocTmp=*/true);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
   Value *lead = off ? F->getArg(0) : nullptr;
-  assert(F->arg_size() == off + 11 &&
-         "PotrsFwd expects [layout/handle,] uplo, n, nrhs, A, lda, dA, ldda, "
-         "X, ldx, dB, lddb");
   unsigned idx = off;
   Value *uplo = F->getArg(idx++);
   Value *n = F->getArg(idx++);
@@ -4957,8 +5113,24 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 7 &&
+         "PotrfFwd expects [layout/handle,] uplo, n, A, lda, dA, ldda, info");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess infoAcc =
+      (args[off + 6]->getType()->isPointerTy() || byRef)
+          ? BlasArgAccess::ReadOnly
+          : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 8> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append(
+      {S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S, infoAcc});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_fwd", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_fwd", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
@@ -4966,11 +5138,7 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Type *realTy = fpType->getScalarType();
   const bool isComplex = isa<FixedVectorType>(fpType);
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 7 &&
-         "PotrfFwd expects [layout/handle,] uplo, n, A, lda, dA, ldda, info");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   Value *uplo = F->getArg(off);
@@ -5248,18 +5416,25 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 6 &&
+         "PotrfRev expects [layout/handle,] uplo, n, A, lda, dA, ldda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 7> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_rev", args, bundles, cond);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_rev", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
   Type *fpType = abi.fpType;
   IntegerType *intType = abi.intType;
-  const bool byRef = abi.byRef();
   const bool cublas = abi.cublas();
-  const unsigned off = abi.hasLeadArg() ? 1 : 0;
-  assert(F->arg_size() == off + 6 &&
-         "PotrfRev expects [layout/handle,] uplo, n, A, lda, dA, ldda");
   Value *lead = off ? F->getArg(0) : nullptr;
   Value *layout = abi.cblas() ? lead : nullptr;
   Value *uplo = F->getArg(off);
