@@ -306,7 +306,7 @@ def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
                   ["x"],[len, fp, vinc<["n"]>],
                   [
                   // dot must precede scal, because scal modifies (Shadow $x)
-                  (BlasCall<"dot"> $n, $x, (Shadow $x)),
+                  (BlasCall<"dot"> $n, input<"x">, (Shadow $x)),
                   (BlasCall<"scal"> $n, $alpha, (Shadow $x))
                   ],
                   (Seq<[], []> (BlasCall<"scal"> $n, $alpha, (Shadow $x)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $x)))

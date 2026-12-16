@@ -94,14 +94,21 @@ static void scal2Tests() {
 
   init();
 
+  // The derivative with respect to alpha needs the A that scal was given,
+  // which is copied before scal overwrites it.
+  assert(foundCalls.size() > 2);
+  double *A_cache = (double *)foundCalls[0].pout_arg1;
+  cublasDcopy(handle, N, A, incA, A_cache, 1);
+  inputs[4] = BlasInfo(A_cache, N, 1);
+
   my_dscal_v2(handle, N, alpha, A, incA);
 
   inDerivative = true;
 
-  double *dalpha = (double *)foundCalls[1].pout_arg1;
+  double *dalpha = (double *)foundCalls[2].pout_arg1;
   inputs[3] = BlasInfo(dalpha, 1, 1);
 
-  cublasDdot_v2(handle, N, A, incA, dA, incA, dalpha);
+  cublasDdot_v2(handle, N, A_cache, 1, dA, incA, dalpha);
   cublasDscal_v2(handle, N, &alpha, dA, incA);
 
   checkTest(Test);
