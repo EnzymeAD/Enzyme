@@ -1620,15 +1620,14 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
   }
   os << "        if (byRef) {\n";
   int n = 0;
-  if (func == "gemv" || func == "lascl" || func == "potrs" || func == "potrf" ||
-      func == "lacpy" || func == "spmv" || func == "spr2" || func == "symv")
-    n = 1;
-  if (func == "gemm" || func == "syrk" || func == "syr2k" || func == "symm")
-    n = 2;
-  if (func == "trmv" || func == "trsv" || func == "trtrs")
-    n = 3;
-  if (func == "trmm" || func == "trsm")
-    n = 4;
+  if (callee) {
+    for (const auto &entry : callee->getArgTypeMap()) {
+      ArgType at = entry.second;
+      if (at == ArgType::trans || at == ArgType::uplo || at == ArgType::diag ||
+          at == ArgType::side)
+        n++;
+    }
+  }
   if (n != 0) {
     os << "    auto tmpF_" << func
        << " = gutils->oldFunc->getParent()->getFunction(\n"
