@@ -2721,6 +2721,19 @@ void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                      llvm::Value *cond = nullptr);
 
+/// Reverse-mode adjoint with respect to A for syrk:
+/// updates dA += alpha * (dC + dC^T) * A (trans == 'N') or
+/// dA += alpha * A * (dC + dC^T) (trans != 'N'), where dC is stored in its
+/// uplo triangle. Doubles the diagonal of dC around symm and halves it back.
+/// \p args are [layout or handle,] uplo, trans, n, k, alpha, A, lda, dC, lddc,
+/// dA, ldda.
+void callSyrkRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
 /// Reverse-mode adjoint with respect to A and B for trsm:
 /// op(A) * X = alpha * B (side == 'L') or X * op(A) = alpha * B (side == 'R').
 /// Solves dB := op(A)^{-T} * dB (or dB * op(A)^{-T}) in place, accumulates

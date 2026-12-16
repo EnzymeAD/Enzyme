@@ -31,6 +31,12 @@ entry:
   ret void
 }
 
+define void @syrk_ac(ptr %h, i32 %u, i32 %t, i32 %n, i32 %k, ptr %al, ptr %A, ptr %dA, i32 %lda, ptr %be, ptr %C, ptr %dC, i32 %ldc) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_syrk, metadata !"enzyme_const", ptr %h, i32 %u, i32 %t, i32 %n, i32 %k, metadata !"enzyme_const", ptr %al, metadata !"enzyme_dup", ptr %A, ptr %dA, i32 %lda, metadata !"enzyme_const", ptr %be, metadata !"enzyme_dup", ptr %C, ptr %dC, i32 %ldc)
+  ret void
+}
+
 define i32 @f_lacpy(ptr %h, i32 %u, i32 %m, i32 %n, ptr %A, i32 %lda, ptr %B, i32 %ldb) {
 entry:
   %r = call i32 @cublasDlacpy(ptr %h, i32 %u, i32 %m, i32 %n, ptr %A, i32 %lda, ptr %B, i32 %ldb)
@@ -76,6 +82,17 @@ entry:
 ; CHECK-NOT: llvm.memset
 ; CHECK-NOT: cublasDscal
 ; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %len.i, i32 1, ptr %byref.fp.zero.i, ptr %{{.+}}, i32 %len.i, ptr %be, ptr %{{.+}}, i32 %len.i, ptr %{{.+}}, i32 %len.i)
+; CHECK: ret void
+
+; CHECK-LABEL: define internal void @diffef_syrk.1(
+; CHECK-NOT: llvm.memset
+; CHECK: %[[syrk_side:.+]] = select i1 %{{.+}}, i32 0, i32 1
+; CHECK-NEXT: %[[syrk_m:.+]] = select i1 %{{.+}}, i32 %n, i32 %k
+; CHECK-NEXT: %[[syrk_n:.+]] = select i1 %{{.+}}, i32 %k, i32 %n
+; CHECK-NEXT: %[[syrk_dinc:.+]] = add i32 %ldc, 1
+; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n, ptr %byref.fp.two.i, ptr %"C'", i32 %[[syrk_dinc]])
+; CHECK-NEXT: call i32 @cublasDsymm_v2(ptr %h, i32 %[[syrk_side]], i32 %u, i32 %[[syrk_m]], i32 %[[syrk_n]], ptr %al, ptr %"C'", i32 %ldc, ptr %A, i32 %lda, ptr %byref.fp.one.i, ptr %"A'", i32 %lda)
+; CHECK-NEXT: call void @cublasDscal_v2(ptr %h, i32 %n, ptr %byref.fp.half.i, ptr %"C'", i32 %[[syrk_dinc]])
 ; CHECK: ret void
 
 ; CHECK-LABEL: define internal void @diffef_lacpy(
