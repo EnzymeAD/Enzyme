@@ -36,6 +36,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
@@ -3772,6 +3773,22 @@ static bool CanonicalizeGCPreserveEnds(Function &F,
   return changed;
 }
 
+/// Whether `F` has a direct call whose function type is not its callee's. The
+/// IR linker leaves such calls when it merges declarations that disagree, for
+/// example those of a Fortran routine called through implicit interfaces with
+/// different argument lists.
+static bool hasMismatchedCall(Function &F) {
+  for (Instruction &I : instructions(F)) {
+    auto *CB = dyn_cast<CallBase>(&I);
+    if (!CB)
+      continue;
+    auto *Callee = dyn_cast<Function>(CB->getCalledOperand());
+    if (Callee && Callee->getFunctionType() != CB->getFunctionType())
+      return true;
+  }
+  return false;
+}
+
 Function *PreProcessCache::preprocessForClone(Function *F,
                                               DerivativeMode mode) {
 
@@ -3886,6 +3903,15 @@ Function *PreProcessCache::preprocessForClone(Function *F,
       Call->setArgOperand(
           0, B.CreateAdd(Call->getArgOperand(0), Call->getArgOperand(1)));
     }
+  }
+
+  // InstCombine rewrites a mismatched call to its callee's function type
+  // where that is lossless (e.g. it drops extra trailing arguments passed to a
+  // definition). The pipeline that ran before Enzyme may not have included it,
+  // or the linker may have created the mismatch after it ran.
+  if (hasMismatchedCall(*NewF)) {
+    PreservedAnalyses PA = InstCombinePass().run(*NewF, FAM);
+    FAM.invalidate(*NewF, PA);
   }
 
   // Assume allocations do not return null
