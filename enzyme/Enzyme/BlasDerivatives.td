@@ -108,11 +108,11 @@ class FAdd<string _tmp=""> {
   string unused = _tmp;
 }
 
-// if !cache_A, then just use $lda.
-// if cache_A, then check $transa.
-// if $transa = 'N', then use $m.
-// else use $n
-def ld : MagicInst; // (ld $A, $transa $lda, $m, $n): 
+// (ld $A, $transa, $lda, $rowsT, $rowsN): the leading dimension of A as it is
+// passed to the derivative. That is $lda, unless A was cached: the cache is
+// contiguous, so its leading dimension is the number of rows of A, which is
+// $rowsN if $transa is 'N' and $rowsT otherwise.
+def ld : MagicInst;
 
 // placeholder name; when guardFlag and guardScalar are set on a forward-mode
 // call, skip the CPU call when that FirstUse flag has already been consumed
@@ -496,7 +496,7 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   [
                   
                   /* alpha */ (Seq<["AB", "product", "m", "n"], []>
-                      (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $k, $n), Constant<"0.0">, use<"AB">, $m),// TODO: check if last arg should be $m or $n
+                      (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, $m),
                       (FrobInnerProd<""> $m, $n, (Shadow $C), use<"AB">)),
                   /* A     */ (BlasCall<"gemm"> $layout, (Rows $transa, 
                                                     (Concat $transa, transpose<"transb">, $m, $k), 
