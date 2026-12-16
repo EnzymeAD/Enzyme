@@ -623,6 +623,9 @@ static void symvTests() {
 }
 
 static void gemmTests() {
+  // dC is scaled by beta one column (or row) at a time, so these have to be
+  // real sizes that fit the leading dimensions.
+  const int M = 6, N = 4, K = 5;
   // N means normal matrix, T means transposed
   for (char layout : { CblasRowMajor, CblasColMajor }) {
   for (auto transA : {CBLAS_TRANSPOSE::CblasNoTrans, CBLAS_TRANSPOSE::CblasTrans}) {
@@ -718,7 +721,7 @@ static void gemmTests() {
                     transB_bool ? lda : incC,
                     1.0, dB, incB);
        
-        cblas_dlascl(layout, 'G', 0, 0, 1.0, beta, M, N, dC, incC, 0 );
+        expectMatScal(layout, M, N, beta, dC, incC);
 		
         checkTest(Test);
     
@@ -791,7 +794,7 @@ static void gemmTests() {
                     transB_bool ? ( (!transA_bool) ? M : K) : incC,
                     1.0, dB, incB);
        
-        cblas_dlascl(layout, 'G', 0, 0, 1.0, beta, M, N, dC, incC, 0 );
+        expectMatScal(layout, M, N, beta, dC, incC);
 		
         checkTest(Test);
     
@@ -1305,7 +1308,7 @@ static void syrkTests() {
             for (int i = 1; i <= N; i++)
               cblas_daxpy(K, alpha * Ca(i, i), &Av(1, i), 1, &Aa(1, i), 1);
           }
-          cblas_dlascl(layout, uplo, 0, 0, 1.0, beta, N, N, dC, incC, 0);
+          expectTriScal(layout, uplo, N, beta, dC, incC);
 
           checkTest(Test);
 
@@ -2039,7 +2042,7 @@ static void symmTests() {
             
             cblas_dsymm(layout, side, uplo, M, N, alpha, A, lda, dC, incC, 1.0, dB, incB);
         
-            cblas_dlascl(layout, 'G', 0, 0, 1.0, beta, M, N, dC, incC, 0 );
+            expectMatScal(layout, M, N, beta, dC, incC);
 
             checkTest(Test);
 
@@ -2123,7 +2126,7 @@ static void symmTests() {
             
             cblas_dsymm(layout, side, uplo, M, N, alpha, cacheA, is_left(side) ? M : N, dC, incC, 1.0, dB, incB);
         
-            cblas_dlascl(layout, 'G', 0, 0, 1.0, beta, M, N, dC, incC, 0 );
+            expectMatScal(layout, M, N, beta, dC, incC);
 
             checkTest(Test);
 

@@ -255,6 +255,9 @@ static void gemvTests() {
 }
 
 static void gemmTests() {
+  // dC is scaled by beta one column (or row) at a time, so these have to be
+  // real sizes that fit the leading dimensions.
+  const int M = 6, N = 4, K = 5;
   // N means normal matrix, T means transposed
   for (char layout : { CblasRowMajor, CblasColMajor }) {
   for (auto transA : {CBLAS_TRANSPOSE::CblasNoTrans, CBLAS_TRANSPOSE::CblasTrans}) {
@@ -353,7 +356,7 @@ static void gemmTests() {
                     transB_bool ? lda : incC,
                     1.0, dB, incB);
        
-        cblas_dlascl(layout, 'G', 0, 0, 1.0, beta, M, N, dC, incC, 0);
+        expectMatScal(layout, M, N, beta, dC, incC);
 		
         checkTest(Test);
     

@@ -331,6 +331,19 @@ __attribute__((noinline))
 
 __attribute__((noinline))
 
+/* Subroutine */ void dscal_(const integer *n, const doublereal *da,
+	doublereal *dx, const integer *incx)
+{
+    if (*n <= 0 || *incx <= 0) {
+	return;
+    }
+    for (integer i = 0; i < *n; ++i) {
+	dx[i * *incx] *= *da;
+    }
+} /* dscal_ */
+
+__attribute__((noinline))
+
 /* Subroutine */ int dlascl_(char *type__, integer *kl, integer *ku, 
 	doublereal *cfrom, doublereal *cto, integer *m, integer *n, 
 	doublereal *a, integer *lda, integer *info)
