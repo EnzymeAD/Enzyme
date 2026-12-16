@@ -171,6 +171,18 @@ def ForwardDiffOp : Enzyme_Op<"fwddiff",
       return ::mlir::enzyme::detail::filterGradInputs<ForwardDiffOp, true, true,
                                                       false>(*this);
     }
+
+    /// Collect OpOperands for all shadow inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          ForwardDiffOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<ForwardDiffOp, true>(
+          *this);
+    }
   }];
 }
 
@@ -205,6 +217,17 @@ def AutoDiffOp : Enzyme_Op<"autodiff",
     ::llvm::SmallVector<::mlir::Value> getDifferentialReturns() {
       return ::mlir::enzyme::detail::filterGradInputs<AutoDiffOp, true, false,
                                                       true>(*this);
+    }
+
+    /// Collect OpOperands for all shadow and differential-return inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          AutoDiffOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow/gradient outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<AutoDiffOp, true>(*this);
     }
   }];
 }
@@ -254,6 +277,18 @@ def AutoDiffRegionOp : Enzyme_Op<"autodiff_region", [AutomaticAllocationScope]> 
                                                       false, true>(*this);
     }
 
+    /// Collect OpOperands for all shadow and differential-return inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          AutoDiffRegionOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow/gradient outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<AutoDiffRegionOp, true>(
+          *this);
+    }
+
   }];
 }
 
@@ -281,6 +316,18 @@ def ForwardDiffRegionOp : Enzyme_Op<"fwddiff_region", [AutomaticAllocationScope]
     ::llvm::SmallVector<::mlir::Value> getShadows() {
       return ::mlir::enzyme::detail::filterGradInputs<ForwardDiffRegionOp, true,
                                                       true, false>(*this);
+    }
+
+    /// Collect OpOperands for all shadow inputs.
+    ::llvm::SmallVector<::mlir::OpOperand *> getShadowOperands() {
+      return ::mlir::enzyme::detail::filterGradInputOperands<
+          ForwardDiffRegionOp, true, true, true>(*this);
+    }
+
+    /// Collect OpResults for all shadow outputs.
+    ::llvm::SmallVector<::mlir::OpResult> getShadowResults() {
+      return ::mlir::enzyme::detail::filterGradResults<ForwardDiffRegionOp,
+                                                       true>(*this);
     }
 
   }];
@@ -502,6 +549,27 @@ def BroadcastOp : Enzyme_Op<"broadcast"> {
   let builders = [
     OpBuilder<(ins "Value":$input, "ArrayRef<int64_t>":$shape)>
   ];
+}
+
+def TransposeOp : Enzyme_Op<"transpose", [Pure]> {
+  let summary = "Transpose a ranked tensor according to a dimension permutation";
+  let description = [{
+    Permutes the dimensions of a ranked tensor `input` according to
+    `permutation`, where output dimension `i` corresponds to input dimension
+    `permutation[i]`.
+  }];
+
+  let arguments = (ins AnyRankedTensor:$input, DenseI64ArrayAttr:$permutation);
+  let results = (outs AnyRankedTensor:$output);
+
+  let assemblyFormat = [{
+    $input prop-dict attr-dict `:` type($input) `->` type($output)
+  }];
+
+  let builders = [
+    OpBuilder<(ins "Value":$input, "ArrayRef<int64_t>":$permutation)>
+  ];
+  let hasFolder = 1;
 }
 
 def IgnoreDerivativesOp : Enzyme_Op<"ignore_derivatives",
