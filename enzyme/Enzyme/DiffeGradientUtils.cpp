@@ -109,7 +109,8 @@ DiffeGradientUtils *DiffeGradientUtils::CreateFromClone(
     bool strongZero, unsigned width, Function *todiff, TargetLibraryInfo &TLI,
     TypeAnalysis &TA, FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
     bool shadowReturn, bool diffeReturnArg, ArrayRef<DIFFE_TYPE> constant_args,
-    bool returnTape, bool returnPrimal, Type *additionalArg, bool omp) {
+    bool returnTape, bool returnPrimal, Type *additionalArg, bool omp,
+    bool preallocatedTape) {
   Function *oldFunc = todiff;
   assert(mode == DerivativeMode::ReverseModeGradient ||
          mode == DerivativeMode::ReverseModeCombined ||
@@ -147,7 +148,7 @@ DiffeGradientUtils *DiffeGradientUtils::CreateFromClone(
       nonconstant_values, returnvals, returnTape, returnPrimal,
       (mode == DerivativeMode::ReverseModeGradient) ? false : shadowReturn,
       prefix + oldFunc->getName(), &originalToNew,
-      /*diffeReturnArg*/ diffeReturnArg, additionalArg);
+      /*diffeReturnArg*/ diffeReturnArg, additionalArg, preallocatedTape);
 
   // Convert overwritten args from the input function to the preprocessed
   // function
@@ -183,6 +184,7 @@ DiffeGradientUtils *DiffeGradientUtils::CreateFromClone(
       Logic, newFunc, oldFunc, TLI, TA, TR, invertedPointers, constant_values,
       nonconstant_values, retType, shadowReturn, constant_args, originalToNew,
       mode, runtimeActivity, strongZero, width, omp);
+  res->preallocatedTape = preallocatedTape;
 
   return res;
 }
@@ -887,6 +889,9 @@ CallInst *DiffeGradientUtils::freeCache(BasicBlock *forwardPreheader,
                                         ConstantInt *byteSizeOfType,
                                         Value *storeInto, MDNode *InvariantMD) {
   if (!FreeMemory)
+    return nullptr;
+  // The caller owns the buffer the caches are carved out of.
+  if (preallocatedTape)
     return nullptr;
   assert(reverseBlocks.find(forwardPreheader) != reverseBlocks.end());
   assert(reverseBlocks[forwardPreheader].size());

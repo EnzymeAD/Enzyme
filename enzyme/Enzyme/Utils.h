@@ -221,6 +221,8 @@ enum class ErrorType {
   NaNError = 12,
   ShowInternalError = 12,
   NoAccumulate = 13,
+  // The memory of a derivative with a preallocated tape cannot be sized.
+  PreallocatedTape = 14,
 };
 
 extern "C" {
@@ -232,6 +234,9 @@ extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
 extern llvm::cl::opt<bool> EnzymeRuntimeError;
+/// Take the memory of loop caches from a buffer the caller supplies, instead
+/// of allocating it in the generated code.
+extern llvm::cl::opt<bool> EnzymePreallocatedTape;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -255,6 +260,61 @@ llvm::Value *CreateAllocation(llvm::IRBuilder<> &B, llvm::Type *T,
                               llvm::Instruction **ZeroMem = nullptr,
                               bool isDefault = false);
 llvm::CallInst *CreateDealloc(llvm::IRBuilder<> &B, llvm::Value *ToFree);
+
+/// With EnzymePreallocatedTape, request the memory of a loop cache of
+/// \p Count elements of type \p T. This emits a call to the placeholder
+/// `__enzyme_tape_alloc(bytes)`, which FinalizePreallocatedTape resolves.
+llvm::CallInst *CreatePreallocatedTapeAllocation(llvm::IRBuilder<> &B,
+                                                 llvm::Type *T,
+                                                 llvm::Value *Count,
+                                                 const llvm::Twine &Name);
+
+/// Report that a loop cache cannot be preallocated. \p I locates the cache or
+/// its loop.
+void EmitPreallocatedTapeFailure(llvm::Instruction *I, const llvm::Twine &Msg);
+
+/// Metadata on the allocations that CreateAllocation and CreateReAllocation
+/// create while EnzymeTagAllocations is set, i.e. the allocations that Enzyme
+/// adds for its own storage. With a preallocated tape, any that remains in a
+/// derivative is an error.
+constexpr const char *EnzymeAllocationMD = "enzyme_allocation";
+
+/// Set while a derivative with a preallocated tape is created.
+extern bool EnzymeTagAllocations;
+
+constexpr const char *PreallocatedTapeBufferAttr = "enzyme_tapebuffer";
+/// Function attribute that names the function which computes the number of
+/// bytes that last parameter must point to.
+constexpr const char *PreallocatedTapeSizeAttr = "enzyme_tapesize";
+/// Function attribute that marks such a size function.
+constexpr const char *PreallocatedTapeSizeFnAttr = "enzyme_tapesize_fn";
+
+/// The function that computes the size of the cache buffer of the generated
+/// function \p F, or nullptr if \p F takes no cache buffer, or is still under
+/// construction.
+llvm::Function *getPreallocatedTapeSizeFunction(llvm::Function *F);
+
+/// If the generated function \p Callee takes a cache buffer, create the buffer
+/// to pass to it at \p B, for a call with the arguments \p Args (all but the
+/// buffer). The memory comes out of the buffer of the calling function. Returns
+/// nullptr if \p Callee takes no cache buffer.
+llvm::Value *CreateNestedTapeBuffer(llvm::IRBuilder<> &B, llvm::Value *Callee,
+                                    llvm::ArrayRef<llvm::Value *> Args,
+                                    llvm::Instruction *Loc);
+
+/// Resolve the placeholder cache allocations of \p F.
+///
+/// The size of every cache is computed in the entry block, from the arguments
+/// of \p F only. The caches are then carved out of a single buffer, which is
+/// the last parameter of \p F (see PreallocatedTapeBufferAttr). A second
+/// function `<F>.tapesize`, with the parameters of \p F except the buffer,
+/// returns the number of bytes the buffer must have, so that a caller can
+/// allocate it before calling \p F. It is named by the
+/// PreallocatedTapeSizeAttr attribute of \p F.
+///
+/// A cache whose size is not a function of the arguments alone, or which is
+/// allocated inside a loop, is an error.
+void FinalizePreallocatedTape(llvm::Function &F, bool preallocatedTape);
 void ZeroMemory(llvm::IRBuilder<> &Builder, llvm::Type *T, llvm::Value *obj,
                 bool isTape);
 

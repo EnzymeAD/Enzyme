@@ -6484,7 +6484,8 @@ public:
               /*return is used*/ subretused, shadowReturnUsed, nextTypeInfo,
               subsequent_calls_may_write, overwritten_args, nowrite_shadows,
               false, gutils->runtimeActivity, gutils->strongZero,
-              gutils->getWidth(), gutils->AtomicAdd);
+              gutils->getWidth(), gutils->AtomicAdd, /*omp*/ false,
+              gutils->preallocatedTape);
           if (Mode == DerivativeMode::ReverseModePrimal) {
             assert(augmentedReturn);
             auto subaugmentations =
@@ -6563,6 +6564,10 @@ public:
           assert(0 && "calling with wrong number of arguments");
           exit(1);
         }
+
+        if (auto tapebuffer =
+                CreateNestedTapeBuffer(BuilderZ, newcalled, pre_args, newCall))
+          pre_args.push_back(tapebuffer);
 
         if (pre_args.size() != FT->getNumParams())
           goto badaugmentedfn;
@@ -6865,7 +6870,8 @@ public:
             truetape->setMetadata("enzyme_mustcache",
                                   MDNode::get(truetape->getContext(), {}));
 
-            CreateDealloc(BuilderZ, tape);
+            if (!gutils->preallocatedTape)
+              CreateDealloc(BuilderZ, tape);
             tape = truetape;
           } else {
             // Defer loading and freeing the heap-allocated tape until the
@@ -6961,7 +6967,8 @@ public:
               .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
-              .strongZero = gutils->strongZero},
+              .strongZero = gutils->strongZero,
+              .preallocatedTape = gutils->preallocatedTape},
           TR.analyzer->interprocedural, subdata);
       if (!newcalled)
         return;
@@ -7018,7 +7025,9 @@ public:
                        deferredTapeType,
                        cast<PointerType>(ntape->getType())->getAddressSpace()));
         auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
-        CreateDealloc(Builder2, ntape);
+        // A preallocated tape is in the tape buffer.
+        if (!gutils->preallocatedTape)
+          CreateDealloc(Builder2, ntape);
         ntape = truetape;
       }
       args.push_back(ntape);
@@ -7047,6 +7056,10 @@ public:
       assert(0 && "calling with wrong number of arguments");
       exit(1);
     }
+
+    if (auto tapebuffer =
+            CreateNestedTapeBuffer(Builder2, newcalled, args, newCall))
+      args.push_back(tapebuffer);
 
     if (args.size() != FT->getNumParams())
       goto badfn;

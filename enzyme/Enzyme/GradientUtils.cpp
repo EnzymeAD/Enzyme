@@ -4631,7 +4631,8 @@ GradientUtils *GradientUtils::CreateFromClone(
     Function *todiff, TargetLibraryInfo &TLI, TypeAnalysis &TA,
     FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
     ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed, bool shadowReturnUsed,
-    std::map<AugmentedStruct, int> &returnMapping, bool omp) {
+    std::map<AugmentedStruct, int> &returnMapping, bool omp,
+    bool preallocatedTape) {
   Function *oldFunc = todiff;
 
   // Since this is forward pass this should always return the tape (at index 0)
@@ -4673,7 +4674,7 @@ GradientUtils *GradientUtils::CreateFromClone(
       constant_args, constant_values, nonconstant_values, returnvals,
       /*returnTape*/ true, /*returnPrimal*/ returnUsed,
       /*returnShadow*/ shadowReturnUsed, prefix, &originalToNew,
-      /*diffeReturnArg*/ false, /*additionalArg*/ nullptr);
+      /*diffeReturnArg*/ false, /*additionalArg*/ nullptr, preallocatedTape);
 
   // Convert overwritten args from the input function to the preprocessed
   // function
@@ -4710,6 +4711,7 @@ GradientUtils *GradientUtils::CreateFromClone(
       nonconstant_values, retType, shadowReturnUsed, constant_args,
       originalToNew, DerivativeMode::ReverseModePrimal, runtimeActivity,
       strongZero, width, omp);
+  res->preallocatedTape = preallocatedTape;
   return res;
 }
 

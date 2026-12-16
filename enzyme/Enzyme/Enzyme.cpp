@@ -481,6 +481,8 @@ public:
   struct Options {
     Value *differet;
     Value *tape;
+    Value *tapeBuffer;
+    bool preallocatedTape;
     Value *dynamic_interface;
     Value *trace;
     Value *observations;
@@ -520,6 +522,8 @@ public:
 
     Value *differet = nullptr;
     Value *tape = nullptr;
+    Value *tapeBuffer = nullptr;
+    bool preallocatedTape = EnzymePreallocatedTape;
     Value *dynamic_interface = nullptr;
     Value *trace = nullptr;
     Value *observations = nullptr;
@@ -781,6 +785,11 @@ public:
           assert(!sizeOnly);
           tape = CI->getArgOperand(i);
           tapeIsPointer = true;
+        } else if (*metaString == "enzyme_tapebuffer") {
+          tapeBuffer = CI->getArgOperand(i);
+          preallocatedTape = true;
+        } else if (*metaString == "enzyme_preallocated_tape") {
+          preallocatedTape = true;
         } else if (*metaString == "enzyme_nofree") {
           assert(!sizeOnly);
           freeMemory = false;
@@ -1095,6 +1104,8 @@ public:
 
     return Options({differet,
                     tape,
+                    tapeBuffer,
+                    preallocatedTape,
                     dynamic_interface,
                     trace,
                     observations,
@@ -1444,6 +1455,18 @@ public:
     auto primalReturn = options.primalReturn;
     auto subsequent_calls_may_write = options.subsequent_calls_may_write;
 
+    // `__enzyme_tapesize`, `__enzyme_augmenttapesize` and
+    // `__enzyme_reversetapesize` take the arguments of `__enzyme_autodiff`,
+    // `__enzyme_augmentfwd` and `__enzyme_reverse`, and return the number of
+    // bytes the memory passed after `enzyme_tapebuffer` must have.
+    bool tapeSizeOnly = false;
+    if (auto CB = dyn_cast<CallBase>(CI))
+      if (auto called = CB->getCalledFunction())
+        tapeSizeOnly = called->getName().contains("__enzyme_tapesize") ||
+                       called->getName().contains("__enzyme_augmenttapesize") ||
+                       called->getName().contains("__enzyme_reversetapesize");
+    bool preallocatedTape = options.preallocatedTape || tapeSizeOnly;
+
     auto TT = Triple(CI->getModule()->getTargetTriple());
     bool AtomicAdd = isGPUArch(TT);
 
@@ -1560,7 +1583,8 @@ public:
                             .forceAnonymousTape = false,
                             .typeInfo = type_args,
                             .runtimeActivity = options.runtimeActivity,
-                            .strongZero = options.strongZero},
+                            .strongZero = options.strongZero,
+                            .preallocatedTape = preallocatedTape},
           TA, /*augmented*/ nullptr);
       break;
     case DerivativeMode::ReverseModePrimal:
@@ -1577,7 +1601,8 @@ public:
           context, fn, retType, constants, TA, returnUsed, shadowReturnUsed,
           type_args, subsequent_calls_may_write, overwritten_args,
           nowrite_shadows, forceAnonymousTape, options.runtimeActivity,
-          options.strongZero, width, /*atomicAdd*/ AtomicAdd);
+          options.strongZero, width, /*atomicAdd*/ AtomicAdd, /*omp*/ false,
+          preallocatedTape);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
         // A tape kept in heap memory is returned as a pointer, which the
@@ -1633,7 +1658,8 @@ public:
                                                     aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
-                              .strongZero = options.strongZero},
+                              .strongZero = options.strongZero,
+                              .preallocatedTape = preallocatedTape},
             TA, aug);
     }
     }
@@ -1698,6 +1724,52 @@ public:
       }
       assert(tape->getType() == tapeType);
       args.push_back(tape);
+    }
+
+    if (tapeSizeOnly) {
+      Value *size = ConstantInt::get(CI->getType(), 0);
+      if (auto SizeF = getPreallocatedTapeSizeFunction(newFunc)) {
+        if (args.size() != SizeF->arg_size()) {
+          EmitFailure("TooFewArguments", CI->getDebugLoc(), CI,
+                      "Wrong number of arguments passed to ", *CI);
+          return false;
+        }
+        for (size_t i = 0; i < args.size(); i++)
+          if (args[i]->getType() != SizeF->getArg(i)->getType()) {
+            EmitFailure("BadArgumentType", CI->getDebugLoc(), CI,
+                        "Incorrect argument type passed to ", *CI, " at index ",
+                        i);
+            return false;
+          }
+        size = Builder.CreateZExtOrTrunc(Builder.CreateCall(SizeF, args),
+                                         CI->getType());
+      }
+      CI->replaceAllUsesWith(size);
+      CI->eraseFromParent();
+      return true;
+    }
+    if (newFunc->hasFnAttribute(PreallocatedTapeBufferAttr)) {
+      auto bufTy =
+          newFunc->getFunctionType()->getParamType(newFunc->arg_size() - 1);
+      if (options.tapeBuffer) {
+        args.push_back(Builder.CreatePointerCast(options.tapeBuffer, bufTy));
+      } else {
+        // Only a function that needs no caches may go without a buffer.
+        bool needed = true;
+        if (auto SizeF = getPreallocatedTapeSizeFunction(newFunc))
+          if (auto RI =
+                  dyn_cast<ReturnInst>(SizeF->getEntryBlock().getTerminator()))
+            if (auto C = dyn_cast<ConstantInt>(RI->getReturnValue()))
+              needed = !C->isZero();
+        if (needed) {
+          EmitFailure("NoTapeBuffer", CI->getDebugLoc(), CI,
+                      "The derivative needs memory for its loop caches, pass "
+                      "it after enzyme_tapebuffer in ",
+                      *CI);
+          return false;
+        }
+        args.push_back(Constant::getNullValue(bufTy));
+      }
     }
 
     if (EnzymePrint) {
@@ -2078,6 +2150,8 @@ public:
               Fn->getName().contains("__enzyme_fwdsplit") ||
               Fn->getName().contains("__enzyme_augmentfwd") ||
               Fn->getName().contains("__enzyme_augmentsize") ||
+              Fn->getName().contains("__enzyme_tapesize") ||
+              Fn->getName().contains("__enzyme_augmenttapesize") ||
               Fn->getName().contains("__enzyme_reverse") ||
               Fn->getName().contains("__enzyme_truncate") ||
               Fn->getName().contains("__enzyme_batch") ||
@@ -2437,6 +2511,15 @@ public:
           enableEnzyme = true;
           sizeOnly = true;
           derivativeMode = DerivativeMode::ReverseModePrimal;
+        } else if (Fn->getName().contains("__enzyme_tapesize")) {
+          enableEnzyme = true;
+          derivativeMode = DerivativeMode::ReverseModeCombined;
+        } else if (Fn->getName().contains("__enzyme_augmenttapesize")) {
+          enableEnzyme = true;
+          derivativeMode = DerivativeMode::ReverseModePrimal;
+        } else if (Fn->getName().contains("__enzyme_reversetapesize")) {
+          enableEnzyme = true;
+          derivativeMode = DerivativeMode::ReverseModeGradient;
         } else if (Fn->getName().contains("__enzyme_reverse")) {
           enableEnzyme = true;
           derivativeMode = DerivativeMode::ReverseModeGradient;

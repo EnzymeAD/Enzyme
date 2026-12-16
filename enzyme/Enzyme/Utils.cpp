@@ -36,12 +36,17 @@
 #endif
 
 #include "TypeAnalysis/TBAA.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
@@ -64,6 +69,11 @@ extern "C" {
 LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                    const void *, LLVMValueRef,
                                    LLVMBuilderRef) = nullptr;
+llvm::cl::opt<bool> EnzymePreallocatedTape(
+    "enzyme-preallocated-tape", cl::init(false), cl::Hidden,
+    cl::desc("Take the memory of loop caches from a buffer supplied by the "
+             "caller, instead of allocating it"));
+
 LLVMValueRef (*CustomAllocator)(LLVMBuilderRef, LLVMTypeRef,
                                 /*Count*/ LLVMValueRef,
                                 /*Align*/ LLVMValueRef, uint8_t,
@@ -961,7 +971,517 @@ llvm::Value *CreateReAllocation(llvm::IRBuilder<> &B, llvm::Value *prev,
                    idxs, Name);
   if (caller)
     *caller = realloccall;
+  if (EnzymeTagAllocations)
+    realloccall->setMetadata(EnzymeAllocationMD,
+                             MDNode::get(realloccall->getContext(), {}));
   return realloccall;
+}
+
+bool EnzymeTagAllocations = false;
+
+static const char *const PreallocatedTapeAllocName = "__enzyme_tape_alloc";
+/// Alignment of every cache carved out of the buffer, and so the alignment the
+/// buffer itself needs.
+static const uint64_t PreallocatedTapeAlign = 16;
+
+CallInst *CreatePreallocatedTapeAllocation(IRBuilder<> &B, llvm::Type *T,
+                                           Value *Count, const Twine &Name) {
+  auto &M = *B.GetInsertBlock()->getParent()->getParent();
+  auto &Ctx = M.getContext();
+  auto i64 = Type::getInt64Ty(Ctx);
+  auto ptrTy = getInt8PtrTy(Ctx);
+
+  uint64_t elSize = M.getDataLayout().getTypeAllocSizeInBits(T) / 8;
+  Value *bytes = B.CreateMul(B.CreateZExtOrTrunc(Count, i64),
+                             ConstantInt::get(i64, elSize), "",
+                             /*NUW*/ true, /*NSW*/ true);
+
+  auto FT = FunctionType::get(ptrTy, {i64}, /*isVarArg*/ false);
+  auto callee = M.getOrInsertFunction(PreallocatedTapeAllocName, FT);
+  if (auto F = dyn_cast<Function>(callee.getCallee())) {
+    F->addFnAttr(Attribute::NoUnwind);
+    F->addRetAttr(Attribute::NoAlias);
+    F->addRetAttr(Attribute::NonNull);
+  }
+  auto call = B.CreateCall(callee, {bytes}, Name);
+  call->addRetAttr(Attribute::NoAlias);
+  call->addRetAttr(Attribute::NonNull);
+  return call;
+}
+
+void EmitPreallocatedTapeFailure(Instruction *I, const Twine &Msg) {
+  std::string str = Msg.str();
+  if (CustomErrorHandler) {
+    CustomErrorHandler(str.c_str(), wrap(I), ErrorType::PreallocatedTape,
+                       nullptr, nullptr, nullptr);
+    return;
+  }
+  EmitFailure("PreallocatedTape", I->getDebugLoc(), I, str);
+}
+
+/// Recreate \p V with \p B from values that exist at the entry of a function:
+/// constants, arguments (as mapped by \p mapArg), arithmetic on those, and
+/// loads through a read-only pointer argument. Returns nullptr, and sets
+/// \p blocker to the value that prevented it, when \p V depends on anything
+/// else.
+static Value *recreateFromArguments(
+    Value *V, IRBuilder<> &B, DenseMap<Value *, Value *> &done,
+    llvm::function_ref<Value *(Argument *)> mapArg, Value *&blocker) {
+  if (isa<Constant>(V))
+    return V;
+  if (auto A = dyn_cast<Argument>(V))
+    return mapArg(A);
+  auto found = done.find(V);
+  if (found != done.end())
+    return found->second;
+
+  auto I = dyn_cast<Instruction>(V);
+  if (!I) {
+    blocker = V;
+    return nullptr;
+  }
+
+  bool legal = isa<BinaryOperator>(I) || isa<CastInst>(I) ||
+               isa<GetElementPtrInst>(I) || isa<SelectInst>(I) ||
+               isa<CmpInst>(I) || isa<ExtractValueInst>(I) ||
+               isa<FreezeInst>(I);
+  if (auto II = dyn_cast<IntrinsicInst>(I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::umax:
+    case Intrinsic::umin:
+    case Intrinsic::smax:
+    case Intrinsic::smin:
+    case Intrinsic::abs:
+      legal = true;
+      break;
+    default:
+      break;
+    }
+  }
+  if (auto LI = dyn_cast<LoadInst>(I)) {
+    // The value in memory at the entry of the function is the one loaded
+    // later only if nothing writes to it in between. Accept memory that the
+    // function reaches through an argument it may not write through. This
+    // assumes that no other argument aliases it.
+    auto base = getBaseObject(LI->getPointerOperand());
+    if (auto A = dyn_cast<Argument>(base))
+      legal = !LI->isVolatile() && LI->getPointerAddressSpace() == 0 &&
+              A->onlyReadsMemory();
+  }
+  if (auto CI = dyn_cast<CallInst>(I)) {
+    // The size of the cache buffer of a callee. It reads memory only through
+    // the pointer arguments that are not marked readnone; for those the
+    // condition on loads above applies.
+    auto callee = CI->getCalledFunction();
+    if (callee && callee->hasFnAttribute(PreallocatedTapeSizeFnAttr)) {
+      legal = true;
+      for (unsigned i = 0; i < CI->arg_size(); i++) {
+        auto arg = CI->getArgOperand(i);
+        if (!arg->getType()->isPointerTy() ||
+            callee->hasParamAttribute(i, Attribute::ReadNone) ||
+            callee->getArg(i)->use_empty())
+          continue;
+        auto A = dyn_cast<Argument>(getBaseObject(arg));
+        if (!A || !A->onlyReadsMemory()) {
+          blocker = arg;
+          return nullptr;
+        }
+      }
+    }
+  }
+  if (!legal) {
+    blocker = V;
+    return nullptr;
+  }
+
+  Function *sizeCallee = nullptr;
+  if (auto CI = dyn_cast<CallInst>(I))
+    if (auto callee = CI->getCalledFunction())
+      if (callee->hasFnAttribute(PreallocatedTapeSizeFnAttr))
+        sizeCallee = callee;
+
+  SmallVector<Value *, 4> ops;
+  for (auto &op : I->operands()) {
+    // The callee of an intrinsic.
+    if (isa<Function>(op)) {
+      ops.push_back(op);
+      continue;
+    }
+    auto nop = recreateFromArguments(op, B, done, mapArg, blocker);
+    if (!nop) {
+      // An argument that the size function of a callee does not use, such as
+      // the tape of its reverse pass, need not exist at the entry.
+      if (sizeCallee && op.getOperandNo() < sizeCallee->arg_size() &&
+          sizeCallee->getArg(op.getOperandNo())->use_empty()) {
+        blocker = nullptr;
+        ops.push_back(PoisonValue::get(op->getType()));
+        continue;
+      }
+      return nullptr;
+    }
+    ops.push_back(nop);
+  }
+  auto NI = I->clone();
+  for (size_t i = 0; i < ops.size(); i++)
+    NI->setOperand(i, ops[i]);
+  // Flags that held at the original position need not hold at the entry.
+  NI->dropPoisonGeneratingFlags();
+  NI->dropUnknownNonDebugMetadata();
+  B.Insert(NI, I->getName());
+  done[V] = NI;
+  return NI;
+}
+
+Function *getPreallocatedTapeSizeFunction(Function *F) {
+  if (!F->hasFnAttribute(PreallocatedTapeSizeAttr))
+    return nullptr;
+  return F->getParent()->getFunction(
+      F->getFnAttribute(PreallocatedTapeSizeAttr).getValueAsString());
+}
+
+Value *CreateNestedTapeBuffer(IRBuilder<> &B, Value *Callee,
+                              ArrayRef<Value *> Args, Instruction *Loc) {
+  auto F = dyn_cast<Function>(Callee);
+  if (!F || !F->hasFnAttribute(PreallocatedTapeBufferAttr))
+    return nullptr;
+  auto ptrTy = F->getFunctionType()->getParamType(F->arg_size() - 1);
+  auto SizeF = getPreallocatedTapeSizeFunction(F);
+  if (!SizeF) {
+    EmitPreallocatedTapeFailure(Loc, "cannot preallocate the loop caches of " +
+                                         F->getName() +
+                                         ": the function is recursive");
+    return Constant::getNullValue(ptrTy);
+  }
+  // Most callees need no caches at all.
+  if (auto RI = dyn_cast<ReturnInst>(SizeF->getEntryBlock().getTerminator()))
+    if (auto C = dyn_cast<ConstantInt>(RI->getReturnValue()))
+      if (C->isZero())
+        return Constant::getNullValue(ptrTy);
+  auto size = B.CreateCall(SizeF, Args, "subtapesize");
+  auto buffer = CreatePreallocatedTapeAllocation(
+      B, Type::getInt8Ty(F->getContext()), size, "subtapebuffer");
+  return B.CreatePointerCast(buffer, ptrTy);
+}
+
+void FinalizePreallocatedTape(Function &F, bool preallocatedTape) {
+  Module &M = *F.getParent();
+  auto &Ctx = M.getContext();
+  auto i64 = Type::getInt64Ty(Ctx);
+  auto i8 = Type::getInt8Ty(Ctx);
+
+  if (preallocatedTape) {
+    // All memory of the derivative has to come out of the buffer. Reject every
+    // allocation that Enzyme added for itself (a cache that could not be
+    // preallocated, a stack allocation that has to outlive the forward pass,
+    // a temporary of a derivative rule, ...).
+    SmallVector<CallInst *, 4> dynamic;
+    for (auto &BB : F)
+      for (auto &I : BB)
+        if (auto CI = dyn_cast<CallInst>(&I))
+          if (CI->getMetadata(EnzymeAllocationMD))
+            dynamic.push_back(CI);
+    // The exception is a stack allocation that Enzyme moved to the heap to
+    // keep it alive for the reverse pass: like a cache, it is a part of the
+    // buffer, with the size checks below. The reverse pass does not free it.
+    if (F.hasFnAttribute(PreallocatedTapeBufferAttr)) {
+      SmallVector<CallInst *, 4> remaining;
+      for (auto CI : dynamic) {
+        auto callee = CI->getCalledFunction();
+        if (!CI->getMetadata("enzyme_fromstack") || !callee ||
+            callee->getName() != "malloc" || CI->arg_size() != 1 ||
+            CI->getArgOperand(0)->getType() != i64) {
+          remaining.push_back(CI);
+          continue;
+        }
+        SmallVector<Instruction *, 1> frees;
+        for (auto U : CI->users())
+          if (auto UC = dyn_cast<CallInst>(U))
+            if (UC->getMetadata("enzyme_cache_free"))
+              frees.push_back(UC);
+        for (auto UC : frees)
+          UC->eraseFromParent();
+        IRBuilder<> AB(CI);
+        auto alloc =
+            CreatePreallocatedTapeAllocation(AB, i8, CI->getArgOperand(0), "");
+        alloc->setDebugLoc(CI->getDebugLoc());
+        alloc->takeName(CI);
+        CI->replaceAllUsesWith(alloc);
+        CI->eraseFromParent();
+      }
+      dynamic = std::move(remaining);
+    }
+    for (auto CI : dynamic) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "cannot preallocate the memory of " << F.getName()
+         << ": the derivative allocates memory dynamically";
+      if (CI->getMetadata("enzyme_fromstack"))
+        ss << " (a stack allocation that has to stay alive for the reverse "
+              "pass)";
+      ss << ": " << *CI;
+      EmitPreallocatedTapeFailure(CI, ss.str());
+    }
+  }
+
+  SmallVector<CallInst *, 4> allocs;
+  if (auto AllocF = M.getFunction(PreallocatedTapeAllocName))
+    for (auto &BB : F)
+      for (auto &I : BB)
+        if (auto CI = dyn_cast<CallInst>(&I))
+          if (CI->getCalledFunction() == AllocF)
+            allocs.push_back(CI);
+
+  std::string fnName = F.getName().str();
+
+  Argument *buffer = nullptr;
+  if (F.hasFnAttribute(PreallocatedTapeBufferAttr)) {
+    buffer = F.getArg(F.arg_size() - 1);
+  } else {
+    // A function that takes no buffer, as it was differentiated without a
+    // preallocated tape.
+    for (auto CI : allocs) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "cannot preallocate a loop cache of " << fnName
+         << ": the function takes no tape buffer: " << *CI;
+      EmitPreallocatedTapeFailure(CI, ss.str());
+    }
+    return;
+  }
+
+  DominatorTree DT(F);
+  LoopInfo LI(DT);
+
+  IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+  DenseMap<Value *, Value *> done;
+  auto sameArg = [](Argument *A) -> Value * { return A; };
+
+  // Loops that contain an allocation, for their trip counts.
+  std::unique_ptr<TargetLibraryInfoImpl> TLII;
+  std::unique_ptr<TargetLibraryInfo> TLI;
+  std::unique_ptr<AssumptionCache> AC;
+  std::unique_ptr<ScalarEvolution> SE;
+  auto getSE = [&]() -> ScalarEvolution & {
+    if (!SE) {
+      TLII =
+          std::make_unique<TargetLibraryInfoImpl>(Triple(M.getTargetTriple()));
+      TLI = std::make_unique<TargetLibraryInfo>(*TLII);
+      AC = std::make_unique<AssumptionCache>(F);
+      SE = std::make_unique<ScalarEvolution>(F, *TLI, *AC, DT, LI);
+    }
+    return *SE;
+  };
+
+  // The number of iterations of L as a value in the entry block, or nullptr
+  // (with the reason in why) if it is not a function of the arguments.
+  DenseMap<Loop *, Value *> tripCounts;
+  auto tripCount = [&](Loop *L, std::string &why) -> Value * {
+    auto found = tripCounts.find(L);
+    if (found != tripCounts.end())
+      return found->second;
+    auto preheader = L->getLoopPreheader();
+    if (!preheader) {
+      why = "an enclosing loop has no preheader";
+      return nullptr;
+    }
+    auto &SEV = getSE();
+    auto BTC = SEV.getBackedgeTakenCount(L);
+    if (isa<SCEVCouldNotCompute>(BTC) || !BTC->getType()->isIntegerTy()) {
+      why = "the trip count of an enclosing loop is not known before the "
+            "loop runs";
+      return nullptr;
+    }
+#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
+    SCEVExpander Exp(SEV, "tapetrip");
+#else
+    SCEVExpander Exp(SEV, M.getDataLayout(), "tapetrip");
+#endif
+    auto inLoop =
+        Exp.expandCodeFor(BTC, BTC->getType(), preheader->getTerminator());
+    Value *blocker = nullptr;
+    auto atEntry = recreateFromArguments(inLoop, B, done, sameArg, blocker);
+    if (!atEntry) {
+      raw_string_ostream ss(why);
+      ss << "the trip count of an enclosing loop is not a function of the "
+            "arguments alone, it depends on "
+         << *blocker;
+      return nullptr;
+    }
+    // One more than the number of backedges taken. A guarded loop that does
+    // not run can give a negative count.
+    Value *count = B.CreateAdd(B.CreateSExtOrTrunc(atEntry, i64),
+                               ConstantInt::get(i64, 1));
+    count = B.CreateSelect(B.CreateICmpSLT(count, ConstantInt::get(i64, 0)),
+                           ConstantInt::get(i64, 0), count, "tapetrips");
+    tripCounts[L] = count;
+    return count;
+  };
+
+  // The number of the current iteration of L, counting from zero.
+  auto iteration = [&](Loop *L) -> Value * {
+    if (auto iv = L->getCanonicalInductionVariable())
+      if (iv->getType()->isIntegerTy())
+        return iv;
+    auto header = L->getHeader();
+    IRBuilder<> HB(&*header->begin());
+    auto iv = HB.CreatePHI(i64, 2, "tapeiv");
+    HB.SetInsertPoint(&*header->getFirstInsertionPt());
+    auto next = HB.CreateNUWAdd(iv, ConstantInt::get(i64, 1), "tapeiv.next");
+    for (auto pred : predecessors(header))
+      iv->addIncoming(L->contains(pred) ? (Value *)next
+                                        : (Value *)ConstantInt::get(i64, 0),
+                      pred);
+    return iv;
+  };
+
+  // The offset of each allocation in the buffer, and the size of the buffer.
+  // An allocation in a loop has one slot per iteration: `stride` bytes apart,
+  // selected by `slot`.
+  struct Placement {
+    Value *offset;
+    Value *stride;
+    SmallVector<std::pair<Loop *, Value *>, 2> nest;
+  };
+  SmallVector<Placement, 4> placements;
+  Value *total = ConstantInt::get(i64, 0);
+  bool failed = false;
+  for (auto CI : allocs) {
+    Value *blocker = nullptr;
+    auto bytes =
+        recreateFromArguments(CI->getArgOperand(0), B, done, sameArg, blocker);
+    if (!bytes) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "cannot preallocate memory of " << fnName
+         << ": its size is not a function of the arguments alone, it "
+            "depends on "
+         << *blocker;
+      EmitPreallocatedTapeFailure(CI, ss.str());
+      failed = true;
+      continue;
+    }
+    // Round up, so that every allocation is aligned.
+    bytes = B.CreateAnd(
+        B.CreateAdd(bytes, ConstantInt::get(i64, PreallocatedTapeAlign - 1)),
+        ConstantInt::get(i64, ~(PreallocatedTapeAlign - 1)));
+
+    // The enclosing loops, outermost first.
+    Placement P{total, bytes, {}};
+    Value *slots = nullptr;
+    std::string why;
+    SmallVector<Loop *, 2> loops;
+    for (auto L = LI.getLoopFor(CI->getParent()); L; L = L->getParentLoop())
+      loops.insert(loops.begin(), L);
+    for (auto L : loops) {
+      auto count = tripCount(L, why);
+      if (!count)
+        break;
+      P.nest.push_back({L, count});
+      slots = slots ? B.CreateMul(slots, count, "", /*NUW*/ true, /*NSW*/ true)
+                    : count;
+    }
+    if (!why.empty()) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "cannot preallocate memory of " << fnName
+         << " that is allocated once per iteration of a loop: " << why << ": "
+         << *CI;
+      EmitPreallocatedTapeFailure(CI, ss.str());
+      failed = true;
+      continue;
+    }
+    if (slots)
+      bytes = B.CreateMul(bytes, slots, "", /*NUW*/ true, /*NSW*/ true);
+    placements.push_back(P);
+    total = B.CreateAdd(total, bytes, "tapesize");
+  }
+  if (failed)
+    return;
+
+  if (!allocs.empty()) {
+    buffer->addAttr(Attribute::NonNull);
+    buffer->addAttr(
+        Attribute::getWithAlignment(Ctx, Align(PreallocatedTapeAlign)));
+  }
+
+  for (size_t i = 0; i < allocs.size(); i++) {
+    auto CI = allocs[i];
+    auto &P = placements[i];
+    Value *cache;
+    if (P.nest.empty()) {
+      cache = B.CreateInBoundsGEP(i8, buffer, P.offset);
+    } else {
+      IRBuilder<> LB(CI);
+      Value *slot = nullptr;
+      for (auto &pair : P.nest) {
+        Value *iv = LB.CreateZExtOrTrunc(iteration(pair.first), i64);
+        slot = slot ? LB.CreateAdd(LB.CreateMul(slot, pair.second), iv) : iv;
+      }
+      cache = LB.CreateInBoundsGEP(
+          i8, buffer, LB.CreateAdd(P.offset, LB.CreateMul(slot, P.stride)));
+    }
+    cache->takeName(CI);
+    CI->replaceAllUsesWith(cache);
+    CI->eraseFromParent();
+  }
+
+  // The same computation as a function of its own, for the caller to size the
+  // buffer with. It takes the parameters of F except the buffer.
+  SmallVector<Type *, 4> params;
+  for (auto &A : F.args())
+    if (&A != buffer)
+      params.push_back(A.getType());
+  auto SizeF = Function::Create(FunctionType::get(i64, params, false),
+                                GlobalValue::InternalLinkage,
+                                F.getName() + ".tapesize", &M);
+  for (auto &NA : SizeF->args()) {
+    auto &A = *F.getArg(NA.getArgNo());
+    NA.setName(A.getName());
+    for (auto attr : {Attribute::ReadOnly, Attribute::ReadNone,
+                      Attribute::NoAlias, Attribute::NonNull})
+      if (A.hasAttribute(attr))
+        NA.addAttr(attr);
+    if (auto deref = A.getDereferenceableBytes())
+      NA.addAttr(Attribute::getWithDereferenceableBytes(Ctx, deref));
+    if (A.getType()->isPointerTy())
+      if (auto align = A.getParamAlign())
+        NA.addAttr(Attribute::getWithAlignment(Ctx, *align));
+  }
+  SizeF->addFnAttr(Attribute::NoUnwind);
+  SizeF->addFnAttr(Attribute::WillReturn);
+  SizeF->addFnAttr(PreallocatedTapeSizeFnAttr);
+  SizeF->setOnlyReadsMemory();
+  IRBuilder<> SB(BasicBlock::Create(Ctx, "entry", SizeF));
+  DenseMap<Value *, Value *> sdone;
+  auto newArg = [&](Argument *A) -> Value * {
+    return SizeF->getArg(A->getArgNo());
+  };
+  Value *blocker = nullptr;
+  auto stotal = recreateFromArguments(total, SB, sdone, newArg, blocker);
+  assert(stotal && "the tape size was already recreated from the arguments");
+  SB.CreateRet(stotal);
+
+  // A caller may pass any pointer for a parameter the size does not depend on.
+  // That includes one only handed on to the size function of a callee which
+  // does not read through it.
+  auto unread = [](Argument &NA) {
+    for (auto &U : NA.uses()) {
+      auto CI = dyn_cast<CallInst>(U.getUser());
+      if (!CI || !CI->isArgOperand(&U) || !CI->getCalledFunction() ||
+          !CI->getCalledFunction()->hasParamAttribute(CI->getArgOperandNo(&U),
+                                                      Attribute::ReadNone))
+        return false;
+    }
+    return true;
+  };
+  for (auto &NA : SizeF->args())
+    if (NA.getType()->isPointerTy() && unread(NA) &&
+        !NA.hasAttribute(Attribute::ReadNone)) {
+      NA.removeAttr(Attribute::ReadOnly);
+      NA.addAttr(Attribute::ReadNone);
+    }
+
+  F.addFnAttr(PreallocatedTapeSizeAttr, SizeF->getName());
 }
 
 Value *CreateAllocation(IRBuilder<> &Builder, llvm::Type *T, Value *Count,
@@ -1086,6 +1606,9 @@ Value *CreateAllocation(IRBuilder<> &Builder, llvm::Type *T, Value *Count,
   if (caller) {
     *caller = malloccall;
   }
+  if (EnzymeTagAllocations)
+    malloccall->setMetadata(EnzymeAllocationMD,
+                            MDNode::get(malloccall->getContext(), {}));
   if (ZeroMem) {
     auto PT = cast<PointerType>(malloccall->getType());
     Value *tozero = malloccall;

@@ -477,14 +477,13 @@ public:
   DIFFE_TYPE getReturnDiffeType(llvm::Value *orig, bool *primalReturnUsedP,
                                 bool *shadowReturnUsedP) const;
 
-  static GradientUtils *
-  CreateFromClone(EnzymeLogic &Logic, bool runtimeActivity, bool strongZero,
-                  unsigned width, llvm::Function *todiff,
-                  llvm::TargetLibraryInfo &TLI, TypeAnalysis &TA,
-                  FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
-                  llvm::ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed,
-                  bool shadowReturnUsed,
-                  std::map<AugmentedStruct, int> &returnMapping, bool omp);
+  static GradientUtils *CreateFromClone(
+      EnzymeLogic &Logic, bool runtimeActivity, bool strongZero, unsigned width,
+      llvm::Function *todiff, llvm::TargetLibraryInfo &TLI, TypeAnalysis &TA,
+      FnTypeInfo &oldTypeInfo, DIFFE_TYPE retType,
+      llvm::ArrayRef<DIFFE_TYPE> constant_args, bool returnUsed,
+      bool shadowReturnUsed, std::map<AugmentedStruct, int> &returnMapping,
+      bool omp, bool preallocatedTape = false);
 
   llvm::ValueMap<const llvm::Value *, llvm::MDNode *>
       differentialAliasScopeDomains;
