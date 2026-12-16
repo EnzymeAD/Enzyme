@@ -176,8 +176,10 @@ entry:
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %{{.+}}, ptr %A, ptr %lda, ptr %[[B1]], ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: ret void
 
-; Complex ztrsm_64_: uses {-1.0, 0.0} and {1.0, 0.0}.
+; Complex ztrsm_64_: uses {-1.0, 0.0} and {1.0, 0.0}. alpha is only aligned as
+; its real type.
 ; CHECK: define internal void @[[COMPLEX]](
+; CHECK: load <2 x double>, ptr %alpha, align 8
 ; CHECK: call void @zscal_64_(
 ; CHECK: call void @zaxpy_64_(
 ; CHECK: call void @ztrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
