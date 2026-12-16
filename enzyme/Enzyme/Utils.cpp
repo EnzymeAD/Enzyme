@@ -2698,6 +2698,144 @@ void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                        Type *blasFPType, Type *blasIntType, Type *vecType,
+                        ArrayRef<Value *> args,
+                        ArrayRef<OperandBundleDef> bundles, Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_spmv_diag", args, bundles, cond);
+  if (!F)
+    return;
+  assert(!abi.onDevice() && "SpmvDiagUpdate is not implemented for cuBLAS");
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(F->arg_size() == off + 8 &&
+         "SpmvDiagUpdate expects [layout,] uplo, n, alpha, x, incx, dy, incy, "
+         "dAP");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  Value *uplo = F->getArg(off);
+  Value *n = F->getArg(off + 1);
+  Value *alpha = F->getArg(off + 2);
+  Value *x = F->getArg(off + 3);
+  Value *incx = F->getArg(off + 4);
+  Value *dy = F->getArg(off + 5);
+  Value *incy = F->getArg(off + 6);
+  Value *dAP = F->getArg(off + 7);
+
+  F->addFnAttr(Attribute::NoRecurse);
+#if LLVM_VERSION_MAJOR >= 14
+  F->addFnAttr(Attribute::WillReturn);
+  F->addFnAttr(Attribute::MustProgress);
+#else
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
+#endif
+  F->addFnAttr(Attribute::NoFree);
+  F->addFnAttr(Attribute::NoSync);
+  const bool byRefFloat = abi.blasFPType != fpType;
+  bool allPtrMemArgs = true;
+  auto markArg = [&](unsigned i, bool activePtr, bool isOutput) {
+    if (!activePtr)
+      return;
+    if (!F->getFunctionType()->getParamType(i)->isPointerTy()) {
+      allPtrMemArgs = false;
+      return;
+    }
+    addFunctionNoCapture(F, i);
+    F->addParamAttr(i, isOutput ? Attribute::NoAlias : Attribute::ReadOnly);
+  };
+  markArg(off + 0, byRef, /*isOutput=*/false);      // uplo
+  markArg(off + 1, byRef, /*isOutput=*/false);      // n
+  markArg(off + 2, byRefFloat, /*isOutput=*/false); // alpha
+  markArg(off + 3, true, /*isOutput=*/false);       // x
+  markArg(off + 4, byRef, /*isOutput=*/false);      // incx
+  markArg(off + 5, true, /*isOutput=*/false);       // dy
+  markArg(off + 6, byRef, /*isOutput=*/false);      // incy
+  markArg(off + 7, true, /*isOutput=*/true);        // dAP
+  if (allPtrMemArgs) {
+#if LLVM_VERSION_MAJOR >= 16
+    F->setOnlyAccessesArgMemory();
+#else
+    F->addFnAttr(Attribute::ArgMemOnly);
+#endif
+  }
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *loopBB = BasicBlock::Create(Ctx, "loop", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+  Value *two = ConstantInt::get(intType, 2);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  EB.CreateCondBr(EB.CreateICmpSLE(nVal, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, /*cublas*/ false);
+  // In column-major lower (or row-major upper), slice i starts at the diagonal
+  // and has length n - i, so the diagonal advances by n - i. Otherwise slice i
+  // ends at the diagonal with length i + 1, so the diagonal advances by i + 2.
+  Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
+  Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+  Value *incxVal = load_if_ref(WB, intType, incx, byRef);
+  Value *incyVal = load_if_ref(WB, intType, incy, byRef);
+  Value *oneMinusN = WB.CreateSub(one, nVal);
+  Value *incxNeg = WB.CreateICmpSLT(incxVal, zero);
+  Value *xBackStart = WB.CreateMul(oneMinusN, incxVal);
+  Value *xStart = WB.CreateSelect(incxNeg, xBackStart, zero, "x.start");
+  Value *incyNeg = WB.CreateICmpSLT(incyVal, zero);
+  Value *yBackStart = WB.CreateMul(oneMinusN, incyVal);
+  Value *yStart = WB.CreateSelect(incyNeg, yBackStart, zero, "y.start");
+  Value *xPtr = asBlasElemPtr(WB, x, fpType);
+  Value *dyPtr = asBlasElemPtr(WB, dy, fpType);
+  Value *dAPPtr = asBlasElemPtr(WB, dAP, fpType);
+  const Align elemAlign =
+      F->getParent()->getDataLayout().getABITypeAlign(fpType->getScalarType());
+  WB.CreateBr(loopBB);
+
+  IRBuilder<> LB(loopBB);
+  LB.setFastMathFlags(getFast());
+  PHINode *i = LB.CreatePHI(intType, 2, "i");
+  PHINode *k = LB.CreatePHI(intType, 2, "k");
+  i->addIncoming(zero, work);
+  k->addIncoming(zero, work);
+
+  Value *xIdx = LB.CreateAdd(xStart, LB.CreateMul(i, incxVal), "x.idx");
+  Value *yIdx = LB.CreateAdd(yStart, LB.CreateMul(i, incyVal), "y.idx");
+  Value *xVal = LB.CreateAlignedLoad(
+      fpType, LB.CreateInBoundsGEP(fpType, xPtr, xIdx), elemAlign, "x.val");
+  Value *yVal = LB.CreateAlignedLoad(
+      fpType, LB.CreateInBoundsGEP(fpType, dyPtr, yIdx), elemAlign, "y.val");
+  Value *prod = LB.CreateFMul(LB.CreateFMul(xVal, yVal), alphaVal);
+  Value *kPtr = LB.CreateInBoundsGEP(fpType, dAPPtr, k, "k.ptr");
+  Value *kVal = LB.CreateAlignedLoad(fpType, kPtr, elemAlign, "k.val");
+  LB.CreateAlignedStore(LB.CreateFSub(kVal, prod), kPtr, elemAlign);
+
+  Value *subStep = LB.CreateSub(nVal, i);
+  Value *addStep = LB.CreateAdd(i, two);
+  Value *step = LB.CreateSelect(startsAtDiag, subStep, addStep, "k.step");
+  Value *iNext = LB.CreateAdd(i, one, "i.next");
+  Value *kNext = LB.CreateAdd(k, step, "k.next");
+  i->addIncoming(iNext, loopBB);
+  k->addIncoming(kNext, loopBB);
+  LB.CreateCondBr(LB.CreateICmpEQ(iNext, nVal), exit, loopBB);
+
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
@@ -4959,193 +5097,6 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 
   if (auto F = GetFunctionFromValue(fn.getCallee()))
     attributeKnownFunctions(*F);
-}
-
-void callSPMVDiagUpdate(IRBuilder<> &B, Module &M, BlasInfo blas,
-                        IntegerType *IT, Type *BlasCT, Type *BlasFPT,
-                        Type *BlasPT, Type *BlasIT, Type *fpTy,
-                        ArrayRef<Value *> args,
-                        ArrayRef<OperandBundleDef> bundles, bool byRef,
-                        bool julia_decl) {
-  // add spmv diag update call if not already present
-  auto fnc_name = "__enzyme_spmv_diag" + blas.floatType + blas.suffix;
-
-  //  spmvDiagHelper(uplo, n, alpha, x, incx, ya, incy, APa)
-  auto FDiagUpdateT = FunctionType::get(
-      B.getVoidTy(),
-      {BlasCT, BlasIT, BlasFPT, BlasPT, BlasIT, BlasPT, BlasIT, BlasPT}, false);
-  Function *F =
-      cast<Function>(M.getOrInsertFunction(fnc_name, FDiagUpdateT).getCallee());
-
-  if (!F->empty()) {
-    B.CreateCall(F, args, bundles);
-    return;
-  }
-
-  // now add the implementation for the call
-  F->setLinkage(Function::LinkageTypes::InternalLinkage);
-#if LLVM_VERSION_MAJOR >= 16
-  F->setOnlyAccessesArgMemory();
-#else
-  F->addFnAttr(Attribute::ArgMemOnly);
-#endif
-  F->addFnAttr(Attribute::NoUnwind);
-  F->addFnAttr(Attribute::AlwaysInline);
-  if (!julia_decl) {
-    addFunctionNoCapture(F, 3);
-    addFunctionNoCapture(F, 5);
-    addFunctionNoCapture(F, 7);
-    F->addParamAttr(3, Attribute::NoAlias);
-    F->addParamAttr(5, Attribute::NoAlias);
-    F->addParamAttr(7, Attribute::NoAlias);
-    F->addParamAttr(3, Attribute::ReadOnly);
-    F->addParamAttr(5, Attribute::ReadOnly);
-    if (byRef) {
-      addFunctionNoCapture(F, 2);
-      F->addParamAttr(2, Attribute::NoAlias);
-      F->addParamAttr(2, Attribute::ReadOnly);
-    }
-  }
-
-  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
-  BasicBlock *init = BasicBlock::Create(M.getContext(), "init", F);
-  BasicBlock *uper_code = BasicBlock::Create(M.getContext(), "uper", F);
-  BasicBlock *lower_code = BasicBlock::Create(M.getContext(), "lower", F);
-  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
-
-  //  spmvDiagHelper(uplo, n, alpha, x, incx, ya, incy, APa)
-  auto blasuplo = F->arg_begin();
-  blasuplo->setName("blasuplo");
-  auto blasn = blasuplo + 1;
-  blasn->setName("blasn");
-  auto blasalpha = blasn + 1;
-  blasalpha->setName("blasalpha");
-  auto blasx = blasalpha + 1;
-  blasx->setName("blasx");
-  auto blasincx = blasx + 1;
-  blasincx->setName("blasincx");
-  auto blasdy = blasx + 1;
-  blasdy->setName("blasdy");
-  auto blasincy = blasdy + 1;
-  blasincy->setName("blasincy");
-  auto blasdAP = blasincy + 1;
-  blasdAP->setName("blasdAP");
-
-  // TODO: consider cblas_layout
-
-  // https://dl.acm.org/doi/pdf/10.1145/3382191
-  // Following example is Fortran based, thus 1 indexed
-  // if(uplo == 'u' .or. uplo == 'U') then
-  //   k = 0
-  //   do i = 1,n
-  //     k = k+i
-  //     APa(k) = APa(k) - alpha*x(1 + (i-1)*incx)*ya(1 + (i-1)*incy)
-  //   end do
-  // else
-  //   k = 1
-  //   do i = 1,n
-  //     APa(k) = APa(k) - alpha*x(1 + (i-1)*incx)*ya(1 + (i-1)*incy)
-  //     k = k+n-i+1
-  //   end do
-  // end if
-  {
-    IRBuilder<> B1(entry);
-    Value *n = load_if_ref(B1, IT, blasn, byRef);
-    Value *incx = load_if_ref(B1, IT, blasincx, byRef);
-    Value *incy = load_if_ref(B1, IT, blasincy, byRef);
-    Value *alpha = blasalpha;
-    if (byRef) {
-      auto VP = B1.CreatePointerCast(
-          blasalpha,
-          getPointerType(
-              fpTy,
-              cast<PointerType>(blasalpha->getType())->getAddressSpace()));
-      alpha = B1.CreateLoad(fpTy, VP);
-    }
-    Value *is_l = is_lower(B1, blasuplo, byRef, /*cublas*/ false);
-    B1.CreateCondBr(B1.CreateICmpEQ(n, ConstantInt::get(IT, 0)), end, init);
-
-    IRBuilder<> B2(init);
-    Value *xfloat = B2.CreatePointerCast(
-        blasx,
-        getPointerType(fpTy,
-                       cast<PointerType>(blasx->getType())->getAddressSpace()));
-    Value *dyfloat = B2.CreatePointerCast(
-        blasdy,
-        getPointerType(
-            fpTy, cast<PointerType>(blasdy->getType())->getAddressSpace()));
-    Value *dAPfloat = B2.CreatePointerCast(
-        blasdAP,
-        getPointerType(
-            fpTy, cast<PointerType>(blasdAP->getType())->getAddressSpace()));
-    B2.CreateCondBr(is_l, lower_code, uper_code);
-
-    IRBuilder<> B3(uper_code);
-    B3.setFastMathFlags(getFast());
-    {
-      PHINode *iter = B3.CreatePHI(IT, 2, "iteration");
-      PHINode *kval = B3.CreatePHI(IT, 2, "k");
-      iter->addIncoming(ConstantInt::get(IT, 0), init);
-      kval->addIncoming(ConstantInt::get(IT, 0), init);
-      Value *iternext =
-          B3.CreateAdd(iter, ConstantInt::get(IT, 1), "iter.next");
-      // 0, 2, 5, 9, 14, 20, 27, 35, 44, 54, ... are diag elements
-      Value *kvalnext = B3.CreateAdd(kval, iternext, "k.next");
-      iter->addIncoming(iternext, uper_code);
-      kval->addIncoming(kvalnext, uper_code);
-
-      Value *xidx = B3.CreateNUWMul(iter, incx, "x.idx");
-      Value *yidx = B3.CreateNUWMul(iter, incy, "y.idx");
-      Value *x = B3.CreateInBoundsGEP(fpTy, xfloat, xidx, "x.ptr");
-      Value *y = B3.CreateInBoundsGEP(fpTy, dyfloat, yidx, "y.ptr");
-      Value *xval = B3.CreateLoad(fpTy, x, "x.val");
-      Value *yval = B3.CreateLoad(fpTy, y, "y.val");
-      Value *xy = B3.CreateFMul(xval, yval, "xy");
-      Value *xyalpha = B3.CreateFMul(xy, alpha, "xy.alpha");
-      Value *kptr = B3.CreateInBoundsGEP(fpTy, dAPfloat, kval, "k.ptr");
-      Value *kvalloaded = B3.CreateLoad(fpTy, kptr, "k.val");
-      Value *kvalnew = B3.CreateFSub(kvalloaded, xyalpha, "k.val.new");
-      B3.CreateStore(kvalnew, kptr);
-
-      B3.CreateCondBr(B3.CreateICmpEQ(iternext, n), end, uper_code);
-    }
-
-    IRBuilder<> B4(lower_code);
-    B4.setFastMathFlags(getFast());
-    {
-      PHINode *iter = B4.CreatePHI(IT, 2, "iteration");
-      PHINode *kval = B4.CreatePHI(IT, 2, "k");
-      iter->addIncoming(ConstantInt::get(IT, 0), init);
-      kval->addIncoming(ConstantInt::get(IT, 0), init);
-      Value *iternext =
-          B4.CreateAdd(iter, ConstantInt::get(IT, 1), "iter.next");
-      Value *ktmp = B4.CreateAdd(n, ConstantInt::get(IT, 1), "tmp.val");
-      Value *ktmp2 = B4.CreateSub(ktmp, iternext, "tmp.val.other");
-      Value *kvalnext = B4.CreateAdd(kval, ktmp2, "k.next");
-      iter->addIncoming(iternext, lower_code);
-      kval->addIncoming(kvalnext, lower_code);
-
-      Value *xidx = B4.CreateNUWMul(iter, incx, "x.idx");
-      Value *yidx = B4.CreateNUWMul(iter, incy, "y.idx");
-      Value *x = B4.CreateInBoundsGEP(fpTy, xfloat, xidx, "x.ptr");
-      Value *y = B4.CreateInBoundsGEP(fpTy, dyfloat, yidx, "y.ptr");
-      Value *xval = B4.CreateLoad(fpTy, x, "x.val");
-      Value *yval = B4.CreateLoad(fpTy, y, "y.val");
-      Value *xy = B4.CreateFMul(xval, yval, "xy");
-      Value *xyalpha = B4.CreateFMul(xy, alpha, "xy.alpha");
-      Value *kptr = B4.CreateInBoundsGEP(fpTy, dAPfloat, kval, "k.ptr");
-      Value *kvalloaded = B4.CreateLoad(fpTy, kptr, "k.val");
-      Value *kvalnew = B4.CreateFSub(kvalloaded, xyalpha, "k.val.new");
-      B4.CreateStore(kvalnew, kptr);
-
-      B4.CreateCondBr(B4.CreateICmpEQ(iternext, n), end, lower_code);
-    }
-
-    IRBuilder<> B5(end);
-    B5.CreateRetVoid();
-  }
-  B.CreateCall(F, args, bundles);
-  return;
 }
 
 llvm::CallInst *
