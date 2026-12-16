@@ -159,23 +159,15 @@ entry:
 
 ; CHECK: define internal void @diffef.2(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, double* %"b'", i64* %ldb)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %ret = alloca double, align 8
-; CHECK-NEXT:   %byref.int.one = alloca i64, align 8
-; CHECK-NEXT:   %byref.constant.int.0 = alloca i64, align 8
-; CHECK-NEXT:   %byref.constant.int.01 = alloca i64, align 8
-; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double, align 8
-; CHECK-NEXT:   %byref.constant.fp.0.0 = alloca double, align 8
-; CHECK-NEXT:   %0 = alloca i64, align 8
-; CHECK-NEXT:   call void @dlacpy_64_(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, i64* %ldb, i64 1)
+; CHECK-DAG:   %ret = alloca double, align 8
+; CHECK-DAG:   %byref.int.one = alloca i64, align 8
+; CHECK:   call void @dlacpy_64_(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, i64* %ldb, i64 1)
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:                                      ; preds = %entry
 ; CHECK-NEXT:   store i64 1, i64* %byref.int.one, align 8
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.0, align 8
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.01, align 8
-; CHECK-NEXT:   store double 1.000000e+00, double* %byref.constant.fp.1.0, align 8
-; CHECK-NEXT:   store double 0.000000e+00, double* %byref.constant.fp.0.0, align 8
-; CHECK-NEXT:   call void @dlascl_64_(i8* %uplo, i64* %byref.constant.int.0, i64* %byref.constant.int.01, double* %byref.constant.fp.1.0, double* %byref.constant.fp.0.0, i64* %m, i64* %n, double* %"b'", i64* %ldb, i64* %0, i64 1)
-; CHECK-NEXT:   ret void
+; The shadow is cleared without being read.
+; CHECK:   call void @llvm.memset
+; CHECK:   ret void
 ; CHECK-NEXT: }
 

@@ -43,29 +43,23 @@ entry:
 
 ; CHECK: define internal void @diffef(i8* noalias %C, i8* %"C'", i8* noalias %A, i8* %"A'", i8* noalias %B, i8* %"B'", i8* noalias %alpha, i8* %"alpha'", i8* noalias %beta, i8*
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %[[byref_one_i21:.+]] = alloca i64
-; CHECK-NEXT:   %[[byref_mat_size_i24:.+]] = alloca i64
-; CHECK-NEXT:   %byref.constant.one.i = alloca i64
-; CHECK-NEXT:   %byref.mat.size.i = alloca i64
-; CHECK-NEXT:   %[[byrefgarbage:.+]] = alloca i8
-; CHECK-NEXT:   %[[byrefgarbage2:.+]] = alloca i8
-; CHECK-NEXT:   %ret = alloca double
-; CHECK-NEXT:   %byref.int.one = alloca i64
-; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double
-; CHECK-NEXT:   %byref.constant.fp.0.0 = alloca double
-; CHECK-NEXT:   %byref.transpose.transb = alloca i8
-; CHECK-NEXT:   %[[fp109:.+]] = alloca double, align 8
-; CHECK-NEXT:   %byref.transpose.transa = alloca i8
-; CHECK-NEXT:   %[[byref_fp_1_017:.+]] = alloca double, align 8
-; CHECK-NEXT:   %byref.constant.char.G = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.int.0 = alloca i64, align 8
-; CHECK-NEXT:   %[[byref_int_019:.+]] = alloca i64, align 8
-; CHECK-NEXT:   %[[byref_fp_021:.+]] = alloca double, align 8
-; CHECK-NEXT:   %[[tmp:.+]] = alloca i64
-; CHECK-NEXT:   %transa = alloca i8, align 1
-; CHECK-NEXT:   %transb = alloca i8, align 1
-; CHECK-NEXT:   %m = alloca i64, align 16
-; CHECK-NEXT:   %m_p = bitcast i64* %m to i8*
+; CHECK-DAG:   %[[byref_one_i21:byref.constant.one.i[0-9]+]] = alloca i64
+; CHECK-DAG:   %[[byref_mat_size_i24:byref.mat.size.i[0-9]+]] = alloca i64
+; CHECK-DAG:   %byref.constant.one.i = alloca i64
+; CHECK-DAG:   %byref.mat.size.i = alloca i64
+; CHECK-DAG:   %[[byrefgarbage:.+]] = alloca i8
+; CHECK-DAG:   %ret = alloca double
+; CHECK-DAG:   %byref.int.one = alloca i64
+; CHECK-DAG:   %byref.constant.fp.1.0 = alloca double
+; CHECK-DAG:   %byref.constant.fp.0.0 = alloca double
+; CHECK-DAG:   %byref.transpose.transb = alloca i8
+; CHECK-DAG:   %[[fp109:.+]] = alloca double, align 8
+; CHECK-DAG:   %byref.transpose.transa = alloca i8
+; CHECK-DAG:   %[[byref_fp_1_017:.+]] = alloca double, align 8
+; CHECK-DAG:   %transa = alloca i8, align 1
+; CHECK-DAG:   %transb = alloca i8, align 1
+; CHECK-DAG:   %m = alloca i64, align 16
+; CHECK:   %m_p = bitcast i64* %m to i8*
 ; CHECK-NEXT:   %n = alloca i64, align 16
 ; CHECK-NEXT:   %n_p = bitcast i64* %n to i8*
 ; CHECK-NEXT:   %k = alloca i64, align 16
@@ -352,15 +346,13 @@ entry:
 ; CHECK-NEXT:   br i1 %rt.inactive.C, label %invertentry_amerge.C.done, label %invertentry_amerge.C.active
 
 ; CHECK: invertentry_amerge.C.active:                             ; preds = %invertentry_amerge.beta.done
-; CHECK-NEXT:   store i8 71, i8* %byref.constant.char.G
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.0
-; CHECK-NEXT:   store i64 0, i64* %[[byref_int_019]]
-; CHECK-NEXT:   store double 1.000000e+00, double* %[[byref_fp_021]]
-; CHECK-NEXT:   %[[fpcast_1_022:.+]] = bitcast double* %[[byref_fp_021]] to i8*
-; CHECK-NEXT:   call void @dlascl_64_(i8* %byref.constant.char.G, i64* %byref.constant.int.0, i64* %[[byref_int_019]], i8* %[[fpcast_1_022]], i8* %beta, i8* %m_p, i8* %n_p, i8* %"C'", i8* %ldc_p, i64* %[[tmp]], i64 1)
-; CHECK-NEXT:   br label %invertentry_amerge.C.done
+; The shadow is cleared without being read if it is scaled by zero.
+; CHECK:   fcmp oeq double %{{.+}}, 0.000000e+00
+; CHECK:   call void @llvm.memset
+; CHECK:   call void @dscal_64_({{.+}}, i8* %beta, {{.+}})
+; CHECK:   br label %invertentry_amerge.C.done
 
-; CHECK: invertentry_amerge.C.done:                               ; preds = %invertentry_amerge.C.active, %invertentry_amerge.beta.done
+; CHECK: invertentry_amerge.C.done:
 ; CHECK-NEXT:   %[[i87:.+]] = bitcast double* %cache.A to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[i87]])
 ; CHECK-NEXT:   %[[i88:.+]] = bitcast double* %cache.C to i8*

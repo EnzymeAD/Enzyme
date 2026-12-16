@@ -2684,6 +2684,17 @@ void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                         llvm::Value *cond = nullptr);
 
+/// Clear the part of the m x n matrix Y selected by uplo without reading it:
+/// the upper or the lower trapezoid, or all of Y for any other uplo, as for
+/// lacpy.
+/// \p args are [layout,] uplo, m, n, Y, ldy.
+void callMatZero(llvm::IRBuilder<> &B, BlasInfo blas,
+                 llvm::StringRef calledName, llvm::Type *blasFPType,
+                 llvm::Type *blasIntType, llvm::Type *vecType,
+                 llvm::ArrayRef<llvm::Value *> args,
+                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                 llvm::Value *cond = nullptr);
+
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by
 /// \p calledName.
@@ -2870,6 +2881,9 @@ llvm::Value *is_left(llvm::IRBuilder<> &B, llvm::Value *side, bool byRef,
                      bool cublas);
 llvm::Value *is_lower(llvm::IRBuilder<> &B, llvm::Value *uplo, bool byRef,
                       bool cublas);
+/// Whether \p uplo selects the upper triangle. Unlike the negation of is_lower
+/// this is false for a uplo that selects neither triangle.
+llvm::Value *is_upper(llvm::IRBuilder<> &B, llvm::Value *uplo, bool byRef);
 llvm::Value *is_nonunit(llvm::IRBuilder<> &B, llvm::Value *uplo, bool byRef,
                         bool cublas);
 

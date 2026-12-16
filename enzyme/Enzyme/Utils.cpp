@@ -3032,6 +3032,91 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callMatZero(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                 Type *blasFPType, Type *blasIntType, Type *vecType,
+                 ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                 Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_mat_zero", args, bundles, cond);
+  if (!F)
+    return;
+  assert(!abi.onDevice() && "MatZero is not implemented for cuBLAS");
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  Value *lead = off ? F->getArg(0) : nullptr;
+  assert(F->arg_size() == off + 5 &&
+         "MatZero expects [layout,] uplo, m, n, Y, ldy");
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *m = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *Y = F->getArg(idx++);
+  Value *ldy = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *mVal = load_if_ref(EB, intType, m, byRef);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *mEmpty = EB.CreateICmpSLE(mVal, zero);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  EB.CreateCondBr(EB.CreateOr(mEmpty, nEmpty), exit, work);
+
+  IRBuilder<> WB(work);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, /*cublas*/ false);
+  Value *upper = is_upper(WB, uplo, byRef);
+  Value *inner = WB.CreateSelect(rowMajor, nVal, mVal, "inner");
+  Value *outer = WB.CreateSelect(rowMajor, mVal, nVal, "outer");
+  // In column-major, lower column j starts at row j and upper column j ends
+  // at row j. Row-major swaps the two. Any other uplo selects all of Y.
+  Value *startsAtDiag =
+      WB.CreateSelect(rowMajor, upper, lower, "starts.at.diag");
+  Value *endsAtDiag = WB.CreateSelect(rowMajor, lower, upper, "ends.at.diag");
+  Value *ldyVal = load_if_ref(WB, intType, ldy, byRef);
+  const DataLayout &DL = F->getParent()->getDataLayout();
+  Type *sizeTy = DL.getIntPtrType(Ctx);
+  Value *elemSize = ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType));
+  emitBlasLoop(WB, outer, "zero", [&](Value *j) {
+    // The matrix need not be square, so clamp to the inner dimension.
+    Value *next = WB.CreateAdd(j, one);
+    Value *start = WB.CreateSelect(WB.CreateICmpSLT(j, inner), j, inner);
+    Value *end = WB.CreateSelect(WB.CreateICmpSLT(next, inner), next, inner);
+    Value *shift = WB.CreateSelect(startsAtDiag, start, zero, "shift");
+    Value *len =
+        WB.CreateSelect(startsAtDiag, WB.CreateSub(inner, start),
+                        WB.CreateSelect(endsAtDiag, end, inner), "len");
+    Value *Yj = lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, shift, j);
+    Value *bytes = WB.CreateMul(WB.CreateZExtOrTrunc(len, sizeTy), elemSize);
+    Value *dst =
+        Yj->getType()->isIntegerTy()
+            ? WB.CreateIntToPtr(Yj, getInt8PtrTy(Ctx))
+            : castToBlasType(WB, Yj,
+                             getInt8PtrTy(Ctx, cast<PointerType>(Yj->getType())
+                                                   ->getAddressSpace()));
+    Type *tys[] = {dst->getType(), bytes->getType()};
+    WB.CreateCall(
+        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+        {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, WB.getFalse()});
+  });
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                      Type *blasFPType, Type *blasIntType, Type *vecType,
                      ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
@@ -7449,6 +7534,30 @@ Value *is_lower(IRBuilder<> &B, Value *uplo, bool byRef, bool cublas) {
     auto isL = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'L'));
     auto isl = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'l'));
     return B.CreateOr(capi, B.CreateOr(isl, isL));
+  }
+}
+
+Value *is_upper(IRBuilder<> &B, Value *uplo, bool byRef) {
+  if (auto CI = dyn_cast<ConstantInt>(uplo)) {
+    if (CI->getValue() == 'U' || CI->getValue() == 'u')
+      return ConstantInt::getTrue(B.getContext());
+    if (CI->getValue() == 'L' || CI->getValue() == 'l')
+      return ConstantInt::getFalse(B.getContext());
+  }
+  if (byRef) {
+    // can't inspect opaque ptr, so assume 8 (Julia)
+    IntegerType *charTy = IntegerType::get(uplo->getContext(), 8);
+    uplo = B.CreateLoad(charTy, uplo, "loaded.uplo");
+
+    auto isU = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'U'));
+    auto isu = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'u'));
+    return B.CreateOr(isu, isU);
+  } else {
+    // Accept both the CBLAS enum and the character, as is_lower does.
+    auto capi = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 121));
+    auto isU = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'U'));
+    auto isu = B.CreateICmpEQ(uplo, ConstantInt::get(uplo->getType(), 'u'));
+    return B.CreateOr(capi, B.CreateOr(isu, isU));
   }
 }
 

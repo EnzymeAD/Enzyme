@@ -445,10 +445,11 @@ static void gemmTests() {
             transB_bool ? dC : A, transB_bool ? incC : lda,
             transB_bool ? A : dC, transB_bool ? lda : incC, 1.0, dB, incB);
 
-        // TODO we are currently faking support here, this needs to be actually implemented
-        double c10 = 1.0;
-        cublasDlascl(handle, (cublasOperation_t)2, 0, 0, &c10, &beta, M, N,
-                     dC, incC, 0);
+        // dC *= beta. geam does not read a matrix whose scalar is zero.
+        double c0 = 0.0;
+        cublasDgeam(handle, cublasOperation_t::CUBLAS_OP_N,
+                    cublasOperation_t::CUBLAS_OP_N, M, N, &c0, dC, incC, &beta,
+                    dC, incC, dC, incC);
 
         checkTest(Test);
 

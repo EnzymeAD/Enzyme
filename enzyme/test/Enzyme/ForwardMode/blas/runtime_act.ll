@@ -111,13 +111,13 @@ define void @df_cublas_trmm(ptr %h, i32 %s, i32 %u, i32 %t, i32 %d, i32 %m, i32 
 ; CHECK: call void @dtrsm_64_(
 ; CHECK: ret void
 
-; dlacpy_64_ copies dA -> dB when both are active, and zeroes dB via dlascl_64_
+; dlacpy_64_ copies dA -> dB when both are active, and clears dB with MatZero
 ; when A is runtime-inactive and B is active.
 ; CHECK-LABEL: define internal void @fwddiffef_lacpy(
 ; CHECK-DAG: %rt.active.A = icmp ne ptr %"A'", %A
 ; CHECK-DAG: %rt.active.B = icmp ne ptr %"B'", %B
 ; CHECK: call void @dlacpy_64_(ptr %u, ptr %m, ptr %n, ptr %"A'", ptr %lda, ptr %"B'", ptr %ldb, i64 1)
-; CHECK: call void @dlascl_64_(ptr %u, ptr %byref.constant.int.0, ptr %byref.constant.int.0{{[^,]*}}, ptr %byref.constant.fp.1.0, ptr %byref.constant.fp.0.0, ptr %m, ptr %n, ptr %"B'", ptr %ldb, ptr %{{.+}}, i64 1)
+; CHECK: call void @__enzyme_mat_zero_d_64__p0_p0_p0_p0_p0(ptr %u, ptr %m, ptr %n, ptr %"B'", ptr %ldb)
 ; CHECK: call void @dlacpy_64_(ptr %u, ptr %m, ptr %n, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1)
 ; CHECK: ret void
 

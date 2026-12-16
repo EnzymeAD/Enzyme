@@ -52,7 +52,8 @@ entry:
 
 ; CHECK: define internal void @fwddiffef.2(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, double* %"b'", i64* %ldb)
 ; CHECK-NEXT: entry:
-; CHECK:        call void @dlascl_64_(i8* %uplo, i64* %byref.constant.int.0, i64* %byref.constant.int.0{{[^,]*}}, double* %byref.constant.fp.1.0, double* %byref.constant.fp.0.0, i64* %m, i64* %n, double* %"b'", i64* %ldb, i64* %{{.+}}, i64 1)
-; CHECK-NEXT:   call void @dlacpy_64_(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, i64* %ldb, i64 1)
+; The shadow is cleared without being read.
+; CHECK:        call void @llvm.memset
+; CHECK:   call void @dlacpy_64_(i8* %uplo, i64* %m, i64* %n, double* %a, i64* %lda, double* %b, i64* %ldb, i64 1)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

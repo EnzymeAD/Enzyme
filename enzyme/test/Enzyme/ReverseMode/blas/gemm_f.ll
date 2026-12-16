@@ -53,11 +53,6 @@ entry:
 ; CHECK-DAG:   %byref.int.one = alloca i64
 ; CHECK-DAG:   %[[byref_fp_1:.+]] = alloca double
 ; CHECK-DAG:   %[[byref_fp_1_0:.+]] = alloca double
-; CHECK-DAG:   %byref.constant.char.G = alloca i8
-; CHECK-DAG:   %byref.constant.int.0 = alloca i64
-; CHECK-DAG:   %[[byrefconstantint1:.+]] = alloca i64
-; CHECK-DAG:   %[[byref_fp_1_00:.+]] = alloca double
-; CHECK-DAG:   %[[tmp:.+]] = alloca i64
 ; CHECK-DAG:   %transa = alloca i8, align 1
 ; CHECK-DAG:   %transb = alloca i8, align 1
 ; CHECK-DAG:   %m = alloca i64, align 16
@@ -149,11 +144,9 @@ entry:
 ; CHECK-NEXT:   store double 1.000000e+00, double* %[[byref_fp_1_0]], align 8
 ; CHECK-NEXT:   %[[fpcast_1_0:.+]] = bitcast double* %[[byref_fp_1_0]] to i8*
 ; CHECK-NEXT:   call void @dgemm_64_(i8* %[[a33]], i8* %[[a34]], i8* %[[a35]], i8* %[[a36]], i8* %m_p, i8* %alpha_p, i8* %[[a40]], i8* %[[a41]], i8* %[[a42]], i8* %[[a43]], i8* %[[fpcast_1_0]], i8* %"B'", i8* %ldb_p, i64 1, i64 1)
-; CHECK-NEXT:   store i8 71, i8* %byref.constant.char.G
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.0
-; CHECK-NEXT:   store i64 0, i64* %[[byrefconstantint1]]
-; CHECK-NEXT:   store double 1.000000e+00, double* %[[byref_fp_1_00]]
-; CHECK-NEXT:   %[[fp11:.+]] = bitcast double* %[[byref_fp_1_00]] to i8*
-; CHECK-NEXT:   call void @dlascl_64_(i8* %byref.constant.char.G, i64* %byref.constant.int.0, i64* %[[byrefconstantint1]], i8* %[[fp11]], i8* %beta_p, i8* %m_p, i8* %n_p, i8* %"C'", i8* %ldc_p, i64* %[[tmp]], i64 1)
-; CHECK-NEXT:   ret void
+; The shadow is cleared without being read if it is scaled by zero.
+; CHECK:   fcmp oeq double %{{.+}}, 0.000000e+00
+; CHECK:   call void @llvm.memset
+; CHECK:   call void @dscal_64_({{.+}}, i8* %beta_p, {{.+}})
+; CHECK:   ret void
 ; CHECK-NEXT: }

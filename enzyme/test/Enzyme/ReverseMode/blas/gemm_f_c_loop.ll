@@ -61,31 +61,26 @@ entry:
 
 ; CHECK: define internal void @diffef(i8* %C, i8* %"C'", i8* %B, i8* %"B'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %"iv'ac" = alloca i64, align 8
-; CHECK-NEXT:   %malloccall_cache = alloca i8**, align 8
-; CHECK-NEXT:   %lda_p_cache = alloca i8**, align 8
-; CHECK-NEXT:   %byref.transa = alloca i8
-; CHECK-NEXT:   %byref.transb = alloca i8
-; CHECK-NEXT:   %byref.k = alloca i64
-; CHECK-NEXT:   %byref.alpha = alloca double
-; CHECK-NEXT:   %byref.lda = alloca i64
-; CHECK-NEXT:   %byref.ldb = alloca i64
-; CHECK-NEXT:   %byref.beta = alloca double
-; CHECK-NEXT:   %byref.ldc = alloca i64
-; CHECK-NEXT:   %ret = alloca double
-; CHECK-NEXT:   %m_p_cache = alloca i8*, align 8
-; CHECK-NEXT:   %byref.int.one = alloca i64
-; CHECK-NEXT:   %byref.transpose.transa = alloca i8
-; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double, align 8
-; CHECK-NEXT:   %byref.constant.char.G = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.int.0 = alloca i64, align 8
-; CHECK-NEXT:   %byref.constant.int.033 = alloca i64, align 8
-; CHECK-NEXT:   %[[fp035:.+]] = alloca double, align 8
-; CHECK-NEXT:   %[[tmp:.+]] = alloca i64
-; CHECK-NEXT:   %transa = alloca i8, align 1
-; CHECK-NEXT:   %transb = alloca i8, align 1
-; CHECK-NEXT:   %n = alloca i64, align 16
-; CHECK-NEXT:   store i64 4, i64* %n, align 16
+; CHECK-DAG:   %"iv'ac" = alloca i64, align 8
+; CHECK-DAG:   %malloccall_cache = alloca i8**, align 8
+; CHECK-DAG:   %lda_p_cache = alloca i8**, align 8
+; CHECK-DAG:   %byref.transa = alloca i8
+; CHECK-DAG:   %byref.transb = alloca i8
+; CHECK-DAG:   %byref.k = alloca i64
+; CHECK-DAG:   %byref.alpha = alloca double
+; CHECK-DAG:   %byref.lda = alloca i64
+; CHECK-DAG:   %byref.ldb = alloca i64
+; CHECK-DAG:   %byref.beta = alloca double
+; CHECK-DAG:   %byref.ldc = alloca i64
+; CHECK-DAG:   %ret = alloca double
+; CHECK-DAG:   %m_p_cache = alloca i8*, align 8
+; CHECK-DAG:   %byref.int.one = alloca i64
+; CHECK-DAG:   %byref.transpose.transa = alloca i8
+; CHECK-DAG:   %byref.constant.fp.1.0 = alloca double, align 8
+; CHECK-DAG:   %transa = alloca i8, align 1
+; CHECK-DAG:   %transb = alloca i8, align 1
+; CHECK-DAG:   %n = alloca i64, align 16
+; CHECK:   store i64 4, i64* %n, align 16
 ; CHECK-NEXT:   %k = alloca i64, align 16
 ; CHECK-NEXT:   %k_p = bitcast i64* %k to i8*
 ; CHECK-NEXT:   %alpha = alloca double, align 16
@@ -197,7 +192,7 @@ entry:
 ; CHECK: exit:                                             ; preds = %__enzyme_memcpy_double_mat_64.exit
 ; CHECK-NEXT:   br label %invertexit
 
-; CHECK: invertentry:                                      ; preds = %invertloop
+; CHECK: invertentry:
 ; CHECK-NEXT:   %[[i33:.+]] = load i64, i64* %"iv'ac"
 ; CHECK-NEXT:   %forfree = load i8**, i8*** %malloccall_cache, align 8, !dereferenceable ![[deref]], !invariant.group ![[INV_2]]
 ; CHECK-NEXT:   %[[i34:.+]] = bitcast i8** %forfree to i8*
@@ -290,13 +285,11 @@ entry:
 ; CHECK-NEXT:   store double 1.000000e+00, double* %byref.constant.fp.1.0, align 8
 ; CHECK-NEXT:   %fpcast.constant.fp.1.0 = bitcast double* %byref.constant.fp.1.0 to i8*
 ; CHECK-NEXT:   call void @dgemm_64_(i8* %[[r58]], i8* %[[r59]], i8* %[[r60]], i8* %[[r61]], i8* %[[r37]], i8* %cast.alpha, i8* %[[r73]], i8* %[[r74]], i8* %[[r75]], i8* %[[r76]], i8* %fpcast.constant.fp.1.0, i8* %"B'", i8* %cast.ldb, i64 1, i64 1)
-; CHECK-NEXT:   store i8 71, i8* %byref.constant.char.G, align 1
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.0, align 4
-; CHECK-NEXT:   store i64 0, i64* %byref.constant.int.033, align 4
-; CHECK-NEXT:   store double 1.000000e+00, double* %[[fp035]], align 8
-; CHECK-NEXT:   %[[fp036:.+]] = bitcast double* %[[fp035]] to i8*
-; CHECK-NEXT:   call void @dlascl_64_(i8* %byref.constant.char.G, i64* %byref.constant.int.0, i64* %byref.constant.int.033, i8* %[[fp036]], i8* %cast.beta, i8* %[[r37]], i8* %n_p_unwrap, i8* %"C'", i8* %cast.ldc, i64* %[[tmp]], i64 1)
-; CHECK-NEXT:   %[[r77:.+]] = bitcast double* %cache.A_unwrap to i8*
+; The shadow is cleared without being read if it is scaled by zero.
+; CHECK:   fcmp oeq double %{{.+}}, 0.000000e+00
+; CHECK:   call void @llvm.memset
+; CHECK:   call void @dscal_64_({{.+}}, i8* %cast.beta, {{.+}})
+; CHECK:   %[[r77:.+]] = bitcast double* %cache.A_unwrap to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[r77]])
 ; CHECK-NEXT:   call void @free(i8* %[[r37]])
 ; CHECK-NEXT:   %[[r78:.+]] = load i64, i64* %"iv'ac", align 4
@@ -304,7 +297,7 @@ entry:
 ; CHECK-NEXT:   %[[r80:.+]] = xor i1 %[[r79]], true
 ; CHECK-NEXT:   br i1 %[[r79]], label %invertentry, label %incinvertloop
 
-; CHECK: incinvertloop:                                    ; preds = %invertloop
+; CHECK: incinvertloop:
 ; CHECK-NEXT:   %[[i72:.+]] = load i64, i64* %"iv'ac"
 ; CHECK-NEXT:   %[[i73:.+]] = add nsw i64 %[[i72]], -1
 ; CHECK-NEXT:   store i64 %[[i73]], i64* %"iv'ac"

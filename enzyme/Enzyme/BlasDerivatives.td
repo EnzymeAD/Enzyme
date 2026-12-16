@@ -213,6 +213,13 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
   string unused = _tmp;
 }
 
+// (MatZero $layout, $uplo, $m, $n, Y):
+// Clears the part of the m x n matrix Y selected by uplo without reading it:
+// the upper or the lower trapezoid, or all of Y for any other uplo.
+class MatZero<string _tmp> : BlasHelper<"callMatZero"> {
+  string unused = _tmp;
+}
+
 // (TriMatMulAdd $layout, side, $uplo, $trans, $diag, $m, $n, alpha, dA, B, ldb, dB[, guardAlpha]):
 // dB += alpha * op(tri(dA)) * B if side is left, and
 // dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA
@@ -322,11 +329,11 @@ def lacpy : CallBlasPattern<(Op $layout, $uplo, $m, $n, $A, $lda, $B, $ldb),
                   ["B"],[cblas_layout, uplo, len, len, mld<["m", "n"]>, mld<["m", "n"]>],
                   [
                   (MemcpyMatAdd<true> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B)),
-                  (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>),
+                  (MatZero<""> $layout, $uplo, $m, $n, (Shadow $B)),
                   ],
                   (Seq<[], ["copied"]>
                     (BlasCall<"lacpy"> $layout, $uplo, (FirstUse<"copied"> $m, $m), $n, (Shadow $A), (Shadow $B)),
-                    (FirstUse<"copied"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>))
+                    (FirstUse<"copied"> (MatZero<""> $layout, $uplo, $m, $n, (Shadow $B)))
                   )
                   >;
 
@@ -518,7 +525,7 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                                                     (Concat (Shadow $C), $A, (ld $A, $transa, $lda, $k, $m))),
                                                   Constant<"1.0">, (Shadow $B)),
                   /* beta  */ (FrobInnerProd<""> $m, $n, (Shadow $C), input<"C">),
-                  /* C     */ (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>)
+                  /* C     */ (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C))
                   ],
                   // FWD: dC = dalpha A B + alpha dA B + alpha A dB + dbeta C + beta dC 
                   (Seq<[], ["beta1"]>
@@ -629,7 +636,7 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                         ),
                         /*B*/ (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"1">, (Shadow $B)),
                         /*beta*/ (AssertingInactiveArg),
-                        /*C*/ (BlasCall<"lascl"> $layout, Char<"G">, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $m, $n, (Shadow $C), Alloca<1>)
+                        /*C*/ (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C))
                    ],
                   // FWD: dC = dalpha A B + alpha dA B + alpha A dB + dbeta C + beta dC 
                   (Seq<[], ["beta1"]>
@@ -764,7 +771,7 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                     )
                   ),
                   /* beta  */ (AssertingInactiveArg),
-                  /* C     */ (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, $beta, $n, $n, (Shadow $C), Alloca<1>)
+                  /* C     */ (TriMatAxpby<""> $layout, $uplo, $n, $beta, (Shadow $C))
                   ],
                   (Seq<[], ["beta1"]>
                     (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $A), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),

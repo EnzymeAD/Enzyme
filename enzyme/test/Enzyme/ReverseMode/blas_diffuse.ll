@@ -59,29 +59,19 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; we must actually save or set the matmul
 ; CHECK: define internal void @diffe_Z3mulR4ProdPd(ptr nocapture align 8 %P, ptr nocapture align 8 %"P'", ptr noalias nocapture readonly %rhs, ptr nocapture %"rhs'", { ptr, ptr, ptr } %tapeArg)
 ; CHECK-NEXT: invertentry:
-; CHECK-NEXT:   %byref.transpose.transb = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double, align 8
-; CHECK-NEXT:   %byref.transpose.transa = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.fp.1.04 = alloca double, align 8
-; CHECK-NEXT:   %byref.constant.char.G = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.int.0 = alloca i32, align 4
-; CHECK-NEXT:   %byref.constant.int.05 = alloca i32, align 4
-; CHECK-NEXT:   %byref.constant.fp.1.06 = alloca double, align 8
-; CHECK-NEXT:   %[[i0:.+]] = alloca i32, align 4
-; CHECK-NEXT:   %byref.transpose.transb10 = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.fp.1.013 = alloca double, align 8
-; CHECK-NEXT:   %byref.transpose.transa15 = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.fp.1.018 = alloca double, align 8
-; CHECK-NEXT:   %byref.constant.char.G19 = alloca i8, align 1
-; CHECK-NEXT:   %byref.constant.int.020 = alloca i32, align 4
-; CHECK-NEXT:   %byref.constant.int.021 = alloca i32, align 4
-; CHECK-NEXT:   %byref.constant.fp.1.022 = alloca double, align 8
-; CHECK-NEXT:   %[[i1:.+]] = alloca i32, align 4
-; CHECK-NEXT:   %malloccall3 = alloca double, i64 1, align 8
-; CHECK-NEXT:   %malloccall = alloca i8, i64 1, align 1
-; CHECK-NEXT:   %malloccall2 = alloca double, i64 1, align 8
-; CHECK-NEXT:   %malloccall1 = alloca i32, i64 1, align 4
-; CHECK-NEXT:   %"calloc'mi" = extractvalue { ptr, ptr, ptr } %tapeArg, 1
+; CHECK-DAG:   %byref.transpose.transb = alloca i8, align 1
+; CHECK-DAG:   %byref.constant.fp.1.0 = alloca double, align 8
+; CHECK-DAG:   %byref.transpose.transa = alloca i8, align 1
+; CHECK-DAG:   %byref.constant.fp.1.04 = alloca double, align 8
+; CHECK-DAG:   %[[v_byref_transpose_transb10:byref.transpose.transb[0-9]*]] = alloca i8, align 1
+; CHECK-DAG:   %[[v_byref_constant_fp_1_013:byref.constant.fp.1.[0-9]*]] = alloca double, align 8
+; CHECK-DAG:   %[[v_byref_transpose_transa15:byref.transpose.transa[0-9]*]] = alloca i8, align 1
+; CHECK-DAG:   %[[v_byref_constant_fp_1_018:byref.constant.fp.1.[0-9]*]] = alloca double, align 8
+; CHECK-DAG:   %malloccall3 = alloca double, i64 1, align 8
+; CHECK-DAG:   %malloccall = alloca i8, i64 1, align 1
+; CHECK-DAG:   %malloccall2 = alloca double, i64 1, align 8
+; CHECK-DAG:   %malloccall1 = alloca i32, i64 1, align 4
+; CHECK:   %"calloc'mi" = extractvalue { ptr, ptr, ptr } %tapeArg, 1
 ; CHECK-NEXT:   %calloc = extractvalue { ptr, ptr, ptr } %tapeArg, 2
 ; CHECK-NEXT:   store i8 78, ptr %malloccall, align 1
 ; CHECK-NEXT:   store i32 2, ptr %malloccall1, align 4
@@ -128,55 +118,53 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; CHECK-NEXT:   %[[i29:.+]] = select i1 %[[i26]], ptr %"'il_phi", ptr %calloc
 ; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.04, align 8
 ; CHECK-NEXT:   call void @dgemm_(ptr %[[i27]], ptr %malloccall, ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i28]], ptr %malloccall1, ptr %[[i29]], ptr %malloccall1, ptr %byref.constant.fp.1.04, ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
-; CHECK-NEXT:   store i8 71, ptr %byref.constant.char.G, align 1
-; CHECK-NEXT:   store i32 0, ptr %byref.constant.int.0, align 4
-; CHECK-NEXT:   store i32 0, ptr %byref.constant.int.05, align 4
-; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.06, align 8
-; CHECK-NEXT:   call void @dlascl_(ptr %byref.constant.char.G, ptr %byref.constant.int.0, ptr %byref.constant.int.05, ptr %byref.constant.fp.1.06, ptr %malloccall3, ptr %malloccall1, ptr %malloccall1, ptr %"'il_phi", ptr %malloccall1, ptr %[[i0]], i32 1)
-; CHECK-NEXT:   %ld.transb9 = load i8, ptr %malloccall, align 1
-; CHECK-NEXT:   %[[i30:.+]] = icmp eq i8 %ld.transb9, 110
+; The shadow is cleared without being read if it is scaled by zero.
+; CHECK:   fcmp oeq double %{{.+}}, 0.000000e+00
+; CHECK:   call void @llvm.memset
+; CHECK:   call void @dscal_({{.+}}, ptr %malloccall3, {{.+}})
+; CHECK:   %[[v_ld_transb9:ld.transb[0-9]*]] = load i8, ptr %malloccall, align 1
+; CHECK-NEXT:   %[[i30:.+]] = icmp eq i8 %[[v_ld_transb9]], 110
 ; CHECK-NEXT:   %[[i31:.+]] = select i1 %[[i30]], i8 116, i8 78
-; CHECK-NEXT:   %[[i32:.+]] = icmp eq i8 %ld.transb9, 78
+; CHECK-NEXT:   %[[i32:.+]] = icmp eq i8 %[[v_ld_transb9]], 78
 ; CHECK-NEXT:   %[[i33:.+]] = select i1 %[[i32]], i8 84, i8 %[[i31]]
-; CHECK-NEXT:   %[[i34:.+]] = icmp eq i8 %ld.transb9, 116
+; CHECK-NEXT:   %[[i34:.+]] = icmp eq i8 %[[v_ld_transb9]], 116
 ; CHECK-NEXT:   %[[i35:.+]] = select i1 %[[i34]], i8 110, i8 %[[i33]]
-; CHECK-NEXT:   %[[i36:.+]] = icmp eq i8 %ld.transb9, 84
+; CHECK-NEXT:   %[[i36:.+]] = icmp eq i8 %[[v_ld_transb9]], 84
 ; CHECK-NEXT:   %[[i37:.+]] = select i1 %[[i36]], i8 78, i8 %[[i35]]
-; CHECK-NEXT:   store i8 %[[i37]], ptr %byref.transpose.transb10, align 1
-; CHECK-NEXT:   %ld.row.trans11 = load i8, ptr %malloccall, align 1
-; CHECK-NEXT:   %[[i38:.+]] = icmp eq i8 %ld.row.trans11, 110
-; CHECK-NEXT:   %[[i39:.+]] = icmp eq i8 %ld.row.trans11, 78
+; CHECK-NEXT:   store i8 %[[i37]], ptr %[[v_byref_transpose_transb10]], align 1
+; CHECK-NEXT:   %[[v_ld_row_trans11:ld.row.trans[0-9]*]] = load i8, ptr %malloccall, align 1
+; CHECK-NEXT:   %[[i38:.+]] = icmp eq i8 %[[v_ld_row_trans11]], 110
+; CHECK-NEXT:   %[[i39:.+]] = icmp eq i8 %[[v_ld_row_trans11]], 78
 ; CHECK-NEXT:   %[[i40:.+]] = or i1 %[[i39]], %[[i38]]
-; CHECK-NEXT:   %[[i41:.+]] = select i1 %[[i40]], ptr %byref.transpose.transb10, ptr %malloccall
+; CHECK-NEXT:   %[[i41:.+]] = select i1 %[[i40]], ptr %[[v_byref_transpose_transb10]], ptr %malloccall
 ; CHECK-NEXT:   %[[i42:.+]] = select i1 %[[i40]], ptr %"calloc'mi", ptr %rhs
 ; CHECK-NEXT:   %[[i43:.+]] = select i1 %[[i40]], ptr %rhs, ptr %"calloc'mi"
-; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.013, align 8
-; CHECK-NEXT:   call void @dgemm_(ptr %malloccall, ptr %[[i41]], ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i42]], ptr %malloccall1, ptr %[[i43]], ptr %malloccall1, ptr %byref.constant.fp.1.013, ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
-; CHECK-NEXT:   %ld.transa14 = load i8, ptr %malloccall, align 1
-; CHECK-NEXT:   %[[i44:.+]] = icmp eq i8 %ld.transa14, 110
+; CHECK-NEXT:   store double 1.000000e+00, ptr %[[v_byref_constant_fp_1_013]], align 8
+; CHECK-NEXT:   call void @dgemm_(ptr %malloccall, ptr %[[i41]], ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i42]], ptr %malloccall1, ptr %[[i43]], ptr %malloccall1, ptr %[[v_byref_constant_fp_1_013]], ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
+; CHECK-NEXT:   %[[v_ld_transa14:ld.transa[0-9]*]] = load i8, ptr %malloccall, align 1
+; CHECK-NEXT:   %[[i44:.+]] = icmp eq i8 %[[v_ld_transa14]], 110
 ; CHECK-NEXT:   %[[i45:.+]] = select i1 %[[i44]], i8 116, i8 78
-; CHECK-NEXT:   %[[i46:.+]] = icmp eq i8 %ld.transa14, 78
+; CHECK-NEXT:   %[[i46:.+]] = icmp eq i8 %[[v_ld_transa14]], 78
 ; CHECK-NEXT:   %[[i47:.+]] = select i1 %[[i46]], i8 84, i8 %[[i45]]
-; CHECK-NEXT:   %[[i48:.+]] = icmp eq i8 %ld.transa14, 116
+; CHECK-NEXT:   %[[i48:.+]] = icmp eq i8 %[[v_ld_transa14]], 116
 ; CHECK-NEXT:   %[[i49:.+]] = select i1 %[[i48]], i8 110, i8 %[[i47]]
-; CHECK-NEXT:   %[[i50:.+]] = icmp eq i8 %ld.transa14, 84
+; CHECK-NEXT:   %[[i50:.+]] = icmp eq i8 %[[v_ld_transa14]], 84
 ; CHECK-NEXT:   %[[i51:.+]] = select i1 %[[i50]], i8 78, i8 %[[i49]]
-; CHECK-NEXT:   store i8 %[[i51]], ptr %byref.transpose.transa15, align 1
-; CHECK-NEXT:   %ld.row.trans16 = load i8, ptr %malloccall, align 1
-; CHECK-NEXT:   %[[i52:.+]] = icmp eq i8 %ld.row.trans16, 110
-; CHECK-NEXT:   %[[i53:.+]] = icmp eq i8 %ld.row.trans16, 78
+; CHECK-NEXT:   store i8 %[[i51]], ptr %[[v_byref_transpose_transa15]], align 1
+; CHECK-NEXT:   %[[v_ld_row_trans16:ld.row.trans[0-9]*]] = load i8, ptr %malloccall, align 1
+; CHECK-NEXT:   %[[i52:.+]] = icmp eq i8 %[[v_ld_row_trans16]], 110
+; CHECK-NEXT:   %[[i53:.+]] = icmp eq i8 %[[v_ld_row_trans16]], 78
 ; CHECK-NEXT:   %[[i54:.+]] = or i1 %[[i53]], %[[i52]]
-; CHECK-NEXT:   %[[i55:.+]] = select i1 %[[i54]], ptr %byref.transpose.transa15, ptr %malloccall
+; CHECK-NEXT:   %[[i55:.+]] = select i1 %[[i54]], ptr %[[v_byref_transpose_transa15]], ptr %malloccall
 ; CHECK-NEXT:   %[[i56:.+]] = select i1 %[[i54]], ptr %rhs, ptr %"calloc'mi"
 ; CHECK-NEXT:   %[[i57:.+]] = select i1 %[[i54]], ptr %"calloc'mi", ptr %rhs
-; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.018, align 8
-; CHECK-NEXT:   call void @dgemm_(ptr %[[i55]], ptr %malloccall, ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i56]], ptr %malloccall1, ptr %[[i57]], ptr %malloccall1, ptr %byref.constant.fp.1.018, ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
-; CHECK-NEXT:   store i8 71, ptr %byref.constant.char.G19, align 1
-; CHECK-NEXT:   store i32 0, ptr %byref.constant.int.020, align 4
-; CHECK-NEXT:   store i32 0, ptr %byref.constant.int.021, align 4
-; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.022, align 8
-; CHECK-NEXT:   call void @dlascl_(ptr %byref.constant.char.G19, ptr %byref.constant.int.020, ptr %byref.constant.int.021, ptr %byref.constant.fp.1.022, ptr %malloccall2, ptr %malloccall1, ptr %malloccall1, ptr %"calloc'mi", ptr %malloccall1, ptr %[[i1]], i32 1)
-; CHECK-NEXT:   call void @free(ptr nonnull %"calloc'mi")
+; CHECK-NEXT:   store double 1.000000e+00, ptr %[[v_byref_constant_fp_1_018]], align 8
+; CHECK-NEXT:   call void @dgemm_(ptr %[[i55]], ptr %malloccall, ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i56]], ptr %malloccall1, ptr %[[i57]], ptr %malloccall1, ptr %[[v_byref_constant_fp_1_018]], ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
+; The shadow is cleared without being read if it is scaled by zero.
+; CHECK:   fcmp oeq double %{{.+}}, 0.000000e+00
+; CHECK:   call void @llvm.memset
+; CHECK:   call void @dscal_({{.+}}, ptr %malloccall2, {{.+}})
+; CHECK:   call void @free(ptr nonnull %"calloc'mi")
 ; CHECK-NEXT:   call void @free(ptr %calloc)
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
