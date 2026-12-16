@@ -133,12 +133,13 @@ entry:
 
 ; CHECK: define internal void @diffef(i8* noalias %y, i8* %"y'", i8* noalias %A, i8* %"A'", i8* noalias %x, i8* %"x'", double* 
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %ret = alloca double
-; CHECK-NEXT:   %byref.int.one = alloca i64
-; CHECK-NEXT:   %byref.transpose.transa = alloca i8
-; CHECK-NEXT:   %byref.constant.char.N = alloca i8
-; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double
-; CHECK-NEXT:   %incy = alloca i64, i64 1, align 16
+; CHECK-DAG:   %byref.abs.inc.i = alloca i64
+; CHECK-DAG:   %ret = alloca double
+; CHECK-DAG:   %byref.int.one = alloca i64
+; CHECK-DAG:   %byref.transpose.transa = alloca i8
+; CHECK-DAG:   %byref.constant.char.N = alloca i8
+; CHECK-DAG:   %byref.constant.fp.1.0 = alloca double
+; CHECK:   %incy = alloca i64, i64 1, align 16
 ; CHECK-NEXT:   %1 = bitcast i64* %incy to i8*
 ; CHECK-NEXT:   %beta = alloca double, i64 1, align 16
 ; CHECK-NEXT:   %2 = bitcast double* %beta to i8*
@@ -210,8 +211,8 @@ entry:
 ; CHECK-DAG:    %[[r41:.+]] = icmp eq i8 %ld.row.trans1, 78
 ; CHECK-NEXT:   %[[r42:.+]] = or i1 %[[r41]], %[[r40]]
 ; CHECK-NEXT:   %[[r43:.+]] = select i1 %[[r42]], i8* %m_p, i8* %n_p
-; CHECK-NEXT:   call void @dscal_64_(i8* %[[r43]], i8* %beta_p, i8* %"y'", i8* %incy_p)
-; CHECK-NEXT:   %[[r44:.+]] = bitcast double* %0 to i8*
+; CHECK:   call void @dscal_64_(i8* %[[r43]], i8* %beta_p, i8* %"y'", i8* %{{.+}})
+; CHECK:   %[[r44:.+]] = bitcast double* %0 to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[r44]])
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
