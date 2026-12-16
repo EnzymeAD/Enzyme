@@ -4936,7 +4936,7 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
         B4.CreateCall(FDot, {blasm, AiDot, blasOne, BiDot, blasOne});
 
     Value *Anext = B4.CreateNUWAdd(Aidx, lda, "Aidx.next");
-    Value *Bnext = B4.CreateNUWAdd(Aidx, m, "Bidx.next");
+    Value *Bnext = B4.CreateNUWAdd(Bidx, m, "Bidx.next");
     Value *iternext = B4.CreateAdd(iter, ConstantInt::get(IT, 1), "iter.next");
     Value *sumnext = B4.CreateFAdd(sum, newDot);
 
@@ -4945,12 +4945,12 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
     Bidx->addIncoming(Bnext, body);
     sum->addIncoming(sumnext, body);
 
-    B4.CreateCondBr(B4.CreateICmpEQ(iter, n), end, body);
+    B4.CreateCondBr(B4.CreateICmpEQ(iternext, n), end, body);
 
     IRBuilder<> B5(end);
     PHINode *res = B5.CreatePHI(fpTy, 3, "res");
     res->addIncoming(ConstantFP::get(fpTy, 0.0), entry);
-    res->addIncoming(sum, body);
+    res->addIncoming(sumnext, body);
     res->addIncoming(fastSum, fastPath);
     B5.CreateRet(res);
   }

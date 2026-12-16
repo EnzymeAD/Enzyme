@@ -197,14 +197,14 @@ entry:
 ; CHECK-NEXT:   %[[i55:.+]] = bitcast double* %B.i.i to i8*
 ; CHECK-NEXT:   %[[i56:.+]] = call fast double @ddot_64_(i8* %m_p, i8* %[[i54]], i8* %intcast.constant.one.i, i8* %[[i55]], i8* %intcast.constant.one.i)
 ; CHECK-NEXT:   %Aidx.next.i = add nuw i64 %Aidx.i, %[[i50]]
-; CHECK-NEXT:   %Bidx.next.i = add nuw i64 %Aidx.i, %[[i47]]
+; CHECK-NEXT:   %Bidx.next.i = add nuw i64 %Bidx.i, %[[i47]]
 ; CHECK-NEXT:   %iter.next.i = add i64 %iteration.i, 1
 ; CHECK-NEXT:   %[[i57]] = fadd fast double %sum.i, %[[i56]]
-; CHECK-NEXT:   %[[i58:.+]] = icmp eq i64 %iteration.i, %[[i48]]
+; CHECK-NEXT:   %[[i58:.+]] = icmp eq i64 %iter.next.i, %[[i48]]
 ; CHECK-NEXT:   br i1 %[[i58]], label %__enzyme_inner_prodd_64_.exit, label %for.body.i
 
 ; CHECK: __enzyme_inner_prodd_64_.exit:                    ; preds = %invertentry_amerge.alpha.active, %fast.path.i, %for.body.i
-; CHECK-NEXT:   %res.i = phi double [ 0.000000e+00, %invertentry_amerge.alpha.active ], [ %sum.i, %for.body.i ], [ %[[i53]], %fast.path.i ]
+; CHECK-NEXT:   %res.i = phi double [ 0.000000e+00, %invertentry_amerge.alpha.active ], [ %[[i57]], %for.body.i ], [ %[[i53]], %fast.path.i ]
 ; CHECK-NEXT:   %[[i59:.+]] = bitcast i64* %byref.constant.one.i to i8*
 ; CHECK:   %[[i60:.+]] = bitcast i64* %byref.mat.size.i to i8*
 ; CHECK:   %[[i61:.+]] = bitcast i8* %"alpha'" to double*
@@ -332,14 +332,14 @@ entry:
 ; CHECK-NEXT:   %[[i78:.+]] = bitcast double* %[[Bii27]] to i8*
 ; CHECK-NEXT:   %[[i79:.+]] = call fast double @ddot_64_(i8* %m_p, i8* %[[i77]], i8* %[[intcast_one_i24]], i8* %[[i78]], i8* %[[intcast_one_i24]])
 ; CHECK-NEXT:   %[[Aidxnexti28]] = add nuw i64 %[[Aidxi22]], %[[i73]]
-; CHECK-NEXT:   %[[Bidxnexti29]] = add nuw i64 %[[Aidxi22]], %[[i70]]
+; CHECK-NEXT:   %[[Bidxnexti29]] = add nuw i64 %[[Bidxi23]], %[[i70]]
 ; CHECK-NEXT:   %[[iternexti30]] = add i64 %[[iterationi24]], 1
 ; CHECK-NEXT:   %[[i80]] = fadd fast double %[[sumi25]], %[[i79]]
-; CHECK-NEXT:   %[[i81:.+]] = icmp eq i64 %[[iterationi24]], %[[i71]]
+; CHECK-NEXT:   %[[i81:.+]] = icmp eq i64 %[[iternexti30]], %[[i71]]
 ; CHECK-NEXT:   br i1 %[[i81]], label %[[__enzyme_inner_prodd_64_exit41]], label %[[forbodyi31]]
 
 ; CHECK: [[__enzyme_inner_prodd_64_exit41]]:                  ; preds = %invertentry_amerge.beta.active, %[[fast_path_i29]], %[[for_body_i39]]
-; CHECK-NEXT:   %[[resi32:.+]] = phi double [ 0.000000e+00, %invertentry_amerge.beta.active ], [ %[[sumi25]], %[[forbodyi31]] ], [ %[[i76]], %[[fast_path_i29]] ]
+; CHECK-NEXT:   %[[resi32:.+]] = phi double [ 0.000000e+00, %invertentry_amerge.beta.active ], [ %[[i80]], %[[forbodyi31]] ], [ %[[i76]], %[[fast_path_i29]] ]
 ; CHECK-NEXT:   %[[i82:.+]] = bitcast i64* %[[byrefconstantonei15]] to i8*
 ; CHECK:   %[[i83:.+]] = bitcast i64* %[[byrefmatsizei18]] to i8*
 ; CHECK:   %[[i84:.+]] = bitcast i8* %"beta'" to double*
