@@ -55,9 +55,11 @@ __attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
   for (int i = 0; i < *n; i++)
     x[i * *ix] *= *a;
 }
+static int daxpy_calls = 0;
 __attribute__((noinline)) void daxpy_(const int *n, const double *a,
                                       const double *x, const int *ix, double *y,
                                       const int *iy) {
+  daxpy_calls++;
   if (*n <= 0 || *a == 0.0)
     return;
   for (int i = 0; i < *n; i++)
@@ -476,6 +478,31 @@ int main(void) {
         check_zbuf("zsyrk deriv", dC, dCr, clen);
       }
     }
+  }
+
+  // When beta != 0, 1 and dbeta == 0, TriMatAxpby must skip daxpy_ completely.
+  {
+    int m = 4, k = 3, ld = 5;
+    double A[25], C[25], dC[25], dCr[25];
+    fill_mat(A, m, k, ld, 1, 0, 0, 1);
+    fill_mat(C, m, m, ld, 1, 1, 1, 20);
+    fill_mat(dC, m, m, ld, 1, 1, 1, 30);
+    memcpy(dCr, dC, sizeof(dC));
+    double al = 1.2, be = 2.5, dbe = 0.0;
+    for (int j = 0; j < m; j++)
+      for (int i = j; i < m; i++)
+        dCr[i + j * ld] *= be;
+    daxpy_calls = 0;
+    __enzyme_fwddiff((void *)w_dsyrk, enzyme_const, (int)'L', enzyme_const,
+                     (int)'N', enzyme_const, m, enzyme_const, k, enzyme_const,
+                     &al, enzyme_const, A, enzyme_const, ld, DUP(&be, &dbe),
+                     DUP(C, dC), enzyme_const, ld);
+    if (daxpy_calls != 0) {
+      fprintf(stderr, "FAIL dsyrk dbeta=0 called daxpy_ %d times\n",
+              daxpy_calls);
+      abort();
+    }
+    check_buf("dsyrk dbeta=0 deriv", dC, dCr, 25);
   }
   return 0;
 }

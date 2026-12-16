@@ -2575,17 +2575,41 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     }
 
     WB.SetInsertPoint(genBB);
-    emitBlasLoop(WB, effOuter, "loop", [&](Value *j) {
-      Value *Yj =
-          lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
-      abi.call(WB, "scal", 0, lead, {blasEffInner, beta, Yj, blasOne});
-      if (!hasX)
-        return;
-      Value *Xj =
-          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
-      abi.call(WB, "axpy", 0, lead,
-               {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
-    });
+    if (!hasX) {
+      emitBlasLoop(WB, effOuter, "loop", [&](Value *j) {
+        Value *Yj =
+            lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+        abi.call(WB, "scal", 0, lead, {blasEffInner, beta, Yj, blasOne});
+      });
+    } else {
+      // When alpha == 0, skip axpy and scale Y using Y's own contiguity.
+      Value *alphaVal =
+          load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+      Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+      BasicBlock *scalOnlyBB = BasicBlock::Create(Ctx, "gen.scal", F);
+      BasicBlock *bothBB = BasicBlock::Create(Ctx, "gen.both", F);
+      WB.CreateCondBr(alphaZero, scalOnlyBB, bothBB);
+
+      WB.SetInsertPoint(scalOnlyBB);
+      Value *blasEffInnerY = abi.intArg(WB, effInnerY, "eff.inner.y");
+      emitBlasLoop(WB, effOuterY, "gen.scal", [&](Value *j) {
+        Value *Yj =
+            lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+        abi.call(WB, "scal", 0, lead, {blasEffInnerY, beta, Yj, blasOne});
+      });
+      WB.CreateBr(exit);
+
+      WB.SetInsertPoint(bothBB);
+      emitBlasLoop(WB, effOuter, "loop", [&](Value *j) {
+        Value *Yj =
+            lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, j, nullptr);
+        abi.call(WB, "scal", 0, lead, {blasEffInner, beta, Yj, blasOne});
+        Value *Xj =
+            lookup_with_layout(WB, fpType, nullptr, X, ldxVal, j, nullptr);
+        abi.call(WB, "axpy", 0, lead,
+                 {blasEffInner, alpha, Xj, blasOne, Yj, blasOne});
+      });
+    }
   }
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
@@ -3415,7 +3439,24 @@ void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     }
 
     WB.SetInsertPoint(genBB);
-    emitLoop("loop", Scale::Scal, hasX);
+    if (!hasX) {
+      emitLoop("loop", Scale::Scal, /*doAxpy=*/false);
+    } else {
+      // When alpha == 0, skip axpy and only scale tri(Y).
+      Value *alphaVal =
+          load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+      Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+      BasicBlock *scalOnlyBB = BasicBlock::Create(Ctx, "gen.scal", F);
+      BasicBlock *bothBB = BasicBlock::Create(Ctx, "gen.both", F);
+      WB.CreateCondBr(alphaZero, scalOnlyBB, bothBB);
+
+      WB.SetInsertPoint(scalOnlyBB);
+      emitLoop("gen.scal", Scale::Scal, /*doAxpy=*/false);
+      WB.CreateBr(exit);
+
+      WB.SetInsertPoint(bothBB);
+      emitLoop("loop", Scale::Scal, /*doAxpy=*/true);
+    }
   }
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
