@@ -349,6 +349,7 @@ entry:
 ; CHECK-NEXT:   br i1 %rt.inactive.C, label %invertentry_amerge.C.done, label %invertentry_amerge.C.active
 
 ; CHECK: invertentry_amerge.C.active:                             ; preds = %invertentry_amerge.beta.done
+; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl(metadata !{{[0-9]+}})
 ; CHECK-NEXT:  %[[ma0:.+]] = bitcast i64* %byref.one.i to i8*
 ; CHECK-NEXT:  call void @llvm.lifetime.start.p0i8(i64 8, i8* %[[ma0]])
 ; CHECK-NEXT:  %[[ma1:.+]] = bitcast i64* %byref.eff.inner.i to i8*

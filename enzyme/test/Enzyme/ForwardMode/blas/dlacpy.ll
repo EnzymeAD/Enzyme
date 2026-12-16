@@ -54,6 +54,7 @@ entry:
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %byref.int.one = alloca i64, align 8
 ; CHECK-NEXT:   store i64 1, i64* %byref.int.one, align 8
+; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl(metadata !{{[0-9]+}})
 ; CHECK-NEXT:   %[[m:.+]] = load i64, i64* %m, align 8
 ; CHECK-NEXT:   %[[n:.+]] = load i64, i64* %n, align 8
 ; CHECK-NEXT:   %[[m0:.+]] = icmp sle i64 %[[m]], 0
