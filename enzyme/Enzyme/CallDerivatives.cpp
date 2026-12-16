@@ -2887,9 +2887,12 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
     // void _FortranAAssign(Descriptor &to, const Descriptor &from,
     //                      const char *sourceFile, int sourceLine)
-    // is LLVM flang's assignment between descriptors; its derivative is the
-    // same assignment applied to the shadow descriptors.
-    if (funcName == "_FortranAAssign" && call.arg_size() == 4) {
+    // is LLVM flang's assignment between descriptors, and AssignSimple its
+    // variant for intrinsic types. The forward-mode derivative is the same
+    // assignment applied to the shadow descriptors.
+    if ((funcName == "_FortranAAssign" ||
+         funcName == "_FortranAAssignSimple") &&
+        call.arg_size() == 4) {
       if (Mode == DerivativeMode::ForwardMode ||
           Mode == DerivativeMode::ForwardModeError) {
         if (!gutils->isConstantInstruction(&call)) {
@@ -2903,16 +2906,72 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           Value *shadowFrom =
               gutils->invertPointerM(call.getArgOperand(1), Builder2);
 
+          // The assignment of an inactive `from` gives the shadow of `to`
+          // its shape; its REAL and COMPLEX elements are then zeroed.
+#if LLVM_VERSION_MAJOR >= 19
+          bool fromActive = !gutils->isConstantValue(call.getArgOperand(1));
+#else
+          bool fromActive = true;
+#endif
+          FlangRuntimeCalls RT(*gutils->newFunc->getParent(),
+                               gutils->inversionAllocs);
           auto rule = [&](Value *sTo, Value *sFrom) {
             auto dcall = Builder2.CreateCall(called->getFunctionType(), called,
                                              {sTo, sFrom, file, line});
             dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+            if (fromActive)
+              return;
+            Value *shadow = Builder2.CreatePointerCast(sTo, RT.PtrTy);
+            Value *zero = RT.createTemporary(Builder2);
+            RT.copyIn(Builder2, zero, shadow);
+            Value *bytes = RT.dataBytes(Builder2, zero);
+            Value *differentiable = RT.isDifferentiable(Builder2, zero);
+            bytes = Builder2.CreateSelect(
+                differentiable, bytes, ConstantInt::get(bytes->getType(), 0));
+            Builder2.CreateMemSet(RT.base(Builder2, zero), Builder2.getInt8(0),
+                                  bytes, MaybeAlign());
+            RT.copyOut(Builder2, shadow, zero);
           };
           applyChainRule(Builder2, rule, shadowTo, shadowFrom);
 
           eraseIfUnused(call);
           return true;
         }
+      }
+    }
+
+    // float _FortranASumReal4(const Descriptor &x, const char *source,
+    //                         int line, int dim, const Descriptor *mask)
+    // (and SumReal8, returning double) is LLVM flang's SUM of all elements
+    // of a REAL array where `mask` (if not null) is true. Its derivative is
+    // the SUM of the shadow.
+    if ((funcName == "_FortranASumReal4" || funcName == "_FortranASumReal8") &&
+        call.arg_size() == 5 &&
+        !gutils->isConstantValue(call.getArgOperand(0))) {
+      Value *origX = call.getArgOperand(0);
+      if (Mode == DerivativeMode::ForwardMode ||
+          Mode == DerivativeMode::ForwardModeError) {
+        if (gutils->isConstantValue(&call)) {
+          eraseIfUnused(call);
+          return true;
+        }
+        IRBuilder<> Builder2(&call);
+        getForwardBuilder(Builder2);
+        SmallVector<Value *, 5> args;
+        for (auto &arg : call.args())
+          args.push_back(gutils->getNewFromOriginal(arg));
+        Value *shadowX = gutils->invertPointerM(origX, Builder2);
+        auto rule = [&](Value *sX) {
+          args[0] = sX;
+          auto dcall =
+              Builder2.CreateCall(called->getFunctionType(), called, args);
+          dcall->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+          return dcall;
+        };
+        setDiffe(&call, applyChainRule(call.getType(), Builder2, rule, shadowX),
+                 Builder2);
+        eraseIfUnused(call);
+        return true;
       }
     }
 
@@ -3036,14 +3095,15 @@ bool AdjointGenerator::handleKnownCallDerivatives(
            Mode == DerivativeMode::ForwardModeError) &&
           !gutils->isConstantInstruction(&call)) {
         SmallVector<int, 2> shadowed;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size() &&
-              !gutils->isConstantValue(call.getArgOperand(i)))
-            shadowed.push_back(i);
         unsigned expected = 0;
-        for (int i : replay->shadowArgs)
-          if (i >= 0 && (unsigned)i < call.arg_size())
-            expected++;
+        for (int i : replay->shadowArgs) {
+          if (i < 0 || (unsigned)i >= call.arg_size() ||
+              isa<ConstantPointerNull>(call.getArgOperand(i)))
+            continue;
+          expected++;
+          if (!gutils->isConstantValue(call.getArgOperand(i)))
+            shadowed.push_back(i);
+        }
         // All descriptors inactive: nothing to replay, the primal call is all
         // there is (e.g. allocating an inactive variable next to an active
         // one in the same statement).
