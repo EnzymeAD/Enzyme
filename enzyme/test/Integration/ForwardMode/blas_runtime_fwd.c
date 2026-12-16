@@ -904,7 +904,7 @@ static void test_gemm_gemv_sym_syrk(void) {
     }
   }
 
-  // cblas_dgemm (exercises callLasclHelper when alpha/beta are const and A/B
+  // cblas_dgemm (exercises MatAxpby scaling when alpha/beta are const and A/B
   // are runtime-inactive).
   {
     double C[4], dC[4], eC[4], edC[4], be = 2.0;

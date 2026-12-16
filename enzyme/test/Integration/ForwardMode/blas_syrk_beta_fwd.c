@@ -1,8 +1,10 @@
+// clang-format off
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O1 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O3 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme -mllvm -enzyme-inline=1 | %lli - ; fi
+// clang-format on
 
 #define ENZ_HEADERS 1
 #include "../test_utils.h"
@@ -166,7 +168,10 @@ zsyrk_(const char *u, const char *tr, const int *n, const int *k,
       for (int p = 0; p < *k; p++)
         s = zadd(s, zmul(A[t ? (p + i * *lda) : (i + p * *lda)],
                          A[t ? (p + j * *lda) : (j + p * *lda)]));
-      C[i + j * *ldc] = zadd(zmul(*al, s), zmul(*be, C[i + j * *ldc]));
+      zcomplex prod = zmul(*al, s);
+      C[i + j * *ldc] = (be->r == 0.0 && be->i == 0.0)
+                            ? prod
+                            : zadd(prod, zmul(*be, C[i + j * *ldc]));
     }
   }
 }
@@ -189,7 +194,10 @@ zsyr2k_(const char *u, const char *tr, const int *n, const int *k,
         zcomplex bj = B[t ? (p + j * *ldb) : (j + p * *ldb)];
         s = zadd(s, zadd(zmul(ai, bj), zmul(bi, aj)));
       }
-      C[i + j * *ldc] = zadd(zmul(*al, s), zmul(*be, C[i + j * *ldc]));
+      zcomplex prod = zmul(*al, s);
+      C[i + j * *ldc] = (be->r == 0.0 && be->i == 0.0)
+                            ? prod
+                            : zadd(prod, zmul(*be, C[i + j * *ldc]));
     }
   }
 }
@@ -275,7 +283,7 @@ static void fill_zmat(zcomplex *M, int rows, int cols, int ld, int tri, int lo,
     fill_mat(C, n, n, ldc, 1, 1, lo, 81 + ui);                                 \
     fill_mat(dC, n, n, ldc, 1, 1, lo, 121 + ui);                               \
     int clen = n * ldc;                                                        \
-    if (be0 == 0.0 && (fa || fal))                                             \
+    if (be0 == 0.0)                                                            \
       for (int i = 0; i < clen; i++)                                           \
         dC[i] = NAN;                                                           \
     memcpy(Cr, C, clen * sizeof(double));                                      \
@@ -324,6 +332,7 @@ int main(void) {
         RUN_SYRK_F(DUP, DUP, DUP, DUP, 1, 1, 1, 1);
         RUN_SYRK_F(CST, DUP, CST, DUP, 0, 1, 0, 1);
         RUN_SYRK_F(CST, CST, DUP, CST, 0, 0, 1, 0);
+        RUN_SYRK_F(CST, CST, CST, DUP, 0, 0, 0, 1);
 
         for (int li = 0; li < 2; li++) {
           int cm = (lays[li] == CblasColMajor), clen = n * ldc;
@@ -333,7 +342,7 @@ int main(void) {
             fill_mat(dA, ti ? k : n, ti ? n : k, lda, cm, 0, 0, 47 + li + ui);
             fill_mat(C, n, n, ldc, cm, 1, lo, 87 + li + ui);
             fill_mat(dC, n, n, ldc, cm, 1, lo, 127 + li + ui);
-            if (be0 == 0.0 && all)
+            if (be0 == 0.0)
               for (int i = 0; i < clen; i++)
                 dC[i] = NAN;
             memcpy(Cr, C, clen * sizeof(double));
@@ -413,30 +422,37 @@ int main(void) {
     check_buf("dsyrk n=0 deriv", dC0z, dC0zr, 4);
   }
 
-  // Complex zsyrk_ (upper & lower, beta only + all active)
-  {
+  // Complex zsyrk_ (upper & lower; beta only, all active, and C only).
+  // With a zero beta, dC is not read and may hold NaNs.
+  for (int bz = 0; bz < 2; bz++) {
     zcomplex al = zmake(0.6, -0.35), dal = zmake(-0.25, 0.45);
-    zcomplex be = zmake(1.75, -0.85), dbe = zmake(0.9, 1.15), one = zmake(1, 0);
+    zcomplex be = bz ? zmake(0, 0) : zmake(1.75, -0.85);
+    zcomplex dbe = zmake(0.9, 1.15), one = zmake(1, 0);
     int m = 3, ld5 = 5, clen = m * ld5;
     for (int ui = 0; ui < 2; ui++) {
       int lo = (ui == 1);
       char u = lo ? 'L' : 'U', tr = 'N';
-      for (int all = 0; all < 2; all++) {
+      for (int mode = 0; mode < 3; mode++) {
         zcomplex A[25], dA[25], C[25], dC[25], Cr[25], dCr[25];
         fill_zmat(A, m, k, ld5, 0, 0, 5 + ui);
         fill_zmat(dA, m, k, ld5, 0, 0, 35 + ui);
         fill_zmat(C, m, m, ld5, 1, lo, 125 + ui);
         fill_zmat(dC, m, m, ld5, 1, lo, 155 + ui);
+        if (bz)
+          for (int i = 0; i < clen; i++)
+            dC[i] = zmake(NAN, NAN);
         memcpy(Cr, C, clen * sizeof(zcomplex));
         memcpy(dCr, dC, clen * sizeof(zcomplex));
         zsyrk_(&u, &tr, &m, &k, &al, A, &ld5, &be, Cr, &ld5, 1, 1);
         for (int j = 0; j < m; j++) {
           int i0 = lo ? j : 0, i1 = lo ? m : j + 1;
-          for (int i = i0; i < i1; i++)
+          for (int i = i0; i < i1; i++) {
+            zcomplex scaled = bz ? zmake(0, 0) : zmul(be, dCr[i + j * ld5]);
             dCr[i + j * ld5] =
-                zadd(zmul(be, dCr[i + j * ld5]), zmul(dbe, C[i + j * ld5]));
+                mode == 2 ? scaled : zadd(scaled, zmul(dbe, C[i + j * ld5]));
+          }
         }
-        if (all) {
+        if (mode == 1) {
           zsyr2k_(&u, &tr, &m, &k, &al, A, &ld5, dA, &ld5, &one, dCr, &ld5, 1,
                   1);
           zsyrk_(&u, &tr, &m, &k, &dal, A, &ld5, &one, dCr, &ld5, 1, 1);
@@ -444,11 +460,17 @@ int main(void) {
                            (int)tr, enzyme_const, m, enzyme_const, k,
                            DUP(&al, &dal), DUP(A, dA), enzyme_const, ld5,
                            DUP(&be, &dbe), DUP(C, dC), enzyme_const, ld5);
-        } else {
+        } else if (mode == 0) {
           __enzyme_fwddiff((void *)w_zsyrk, enzyme_const, (int)u, enzyme_const,
                            (int)tr, enzyme_const, m, enzyme_const, k,
                            enzyme_const, &al, enzyme_const, A, enzyme_const,
                            ld5, DUP(&be, &dbe), DUP(C, dC), enzyme_const, ld5);
+        } else {
+          __enzyme_fwddiff((void *)w_zsyrk, enzyme_const, (int)u, enzyme_const,
+                           (int)tr, enzyme_const, m, enzyme_const, k,
+                           enzyme_const, &al, enzyme_const, A, enzyme_const,
+                           ld5, enzyme_const, &be, DUP(C, dC), enzyme_const,
+                           ld5);
         }
         check_zbuf("zsyrk primal", C, Cr, clen);
         check_zbuf("zsyrk deriv", dC, dCr, clen);

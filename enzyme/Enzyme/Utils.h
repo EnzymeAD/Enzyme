@@ -2698,8 +2698,10 @@ void callTriRank1Update(llvm::IRBuilder<> &B, BlasInfo blas,
 /// Emit tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by
 /// uplo of the n x n matrices X and Y, for the BLAS library called by
 /// \p calledName.
-/// \p args are [layout or handle,] uplo, n, alpha, X, ldx, [beta,] Y, ldy,
-/// where Y is not scaled if beta is left out.
+/// \p args are [layout or handle,] uplo, n, [alpha, X, ldx,] [beta,] Y, ldy,
+/// where Y is not scaled if beta is left out, and only scaled if alpha, X, and
+/// ldx are left out. Scaling by a beta of zero clears tri(Y) without reading
+/// it.
 void callTriMatAxpby(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::StringRef calledName, llvm::Type *blasFPType,
                      llvm::Type *blasIntType, llvm::Type *vecType,
