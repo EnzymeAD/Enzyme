@@ -2191,11 +2191,15 @@ struct BlasHelperABI {
 } // namespace
 
 /// Emits a call to the internal helper \p base, specialized for the BLAS
-/// library described by \p abi and for the types of \p args. Returns the
-/// helper if its body has yet to be emitted, and null otherwise.
+/// library described by \p abi and for the types of \p args. The call only
+/// runs if \p cond, when given, holds. Returns the helper if its body has yet
+/// to be emitted, and null otherwise.
 static Function *getOrInsertBlasHelper(IRBuilder<> &B, const BlasHelperABI &abi,
                                        StringRef base, ArrayRef<Value *> args,
-                                       ArrayRef<OperandBundleDef> bundles) {
+                                       ArrayRef<OperandBundleDef> bundles,
+                                       Value *cond) {
+  if (isKnownFalse(cond))
+    return nullptr;
   Module &M = *B.GetInsertBlock()->getModule();
   std::string name =
       base.str() + "_" + abi.blas.prefix + abi.blas.floatType + abi.blas.suffix;
@@ -2212,7 +2216,7 @@ static Function *getOrInsertBlasHelper(IRBuilder<> &B, const BlasHelperABI &abi,
 
   FunctionType *FT = FunctionType::get(B.getVoidTy(), tys, false);
   FunctionCallee callee = M.getOrInsertFunction(name, FT);
-  B.CreateCall(callee, args, bundles);
+  callIfBlasCond(B, cond, callee, name, args, bundles);
   Function *F = cast<Function>(callee.getCallee());
   if (!F->empty())
     return nullptr;
@@ -2312,68 +2316,91 @@ llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
   return B.CreateFCmpOEQ(val, ConstantFP::get(fpType, c));
 }
 
-void callIfBlasFPNonZero(IRBuilder<> &B, FunctionCallee callee, StringRef tag,
-                         Type *fpType, Type *blasFPType, Value *alpha,
-                         Value *dalpha, ArrayRef<Value *> args,
-                         ArrayRef<OperandBundleDef> bundles) {
+llvm::Value *callIfBlasCond(IRBuilder<> &B, Value *cond, FunctionCallee callee,
+                            StringRef tag, ArrayRef<Value *> args,
+                            ArrayRef<OperandBundleDef> bundles) {
+  Type *retTy = callee.getFunctionType()->getReturnType();
+  if (!cond)
+    return B.CreateCall(callee, args, bundles);
+  if (auto *CI = dyn_cast<ConstantInt>(cond)) {
+    if (CI->isOne())
+      return B.CreateCall(callee, args, bundles);
+    return retTy->isVoidTy() ? nullptr : Constant::getNullValue(retTy);
+  }
+
   Module &M = *B.GetInsertBlock()->getModule();
-  std::string name = ("__enzyme_if_nz_" + tag).str();
+  std::string name = ("__enzyme_if_cond_" + tag).str();
   SmallVector<Value *, 20> wArgs;
-  wArgs.push_back(alpha);
-  if (dalpha)
-    wArgs.push_back(dalpha);
+  wArgs.push_back(cond);
   wArgs.append(args.begin(), args.end());
   SmallVector<Type *, 20> wTys;
   for (Value *v : wArgs) {
     wTys.push_back(v->getType());
     appendTypeKey(name, v->getType());
   }
-  appendTypeKey(name, fpType);
-  if (dalpha)
-    name += "_da";
+  if (!retTy->isVoidTy())
+    appendTypeKey(name, retTy);
 
   LLVMContext &Ctx = B.getContext();
-  FunctionType *wFT = FunctionType::get(Type::getVoidTy(Ctx), wTys, false);
+  FunctionType *wFT = FunctionType::get(retTy, wTys, false);
   FunctionCallee wrap = M.getOrInsertFunction(name, wFT);
-  B.CreateCall(wrap, wArgs, bundles);
+  CallInst *res = B.CreateCall(wrap, wArgs, bundles);
   Function *F = cast<Function>(wrap.getCallee());
   if (!F->empty())
-    return;
+    return res;
   F->setLinkage(Function::LinkageTypes::InternalLinkage);
   F->addFnAttr(Attribute::NoUnwind);
   F->addFnAttr(Attribute::AlwaysInline);
 
   BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
-  BasicBlock *work = BasicBlock::Create(Ctx, "alpha.nz", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "run", F);
   BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
   IRBuilder<> EB(entry);
-  unsigned idx = 0;
-  Value *aVal = load_if_ref(EB, fpType, F->getArg(idx++), blasFPType != fpType);
-  Value *skip = isBlasFPConst(EB, fpType, aVal, 0.0);
-  if (dalpha) {
-    Value *daVal =
-        load_if_ref(EB, fpType, F->getArg(idx++), blasFPType != fpType);
-    skip = EB.CreateAnd(skip, isBlasFPConst(EB, fpType, daVal, 0.0));
-  }
-  EB.CreateCondBr(skip, exit, work);
+  EB.CreateCondBr(F->getArg(0), work, exit);
 
   IRBuilder<> WB(work);
+  WB.setFastMathFlags(getFast());
   SmallVector<Value *, 16> cArgs;
-  for (; idx < F->arg_size(); idx++)
+  for (unsigned idx = 1; idx < F->arg_size(); idx++)
     cArgs.push_back(F->getArg(idx));
-  WB.CreateCall(callee, cArgs);
+  CallInst *inner = WB.CreateCall(callee, cArgs);
   WB.CreateBr(exit);
-  ReturnInst::Create(Ctx, exit);
+
+  IRBuilder<> XB(exit);
+  if (retTy->isVoidTy()) {
+    XB.CreateRetVoid();
+  } else {
+    PHINode *phi = XB.CreatePHI(retTy, 2, "res");
+    phi->addIncoming(inner, work);
+    phi->addIncoming(Constant::getNullValue(retTy), entry);
+    XB.CreateRet(phi);
+  }
   verifyBlasHelper(F);
+  return res;
+}
+
+llvm::Value *isBlasFPNonZero(IRBuilder<> &B, Type *fpType, Type *blasFPType,
+                             Value *alpha, Value *dalpha) {
+  IRBuilder<>::FastMathFlagGuard FMFG(B);
+  B.clearFastMathFlags();
+  const bool byRef = blasFPType != fpType;
+  Value *zero =
+      isBlasFPConst(B, fpType, load_if_ref(B, fpType, alpha, byRef), 0.0);
+  if (dalpha)
+    zero = B.CreateAnd(
+        zero,
+        isBlasFPConst(B, fpType, load_if_ref(B, fpType, dalpha, byRef), 0.0));
+  return notCond(B, zero);
 }
 
 void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
-                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_mat_axpby", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_mat_axpby", args, bundles, cond);
   if (!F)
     return;
 
@@ -2545,11 +2572,11 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
-                      ArrayRef<OperandBundleDef> bundles) {
+                      ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_matmul_add", args, bundles);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_matmul_add", args,
+                                      bundles, cond);
   if (!F)
     return;
 
@@ -2728,11 +2755,11 @@ void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
-                      ArrayRef<OperandBundleDef> bundles) {
+                      ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_vecmul_add", args, bundles);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_vecmul_add", args,
+                                      bundles, cond);
   if (!F)
     return;
 
@@ -2825,11 +2852,11 @@ void callTriVecMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         Type *blasFPType, Type *blasIntType, Type *vecType,
                         ArrayRef<Value *> args,
-                        ArrayRef<OperandBundleDef> bundles) {
+                        ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank1_update", args, bundles);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank1_update", args,
+                                      bundles, cond);
   if (!F)
     return;
 
@@ -3007,12 +3034,12 @@ void callTriRank1Update(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
 void callTriMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                      Type *blasFPType, Type *blasIntType, Type *vecType,
-                     ArrayRef<Value *> args,
-                     ArrayRef<OperandBundleDef> bundles) {
+                     ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                     Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_mat_axpby", args, bundles);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_mat_axpby", args,
+                                      bundles, cond);
   if (!F)
     return;
 
@@ -3253,11 +3280,11 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
 void callTriRankKUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         Type *blasFPType, Type *blasIntType, Type *vecType,
                         ArrayRef<Value *> args,
-                        ArrayRef<OperandBundleDef> bundles) {
+                        ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank_k", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_rank_k", args, bundles, cond);
   if (!F)
     return;
 
@@ -3326,11 +3353,11 @@ void callTriRankKUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
-                      ArrayRef<OperandBundleDef> bundles) {
+                      ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve_adj_a", args, bundles);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_tri_solve_adj_a", args,
+                                      bundles, cond);
   if (!F)
     return;
 
@@ -3501,11 +3528,12 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
 void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
-                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_rev", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_rev", args, bundles, cond);
   if (!F)
     return;
 
@@ -3711,11 +3739,12 @@ void callPotrsRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
 void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
-                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_fwd", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_fwd", args, bundles, cond);
   if (!F)
     return;
 
@@ -3887,11 +3916,12 @@ void callPotrsFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
 void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
-                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_fwd", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_fwd", args, bundles, cond);
   if (!F)
     return;
 
@@ -4142,11 +4172,12 @@ void callPotrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
 void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                   Type *blasFPType, Type *blasIntType, Type *vecType,
-                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles) {
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   Function *F =
-      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_rev", args, bundles);
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrf_rev", args, bundles, cond);
   if (!F)
     return;
 
@@ -4392,7 +4423,10 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 
 void callLasclHelper(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                      llvm::ArrayRef<llvm::Value *> args,
-                     llvm::ArrayRef<llvm::OperandBundleDef> bundles) {
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond) {
+  if (isKnownFalse(cond))
+    return;
   assert(args.size() >= 10 && "lascl expects at least 10 arguments");
   Type *elementType = args[4]->getType();
   assert(elementType->isFPOrFPVectorTy() &&
@@ -4580,7 +4614,8 @@ void callLasclHelper(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
     }
   }
 
-  B.CreateCall(F, {layout, type, cfrom, cto, m, n, A, lda}, bundles);
+  callIfBlasCond(B, cond, F, name, {layout, type, cfrom, cto, m, n, A, lda},
+                 bundles);
   if (args.size() > 10) {
     if (auto *AI = dyn_cast<AllocaInst>(args[10])) {
       if (AI->use_empty())

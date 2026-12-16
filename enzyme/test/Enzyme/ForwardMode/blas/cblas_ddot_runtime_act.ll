@@ -44,8 +44,6 @@ entry:
   ret double 1.0
 }
 
-; XFAIL: *
-
 ; CHECK: define double @active
 ; CHECK-NEXT: entry
 ; CHECK-NEXT: call fast double @[[active:.+]](
@@ -62,27 +60,51 @@ entry:
 ; CHECK-NEXT: entry
 ; CHECK-NEXT: call fast double @[[inactive:.+]](
 
-; CHECK: define internal double @[[active]](i32 %len, double* noalias %m, double* %"m'", i32 %incm, double* noalias %n, double* %"n'", i32 %incn)
+; CHECK: define internal double @[[active]](i32 %len, double* noalias nocapture readonly %m, double* nocapture %"m'", i32 %incm, double* noalias nocapture readonly %n, double* nocapture %"n'", i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %"m'", i32 %incm, double* nocapture readonly %n, i32 %incn)
-; CHECK-NEXT:   %1 = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %m, i32 %incm, double* nocapture readonly %"n'", i32 %incn)
-; CHECK-NEXT:   %2 = fadd fast double %0, %1
-; CHECK-NEXT:   ret double %2
+; CHECK-NEXT:   %rt.active.x = icmp ne double* %"m'", %m
+; CHECK-NEXT:   %rt.active.y = icmp ne double* %"n'", %n
+; CHECK-NEXT:   br i1 %rt.active.x, label %[[RUNX:.+]], label %[[EXITX:.+]]
+; CHECK: [[RUNX]]:
+; CHECK-NEXT:   %[[DX:.+]] = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %"m'", i32 %incm, double* nocapture readonly %n, i32 %incn)
+; CHECK-NEXT:   br label %[[EXITX]]
+; CHECK: [[EXITX]]:
+; CHECK-NEXT:   %[[RX:.+]] = phi double [ %[[DX]], %[[RUNX]] ], [ 0.000000e+00, %entry ]
+; CHECK-NEXT:   br i1 %rt.active.y, label %[[RUNY:.+]], label %[[EXITY:.+]]
+; CHECK: [[RUNY]]:
+; CHECK-NEXT:   %[[DY:.+]] = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %m, i32 %incm, double* nocapture readonly %"n'", i32 %incn)
+; CHECK-NEXT:   br label %[[EXITY]]
+; CHECK: [[EXITY]]:
+; CHECK-NEXT:   %[[RY:.+]] = phi double [ %[[DY]], %[[RUNY]] ], [ 0.000000e+00, %[[EXITX]] ]
+; CHECK-NEXT:   %[[SUM:.+]] = fadd fast double %[[RX]], %[[RY]]
+; CHECK-NEXT:   ret double %[[SUM]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal double @[[inactiveFirst]](i32 %len, double* noalias %m, i32 %incm, double* noalias %n, double* %"n'", i32 %incn)
+; CHECK: define internal double @[[inactiveFirst]](i32 %len, double* noalias nocapture readonly %m, i32 %incm, double* noalias nocapture readonly %n, double* nocapture %"n'", i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %m, i32 %incm, double* nocapture readonly %"n'", i32 %incn)
-; CHECK-NEXT:   ret double %0
+; CHECK-NEXT:   %rt.active.y = icmp ne double* %"n'", %n
+; CHECK-NEXT:   br i1 %rt.active.y, label %[[RUN1:.+]], label %[[EXIT1:.+]]
+; CHECK: [[RUN1]]:
+; CHECK-NEXT:   %[[D1:.+]] = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %m, i32 %incm, double* nocapture readonly %"n'", i32 %incn)
+; CHECK-NEXT:   br label %[[EXIT1]]
+; CHECK: [[EXIT1]]:
+; CHECK-NEXT:   %[[R1:.+]] = phi double [ %[[D1]], %[[RUN1]] ], [ 0.000000e+00, %entry ]
+; CHECK-NEXT:   ret double %[[R1]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal double @[[inactiveSecond]](i32 %len, double* noalias %m, double* %"m'", i32 %incm, double* noalias %n, i32 %incn)
+; CHECK: define internal double @[[inactiveSecond]](i32 %len, double* noalias nocapture readonly %m, double* nocapture %"m'", i32 %incm, double* noalias nocapture readonly %n, i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %"m'", i32 %incm, double* nocapture readonly %n, i32 %incn)
-; CHECK-NEXT:   ret double %0
+; CHECK-NEXT:   %rt.active.x = icmp ne double* %"m'", %m
+; CHECK-NEXT:   br i1 %rt.active.x, label %[[RUN2:.+]], label %[[EXIT2:.+]]
+; CHECK: [[RUN2]]:
+; CHECK-NEXT:   %[[D2:.+]] = call fast double @cblas_ddot(i32 %len, double* nocapture readonly %"m'", i32 %incm, double* nocapture readonly %n, i32 %incn)
+; CHECK-NEXT:   br label %[[EXIT2]]
+; CHECK: [[EXIT2]]:
+; CHECK-NEXT:   %[[R2:.+]] = phi double [ %[[D2]], %[[RUN2]] ], [ 0.000000e+00, %entry ]
+; CHECK-NEXT:   ret double %[[R2]]
 ; CHECK-NEXT: }
 
-; CHECK: define internal double @[[inactive]](i32 %len, double* noalias %m, double* %"m'", i32 %incm, double* noalias %n, double* %"n'", i32 %incn)
-; CHECK-NEXT: entry
+; CHECK: define internal double @[[inactive]](i32 %len, double* noalias nocapture readonly %m, double* nocapture %"m'", i32 %incm, double* noalias nocapture readonly %n, double* nocapture %"n'", i32 %incn)
+; CHECK-NEXT: entry:
 ; CHECK-NEXT:   ret double 0.000000e+00
 ; CHECK-NEXT: }

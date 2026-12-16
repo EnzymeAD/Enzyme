@@ -322,8 +322,9 @@ def lacpy : CallBlasPattern<(Op $layout, $uplo, $m, $n, $A, $lda, $B, $ldb),
                   (MemcpyMatAdd<true> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B)),
                   (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>),
                   ],
-                  (Seq<[], []>
-                    (BlasCall<"lacpy"> $layout, $uplo, $m, $n, (Shadow $A), (Shadow $B))
+                  (Seq<[], ["copied"]>
+                    (BlasCall<"lacpy"> $layout, $uplo, (FirstUse<"copied"> $m, $m), $n, (Shadow $A), (Shadow $B)),
+                    (FirstUse<"copied"> (BlasCall<"lascl"> $layout, $uplo, ConstantInt<0>, ConstantInt<0>, Constant<"1.0">, Constant<"0.0">, $m, $n, (Shadow $B), Alloca<1>))
                   )
                   >;
 
