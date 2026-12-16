@@ -952,6 +952,26 @@ public:
       constants.push_back(ty);
 
       assert(truei < FT->getNumParams());
+      if (ty == DIFFE_TYPE::CONSTANT) {
+        if (auto LI = dyn_cast<LoadInst>(res)) {
+          auto *Tag = LI->getMetadata(LLVMContext::MD_tbaa);
+          auto *TagNode = Tag ? dyn_cast<MDNode>(Tag->getOperand(0)) : nullptr;
+          auto *Name = TagNode && TagNode->getNumOperands() > 0
+                           ? dyn_cast<MDString>(TagNode->getOperand(0))
+                           : nullptr;
+          if (Name && Name->getString() == "descriptor member") {
+            auto *Arg = fn->arg_begin() + truei;
+            if (!Arg->hasAttribute("enzyme_type")) {
+              TypeTree DT;
+              DT.insert({-1}, BaseType::Pointer);
+              DT.insert({-1, 0}, BaseType::Pointer);
+              Arg->addAttr(llvm::Attribute::get(fn->getContext(), "enzyme_type",
+                                                DT.str()));
+            }
+          }
+        }
+      }
+
       // cast primal
       if (PTy != res->getType()) {
         if (auto ptr = dyn_cast<PointerType>(res->getType())) {
@@ -1164,6 +1184,17 @@ public:
     type_args.Return = parsed ? dt : dt.Only(-1, nullptr);
 
     type_args = TA.analyzeFunction(type_args).getAnalyzedTypeInfo();
+    // The derivative is generated from a clone in which the descriptor load of
+    // a polymorphic argument has been removed (see preprocessForClone), so the
+    // argument there is the data pointer itself. Drop the descriptor-shaped
+    // analysis of such arguments.
+    for (auto &a : fn->args()) {
+      if (!a.getType()->isPointerTy() || !isPolymorphicDescriptorArg(&a))
+        continue;
+      TypeTree DT;
+      DT.insert({-1}, BaseType::Pointer);
+      type_args.Arguments[&a] = DT;
+    }
     return type_args;
   }
 
