@@ -163,25 +163,33 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
     if (ty == ArgType::ap) {
       os
 << "    if (cache_" << name << ") {\n"
-<< "      Value *malloc_size;\n"
-<< "      // arg_malloc_size will keep the original type\n"
-<< "      Value *arg_malloc_size;\n"
-<< "      malloc_size = arg_" << nameVec[dimensions[0]] << ";\n"
-<< "      arg_malloc_size = malloc_size;\n"
-<< "      malloc_size = load_if_ref(BuilderZ, intType, malloc_size, byRef);\n"
+<< "      Value *n_val = load_if_ref(BuilderZ, intType, arg_" << nameVec[dimensions[0]] << ", byRef);\n"
+<< "      Value *zero_int = ConstantInt::get(intType, 0);\n"
+<< "      Value *n_pos = BuilderZ.CreateSelect(BuilderZ.CreateICmpSLE(n_val, zero_int), zero_int, n_val);\n"
+<< "      const DataLayout &DL = gutils->oldFunc->getParent()->getDataLayout();\n"
+<< "      Type *sizeTy = DL.getIntPtrType(call.getContext(), 0);\n"
+<< "      Value *n_ext = BuilderZ.CreateZExtOrTrunc(n_pos, sizeTy);\n"
+<< "      Value *malloc_size = BuilderZ.CreateLShr(BuilderZ.CreateMul(n_ext, BuilderZ.CreateAdd(n_ext, ConstantInt::get(sizeTy, 1))), 1);\n"
 << "      CallInst *malloccall = nullptr;\n"
 << "      auto malins = CreateAllocation(BuilderZ, fpType, malloc_size, \"cache." << name << "\", &malloccall);\n"
 << "      if (malloccall) {\n"
 << "        auto ident = MDNode::getDistinct(malloccall->getContext(), {ConstantAsMetadata::get(ConstantInt::getFalse(malloccall->getContext()))});\n"
 << "        malloccall->setMetadata(\"enzyme_cache_alloc\", MDNode::get(malloccall->getContext(), {ident}));\n"
-<< "      }\n";
-
-    os
-<< "      Value *margs[] = {malins, arg_" << name << ", malloc_size, llvm::ConstantInt::getFalse(IntegerType::getInt1Ty(call.getContext()))};\n"
-<< "      Type *tys[] = {margs[0]->getType(), margs[1]->getType(),"
-<< "                     margs[2]->getType()};\n"
+<< "      }\n"
+<< "      ValueType valueTypes[] = {" << valueTypes << "};\n"
+<< "      valueTypes[" << argIdx << "] = ValueType::Primal;\n";
+      for (auto len_pos : pattern.getRelatedLengthArgs(argIdx, /*hideuplo*/true)) {
+        os << "      if (byRef) valueTypes[" << len_pos << "] = ValueType::Primal;\n";
+      }
+      os
+<< "      Value *src = arg_" << name << ";\n"
+<< "      if (src->getType()->isIntegerTy())\n"
+<< "        src = BuilderZ.CreateIntToPtr(src, malins->getType());\n"
+<< "      Value *bytes = BuilderZ.CreateMul(malloc_size, ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));\n"
+<< "      Value *margs[] = {malins, src, bytes, llvm::ConstantInt::getFalse(IntegerType::getInt1Ty(call.getContext()))};\n"
+<< "      Type *tys[] = {margs[0]->getType(), margs[1]->getType(), margs[2]->getType()};\n"
 << "      auto memcpyF = getIntrinsicDeclaration(gutils->oldFunc->getParent(), Intrinsic::memcpy, tys);\n"
-<< "      BuilderZ.CreateCall(memcpyF, margs);\n"
+<< "      BuilderZ.CreateCall(memcpyF, margs, gutils->getInvertedBundles(&call, valueTypes, BuilderZ, /*lookup*/false));\n"
 << "      cacheValues.push_back(malins);\n"
 << "    }\n";
   } else if (ty == ArgType::vincData) {

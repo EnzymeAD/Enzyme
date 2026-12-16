@@ -1831,35 +1831,6 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
       os << "        }\n";
     return;
   }
-  if (Def->isSubClassOf("DiagUpdateSPMV")) {
-    assert(ruleDag->getNumArgs() == 6);
-    auto ty = ArgType::ap;
-    if (forward)
-      emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
-    os << "        {\n";
-    os << "      // DiagUpdateSPMV\n";
-    if (!forward && !runtimeChecked)
-      emit_runtime_condition(ruleDag, argName, "        ", "Builder2", os);
-    rev_call_args(forward, argPrefix, pattern, ruleDag, os, "", ty, vars);
-
-    os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
-       << ValueType_helper(pattern, actArg, ruleDag)
-       << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
-    // Now that we have the defs, we can create the call
-    assert(ty == ArgType::ap);
-    os << "callSPMVDiagUpdate(Builder2, *gutils->oldFunc->getParent(), blas, "
-          "intType, blasCharType, blasFPType, type_vec_like, type_n, fpType, "
-          "ArrayRef<Value *>("
-       << argPrefix
-       << "), "
-          "Defs, byRef, julia_decl);\n";
-    if (!forward && !runtimeChecked)
-      emit_runtime_continue(ruleDag, argName, "        ", "Builder2", os);
-    os << "        }\n";
-    if (forward)
-      os << "        }\n";
-    return;
-  }
   if (Def->isSubClassOf("FrobInnerProd")) {
     assert(ruleDag->getNumArgs() == 4);
     if (forward)

@@ -1002,14 +1002,6 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
                              BlasInfo blas, llvm::ArrayRef<llvm::Value *> args,
                              llvm::ArrayRef<llvm::OperandBundleDef> bundles);
 
-void callSPMVDiagUpdate(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
-                        llvm::IntegerType *IT, llvm::Type *BlasCT,
-                        llvm::Type *BlasFPT, llvm::Type *BlasPT,
-                        llvm::Type *BlasIT, llvm::Type *fpTy,
-                        llvm::ArrayRef<llvm::Value *> args,
-                        const llvm::ArrayRef<llvm::OperandBundleDef> bundles,
-                        bool byRef, bool julia_decl);
-
 llvm::CallInst *
 getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                      llvm::IntegerType *IT, llvm::Type *BlasPT,
@@ -2648,6 +2640,16 @@ void callVecScal(llvm::IRBuilder<> &B, BlasInfo blas,
                  llvm::ArrayRef<llvm::Value *> args,
                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                  llvm::Value *cond = nullptr);
+
+/// Subtract alpha * x_i * dy_i from the i-th diagonal element of the packed
+/// symmetric matrix dAP, removing the diagonal double-counting from spr2.
+/// \p args are [layout,] uplo, n, alpha, x, incx, dy, incy, dAP.
+void callSpmvDiagUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
 
 /// Emit dB += alpha * op(tri(dA)) * B if side is left, and
 /// dB += alpha * B * op(tri(dA)) otherwise, where tri(dA) is the triangle of dA

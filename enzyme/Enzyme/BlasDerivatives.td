@@ -147,10 +147,6 @@ class FrobInnerProd<string _tmp> {
   string unused = _tmp;
 }
 
-class DiagUpdateSPMV<string _tmp> {
-  string unused = _tmp;
-}
-
 // Helper function in Utils.cpp invoked with the DAG's arguments.
 // alsoUpdates lists additional primal arguments whose shadows the helper
 // updates in place, so their later standalone reverse rules are skipped when
@@ -189,6 +185,13 @@ class LacpyRev<string _tmp> : BlasHelper<"callLacpyRev", ["B"]> {
 // Clears the part of the m x n matrix Y selected by uplo without reading it:
 // the upper or the lower trapezoid, or all of Y for any other uplo.
 class MatZero<string _tmp> : BlasHelper<"callMatZero"> {
+  string unused = _tmp;
+}
+
+// (SpmvDiagUpdate $layout, $uplo, $n, $alpha, $x, $y, $ap):
+// Subtracts alpha * x_i * y_i from the i-th diagonal element of the packed
+// symmetric matrix ap, removing the double-counting from spr2.
+class SpmvDiagUpdate<string _tmp> : BlasHelper<"callSpmvDiagUpdate"> {
   string unused = _tmp;
 }
 
@@ -742,16 +745,23 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                   ["y"],
                   [cblas_layout, uplo, len, fp, ap<["n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                   [
-                  /* alpha */ (Seq<["y0", "triangular", "n"], []>
+                  /* alpha */ (Seq<["y0", "vector", "n"], []>
                     (BlasCall<"spmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, $x, Constant<"0.0">, use<"y0">, ConstantInt<1>),
                     (BlasCall<"dot"> $n, (Shadow $y), use<"y0">, ConstantInt<1>)),
                   /* ap    */ (Seq<[], []>
                     (BlasCall<"spr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)),
-                    (DiagUpdateSPMV<""> $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap))),
+                    (SpmvDiagUpdate<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap))),
                   /* x     */ (BlasCall<"spmv"> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), Constant<"1.0">, (Shadow $x)),
                   /* beta  */ (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
                   /* y     */ (VecScal<""> $n, $beta, (Shadow $y))
-                  ]
+                  ],
+                  (Seq<[], ["beta1"]>
+                    (BlasCall<"spmv"> $layout, $uplo, $n, $alpha,          $ap,           (Shadow $x), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
+                    (BlasCall<"spmv"> $layout, $uplo, $n, $alpha,          (Shadow $ap),           $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
+                    (BlasCall<"spmv"> $layout, $uplo, $n, (Shadow $alpha), $ap,                    $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
+                    (FirstUse<"beta1"> (VecScal<""> $n, $beta, (Shadow $y))),
+                    (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y))
+                  )
                   >;
 
 // B2 = inv(A^T) B
