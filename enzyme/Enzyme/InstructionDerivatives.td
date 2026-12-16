@@ -1239,6 +1239,13 @@ def : IntrPattern<(Op $x),
                   (ForwardFromSummedReverse)
                   >;
 
+// d/dx (1/x) = -(1/x)^2, reusing the (approximate) reciprocal.
+def : IntrPattern<(Op $x),
+                  [["nvvm_rcp_approx_ftz_d"], ["nvvm_rcp_approx_ftz_f", "15", ""]],
+                  [(FNeg (FMul (DiffeRet), (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x):$c, $c)))],
+                  (ForwardFromSummedReverse)
+                  >;
+
 def : IntrPattern<(Op $x),
                   [["sqrt"]],
                   [(Select (FCmpUEQ $x, (ConstantFP<"0"> $x)), (ConstantFP<"0"> $x), (FDiv (DiffeRet), (FMul (ConstantFP<"2"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $x))))],
