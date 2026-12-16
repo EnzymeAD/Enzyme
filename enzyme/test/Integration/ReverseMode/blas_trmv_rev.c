@@ -1,9 +1,10 @@
-// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o -
-// %loadClangEnzyme | %lli - ; fi RUN: if [ %llvmver -ge 12 ]; then %clang -O1
-// %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi RUN: if [ %llvmver -ge
-// 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// clang-format off
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O1 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// clang-format on
 
-#include "test_utils.h"
+#include "../test_utils.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
