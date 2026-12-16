@@ -69,7 +69,7 @@ entry:
 ; CHECK-NEXT:   %exitcond.not = icmp eq i64 %iv.next, 5000
 ; CHECK-NEXT:   br i1 %exitcond.not, label %for.cond.cleanup, label %for.body
 
-; CHECK: invertentry:                                      ; preds = %invertfor.body
+; CHECK: invertentry:                                      ; preds = %__enzyme_vec_scal_cblas_d_i32_f64_p0_i32.exit
 ; CHECK-NEXT:   %[[i8:.+]] = load i64, i64* %"iv'ac", align 4
 ; CHECK-NEXT:   %forfree = load i8**, i8*** %malloccall2_cache, align 8, !dereferenceable ![[deref1]], !invariant.group !2
 ; CHECK-NEXT:   %[[i9:.+]] = bitcast i8** %forfree to i8*
@@ -108,8 +108,8 @@ entry:
 ; CHECK-NEXT:   call void @cblas_dger(i32 101, i32 %N, i32 %N, double 1.000000e-03, double* %[[r20]], i32 1, double* %[[r21]], i32 1, double* %"K'", i32 %N)
 ; CHECK-NEXT:   call void @cblas_dgemv(i32 101, i32 112, i32 %N, i32 %N, double 1.000000e-03, double* %cache.A_unwrap, i32 %N, double* %"v0'", i32 1, double 1.000000e+00, double* %"x0'", i32 1)
 ; CHECK-NEXT:   %[[i23:.+]] = select i1 true, i32 %N, i32 %N
-; CHECK-NEXT:   call void @cblas_dscal(i32 %[[i23]], double 1.000000e+00, double* %"v0'", i32 1)
-; CHECK-NEXT:   %[[i24:.+]] = bitcast double* %cache.A_unwrap to i8*
+; CHECK-NOT: cblas_dscal
+; CHECK:   %[[i24:.+]] = bitcast double* %cache.A_unwrap to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[i24]])
 ; CHECK-NEXT:   %[[i25:.+]] = bitcast double* %cache.x_unwrap to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[i25]])
@@ -118,7 +118,7 @@ entry:
 ; CHECK-NEXT:   %[[i28:.+]] = xor i1 %[[i27]], true
 ; CHECK-NEXT:   br i1 %[[i27]], label %invertentry, label %incinvertfor.body
 
-; CHECK: incinvertfor.body:                                ; preds = %invertfor.body
+; CHECK: incinvertfor.body:                                ; preds = %__enzyme_vec_scal_cblas_d_i32_f64_p0_i32.exit
 ; CHECK-NEXT:   %[[i29:.+]] = load i64, i64* %"iv'ac", align 4
 ; CHECK-NEXT:   %[[i30:.+]] = add nsw i64 %[[i29]], -1
 ; CHECK-NEXT:   store i64 %[[i30]], i64* %"iv'ac", align 4

@@ -2569,6 +2569,102 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+void callVecScal(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                 Type *blasFPType, Type *blasIntType, Type *vecType,
+                 ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                 Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_vec_scal", args, bundles, cond);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  const bool byRef = abi.byRef();
+  // The level 1 routines take no layout under CBLAS.
+  const unsigned off = abi.cublas() ? 1 : 0;
+  assert(F->arg_size() == off + 4 &&
+         "VecScal expects [handle,] n, beta, y, incy");
+  Value *lead = off ? F->getArg(0) : nullptr;
+  Value *n = F->getArg(off);
+  Value *beta = F->getArg(off + 1);
+  Value *y = F->getArg(off + 2);
+  Value *incy = F->getArg(off + 3);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  EB.CreateCondBr(EB.CreateICmpSLE(nVal, zero), exit, work);
+
+  IRBuilder<> WB(work);
+  // scal does nothing if the increment is negative, for which the vector
+  // holds the same elements as for its absolute value.
+  Value *incVal = load_if_ref(WB, intType, incy, byRef);
+  Value *absInc = WB.CreateSelect(WB.CreateICmpSLT(incVal, zero),
+                                  WB.CreateNeg(incVal), incVal, "abs.inc");
+  if (!abi.onDevice()) {
+    // When beta == 0, clear y without reading it, so that a NaN in y, which
+    // may be uninitialized, is not kept by scal(0, y). When beta == 1, skip
+    // the scaling altogether.
+    Value *betaVal = load_if_ref(WB, fpType, beta, abi.blasFPType != fpType);
+    BasicBlock *zeroBB = BasicBlock::Create(Ctx, "beta.zero", F);
+    BasicBlock *nonZeroBB = BasicBlock::Create(Ctx, "beta.nonzero", F);
+    BasicBlock *genBB = BasicBlock::Create(Ctx, "beta.gen", F);
+    WB.CreateCondBr(isBlasFPConst(WB, fpType, betaVal, 0.0), zeroBB, nonZeroBB);
+
+    WB.SetInsertPoint(zeroBB);
+    BasicBlock *memsetBB = BasicBlock::Create(Ctx, "zero.memset", F);
+    BasicBlock *loopBB = BasicBlock::Create(Ctx, "zero.strided", F);
+    WB.CreateCondBr(WB.CreateICmpEQ(absInc, ConstantInt::get(intType, 1)),
+                    memsetBB, loopBB);
+
+    WB.SetInsertPoint(memsetBB);
+    const DataLayout &DL = F->getParent()->getDataLayout();
+    Type *sizeTy = DL.getIntPtrType(Ctx);
+    Value *bytes =
+        WB.CreateMul(WB.CreateZExtOrTrunc(nVal, sizeTy),
+                     ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));
+    Value *dst =
+        y->getType()->isIntegerTy()
+            ? WB.CreateIntToPtr(y, getInt8PtrTy(Ctx))
+            : castToBlasType(
+                  WB, y,
+                  getInt8PtrTy(
+                      Ctx, cast<PointerType>(y->getType())->getAddressSpace()));
+    Type *tys[] = {dst->getType(), bytes->getType()};
+    WB.CreateCall(
+        getIntrinsicDeclaration(F->getParent(), Intrinsic::memset, tys),
+        {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, WB.getFalse()});
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(loopBB);
+    Value *yPtr = asBlasElemPtr(WB, y, fpType);
+    const Align elemAlign = DL.getABITypeAlign(fpType->getScalarType());
+    emitBlasLoop(WB, nVal, "zero", [&](Value *j) {
+      Value *elem = WB.CreateInBoundsGEP(fpType, yPtr, WB.CreateMul(j, absInc));
+      WB.CreateAlignedStore(Constant::getNullValue(fpType), elem, elemAlign);
+    });
+    WB.CreateBr(exit);
+
+    WB.SetInsertPoint(nonZeroBB);
+    WB.CreateCondBr(isBlasFPConst(WB, fpType, betaVal, 1.0), exit, genBB);
+
+    WB.SetInsertPoint(genBB);
+  }
+  abi.call(WB, "scal", 0, lead,
+           {n, beta, y, abi.intArg(WB, absInc, "abs.inc")});
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
 void callTriMatMulAdd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                       Type *blasFPType, Type *blasIntType, Type *vecType,
                       ArrayRef<Value *> args,
