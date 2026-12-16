@@ -2741,6 +2741,16 @@ void callTriRankKUpdate(llvm::IRBuilder<> &B, BlasInfo blas,
                         llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                         llvm::Value *cond = nullptr);
 
+/// Solve op(A) * X = B in place in B, dispatching to trsv when nrhs == 1 and
+/// trsm otherwise.
+/// \p args are [layout or handle,] uplo, trans, diag, n, nrhs, A, lda, B, ldb.
+void callTriSolve(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
 /// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
 /// (potrs): F F^T X = B (F = L or U^T), using post-primal X. Uses a 5 n^2 r
 /// path with TriRankKUpdate (and trsv/trmv when nrhs == 1) when nrhs <= n, and

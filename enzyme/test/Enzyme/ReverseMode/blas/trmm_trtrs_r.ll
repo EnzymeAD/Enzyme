@@ -70,22 +70,24 @@ define void @active_cblas_trtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i
 ; CHECK: call void @[[TRK_REC]](
 ; CHECK: ret void
 
-; trtrs reverse: solves dB via dtrsm_64_ and updates dA via TriRankKUpdate (no malloc/dlacpy).
+; trtrs reverse: solves dB via TriSolve (dtrsv_64_/dtrsm_64_) and updates dA via TriRankKUpdate (no malloc/dlacpy).
 ; CHECK: define internal void @[[TRTRS]](
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: dlacpy_64_
 ; CHECK: call void @dtrtrs_64_(
 ; CHECK-NOT: dtrtrs_64_
+; CHECK: call void @dtrsv_64_(
 ; CHECK: call void @dtrsm_64_(
 ; CHECK: call void @[[TRK_BLK]](
 ; CHECK: call void @daxpy_64_(
 ; CHECK: ret void
 
-; CBLAS i32-enum trtrs reverse: CblasLeft = 141 passed to cblas_dtrsm.
+; CBLAS i32-enum trtrs reverse: CblasLeft = 141 passed to cblas_dtrsm, cblas_dtrsv for nrhs == 1.
 ; CHECK: define internal void @[[CT]](
 ; CHECK-NOT: @malloc
 ; CHECK: call void @cblas_dtrtrs(i32 %layout, i32 %uplo, i32 %trans, i32 %diag, i32 %n, i32 %nrhs, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %info)
 ; CHECK-NOT: cblas_dtrtrs
+; CHECK: call void @cblas_dtrsv(i32 %layout, i32 %uplo,
 ; CHECK: call void @cblas_dtrsm(i32 %layout, i32 141, i32 %uplo,
 ; CHECK: call void @[[CTRK_BLK:__enzyme_tri_rank_k_blk_cblas_d_[^ (]*]](i32 %layout,
 ; CHECK: call void @cblas_daxpy(
