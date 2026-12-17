@@ -2165,6 +2165,369 @@ bool DetectNoUnwindOfFn(llvm::Function &F,
   return true;
 }
 
+// Whether type info TT for a value of type T says every byte of it is an
+// integer or a float, so that it cannot be or hold a pointer.
+static bool typeTreeRulesOutPointer(const TypeTree &TT, Type *T,
+                                    const DataLayout &DL) {
+  if (T->isVoidTy() || T->isTokenTy())
+    return true;
+  for (int i = 0, size = DL.getTypeStoreSize(T); i < size; ++i) {
+    auto CT = TT[{i}];
+    if (CT != BaseType::Integer && !CT.isFloat())
+      return false;
+  }
+  return true;
+}
+
+static bool enzymeTypeRulesOutPointer(Attribute attr, Type *T,
+                                      const DataLayout &DL) {
+  return attr.isValid() &&
+         typeTreeRulesOutPointer(
+             TypeTree::parse(attr.getValueAsString(), T->getContext()), T, DL);
+}
+
+// Whether a value of type T cannot be or hold a pointer: void and token
+// values, floating-point values, and integers narrower than a pointer.
+// Integers as wide as a pointer can hold one (ptrtoint, Julia's Ptr).
+static bool typeCannotHoldPointer(Type *T, const DataLayout &DL) {
+  if (T->isVoidTy() || T->isTokenTy())
+    return true;
+  if (T->isFPOrFPVectorTy())
+    return true;
+  if (auto IT = dyn_cast<IntegerType>(T))
+    return IT->getBitWidth() < DL.getPointerSizeInBits();
+  return false;
+}
+
+// Whether value V cannot be or hold a pointer by its type, or by the
+// enzyme_type info given for it.
+bool cannotHoldPointer(Value *V) {
+  auto T = V->getType();
+  if (T->isVoidTy() || T->isTokenTy())
+    return true;
+  auto I = dyn_cast<Instruction>(V);
+  if (!I)
+    return false;
+  auto &DL = I->getModule()->getDataLayout();
+  if (typeCannotHoldPointer(T, DL))
+    return true;
+  if (auto MD = I->getMetadata("enzyme_type"))
+    if (typeTreeRulesOutPointer(TypeTree::fromMD(MD), T, DL))
+      return true;
+  if (auto CB = dyn_cast<CallBase>(I)) {
+    if (enzymeTypeRulesOutPointer(
+            CB->getAttributes().getAttribute(AttributeList::ReturnIndex,
+                                             "enzyme_type"),
+            T, DL))
+      return true;
+    if (auto F = CB->getCalledFunction())
+      if (enzymeTypeRulesOutPointer(
+              F->getAttributes().getAttribute(AttributeList::ReturnIndex,
+                                              "enzyme_type"),
+              T, DL))
+        return true;
+  }
+  return false;
+}
+
+// Whether call CB has an sret-like argument (sret, returnRoots or
+// sret_union_bytes), marked on the call or on the called function.
+static bool hasSRetLikeArgument(CallBase *CB) {
+  if (hasSRetRRootsOrUnionSRet(CB))
+    return true;
+  auto F = getFunctionFromCall(CB);
+  for (unsigned i = 0; i < CB->arg_size(); ++i) {
+    // Checks the called function too.
+    if (CB->paramHasAttr(i, Attribute::StructRet))
+      return true;
+    if (F && i < F->arg_size() &&
+        (F->getAttribute(i + AttributeList::FirstArgIndex,
+                         "enzymejl_returnRoots")
+             .isValid() ||
+         F->getAttribute(i + AttributeList::FirstArgIndex,
+                         "enzymejl_sret_union_bytes")
+             .isValid()))
+      return true;
+  }
+  return false;
+}
+
+// Whether call CB may hand a pointer back to its caller, through its result or
+// an sret-like argument.
+bool mayHandBackPointer(CallBase *CB) {
+  return !cannotHoldPointer(CB) || hasSRetLikeArgument(CB);
+}
+
+// Whether V is allocated by Julia's allocator of Memory objects, or of arrays
+// on Julia 1.10. These are recognized by name, as Enzyme.jl may not have
+// registered them as allocation functions.
+bool isJuliaMemoryAllocation(Value *V) {
+  auto CB = dyn_cast<CallBase>(V);
+  if (!CB)
+    return false;
+  auto name = getFuncNameFromCall(CB);
+  return name == "jl_alloc_genericmemory" ||
+         name == "ijl_alloc_genericmemory" ||
+         name == "jl_alloc_genericmemory_unchecked" ||
+         name == "ijl_alloc_genericmemory_unchecked" ||
+         name == "julia.gc_alloc_memory";
+}
+
+bool isJuliaArrayAllocation(Value *V) {
+  auto CB = dyn_cast<CallBase>(V);
+  if (!CB)
+    return false;
+  auto name = getFuncNameFromCall(CB);
+  return name == "jl_alloc_array_1d" || name == "ijl_alloc_array_1d" ||
+         name == "jl_alloc_array_2d" || name == "ijl_alloc_array_2d" ||
+         name == "jl_alloc_array_3d" || name == "ijl_alloc_array_3d" ||
+         name == "jl_new_array" || name == "ijl_new_array";
+}
+
+bool isFreshHeapAllocation(Value *V, TargetLibraryInfo &TLI) {
+  return isAllocationCall(V, TLI) || isJuliaMemoryAllocation(V) ||
+         isJuliaArrayAllocation(V);
+}
+
+// Whether allocation call CB returns memory whose fields it leaves
+// uninitialized (or zeroed): the C and C++ allocators and Julia's object
+// allocators. Allocators that initialize fields themselves (swift_allocObject
+// sets a metadata pointer, custom enzyme_allocator and registered allocation
+// handlers may do anything) do not qualify, as a field may then point to
+// memory that existed before the call.
+bool allocatorLeavesFieldsUninitialized(CallBase *CB, TargetLibraryInfo &TLI) {
+  auto name = getFuncNameFromCall(CB);
+  if (name == "julia.gc_alloc_obj" || name == "jl_gc_alloc_typed" ||
+      name == "ijl_gc_alloc_typed")
+    return true;
+  if (name == "swift_allocObject" || name == "enzyme_allocator" ||
+      name == "__size_returning_new_experiment" ||
+      name == "_mlir_memref_to_llvm_alloc")
+    return false;
+  if (shadowHandlers.find(name) != shadowHandlers.end())
+    return false;
+  return isAllocationFunction(name, TLI);
+}
+
+using FreshFieldSet = SmallSet<std::pair<Value *, int64_t>, 4>;
+
+static bool isFreshDataImpl(Value *Obj, TargetLibraryInfo &TLI,
+                            FreshFieldSet &seen, FreshFields *bases,
+                            function_ref<bool(Instruction *)> checkInst);
+
+// Whether the field at offset Field of Obj, an object allocated in its
+// function, only ever holds fresh data (see isFreshData) while the function
+// runs. Every write to the field must store such data (or null, through which
+// nothing is written), and Obj's address must not be stored or passed to a
+// call that may capture or write through it, so that no other code can write
+// the field. Returning Obj is fine: the field may then change only after the
+// function returns.
+static bool
+fieldOnlyHoldsFreshDataImpl(Instruction *Obj, int64_t Field,
+                            TargetLibraryInfo &TLI, FreshFieldSet &seen,
+                            FreshFields *bases,
+                            function_ref<bool(Instruction *)> checkInst) {
+  auto &DL = Obj->getModule()->getDataLayout();
+  int64_t fieldSize = DL.getPointerSize();
+  // Pointers derived from Obj, with their offset from it if constant.
+  SmallVector<std::pair<Value *, std::optional<int64_t>>, 4> todo;
+  SmallPtrSet<Value *, 8> visited;
+  todo.emplace_back(Obj, 0);
+  while (!todo.empty()) {
+    auto [V, off] = todo.pop_back_val();
+    if (!visited.insert(V).second)
+      continue;
+    for (auto U : V->users()) {
+      auto I = dyn_cast<Instruction>(U);
+      if (!I)
+        return false;
+      if (isa<LoadInst>(I) || isa<ICmpInst>(I) || isa<ReturnInst>(I))
+        continue;
+      if (auto CI = dyn_cast<CastInst>(I)) {
+        if (!CI->getDestTy()->isPointerTy())
+          return false;
+        todo.emplace_back(CI, off);
+        continue;
+      }
+      if (auto GEP = dyn_cast<GetElementPtrInst>(I)) {
+        if (GEP->getPointerOperand() != V)
+          return false;
+        std::optional<int64_t> gepOff;
+        APInt gepOffset(DL.getIndexSizeInBits(GEP->getPointerAddressSpace()),
+                        0);
+        if (off && GEP->accumulateConstantOffset(DL, gepOffset))
+          gepOff = *off + gepOffset.getSExtValue();
+        todo.emplace_back(GEP, gepOff);
+        continue;
+      }
+      if (isa<PHINode>(I) || isa<SelectInst>(I)) {
+        if (auto SI = dyn_cast<SelectInst>(I))
+          if (SI->getCondition() == V)
+            return false;
+        todo.emplace_back(I, off);
+        continue;
+      }
+      if (auto SI = dyn_cast<StoreInst>(I)) {
+        if (SI->getValueOperand() == V)
+          return false;
+        if (!off)
+          return false;
+        int64_t size = DL.getTypeStoreSize(SI->getValueOperand()->getType());
+        if (*off + size <= Field || *off >= Field + fieldSize)
+          continue;
+        if (*off != Field || size != fieldSize)
+          return false;
+        SetVector<Value *> vals;
+        if (!collectBaseObjectsChecked(SI->getValueOperand(),
+                                       /*offsetAllowed*/ true, vals,
+                                       checkInst) ||
+            vals.empty())
+          return false;
+        for (auto *val : vals) {
+          if (isa<ConstantPointerNull, UndefValue, PoisonValue>(val))
+            continue;
+          if (isFreshHeapAllocation(val, TLI)) {
+            if (bases)
+              bases->emplace_back(val, 0);
+            continue;
+          }
+          if (!isFreshDataImpl(val, TLI, seen, bases, checkInst))
+            return false;
+        }
+        continue;
+      }
+      if (auto MI = dyn_cast<MemIntrinsic>(I)) {
+        if (MI->getRawDest() != V)
+          continue;
+        auto len = dyn_cast<ConstantInt>(MI->getLength());
+        if (!off || !len)
+          return false;
+        if (*off + (int64_t)len->getZExtValue() <= Field ||
+            *off >= Field + fieldSize)
+          continue;
+        return false;
+      }
+      if (auto CB = dyn_cast<CallBase>(I)) {
+        if (CB->getCalledOperand() == V)
+          return false;
+        auto name = getFuncNameFromCall(CB);
+        if (isJuliaWriteBarrier(name))
+          continue;
+        if (name == "julia.gc_loaded" && CB->getArgOperand(0) == V &&
+            CB->getArgOperand(1) != V)
+          continue;
+        if (name == "julia.pointer_from_objref") {
+          todo.emplace_back(CB, off);
+          continue;
+        }
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
+          continue;
+        if (isReadOnlyOrThrow(CB) && !mayHandBackPointer(CB))
+          continue;
+        for (unsigned i = 0; i < CB->arg_size(); ++i) {
+          if (CB->getArgOperand(i) != V)
+            continue;
+          if (!isNoCapture(CB, i) || !isReadOnly(CB, i))
+            return false;
+        }
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether the field at offset Field of the base object V, which did not exist
+// before this function, only ever holds fresh data (see isFreshData) while the
+// function runs:
+//  * the data field, which follows the length, of a Julia Memory allocated
+//    here, or of the empty Memory singleton (a global Enzyme.jl marks
+//    enzymejl_empty_memory), which no in-bounds access writes. The field is
+//    set when the object is allocated and never changed.
+//  * the data field, at offset 0, of a Julia 1.10 array allocated here by
+//    jl_alloc_array_*, which sets it to data it allocates, or any field of an
+//    object allocated here by an allocator that leaves its fields
+//    uninitialized (such as a Julia 1.11+ array; see
+//    allocatorLeavesFieldsUninitialized), provided that every write to the
+//    field in the function sets it to fresh data (see
+//    fieldOnlyHoldsFreshDataImpl).
+static bool isFreshFieldImpl(Value *V, int64_t Field, TargetLibraryInfo &TLI,
+                             FreshFieldSet &seen, FreshFields *bases,
+                             function_ref<bool(Instruction *)> checkInst) {
+  if (auto *I = dyn_cast<Instruction>(V))
+    if (checkInst && !checkInst(I))
+      return false;
+  // A field we are already checking, reached again through a store to such a
+  // field: it holds fresh data if everything else does.
+  if (!seen.insert(std::make_pair(V, Field)).second)
+    return true;
+  if (auto GV = dyn_cast<GlobalVariable>(V))
+    return GV->getMetadata("enzymejl_empty_memory") &&
+           Field == GV->getParent()->getDataLayout().getPointerSize();
+  auto I = dyn_cast<Instruction>(V);
+  if (!I)
+    return false;
+  // Julia's runtime allocators initialize the other fields of the objects they
+  // allocate themselves, possibly to memory that existed before the call.
+  if (isJuliaMemoryAllocation(V))
+    return Field == I->getModule()->getDataLayout().getPointerSize();
+  if (isJuliaArrayAllocation(V))
+    return Field == 0 &&
+           fieldOnlyHoldsFreshDataImpl(I, Field, TLI, seen, bases, checkInst);
+  // Other allocators may leave the fields uninitialized.
+  if (isAllocationCall(V, TLI) &&
+      allocatorLeavesFieldsUninitialized(cast<CallBase>(V), TLI))
+    return fieldOnlyHoldsFreshDataImpl(I, Field, TLI, seen, bases, checkInst);
+  return false;
+}
+
+// Whether Obj, the base object of a written pointer, is data that did not
+// exist before this function: a pointer loaded from a field holding only
+// fresh data (see isFreshFieldImpl) of an object, or of a phi or select of
+// objects. If so, appends those objects with the field's offset to bases,
+// along with the objects whose fields the fresh data stored into those fields
+// was itself loaded from.
+static bool isFreshDataImpl(Value *Obj, TargetLibraryInfo &TLI,
+                            FreshFieldSet &seen, FreshFields *bases,
+                            function_ref<bool(Instruction *)> checkInst) {
+  if (!EnzymeJuliaAddrLoad)
+    return false;
+  auto LI = dyn_cast<LoadInst>(Obj);
+  if (!LI)
+    return false;
+  if (checkInst && !checkInst(LI))
+    return false;
+  auto &DL = LI->getModule()->getDataLayout();
+  Value *ptr = LI->getPointerOperand();
+  APInt offset(DL.getIndexTypeSizeInBits(ptr->getType()), 0);
+  ptr = ptr->stripAndAccumulateConstantOffsets(DL, offset,
+                                               /*AllowNonInbounds*/ true);
+  if (offset.isNegative())
+    return false;
+  SetVector<Value *> ptrBases;
+  if (!collectBaseObjectsChecked(ptr, /*offsetAllowed*/ false, ptrBases,
+                                 checkInst) ||
+      ptrBases.empty())
+    return false;
+  for (auto base : ptrBases) {
+    if (!isFreshFieldImpl(base, offset.getSExtValue(), TLI, seen, bases,
+                          checkInst))
+      return false;
+    if (bases)
+      bases->emplace_back(base, offset.getSExtValue());
+  }
+  return true;
+}
+
+bool isFreshData(Value *Obj, TargetLibraryInfo &TLI, FreshFields *bases,
+                 function_ref<bool(Instruction *)> checkInst) {
+  FreshFieldSet seen;
+  return isFreshDataImpl(Obj, TLI, seen, bases, checkInst);
+}
+
 // Checks whether a function is read only or throw, and whether only locally
 // (see `enzyme_LocalReadOnlyOrThrow`). Calls to functions not yet known to be
 // read only or throw are collected in `calls_todo`, and the function is only
@@ -2181,9 +2544,6 @@ public:
   bool run();
 
 private:
-  using FreshFieldSet = SmallSet<std::pair<Value *, int64_t>, 4>;
-  // Objects with the offset of a field of theirs holding fresh data.
-  using FreshFields = SmallVectorImpl<std::pair<Value *, int64_t>>;
   using Fields = SmallVector<std::pair<Value *, int64_t>, 2>;
   // Values that may be a pointer to written memory (Holds false), or that point
   // to memory that may hold such a pointer (Holds true). With Deep, memory
@@ -2227,7 +2587,7 @@ private:
     if (found == freshCache.end()) {
       Fields bases;
       std::optional<Fields> entry;
-      if (isFreshData(Obj, bases))
+      if (isFreshData(Obj, TLI, &bases))
         entry = std::move(bases);
       found = freshCache.emplace(Obj, std::move(entry)).first;
     }
@@ -2253,25 +2613,8 @@ private:
   }
 
   void addReadOnlyOrThrowAttributes();
-  static bool isJuliaMemoryAllocation(Value *V);
-  static bool isJuliaArrayAllocation(Value *V);
-  bool allocatorLeavesFieldsUninitialized(CallBase *CB);
-  bool fieldOnlyHoldsFreshData(Instruction *Obj, int64_t Field,
-                               FreshFieldSet &seen, FreshFields *bases);
-  bool isFreshField(Value *V, int64_t Field, FreshFieldSet &seen,
-                    FreshFields *bases);
-  bool isFreshData(Value *Obj, FreshFieldSet &seen, FreshFields *bases);
-  bool isFreshData(Value *Obj, FreshFields &bases);
-  static bool typeTreeRulesOutPointer(const TypeTree &TT, Type *T,
-                                      const DataLayout &DL);
-  static bool enzymeTypeRulesOutPointer(Attribute attr, Type *T,
-                                        const DataLayout &DL);
-  static bool typeCannotHoldPointer(Type *T, const DataLayout &DL);
-  static bool cannotHoldPointer(Value *V);
   static bool returnCannotHoldPointer(ReturnInst *RI);
   static bool cannotHandBackPointer(Function &F);
-  static bool hasSRetLikeArgument(CallBase *CB);
-  static bool mayHandBackPointer(CallBase *CB);
   static void pushMayBePointer(EscapeWorklist &todo, Value *V, bool Deep);
   bool mayReachReturn(Value *Obj, bool Deep, Instruction *Ignore = nullptr);
   bool freshFieldMayReachReturn(Value *Base, int64_t Field);
@@ -2335,294 +2678,6 @@ void ReadOnlyOrThrowDetector::addReadOnlyOrThrowAttributes() {
   }
 }
 
-// Whether V is allocated by Julia's allocator of Memory objects, or of arrays
-// on Julia 1.10. These are recognized by name, as Enzyme.jl may not have
-// registered them as allocation functions.
-bool ReadOnlyOrThrowDetector::isJuliaMemoryAllocation(Value *V) {
-  auto CB = dyn_cast<CallBase>(V);
-  if (!CB)
-    return false;
-  auto name = getFuncNameFromCall(CB);
-  return name == "jl_alloc_genericmemory" ||
-         name == "ijl_alloc_genericmemory" ||
-         name == "jl_alloc_genericmemory_unchecked" ||
-         name == "ijl_alloc_genericmemory_unchecked" ||
-         name == "julia.gc_alloc_memory";
-}
-bool ReadOnlyOrThrowDetector::isJuliaArrayAllocation(Value *V) {
-  auto CB = dyn_cast<CallBase>(V);
-  if (!CB)
-    return false;
-  auto name = getFuncNameFromCall(CB);
-  return name == "jl_alloc_array_1d" || name == "ijl_alloc_array_1d" ||
-         name == "jl_alloc_array_2d" || name == "ijl_alloc_array_2d" ||
-         name == "jl_alloc_array_3d" || name == "ijl_alloc_array_3d" ||
-         name == "jl_new_array" || name == "ijl_new_array";
-}
-
-// Whether allocation call CB returns memory whose fields it leaves
-// uninitialized (or zeroed): the C and C++ allocators and Julia's object
-// allocators. Allocators that initialize fields themselves (swift_allocObject
-// sets a metadata pointer, custom enzyme_allocator and registered allocation
-// handlers may do anything) do not qualify, as a field may then point to
-// memory that existed before the call.
-bool ReadOnlyOrThrowDetector::allocatorLeavesFieldsUninitialized(CallBase *CB) {
-  auto name = getFuncNameFromCall(CB);
-  if (name == "julia.gc_alloc_obj" || name == "jl_gc_alloc_typed" ||
-      name == "ijl_gc_alloc_typed")
-    return true;
-  if (name == "swift_allocObject" || name == "enzyme_allocator" ||
-      name == "__size_returning_new_experiment" ||
-      name == "_mlir_memref_to_llvm_alloc")
-    return false;
-  if (shadowHandlers.find(name) != shadowHandlers.end())
-    return false;
-  return isAllocationFunction(name, TLI);
-}
-
-// Whether the field at offset Field of Obj, an object allocated in its
-// function, only ever holds fresh data (see isFreshData) while the function
-// runs. Every write to the field must store such data (or null, through which
-// nothing is written), and Obj's address must not be stored or passed to a
-// call that may capture or write through it, so that no other code can write
-// the field. Returning Obj is fine: the field may then change only after the
-// function returns.
-bool ReadOnlyOrThrowDetector::fieldOnlyHoldsFreshData(Instruction *Obj,
-                                                      int64_t Field,
-                                                      FreshFieldSet &seen,
-                                                      FreshFields *bases) {
-  auto &DL = Obj->getModule()->getDataLayout();
-  int64_t fieldSize = DL.getPointerSize();
-  // Pointers derived from Obj, with their offset from it if constant.
-  SmallVector<std::pair<Value *, std::optional<int64_t>>, 4> todo;
-  SmallPtrSet<Value *, 8> visited;
-  todo.emplace_back(Obj, 0);
-  while (!todo.empty()) {
-    auto [V, off] = todo.pop_back_val();
-    if (!visited.insert(V).second)
-      continue;
-    for (auto U : V->users()) {
-      auto I = dyn_cast<Instruction>(U);
-      if (!I)
-        return false;
-      if (isa<LoadInst>(I) || isa<ICmpInst>(I) || isa<ReturnInst>(I))
-        continue;
-      if (auto CI = dyn_cast<CastInst>(I)) {
-        if (!CI->getDestTy()->isPointerTy())
-          return false;
-        todo.emplace_back(CI, off);
-        continue;
-      }
-      if (auto GEP = dyn_cast<GetElementPtrInst>(I)) {
-        if (GEP->getPointerOperand() != V)
-          return false;
-        std::optional<int64_t> gepOff;
-        APInt gepOffset(DL.getIndexSizeInBits(GEP->getPointerAddressSpace()),
-                        0);
-        if (off && GEP->accumulateConstantOffset(DL, gepOffset))
-          gepOff = *off + gepOffset.getSExtValue();
-        todo.emplace_back(GEP, gepOff);
-        continue;
-      }
-      if (isa<PHINode>(I) || isa<SelectInst>(I)) {
-        if (auto SI = dyn_cast<SelectInst>(I))
-          if (SI->getCondition() == V)
-            return false;
-        todo.emplace_back(I, off);
-        continue;
-      }
-      if (auto SI = dyn_cast<StoreInst>(I)) {
-        if (SI->getValueOperand() == V)
-          return false;
-        if (!off)
-          return false;
-        int64_t size = DL.getTypeStoreSize(SI->getValueOperand()->getType());
-        if (*off + size <= Field || *off >= Field + fieldSize)
-          continue;
-        if (*off != Field || size != fieldSize)
-          return false;
-        auto val = getBaseObject(SI->getValueOperand());
-        if (isa<ConstantPointerNull>(val) || isa<UndefValue>(val))
-          continue;
-        if (!isFreshData(val, seen, bases))
-          return false;
-        continue;
-      }
-      if (auto MI = dyn_cast<MemIntrinsic>(I)) {
-        if (MI->getRawDest() != V)
-          continue;
-        auto len = dyn_cast<ConstantInt>(MI->getLength());
-        if (!off || !len)
-          return false;
-        if (*off + (int64_t)len->getZExtValue() <= Field ||
-            *off >= Field + fieldSize)
-          continue;
-        return false;
-      }
-      if (auto CB = dyn_cast<CallBase>(I)) {
-        auto name = getFuncNameFromCall(CB);
-        if (isJuliaWriteBarrier(name))
-          continue;
-        if (CB->isLifetimeStartOrEnd() ||
-            isDebugFunction(CB->getCalledFunction()))
-          continue;
-        for (unsigned i = 0; i < CB->arg_size(); ++i) {
-          if (CB->getArgOperand(i) != V)
-            continue;
-          if (!CB->doesNotCapture(i) || !CB->onlyReadsMemory(i))
-            return false;
-        }
-        if (CB->getCalledOperand() == V)
-          return false;
-        continue;
-      }
-      return false;
-    }
-  }
-  return true;
-}
-
-// Whether the field at offset Field of the base object V, which did not exist
-// before this function, only ever holds fresh data (see isFreshData) while the
-// function runs:
-//  * the data field, which follows the length, of a Julia Memory allocated
-//    here, or of the empty Memory singleton (a global Enzyme.jl marks
-//    enzymejl_empty_memory), which no in-bounds access writes. The field is
-//    set when the object is allocated and never changed.
-//  * the data field, at offset 0, of a Julia 1.10 array allocated here by
-//    jl_alloc_array_*, which sets it to data it allocates, or any field of an
-//    object allocated here by an allocator that leaves its fields
-//    uninitialized (such as a Julia 1.11+ array; see
-//    allocatorLeavesFieldsUninitialized), provided that every write to the
-//    field in the function sets it to fresh data (see
-//    fieldOnlyHoldsFreshData).
-bool ReadOnlyOrThrowDetector::isFreshField(Value *V, int64_t Field,
-                                           FreshFieldSet &seen,
-                                           FreshFields *bases) {
-  // A field we are already checking, reached again through a store to such a
-  // field: it holds fresh data if everything else does.
-  if (!seen.insert(std::make_pair(V, Field)).second)
-    return true;
-  if (auto GV = dyn_cast<GlobalVariable>(V))
-    return GV->getMetadata("enzymejl_empty_memory") &&
-           Field == GV->getParent()->getDataLayout().getPointerSize();
-  auto I = dyn_cast<Instruction>(V);
-  if (!I)
-    return false;
-  // Julia's runtime allocators initialize the other fields of the objects they
-  // allocate themselves, possibly to memory that existed before the call.
-  if (isJuliaMemoryAllocation(V))
-    return Field == I->getModule()->getDataLayout().getPointerSize();
-  if (isJuliaArrayAllocation(V))
-    return Field == 0 && fieldOnlyHoldsFreshData(I, Field, seen, bases);
-  // Other allocators may leave the fields uninitialized.
-  if (isAllocationCall(V, TLI) &&
-      allocatorLeavesFieldsUninitialized(cast<CallBase>(V)))
-    return fieldOnlyHoldsFreshData(I, Field, seen, bases);
-  return false;
-}
-
-// Whether Obj, the base object of a written pointer, is data that did not
-// exist before this function: a pointer loaded from a field holding only
-// fresh data (see isFreshField) of an object, or of a phi or select of
-// objects. If so, appends those objects with the field's offset to bases,
-// along with the objects whose fields the fresh data stored into those fields
-// was itself loaded from.
-bool ReadOnlyOrThrowDetector::isFreshData(Value *Obj, FreshFieldSet &seen,
-                                          FreshFields *bases) {
-  if (!EnzymeJuliaAddrLoad)
-    return false;
-  auto LI = dyn_cast<LoadInst>(Obj);
-  if (!LI)
-    return false;
-  auto &DL = LI->getModule()->getDataLayout();
-  Value *ptr = LI->getPointerOperand();
-  APInt offset(DL.getIndexTypeSizeInBits(ptr->getType()), 0);
-  ptr = ptr->stripAndAccumulateConstantOffsets(DL, offset,
-                                               /*AllowNonInbounds*/ true);
-  if (offset.isNegative())
-    return false;
-  for (auto base : getBaseObjects(ptr, /*offsetAllowed*/ false)) {
-    if (!isFreshField(base, offset.getSExtValue(), seen, bases))
-      return false;
-    if (bases)
-      bases->emplace_back(base, offset.getSExtValue());
-  }
-  return true;
-}
-
-bool ReadOnlyOrThrowDetector::isFreshData(Value *Obj, FreshFields &bases) {
-  FreshFieldSet seen;
-  return isFreshData(Obj, seen, &bases);
-}
-
-// Whether type info TT for a value of type T says every byte of it is an
-// integer or a float, so that it cannot be or hold a pointer.
-bool ReadOnlyOrThrowDetector::typeTreeRulesOutPointer(const TypeTree &TT,
-                                                      Type *T,
-                                                      const DataLayout &DL) {
-  if (T->isVoidTy() || T->isTokenTy())
-    return true;
-  for (int i = 0, size = DL.getTypeStoreSize(T); i < size; ++i) {
-    auto CT = TT[{i}];
-    if (CT != BaseType::Integer && !CT.isFloat())
-      return false;
-  }
-  return true;
-}
-
-bool ReadOnlyOrThrowDetector::enzymeTypeRulesOutPointer(Attribute attr, Type *T,
-                                                        const DataLayout &DL) {
-  return attr.isValid() &&
-         typeTreeRulesOutPointer(
-             TypeTree::parse(attr.getValueAsString(), T->getContext()), T, DL);
-}
-
-// Whether a value of type T cannot be or hold a pointer: void and token
-// values, floating-point values, and integers narrower than a pointer.
-// Integers as wide as a pointer can hold one (ptrtoint, Julia's Ptr).
-bool ReadOnlyOrThrowDetector::typeCannotHoldPointer(Type *T,
-                                                    const DataLayout &DL) {
-  if (T->isVoidTy() || T->isTokenTy())
-    return true;
-  if (T->isFPOrFPVectorTy())
-    return true;
-  if (auto IT = dyn_cast<IntegerType>(T))
-    return IT->getBitWidth() < DL.getPointerSizeInBits();
-  return false;
-}
-
-// Whether value V cannot be or hold a pointer by its type, or by the
-// enzyme_type info given for it.
-bool ReadOnlyOrThrowDetector::cannotHoldPointer(Value *V) {
-  auto T = V->getType();
-  if (T->isVoidTy() || T->isTokenTy())
-    return true;
-  auto I = dyn_cast<Instruction>(V);
-  if (!I)
-    return false;
-  auto &DL = I->getModule()->getDataLayout();
-  if (typeCannotHoldPointer(T, DL))
-    return true;
-  if (auto MD = I->getMetadata("enzyme_type"))
-    if (typeTreeRulesOutPointer(TypeTree::fromMD(MD), T, DL))
-      return true;
-  if (auto CB = dyn_cast<CallBase>(I)) {
-    if (enzymeTypeRulesOutPointer(
-            CB->getAttributes().getAttribute(AttributeList::ReturnIndex,
-                                             "enzyme_type"),
-            T, DL))
-      return true;
-    if (auto F = CB->getCalledFunction())
-      if (enzymeTypeRulesOutPointer(
-              F->getAttributes().getAttribute(AttributeList::ReturnIndex,
-                                              "enzyme_type"),
-              T, DL))
-        return true;
-  }
-  return false;
-}
-
 // Whether returning V from its function cannot return a pointer, by the
 // enzyme_type info given for V or for the function's return value.
 bool ReadOnlyOrThrowDetector::returnCannotHoldPointer(ReturnInst *RI) {
@@ -2657,34 +2712,6 @@ bool ReadOnlyOrThrowDetector::cannotHandBackPointer(Function &F) {
       return false;
   }
   return true;
-}
-
-// Whether call CB has an sret-like argument (sret, returnRoots or
-// sret_union_bytes), marked on the call or on the called function.
-bool ReadOnlyOrThrowDetector::hasSRetLikeArgument(CallBase *CB) {
-  if (hasSRetRRootsOrUnionSRet(CB))
-    return true;
-  auto F = getFunctionFromCall(CB);
-  for (unsigned i = 0; i < CB->arg_size(); ++i) {
-    // Checks the called function too.
-    if (CB->paramHasAttr(i, Attribute::StructRet))
-      return true;
-    if (F && i < F->arg_size() &&
-        (F->getAttribute(i + AttributeList::FirstArgIndex,
-                         "enzymejl_returnRoots")
-             .isValid() ||
-         F->getAttribute(i + AttributeList::FirstArgIndex,
-                         "enzymejl_sret_union_bytes")
-             .isValid()))
-      return true;
-  }
-  return false;
-}
-
-// Whether call CB may hand a pointer back to its caller, through its result or
-// an sret-like argument.
-bool ReadOnlyOrThrowDetector::mayHandBackPointer(CallBase *CB) {
-  return !cannotHoldPointer(CB) || hasSRetLikeArgument(CB);
 }
 
 void ReadOnlyOrThrowDetector::pushMayBePointer(EscapeWorklist &todo, Value *V,
@@ -2762,7 +2789,7 @@ bool ReadOnlyOrThrowDetector::mayReachReturn(Value *Obj, bool Deep,
         // reached from an object whose fresh data it is, may be the pointer.
         todo.emplace_back(Dst, true, /*Deep*/ true);
         SmallVector<std::pair<Value *, int64_t>, 2> owners;
-        if (isFreshData(Dst, owners))
+        if (isFreshData(Dst, TLI, &owners))
           for (auto owner : owners)
             if (!isa<GlobalVariable>(owner.first))
               todo.emplace_back(owner.first, true, /*Deep*/ true);
@@ -2898,6 +2925,10 @@ bool ReadOnlyOrThrowDetector::freshFieldMayReachReturn(Value *Base,
         if (name == "julia.gc_loaded" && CB->getArgOperand(0) == V &&
             CB->getArgOperand(1) != V)
           continue;
+        if (name == "julia.pointer_from_objref") {
+          todo.emplace_back(CB, off);
+          continue;
+        }
         if (mayHandBackPointer(CB))
           return true;
         continue;

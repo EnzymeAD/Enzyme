@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 #include "Utils.h"
 #include "CApi.h"
+#include "FunctionUtils.h"
 #include "GradientUtils.h"
 #include "TypeAnalysis/TypeAnalysis.h"
 
@@ -7013,11 +7014,45 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
     }
   }
 
-  if (loadPtr && storePtr)
+  if (loadPtr && storePtr) {
     if (auto alias = arePointersGuaranteedNoAlias(TLI, AA, DT, LI, loadPtr,
                                                   storePtr, true))
       if (*alias)
         return false;
+
+    // A write to local memory or fresh data allocated in this function (or the
+    // empty Julia Memory singleton, which no in-bounds write modifies) cannot
+    // overwrite memory belonging to a function argument or a distinct global.
+    auto loadBases = getBaseObjects(loadPtr, /*offsetAllowed*/ true);
+    auto storeBases = getBaseObjects(storePtr, /*offsetAllowed*/ true);
+    if (!loadBases.empty() && !storeBases.empty()) {
+      bool loadIsPreExisting = true;
+      for (auto *lb : loadBases) {
+        if (isa<Argument>(lb))
+          continue;
+        if (auto *GV = dyn_cast<GlobalVariable>(lb)) {
+          if (!GV->getMetadata("enzymejl_empty_memory"))
+            continue;
+        }
+        loadIsPreExisting = false;
+        break;
+      }
+      if (loadIsPreExisting) {
+        bool storeIsFresh = true;
+        for (auto *sb : storeBases) {
+          if (isa<ConstantPointerNull, UndefValue, PoisonValue>(sb))
+            continue;
+          if (isa<AllocaInst>(sb) || isFreshHeapAllocation(sb, TLI) ||
+              isFreshData(sb, TLI))
+            continue;
+          storeIsFresh = false;
+          break;
+        }
+        if (storeIsFresh)
+          return false;
+      }
+    }
+  }
 
   if (!overwritesToMemoryReadByLoop(SE, LI, DT, maybeReader, LoadBegin, LoadEnd,
                                     maybeWriter, StoreBegin, StoreEnd, scope))
@@ -8895,6 +8930,25 @@ bool notCapturedBefore(llvm::Value *V, Instruction *inst,
           continue;
     }
 
+    if (auto *CB = dyn_cast<CallBase>(UI)) {
+      if (getFuncNameFromCall(CB) == "julia.gc_loaded") {
+        if (CB->getArgOperand(1) == prev) {
+          for (auto U2 : UI->users()) {
+            if (auto UI2 = dyn_cast<Instruction>(U2))
+              todo.emplace_back(UI2, level, UI);
+          }
+        }
+        // Arg 0 is only a GC root, not returned or captured.
+        if (level == 0 || CB->getArgOperand(0) != prev)
+          continue;
+        for (auto U2 : UI->users()) {
+          if (auto UI2 = dyn_cast<Instruction>(U2))
+            todo.emplace_back(UI2, level - 1, UI);
+        }
+        continue;
+      }
+    }
+
     if (isPointerArithmeticInst(UI, /*includephi*/ true,
                                 /*includebin*/ true)) {
       for (auto U2 : UI->users()) {
@@ -8934,7 +8988,7 @@ bool notCapturedBefore(llvm::Value *V, Instruction *inst,
       continue;
     }
 
-    if (isa<CmpInst>(UI)) {
+    if (isa<CmpInst, SwitchInst>(UI)) {
       continue;
     }
     if (isa<LoadInst>(UI)) {
@@ -9120,11 +9174,17 @@ areBaseObjectsGuaranteedNoAlias(TargetLibraryInfo &TLI, llvm::AAResults &AA,
             for (User *U : V->users()) {
               if (!visited.insert(U).second)
                 continue;
+              if (auto *CB = dyn_cast<CallBase>(U)) {
+                if (getFuncNameFromCall(CB) == "julia.gc_loaded" &&
+                    CB->getArgOperand(0) == V && CB->getArgOperand(1) != V)
+                  continue;
+              }
               if (isPointerArithmeticInst(U, /*includephi*/ true,
                                           /*includebin*/ true)) {
                 worklist.push_back(U);
               } else if (auto LI = dyn_cast<LoadInst>(U)) {
-                alloc_loads.push_back(LI);
+                if (!cannotHoldPointer(LI))
+                  alloc_loads.push_back(LI);
               }
             }
           }
