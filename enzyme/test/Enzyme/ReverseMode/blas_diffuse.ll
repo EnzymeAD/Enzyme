@@ -122,6 +122,7 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; CHECK-NEXT:   %[[i29:.+]] = select i1 %[[i26]], ptr %"'il_phi", ptr %calloc
 ; CHECK-NEXT:   store double 1.000000e+00, ptr %byref.constant.fp.1.04, align 8
 ; CHECK-NEXT:   call void @dgemm_(ptr %[[i27]], ptr %malloccall, ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i28]], ptr %malloccall1, ptr %[[i29]], ptr %malloccall1, ptr %byref.constant.fp.1.04, ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
+; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl(metadata !{{[0-9]+}})
 ; CHECK-NEXT:   call void @llvm.lifetime.start.p0(i64 4, ptr %byref.one.i)
 ; CHECK-NEXT:   call void @llvm.lifetime.start.p0(i64 4, ptr %byref.eff.inner.i)
 ; CHECK-NEXT:   %[[m1:.+]] = load i32, ptr %malloccall1, align 4
@@ -150,16 +151,20 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; CHECK-NEXT:   br label %loop.i
 ; CHECK: zero.i:
 ; CHECK-NEXT:   %zero.j.i = phi i32 [ 0, %beta.zero.i ], [ %zero.next.i, %zero.i ]
-; CHECK-NEXT:   %[[zo1:.+]] = mul i32 %zero.j.i, %[[m1]]
-; CHECK-NEXT:   %[[zp1:.+]] = getelementptr double, ptr %"'il_phi", i32 %[[zo1]]
+; CHECK-NEXT:   %[[zms1:.+]] = sext i32 %[[m1]] to i64
+; CHECK-NEXT:   %[[zjs1:.+]] = sext i32 %zero.j.i to i64
+; CHECK-NEXT:   %[[zo1:.+]] = mul i64 %[[zjs1]], %[[zms1]]
+; CHECK-NEXT:   %[[zp1:.+]] = getelementptr double, ptr %"'il_phi", i64 %[[zo1]]
 ; CHECK-NEXT:   call void @llvm.memset.p0.i64(ptr %[[zp1]], i8 0, i64 %[[rb1]], i1 false)
 ; CHECK-NEXT:   %zero.next.i = add nuw nsw i32 %zero.j.i, 1
 ; CHECK-NEXT:   %[[zd1:.+]] = icmp eq i32 %zero.next.i, %eff.outer.i
 ; CHECK-NEXT:   br i1 %[[zd1]], label %__enzyme_mat_axpby_d__p0_p0_p0_p0_p0.exit, label %zero.i
 ; CHECK: loop.i:
 ; CHECK-NEXT:   %loop.j.i = phi i32 [ 0, %beta.gen.i ], [ %loop.next.i, %loop.i ]
-; CHECK-NEXT:   %[[lo1:.+]] = mul i32 %loop.j.i, %[[m1]]
-; CHECK-NEXT:   %[[lp1:.+]] = getelementptr double, ptr %"'il_phi", i32 %[[lo1]]
+; CHECK-NEXT:   %[[lms1:.+]] = sext i32 %[[m1]] to i64
+; CHECK-NEXT:   %[[ljs1:.+]] = sext i32 %loop.j.i to i64
+; CHECK-NEXT:   %[[lo1:.+]] = mul i64 %[[ljs1]], %[[lms1]]
+; CHECK-NEXT:   %[[lp1:.+]] = getelementptr double, ptr %"'il_phi", i64 %[[lo1]]
 ; CHECK-NEXT:   call void @dscal_(ptr %byref.eff.inner.i, ptr %malloccall3, ptr %[[lp1]], ptr %byref.one.i)
 ; CHECK-NEXT:   %loop.next.i = add nuw nsw i32 %loop.j.i, 1
 ; CHECK-NEXT:   %[[ld1:.+]] = icmp eq i32 %loop.next.i, %eff.outer.i
@@ -205,6 +210,7 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; CHECK-NEXT:   %[[i57:.+]] = select i1 %[[i54]], ptr %"calloc'mi", ptr %rhs
 ; CHECK-NEXT:   store double 1.000000e+00, ptr %[[v_byref_constant_fp_1_018]], align 8
 ; CHECK-NEXT:   call void @dgemm_(ptr %[[i55]], ptr %malloccall, ptr %malloccall1, ptr %malloccall1, ptr %malloccall1, ptr %malloccall2, ptr %[[i56]], ptr %malloccall1, ptr %[[i57]], ptr %malloccall1, ptr %[[v_byref_constant_fp_1_018]], ptr %"rhs'", ptr %malloccall1, i32 1, i32 1)
+; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl(metadata !{{[0-9]+}})
 ; CHECK-NEXT:   call void @llvm.lifetime.start.p0(i64 4, ptr %[[byref_one2]])
 ; CHECK-NEXT:   call void @llvm.lifetime.start.p0(i64 4, ptr %[[byref_eff2]])
 ; CHECK-NEXT:   %[[m2:.+]] = load i32, ptr %malloccall1, align 4
@@ -233,16 +239,20 @@ declare noalias noundef ptr @calloc(i64 noundef, i64 noundef)
 ; CHECK-NEXT:   br label %[[sloop2:loop.i[0-9]+]]
 ; CHECK: [[zloop2]]:
 ; CHECK-NEXT:   %[[zj2:zero.j.i[0-9]+]] = phi i32 [ 0, %[[bzero2]] ], [ %[[zn2:zero.next.i[0-9]+]], %[[zloop2]] ]
-; CHECK-NEXT:   %[[zo2:.+]] = mul i32 %[[zj2]], %[[m2]]
-; CHECK-NEXT:   %[[zp2:.+]] = getelementptr double, ptr %"calloc'mi", i32 %[[zo2]]
+; CHECK-NEXT:   %[[zms2:.+]] = sext i32 %[[m2]] to i64
+; CHECK-NEXT:   %[[zjs2:.+]] = sext i32 %[[zj2]] to i64
+; CHECK-NEXT:   %[[zo2:.+]] = mul i64 %[[zjs2]], %[[zms2]]
+; CHECK-NEXT:   %[[zp2:.+]] = getelementptr double, ptr %"calloc'mi", i64 %[[zo2]]
 ; CHECK-NEXT:   call void @llvm.memset.p0.i64(ptr %[[zp2]], i8 0, i64 %[[rb2]], i1 false)
 ; CHECK-NEXT:   %[[zn2]] = add nuw nsw i32 %[[zj2]], 1
 ; CHECK-NEXT:   %[[zd2:.+]] = icmp eq i32 %[[zn2]], %[[eo2]]
 ; CHECK-NEXT:   br i1 %[[zd2]], label %[[exit2]], label %[[zloop2]]
 ; CHECK: [[sloop2]]:
 ; CHECK-NEXT:   %[[lj2:loop.j.i[0-9]+]] = phi i32 [ 0, %[[bgen2]] ], [ %[[ln2:loop.next.i[0-9]+]], %[[sloop2]] ]
-; CHECK-NEXT:   %[[lo2:.+]] = mul i32 %[[lj2]], %[[m2]]
-; CHECK-NEXT:   %[[lp2:.+]] = getelementptr double, ptr %"calloc'mi", i32 %[[lo2]]
+; CHECK-NEXT:   %[[lms2:.+]] = sext i32 %[[m2]] to i64
+; CHECK-NEXT:   %[[ljs2:.+]] = sext i32 %[[lj2]] to i64
+; CHECK-NEXT:   %[[lo2:.+]] = mul i64 %[[ljs2]], %[[lms2]]
+; CHECK-NEXT:   %[[lp2:.+]] = getelementptr double, ptr %"calloc'mi", i64 %[[lo2]]
 ; CHECK-NEXT:   call void @dscal_(ptr %[[byref_eff2]], ptr %malloccall2, ptr %[[lp2]], ptr %[[byref_one2]])
 ; CHECK-NEXT:   %[[ln2]] = add nuw nsw i32 %[[lj2]], 1
 ; CHECK-NEXT:   %[[ld2:.+]] = icmp eq i32 %[[ln2]], %[[eo2]]
