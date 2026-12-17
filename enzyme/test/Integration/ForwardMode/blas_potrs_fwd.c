@@ -145,6 +145,64 @@ __attribute__((noinline)) void cblas_dtrsm(int layout, int s, int u, int t,
   (void)d;
   ref_dtrsm(layout == 102, u == 122, t != 111, m, n, a, A, lda, B, ldb);
 }
+__attribute__((noinline)) void dtrmv_(const char *u, const char *t,
+                                      const char *d, const int *n,
+                                      const double *A, const int *lda,
+                                      double *x, const int *incx, int l1,
+                                      int l2, int l3) {
+  (void)d;
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  double v[64];
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_dtrmm(1, *u == 'L' || *u == 'l', *t != 'N' && *t != 'n', *n, 1, 1.0, A,
+            *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+}
+__attribute__((noinline)) void dtrsv_(const char *u, const char *t,
+                                      const char *d, const int *n,
+                                      const double *A, const int *lda,
+                                      double *x, const int *incx, int l1,
+                                      int l2, int l3) {
+  (void)d;
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  double v[64];
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_dtrsm(1, *u == 'L' || *u == 'l', *t != 'N' && *t != 'n', *n, 1, 1.0, A,
+            *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+}
+__attribute__((noinline)) void cblas_dtrmv(int layout, int u, int t, int d,
+                                           int n, const double *A, int lda,
+                                           double *x, int incx) {
+  (void)d;
+  int cm = (layout == 102);
+  double v[64];
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrmm(cm, u == 122, t != 111, n, 1, 1.0, A, lda, v, cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+}
+__attribute__((noinline)) void cblas_dtrsv(int layout, int u, int t, int d,
+                                           int n, const double *A, int lda,
+                                           double *x, int incx) {
+  (void)d;
+  int cm = (layout == 102);
+  double v[64];
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrsm(cm, u == 122, t != 111, n, 1, 1.0, A, lda, v, cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+}
 __attribute__((noinline)) void cblas_dpotrs(int layout, int u, int n, int nrhs,
                                             const double *A, int lda, double *B,
                                             int ldb, int *info) {
@@ -231,6 +289,38 @@ __attribute__((noinline)) void ztrsm_(const char *s, const char *u,
   (void)l4;
   ref_ztrsm(*u == 'L' || *u == 'l', *t == 'C' || *t == 'c', *m, *n, *a, A, *lda,
             B, *ldb);
+}
+__attribute__((noinline)) void ztrmv_(const char *u, const char *t,
+                                      const char *d, const int *n, const zc *A,
+                                      const int *lda, zc *x, const int *incx,
+                                      int l1, int l2, int l3) {
+  (void)d;
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  zc v[64];
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_ztrmm(*u == 'L' || *u == 'l', *t == 'C' || *t == 'c', *n, 1, (zc){1, 0},
+            A, *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+}
+__attribute__((noinline)) void ztrsv_(const char *u, const char *t,
+                                      const char *d, const int *n, const zc *A,
+                                      const int *lda, zc *x, const int *incx,
+                                      int l1, int l2, int l3) {
+  (void)d;
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  zc v[64];
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_ztrsm(*u == 'L' || *u == 'l', *t == 'C' || *t == 'c', *n, 1, (zc){1, 0},
+            A, *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
 }
 __attribute__((noinline)) void zpotrs_(const char *u, const int *n,
                                        const int *nrhs, const zc *A,

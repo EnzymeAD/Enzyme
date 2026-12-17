@@ -1,5 +1,5 @@
-// RUN: %clang -O0 %s -S -emit-llvm -o - %loadEnzyme | %lli -
-// RUN: %clang -O2 %s -S -emit-llvm -o - %loadEnzyme | %lli -
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 
 #include <assert.h>
 #include <math.h>

@@ -230,6 +230,41 @@ __attribute__((noinline)) void cblas_dtrsm(int lay, int side, int uplo,
                  ldb);
 }
 
+__attribute__((noinline)) void
+dtrsv_(const char *uplo, const char *trans, const char *diag, const int *n,
+       const double *A, const int *lda, double *x, const int *incx, size_t l1,
+       size_t l2, size_t l3) {
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  if (*n <= 0)
+    return;
+  double *v = (double *)malloc((size_t)(*n) * sizeof(double));
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_dtrsm_impl(1, 1, is_lower_c(*uplo), is_trans_c(*trans), is_unit_c(*diag),
+                 *n, 1, 1.0, A, *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+  free(v);
+}
+
+__attribute__((noinline)) void cblas_dtrsv(int lay, int uplo, int trans,
+                                           int diag, int n, const double *A,
+                                           int lda, double *x, int incx) {
+  if (n <= 0)
+    return;
+  int cm = (lay == CblasColMajor);
+  double *v = (double *)malloc((size_t)n * sizeof(double));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrsm_impl(cm, 1, uplo == CblasLower, trans == CblasTrans,
+                 diag == CblasUnit, n, 1, 1.0, A, lda, v, cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
+}
+
 // --- Exact mathematical reverse-mode reference ---
 
 static void expected_trsm_rev(int colMajor, int left, int lower, int trans,

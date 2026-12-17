@@ -1,5 +1,5 @@
-// RUN: %clang -O0 %s -S -emit-llvm -o - %loadEnzyme | %lli -
-// RUN: %clang -O2 %s -S -emit-llvm -o - %loadEnzyme | %lli -
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
+// RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 
 #include <assert.h>
 #include <math.h>
@@ -172,6 +172,25 @@ dtrtrs_(const char *u, const char *t, const char *d, const int *n,
   ref_trsm(1, 1, is_lower(*u), !is_nt(*t), is_unit(*d), *n, *nrhs, 1.0, A, *lda,
            B, *ldb);
 }
+__attribute__((noinline)) void dtrsv_(const char *u, const char *t,
+                                      const char *d, const int *n,
+                                      const double *A, const int *lda,
+                                      double *x, const int *incx, int l1,
+                                      int l2, int l3) {
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  if (*n <= 0)
+    return;
+  double *v = malloc((size_t)(*n) * sizeof(double));
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_trsm(1, 1, is_lower(*u), !is_nt(*t), is_unit(*d), *n, 1, 1.0, A, *lda, v,
+           *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+  free(v);
+}
 __attribute__((noinline)) void cblas_daxpy(int n, double a, const double *x,
                                            int ix, double *y, int iy) {
   ref_axpy(n, a, x, ix, y, iy);
@@ -201,6 +220,21 @@ __attribute__((noinline)) void cblas_dtrtrs(int lay, int u, int t, int d, int n,
   *info = 0;
   ref_trsm(lay == 102, 1, u == 122, t != 111, d == 132, n, nrhs, 1.0, A, lda, B,
            ldb);
+}
+__attribute__((noinline)) void cblas_dtrsv(int lay, int u, int t, int d, int n,
+                                           const double *A, int lda, double *x,
+                                           int incx) {
+  if (n <= 0)
+    return;
+  int cm = (lay == 102);
+  double *v = malloc((size_t)n * sizeof(double));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_trsm(cm, 1, u == 122, t != 111, d == 132, n, 1, 1.0, A, lda, v,
+           cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
 }
 
 static void call_trmm(int s, int u, int t, int d, int m, int n, const double *a,

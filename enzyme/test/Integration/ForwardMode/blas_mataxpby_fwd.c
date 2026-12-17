@@ -103,6 +103,27 @@ dtrsm_(const char *side, const char *uplo, const char *trans, const char *diag,
   }
 }
 
+__attribute__((noinline)) void
+dtrmv_(const char *uplo, const char *trans, const char *diag, const int *n,
+       const double *A, const int *lda, double *x, const int *incx, int l1,
+       int l2, int l3) {
+  (void)uplo;
+  (void)trans;
+  (void)diag;
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  double tmp[16] = {0};
+  for (int i = 0; i < *n; i++) {
+    double s = 0.0;
+    for (int k = i; k < *n; k++)
+      s += A[i + k * (*lda)] * x[k * (*incx)];
+    tmp[i] = s;
+  }
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = tmp[i];
+}
+
 __attribute__((noinline)) void zscal_(const int *n, const zc *a, zc *x,
                                       const int *ix) {
   scal_calls++;

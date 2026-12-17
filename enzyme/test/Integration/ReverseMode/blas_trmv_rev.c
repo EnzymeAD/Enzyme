@@ -2,7 +2,7 @@
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O1 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 
-#include "test_utils.h"
+#include "../test_utils.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
