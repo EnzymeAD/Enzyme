@@ -2140,10 +2140,14 @@ public:
                 Value *difSI = diffe(&SI, Builder2);
                 Value *isSelected =
                     Builder2.CreateICmpEQ(gutils->lookupM(index, EB), inc);
-                Value *dif =
-                    CreateSelect(Builder2, isSelected, difSI,
-                                 Constant::getNullValue(gutils->getShadowType(
-                                     orig_op1->getType())));
+                Value *dif = applyChainRule(
+                    orig_op1->getType(), Builder2,
+                    [&](Value *difSI) {
+                      return CreateSelect(
+                          Builder2, isSelected, difSI,
+                          Constant::getNullValue(orig_op1->getType()));
+                    },
+                    difSI);
                 addToDiffe(SI.getOperand(2 - i), dif, Builder2, addingType);
               }
             }
@@ -2152,16 +2156,31 @@ public:
         }
       }
 
+    Value *cond = nullptr;
+    Value *difSI = nullptr;
+    if (!gutils->isConstantValue(orig_op1) ||
+        !gutils->isConstantValue(orig_op2)) {
+      cond = lookup(op0, Builder2);
+      difSI = diffe(&SI, Builder2);
+    }
     if (!gutils->isConstantValue(orig_op1))
-      dif1 = CreateSelect(
-          Builder2, lookup(op0, Builder2), diffe(&SI, Builder2),
-          Constant::getNullValue(gutils->getShadowType(orig_op1->getType())),
-          "diffe" + orig_op1->getName());
+      dif1 = applyChainRule(
+          orig_op1->getType(), Builder2,
+          [&](Value *difSI) {
+            return CreateSelect(Builder2, cond, difSI,
+                                Constant::getNullValue(orig_op1->getType()),
+                                "diffe" + orig_op1->getName());
+          },
+          difSI);
     if (!gutils->isConstantValue(orig_op2))
-      dif2 = CreateSelect(
-          Builder2, lookup(op0, Builder2),
-          Constant::getNullValue(gutils->getShadowType(orig_op2->getType())),
-          diffe(&SI, Builder2), "diffe" + orig_op2->getName());
+      dif2 = applyChainRule(
+          orig_op2->getType(), Builder2,
+          [&](Value *difSI) {
+            return CreateSelect(Builder2, cond,
+                                Constant::getNullValue(orig_op2->getType()),
+                                difSI, "diffe" + orig_op2->getName());
+          },
+          difSI);
 
     setDiffe(&SI, Constant::getNullValue(gutils->getShadowType(SI.getType())),
              Builder2);
