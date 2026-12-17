@@ -2527,8 +2527,9 @@ static inline llvm::APInt structurallyZeroBits(const llvm::Value *V) {
 static inline bool isMaskOfFloats(const llvm::Value *V, llvm::Type *FT,
                                   const llvm::DataLayout &DL) {
   unsigned bits = V->getType()->getScalarSizeInBits();
+  // One significant bit: each element is the sign extension of a single bit.
   return bits % DL.getTypeSizeInBits(FT) == 0 &&
-         llvm::ComputeNumSignBits(V, DL) == bits;
+         llvm::ComputeMaxSignificantBits(V, DL) == 1;
 }
 
 /// Whether V0 and V1 are X & M and Y & ~M, in either order: the two sides of a
