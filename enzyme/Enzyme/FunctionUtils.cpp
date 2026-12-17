@@ -37,7 +37,6 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -1515,64 +1514,6 @@ static void LowerDesulAtomicFetchOper(Function &F) {
     }
     CI->eraseFromParent();
   }
-}
-
-/// The value of type \p Ty that \p V is a bitcast of, if there is one. A
-/// constant is cast to \p Ty.
-static Value *bitCastSource(Value *V, Type *Ty) {
-  using namespace llvm::PatternMatch;
-  Value *Src;
-  if (match(V, m_BitCast(m_Value(Src))) && Src->getType() == Ty)
-    return Src;
-  if (auto *C = dyn_cast<Constant>(V))
-    return ConstantExpr::getBitCast(C, Ty);
-  return nullptr;
-}
-
-/// Rewrite a select between floats that is done by a mask of all ones or all
-/// zeros, on the floats cast to integers,
-///
-///   bitcast (or (and (bitcast T), sext Cond),
-///               (and (bitcast F), not (sext Cond)))
-///
-/// into `select Cond, T, F`. Either `and` may also stand alone, which selects
-/// zero in place of the other. Without optimization, Clang emits `Cond ? T : F`
-/// on ext_vector_type (OpenCL) vectors this way, and Enzyme knows neither the
-/// type nor the derivative of the bits in between.
-static void CanonicalizeBitwiseSelects(Function &F) {
-  using namespace llvm::PatternMatch;
-  SmallVector<WeakTrackingVH, 4> Dead;
-  for (auto &BB : F)
-    for (auto &I : BB) {
-      Value *Cond = nullptr, *TrueVal = nullptr, *FalseVal = nullptr;
-      // The lanes of TrueVal where Cond is true, those of FalseVal where it is
-      // false, and the latter for the Cond that IfTrue matched.
-      auto IfTrue = m_c_And(m_Value(TrueVal), m_SExt(m_Value(Cond)));
-      auto IfFalse = m_c_And(m_Value(FalseVal), m_Not(m_SExt(m_Value(Cond))));
-      auto Else = m_c_And(m_Value(FalseVal), m_Not(m_SExt(m_Deferred(Cond))));
-      if (match(&I, m_BitCast(IfTrue)))
-        FalseVal = Constant::getNullValue(TrueVal->getType());
-      else if (match(&I, m_BitCast(IfFalse)))
-        TrueVal = Constant::getNullValue(FalseVal->getType());
-      else if (!match(&I, m_BitCast(m_c_Or(IfTrue, Else))))
-        continue;
-      // Only a boolean extends to all ones or all zeros.
-      if (!Cond->getType()->isIntOrIntVectorTy(1))
-        continue;
-
-      TrueVal = bitCastSource(TrueVal, I.getType());
-      FalseVal = bitCastSource(FalseVal, I.getType());
-      if (!TrueVal || !FalseVal ||
-          SelectInst::areInvalidOperands(Cond, TrueVal, FalseVal))
-        continue;
-
-      IRBuilder<> B(&I);
-      Value *Sel = B.CreateSelect(Cond, TrueVal, FalseVal);
-      Sel->takeName(&I);
-      I.replaceAllUsesWith(Sel);
-      Dead.push_back(&I);
-    }
-  RecursivelyDeleteTriviallyDeadInstructions(Dead);
 }
 
 static void SimplifyMPIQueries(Function &NewF, FunctionAnalysisManager &FAM) {
@@ -3988,8 +3929,6 @@ Function *PreProcessCache::preprocessForClone(Function *F,
     auto PA = PromotePass().run(*NewF, FAM);
     FAM.invalidate(*NewF, PA);
   }
-  // Once in registers, as the mask may have been kept in a variable.
-  CanonicalizeBitwiseSelects(*NewF);
 
   if (EnzymeLowerGlobals) {
     SmallVector<CallInst *, 4> Calls;
