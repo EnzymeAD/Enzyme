@@ -259,7 +259,7 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
     Value sens = poseidon::buildFPCoreOp(
         builder, loc, fabs,
         poseidon::buildFPCoreOp(builder, loc, mul, {adjoint, output}));
-    auto nonFinite = [&] {
+    auto nonFinite = [&](Value adjoint) {
       Value influenced = vocabulary.buildSelect(
           builder, loc,
           vocabulary.buildCompare(builder, loc, poseidon::FPCoreComparison::NE,
@@ -272,7 +272,7 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
          {std::make_pair(sum(sens), "SumSens"),
           std::make_pair(sum(adjoint), "SumGrad"),
           std::make_pair(sum(magnitude), "SumAbsGrad"),
-          std::make_pair(nonFinite(), "NonFinite")}) {
+          std::make_pair(nonFinite(adjoint), "NonFinite")}) {
       results.push_back(value);
       attrs.push_back(profileAttrs(builder, core.name,
                                    {{"poseidon.sensitivity", statistic}}));

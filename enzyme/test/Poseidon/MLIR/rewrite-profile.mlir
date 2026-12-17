@@ -61,15 +61,14 @@ func.func @unobserved(%x: tensor<4xf64>) -> tensor<4xf64> {
   return %1 : tensor<4xf64>
 }
 
-// An output whose every element overflows sums to no sensitivity, but the
+// An output that is not finite at any element sums to no sensitivity, but the
 // results depend on it.
-func.func @overflowing(%x: tensor<4xf64>) -> tensor<4xf64> {
-  %0 = math.exp %x : tensor<4xf64>
-  %1 = math.sqrt %x : tensor<4xf64>
-  // expected-remark@below {{(FPCore (x0) :name "overflowing/0" :precision binary64 :pre (<= 710 x0 714) (/ (exp x0) (sqrt x0)))}}
-  // expected-remark@below {{poseidon-rewrite: overflowing/0: SumSens 0, SumGrad 0, SumAbsGrad 0, NonFinite 4}}
-  %2 = arith.divf %0, %1 : tensor<4xf64>
-  return %2 : tensor<4xf64>
+func.func @nonfinite_output(%x: tensor<4xf64>) -> tensor<4xf64> {
+  %0 = arith.mulf %x, %x : tensor<4xf64>
+  // expected-remark@below {{(FPCore (x0) :name "nonfinite_output/0" :precision binary64 :pre (<= 9.9999999999999996e+199 x0 1.0000000000000001e+300) (/ (* x0 x0) x0))}}
+  // expected-remark@below {{poseidon-rewrite: nonfinite_output/0: SumSens 0, SumGrad 0, SumAbsGrad 0, NonFinite 4}}
+  %1 = arith.divf %0, %x : tensor<4xf64>
+  return %1 : tensor<4xf64>
 }
 
 // -----
