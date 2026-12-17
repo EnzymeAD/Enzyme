@@ -1516,6 +1516,321 @@ static void LowerDesulAtomicFetchOper(Function &F) {
   }
 }
 
+// Match `xor X, -1` or `xor -1, X` (scalar or vector all-ones) and return X.
+static Value *matchBitwiseNot(Value *V) {
+  auto *BO = dyn_cast<BinaryOperator>(V);
+  if (!BO || BO->getOpcode() != Instruction::Xor)
+    return nullptr;
+  for (unsigned i = 0; i < 2; ++i) {
+    if (auto *C = dyn_cast<Constant>(BO->getOperand(i)))
+      if (C->isAllOnesValue())
+        return BO->getOperand(1 - i);
+  }
+  return nullptr;
+}
+
+// If V is a sign-extended i1 / <N x i1> mask (all-zeros or all-ones per lane),
+// return the underlying boolean condition. Also peels redundant
+// `icmp slt (sext Cond), 0` / `icmp ne (sext|zext Cond), 0` layers emitted by
+// Clang when lowering vector ternary operators at -O0.
+static Value *extractBoolMaskCond(Value *V) {
+  auto *SE = dyn_cast<SExtInst>(V);
+  if (!SE || !SE->getSrcTy()->isIntOrIntVectorTy(1))
+    return nullptr;
+  Value *Cond = SE->getOperand(0);
+  SmallPtrSet<Value *, 4> Visited;
+  while (auto *IC = dyn_cast<ICmpInst>(Cond)) {
+    if (!Visited.insert(IC).second)
+      break;
+    Value *Inner = nullptr;
+    auto Pred = IC->getPredicate();
+    for (unsigned i = 0; i < 2; ++i) {
+      auto *C = dyn_cast<Constant>(IC->getOperand(i));
+      if (!C || !C->isNullValue())
+        continue;
+      Value *Other = IC->getOperand(1 - i);
+      bool IsSLTZero = (i == 1 && Pred == ICmpInst::ICMP_SLT) ||
+                       (i == 0 && Pred == ICmpInst::ICMP_SGT);
+      bool IsNEZero = (Pred == ICmpInst::ICMP_NE);
+      if (IsSLTZero) {
+        if (auto *InnerSE = dyn_cast<SExtInst>(Other))
+          if (InnerSE->getSrcTy()->isIntOrIntVectorTy(1))
+            Inner = InnerSE->getOperand(0);
+      } else if (IsNEZero) {
+        if (auto *InnerExt = dyn_cast<CastInst>(Other))
+          if ((InnerExt->getOpcode() == Instruction::SExt ||
+               InnerExt->getOpcode() == Instruction::ZExt) &&
+              InnerExt->getSrcTy()->isIntOrIntVectorTy(1))
+            Inner = InnerExt->getOperand(0);
+      }
+      break;
+    }
+    if (!Inner)
+      break;
+    Cond = Inner;
+  }
+  return Cond;
+}
+
+// Match complementary all-0 / all-1 boolean masks M0 and M1.
+// On success, sets Cond to the i1 / <N x i1> condition and sets Swap so that:
+//   Swap == false: M0 selects true-arm, M1 selects false-arm
+//   Swap == true:  M1 selects true-arm, M0 selects false-arm
+static bool matchComplementaryMasks(Value *M0, Value *M1, Value *&Cond,
+                                    bool &Swap) {
+  if (Value *NotM1 = matchBitwiseNot(M1)) {
+    if (Value *C0 = extractBoolMaskCond(M0)) {
+      if (NotM1 == M0 || extractBoolMaskCond(NotM1) == C0) {
+        Cond = C0;
+        Swap = false;
+        return true;
+      }
+    }
+  }
+  if (Value *NotM0 = matchBitwiseNot(M0)) {
+    if (Value *C1 = extractBoolMaskCond(M1)) {
+      if (NotM0 == M1 || extractBoolMaskCond(NotM0) == C1) {
+        Cond = C1;
+        Swap = true;
+        return true;
+      }
+    }
+  }
+  if (Value *C0 = extractBoolMaskCond(M0)) {
+    if (Value *C1 = extractBoolMaskCond(M1)) {
+      if (matchBitwiseNot(C1) == C0) {
+        Cond = C0;
+        Swap = false;
+        return true;
+      }
+      if (matchBitwiseNot(C0) == C1) {
+        Cond = C1;
+        Swap = true;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static Value *unwrapOrCreateBitCast(Value *V, Type *DstTy, IRBuilder<> &B) {
+  if (V->getType() == DstTy)
+    return V;
+  if (auto *BCI = dyn_cast<BitCastInst>(V))
+    if (BCI->getSrcTy() == DstTy)
+      return BCI->getOperand(0);
+  if (auto *CE = dyn_cast<ConstantExpr>(V))
+    if (CE->getOpcode() == Instruction::BitCast &&
+        CE->getOperand(0)->getType() == DstTy)
+      return CE->getOperand(0);
+  return B.CreateBitCast(V, DstTy);
+}
+
+// Canonicalize bitwise select idioms such as
+//   bitcast(or(and(bitcast(A), sext(Cond)), and(bitcast(B), ~sext(Cond))))
+// and single-sided
+//   bitcast(and(bitcast(A), sext(Cond)))
+// into LLVM SelectInsts at the uncast value type. Clang lowers ext_vector_type
+// / OpenCL vector ternary operators this way at -O0, leaving bitwise and/or on
+// bitcast floating-point values that TypeAnalysis and AD cannot differentiate.
+static bool CanonicalizeBitwiseSelects(Function &F) {
+  bool Changed = false;
+  SmallVector<WeakTrackingVH, 8> CreatedSelects;
+  SmallVector<WeakTrackingVH, 16> DeadCandidates;
+
+  // Pass 1: or/xor (and V0, M0), (and V1, M1) -> select Cond, TrueVal, FalseVal
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : make_early_inc_range(BB)) {
+      auto *BO = dyn_cast<BinaryOperator>(&I);
+      if (!BO || (BO->getOpcode() != Instruction::Or &&
+                  BO->getOpcode() != Instruction::Xor))
+        continue;
+      auto *LHS = dyn_cast<BinaryOperator>(BO->getOperand(0));
+      auto *RHS = dyn_cast<BinaryOperator>(BO->getOperand(1));
+      if (!LHS || !RHS || LHS->getOpcode() != Instruction::And ||
+          RHS->getOpcode() != Instruction::And)
+        continue;
+
+      Value *Cond = nullptr;
+      Value *TrueVal = nullptr;
+      Value *FalseVal = nullptr;
+      Value *MatchedM0 = nullptr;
+      Value *MatchedM1 = nullptr;
+      bool Found = false;
+      for (unsigned i = 0; i < 2 && !Found; ++i) {
+        for (unsigned j = 0; j < 2 && !Found; ++j) {
+          Value *M0 = LHS->getOperand(i);
+          Value *V0 = LHS->getOperand(1 - i);
+          Value *M1 = RHS->getOperand(j);
+          Value *V1 = RHS->getOperand(1 - j);
+          bool Swap = false;
+          if (matchComplementaryMasks(M0, M1, Cond, Swap)) {
+            TrueVal = Swap ? V1 : V0;
+            FalseVal = Swap ? V0 : V1;
+            MatchedM0 = M0;
+            MatchedM1 = M1;
+            Found = true;
+          }
+        }
+      }
+      if (!Found)
+        continue;
+
+      IRBuilder<> B(BO);
+      Value *Sel = B.CreateSelect(Cond, TrueVal, FalseVal);
+      if (auto *SelI = dyn_cast<SelectInst>(Sel)) {
+        SelI->setDebugLoc(BO->getDebugLoc());
+        SelI->takeName(BO);
+        CreatedSelects.push_back(SelI);
+      }
+      BO->replaceAllUsesWith(Sel);
+      BO->eraseFromParent();
+      DeadCandidates.push_back(LHS);
+      DeadCandidates.push_back(RHS);
+      if (auto *MI = dyn_cast<Instruction>(MatchedM0))
+        DeadCandidates.push_back(MI);
+      if (auto *MI = dyn_cast<Instruction>(MatchedM1))
+        DeadCandidates.push_back(MI);
+      Changed = true;
+    }
+  }
+
+  auto deleteDeadCandidates = [&]() {
+    for (WeakTrackingVH &VH : DeadCandidates) {
+      if (auto *I = dyn_cast_or_null<Instruction>(VH))
+        RecursivelyDeleteTriviallyDeadInstructions(I);
+    }
+    DeadCandidates.clear();
+  };
+
+  // Delete dead And/Xor/SExt/ICmp instructions from Pass 1 before Pass 2.
+  deleteDeadCandidates();
+
+  // Pass 2: standalone `and X, sext(Cond)` -> `select Cond, X, 0`
+  // and `and X, ~sext(Cond)` -> `select Cond, 0, X`.
+  auto isBoolMask = [](Value *V) {
+    if (extractBoolMaskCond(V))
+      return true;
+    if (Value *NotV = matchBitwiseNot(V))
+      return extractBoolMaskCond(NotV) != nullptr;
+    return false;
+  };
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : make_early_inc_range(BB)) {
+      auto *BO = dyn_cast<BinaryOperator>(&I);
+      if (!BO || BO->getOpcode() != Instruction::And)
+        continue;
+      Value *Cond = nullptr;
+      Value *TrueVal = nullptr;
+      Value *FalseVal = nullptr;
+      Value *MatchedMask = nullptr;
+      for (unsigned i = 0; i < 2; ++i) {
+        Value *M = BO->getOperand(i);
+        Value *X = BO->getOperand(1 - i);
+        if (M == BO || X == BO)
+          continue;
+        // Leave mask-AND-mask logic alone.
+        if (isBoolMask(X))
+          continue;
+        if (Value *C = extractBoolMaskCond(M)) {
+          Cond = C;
+          TrueVal = X;
+          FalseVal = Constant::getNullValue(BO->getType());
+          MatchedMask = M;
+          break;
+        }
+        if (Value *NotM = matchBitwiseNot(M)) {
+          if (Value *C = extractBoolMaskCond(NotM)) {
+            Cond = C;
+            TrueVal = Constant::getNullValue(BO->getType());
+            FalseVal = X;
+            MatchedMask = M;
+            break;
+          }
+        }
+      }
+      if (!Cond)
+        continue;
+
+      IRBuilder<> B(BO);
+      Value *Sel = B.CreateSelect(Cond, TrueVal, FalseVal);
+      if (auto *SelI = dyn_cast<SelectInst>(Sel)) {
+        SelI->setDebugLoc(BO->getDebugLoc());
+        SelI->takeName(BO);
+        CreatedSelects.push_back(SelI);
+      }
+      BO->replaceAllUsesWith(Sel);
+      BO->eraseFromParent();
+      if (auto *MI = dyn_cast<Instruction>(MatchedMask))
+        DeadCandidates.push_back(MI);
+      Changed = true;
+    }
+  }
+
+  // Pass 3: Push bitcasts through newly-created selects when all users are
+  // bitcasts to the same compatible destination type (e.g. <4 x double>).
+  // Walk in reverse so chained selects peel bitcasts cleanly in one sweep.
+  for (auto It = CreatedSelects.rbegin(), End = CreatedSelects.rend();
+       It != End; ++It) {
+    auto *Sel = dyn_cast_or_null<SelectInst>(*It);
+    if (!Sel || Sel->use_empty())
+      continue;
+
+    Type *DstTy = nullptr;
+    SmallVector<BitCastInst *, 4> BitCastUsers;
+    bool AllSameBitCast = true;
+    for (User *U : Sel->users()) {
+      auto *BC = dyn_cast<BitCastInst>(U);
+      if (!BC) {
+        AllSameBitCast = false;
+        break;
+      }
+      if (!DstTy)
+        DstTy = BC->getType();
+      else if (BC->getType() != DstTy) {
+        AllSameBitCast = false;
+        break;
+      }
+      BitCastUsers.push_back(BC);
+    }
+    if (!AllSameBitCast || !DstTy)
+      continue;
+
+    Value *Cond = Sel->getCondition();
+    if (auto *CondVTy = dyn_cast<VectorType>(Cond->getType())) {
+      auto *DstVTy = dyn_cast<VectorType>(DstTy);
+      if (!DstVTy || DstVTy->getElementCount() != CondVTy->getElementCount())
+        continue;
+    }
+
+    IRBuilder<> B(Sel);
+    Value *OldT = Sel->getTrueValue();
+    Value *OldF = Sel->getFalseValue();
+    if (Cond == Sel || OldT == Sel || OldF == Sel)
+      continue;
+    Value *NewT = unwrapOrCreateBitCast(OldT, DstTy, B);
+    Value *NewF = unwrapOrCreateBitCast(OldF, DstTy, B);
+    Value *NewSel = B.CreateSelect(Cond, NewT, NewF);
+    if (auto *NewSelI = dyn_cast<SelectInst>(NewSel)) {
+      NewSelI->setDebugLoc(Sel->getDebugLoc());
+      NewSelI->takeName(BitCastUsers.front());
+    }
+    for (BitCastInst *BC : BitCastUsers) {
+      BC->replaceAllUsesWith(NewSel);
+      BC->eraseFromParent();
+    }
+    Sel->eraseFromParent();
+    if (auto *TI = dyn_cast<Instruction>(OldT))
+      DeadCandidates.push_back(TI);
+    if (auto *FI = dyn_cast<Instruction>(OldF))
+      DeadCandidates.push_back(FI);
+  }
+
+  deleteDeadCandidates();
+
+  return Changed;
+}
+
 static void SimplifyMPIQueries(Function &NewF, FunctionAnalysisManager &FAM) {
   DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(NewF);
   SmallVector<CallBase *, 4> Todo;
@@ -4238,6 +4553,11 @@ Function *PreProcessCache::preprocessForClone(Function *F,
       auto PA = SimplifyCFGPass(scfgo).run(*NewF, FAM);
       FAM.invalidate(*NewF, PA);
     }
+  }
+
+  if (CanonicalizeBitwiseSelects(*NewF)) {
+    PreservedAnalyses PA;
+    FAM.invalidate(*NewF, PA);
   }
 
   {
