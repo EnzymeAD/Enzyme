@@ -4107,6 +4107,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       preventTypeAnalysisLoops(prevkey.typeInfo, prevkey.todiff);
   auto key = prevkey.replaceTypeInfo(oldTypeInfo);
 
+  // A top-level derivative only differs from the derivative of a call where
+  // there is GPU shared memory. Elsewhere both requests share one derivative.
+  if (!hasGPUSharedMemory(
+          llvm::Triple(key.todiff->getParent()->getTargetTriple())))
+    key.topLevel = false;
+
   if (key.retType != DIFFE_TYPE::CONSTANT)
     assert(!key.todiff->getReturnType()->isVoidTy());
 
@@ -4257,7 +4263,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .topLevel = false},
           TA, &aug, omp);
 
       SmallVector<Value *, 4> revargs;
@@ -4356,7 +4363,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .topLevel = false},
           TA, augmenteddata, omp);
 
       {
@@ -5034,15 +5042,22 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   auto Arch = TT.getArch();
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
-  // The shadow of shared memory starts undefined in every kernel launch. In
-  // split mode the reverse pass may run in a launch of its own, as in
-  // KernelAbstractions, so the reverse function zeroes it as well.
-  bool zeroSplitShadows = key.mode == DerivativeMode::ReverseModeGradient &&
-                          (Arch == Triple::nvptx || Arch == Triple::nvptx64 ||
-                           Arch == Triple::amd_target || isSPIRVArch(TT));
-  if (key.mode == DerivativeMode::ReverseModeCombined || zeroSplitShadows) {
-    // Only the shared-memory shadows this derivative can reach are zeroed:
-    // each one it stores to counts towards its kernel's static shared memory.
+  // The shadow of shared memory starts undefined in every kernel launch, so
+  // the top-level derivative zeroes it on entry. The derivative of a call
+  // within it does not: its caller may already have accumulated into that
+  // shadow. In split mode the reverse pass may run in a launch of its own, as
+  // in KernelAbstractions, so the top-level reverse function zeroes as well.
+  bool zeroShadows = key.mode == DerivativeMode::ReverseModeCombined;
+  if (hasGPUSharedMemory(TT)) {
+    bool zeroSplitShadows = key.mode == DerivativeMode::ReverseModeGradient &&
+                            (Arch == Triple::nvptx || Arch == Triple::nvptx64 ||
+                             Arch == Triple::amd_target || isSPIRVArch(TT));
+    zeroShadows = key.topLevel && (zeroShadows || zeroSplitShadows);
+  }
+  if (zeroShadows) {
+    // Only the shared-memory shadows this derivative can reach, itself or
+    // through the functions it calls, are zeroed: each one it stores to counts
+    // towards its kernel's static shared memory.
     SmallPtrSet<const Value *, 16> reachable;
     bool indirectCall = false;
     SmallVector<const Value *, 16> todo;
