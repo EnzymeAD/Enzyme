@@ -269,14 +269,15 @@ static bool enzymePassRegistered(PassBuilder &PB) {
 
 // Whether Enzyme's pass left the module's derivative requests to the LTO
 // post-link run: in these phases it does unless -enzyme-lto-prelink is given,
-// and an Enzyme without that option never does.
+// and an Enzyme without that option never does. Before LLVM 24 the ThinLTO
+// post-link pipeline runs no callback at O0, so Enzyme does not defer there.
 static bool enzymeDeferredToPostLink(PassBuilder &PB, ThinOrFullLTOPhase Phase,
                                      OptimizationLevel Level) {
   if (!enzymePassRegistered(PB))
     return false;
   if (Phase != ThinOrFullLTOPhase::FullLTOPreLink &&
       (Phase != ThinOrFullLTOPhase::ThinLTOPreLink ||
-       Level == OptimizationLevel::O0))
+       (LLVM_VERSION_MAJOR < 24 && Level == OptimizationLevel::O0)))
     return false;
   auto &Opts = cl::getRegisteredOptions();
   auto It = Opts.find("enzyme-lto-prelink");

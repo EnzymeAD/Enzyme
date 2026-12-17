@@ -136,6 +136,10 @@ if int(config.llvm_ver) >= 23:
 # From LLVM 23 a function's GUID is kept as !guid metadata.
 if int(config.llvm_ver) >= 23:
     config.available_features.add('guid-metadata')
+# From LLVM 24 the ThinLTO post-link pipeline runs its callbacks at O0 as
+# well, so Enzyme defers the requests of an O0 ThinLTO pre-link compile too.
+if int(config.llvm_ver) >= 24:
+    config.available_features.add('thinlto-o0-postlink')
 # Tests that generate code for a target, or whose passes read its target
 # information, as Enzyme's suites name them.
 for arch in config.llvm_targets_to_build.split(';'):
