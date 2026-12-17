@@ -3520,8 +3520,8 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
           /* MandatoryFirst */ true,
           InlineContext{ThinOrFullLTOPhase::FullLTOPostLink,
                         InlinePass::CGSCCInliner});
-      MIWP.getPM().addPass(
-          createCGSCCToFunctionPassAdaptor(PB.buildFunctionSimplificationPipeline(
+      MIWP.getPM().addPass(createCGSCCToFunctionPassAdaptor(
+          PB.buildFunctionSimplificationPipeline(
               Level == OptimizationLevel::O3 ? OptimizationLevel::O2 : Level,
               ThinOrFullLTOPhase::FullLTOPostLink)));
       MPM.addPass(std::move(MIWP));
