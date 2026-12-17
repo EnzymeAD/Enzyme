@@ -1,9 +1,9 @@
-; RUN: if [ %llvmver -lt 16 ]; then not %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -enzyme -disable-output 2>&1 | FileCheck %s; fi
-; RUN: not %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -passes="enzyme" -disable-output 2>&1 | FileCheck %s
-; RUN: if [ %llvmver -lt 16 ]; then not %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -enzyme-unsupported-diag-fallback -enzyme -disable-output 2>&1 | FileCheck %s --check-prefix=FALLBACK; fi
-; RUN: not %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -enzyme-unsupported-diag-fallback -passes="enzyme" -disable-output 2>&1 | FileCheck %s --check-prefix=FALLBACK
-; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -enzyme-runtime-error -enzyme -verify -S | FileCheck %s --check-prefix=RUNTIME; fi
-; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-loose-types -enzyme-strict-aliasing=0 -enzyme-runtime-error -passes="enzyme,verify" -S | FileCheck %s --check-prefix=RUNTIME
+; RUN: if [ %llvmver -lt 16 ]; then not %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -enzyme -disable-output 2>&1 | FileCheck %s; fi
+; RUN: not %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -passes="enzyme" -disable-output 2>&1 | FileCheck %s
+; RUN: if [ %llvmver -lt 16 ]; then not %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -enzyme-unsupported-diag-fallback -enzyme -disable-output 2>&1 | FileCheck %s --check-prefix=FALLBACK; fi
+; RUN: not %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -enzyme-unsupported-diag-fallback -passes="enzyme" -disable-output 2>&1 | FileCheck %s --check-prefix=FALLBACK
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -enzyme-runtime-error -enzyme -verify -S | FileCheck %s --check-prefix=RUNTIME; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -enzyme-runtime-error -passes="enzyme,verify" -S | FileCheck %s --check-prefix=RUNTIME
 
 ; When invertPointerM cannot find a shadow for an active value (such as an
 ; integer min/max intrinsic stored into untyped memory at -O0, or an external

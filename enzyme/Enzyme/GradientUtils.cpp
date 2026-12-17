@@ -3673,19 +3673,27 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
             if (valType->isFPOrFPVectorTy()) {
               FT = valType->getScalarType();
             } else if (!valType->isPointerTy()) {
-              if (looseTypeAnalysis) {
+              if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
                 auto fp = TR.firstPointer(storeSize, orig_ptr, &I, this,
                                           /*errifnotfound*/ nullptr,
                                           /*pointerIntSame*/ true);
-                if (fp.isKnown()) {
+                if (fp.isKnown() && fp != BaseType::Anything) {
                   FT = fp.isFloat();
-                  llvm::errs() << "assuming type as " << fp.str()
-                               << " for store: " << I << "\n";
+                } else if (fp == BaseType::Anything) {
+                  FT = nullptr;
+                  std::string str;
+                  raw_string_ostream ss(str);
+                  ss << "Cannot deduce type of store " << I;
+                  EnzymeNoType(str, I, this, NB, NoTypeSeverity::LooseFallback,
+                               fp.str());
                 } else if (isa<ConstantInt>(orig_val) ||
                            valType->isIntOrIntVectorTy()) {
-                  llvm::errs()
-                      << "assuming type as integral for store: " << I << "\n";
                   FT = nullptr;
+                  std::string str;
+                  raw_string_ostream ss(str);
+                  ss << "Cannot deduce type of store " << I;
+                  EnzymeNoType(str, I, this, NB, NoTypeSeverity::LooseFallback,
+                               "integral");
                 } else {
                   TR.firstPointer(storeSize, orig_ptr, &I, this,
                                   /*errifnotfound*/ &NB,

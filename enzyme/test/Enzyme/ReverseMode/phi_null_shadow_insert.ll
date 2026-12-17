@@ -1,5 +1,5 @@
-; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme -enzyme-loose-types=1 -enzyme-strict-aliasing=0 -S | FileCheck %s; fi
-; RUN: %opt < %s %OPnewLoadEnzyme -passes="enzyme,verify" -enzyme-loose-types=1 -enzyme-strict-aliasing=0 -S | FileCheck %s
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -S | FileCheck %s; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="enzyme,verify" -enzyme-no-type-error-level=1 -enzyme-strict-aliasing=0 -S | FileCheck %s
 
 declare double @__enzyme_autodiff(...)
 

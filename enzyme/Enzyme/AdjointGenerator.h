@@ -735,23 +735,25 @@ public:
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
       auto ET = I.getType();
-      if (looseTypeAnalysis || true) {
+      if (constantval) {
         vd = defaultTypeTreeForLLVM(ET, &I);
-        if (!constantval) {
-          std::string str;
-          raw_string_ostream ss(str);
-          ss << "Cannot deduce type of load " << I << ", assumed " << vd.str();
-          EmitWarningAlways("CannotDeduceType", I, ss.str());
-        }
-        goto known;
-      }
-      {
+      } else {
         std::string str;
         raw_string_ostream ss(str);
         ss << "Cannot deduce type of load " << I;
-        EmitNoTypeError(str, I, gutils, BuilderZ);
+        std::string assumed;
+        if (!shouldEmitNoTypeError(NoTypeSeverity::Warning)) {
+          vd = defaultTypeTreeForLLVM(ET, &I);
+          assumed = vd.str();
+        }
+        if (EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::Warning,
+                         assumed)) {
+          // Populate a fallback TypeTree so codegen can finish emitting valid
+          // IR (e.g. resolving shadow placeholders under -enzyme-runtime-error)
+          // without looping on unknown bytes below.
+          vd = defaultTypeTreeForLLVM(ET, &I);
+        }
       }
-    known:;
     }
 
     if (Mode == DerivativeMode::ForwardMode ||
@@ -1015,7 +1017,10 @@ public:
             ss << "Cannot deduce type of load " << I;
             ss << " vd:" << vd.str() << " start:" << start << " size: " << size
                << " dt:" << dt.str() << "\n";
-            EmitNoTypeError(str, I, gutils, BuilderZ);
+            EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::Error);
+            if (nextStart == size)
+              break;
+            start = nextStart;
             continue;
           }
           assert(dt.isKnown());
@@ -1365,7 +1370,7 @@ public:
       break;
     }
 
-    if (looseTypeAnalysis) {
+    if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
       auto valType = orig_val->getType();
       auto storeSize = DL.getTypeSizeInBits(valType) / 8;
@@ -1373,6 +1378,11 @@ public:
                                 /*errifnotfound*/ nullptr,
                                 /*pointerIntSame*/ true);
       if (!fp.isKnown() && valType->isIntOrIntVectorTy()) {
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Cannot deduce type of atomic " << I;
+        EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::LooseFallback,
+                     "integral");
         if (!gutils->isConstantValue(&I)) {
           if (Mode == DerivativeMode::ForwardMode ||
               Mode == DerivativeMode::ForwardModeError ||
@@ -1528,22 +1538,17 @@ public:
     }
 
     if (!vd.isKnown()) {
-      if (looseTypeAnalysis || true) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "Cannot deduce type of store " << I;
+      std::string assumed;
+      if (!shouldEmitNoTypeError(NoTypeSeverity::Warning)) {
         vd = defaultTypeTreeForLLVM(valType, &I);
-        std::string str;
-        raw_string_ostream ss(str);
-        ss << "Cannot deduce type of store " << I << ", assumed " << vd.str();
-        EmitWarningAlways("CannotDeduceType", I, ss.str());
-        goto known;
+        assumed = vd.str();
       }
-      {
-        std::string str;
-        raw_string_ostream ss(str);
-        ss << "Cannot deduce type of store " << I;
-        EmitNoTypeError(str, I, gutils, BuilderZ);
-      }
-      return;
-    known:;
+      if (EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::Warning,
+                       assumed))
+        return;
     }
 
     if (Mode == DerivativeMode::ForwardMode ||
@@ -1578,7 +1583,7 @@ public:
           raw_string_ostream ss(str);
           ss << "Cannot deduce type of store " << I << vd.str()
              << " size: " << storeSize << " at " << i;
-          EmitNoTypeError(str, I, gutils, BuilderZ);
+          EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::Error);
           return;
         }
       }
@@ -1661,7 +1666,7 @@ public:
         ss << "Cannot deduce type of store " << I << vd.str()
            << " start: " << start << " size: " << size
            << " storeSize: " << storeSize;
-        EmitNoTypeError(str, I, gutils, BuilderZ);
+        EnzymeNoType(str, I, gutils, BuilderZ, NoTypeSeverity::Error);
         break;
       }
 
@@ -1955,41 +1960,50 @@ public:
                7) /
               8;
         Type *FT = TR.addingType(size, orig_op0);
-        if (!FT && looseTypeAnalysis) {
+        if (!FT && !shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
           if (auto ET = I.getSrcTy()->getScalarType())
             if (ET->isFPOrFPVectorTy()) {
               FT = ET;
-              EmitWarning("CannotDeduceType", I,
-                          "failed to deduce adding type of cast ", I,
-                          " assumed ", FT, " from src");
+              std::string str, assumed;
+              raw_string_ostream ss(str), ass(assumed);
+              ss << "Cannot deduce adding type (cast) of " << I;
+              ass << *FT << " from src";
+              EnzymeNoType(str, I, gutils, Builder2,
+                           NoTypeSeverity::LooseFallback, assumed);
             }
         }
-        if (!FT && looseTypeAnalysis) {
+        if (!FT && !shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
           if (auto ET = I.getDestTy()->getScalarType())
             if (ET->isFPOrFPVectorTy()) {
               FT = ET;
-              EmitWarning("CannotDeduceType", I,
-                          "failed to deduce adding type of cast ", I,
-                          " assumed ", FT, " from dst");
+              std::string str, assumed;
+              raw_string_ostream ss(str), ass(assumed);
+              ss << "Cannot deduce adding type (cast) of " << I;
+              ass << *FT << " from dst";
+              EnzymeNoType(str, I, gutils, Builder2,
+                           NoTypeSeverity::LooseFallback, assumed);
             }
         }
         if (!FT) {
           if (TR.query(orig_op0)[{-1}] == BaseType::Integer &&
               TR.query(&I)[{-1}] == BaseType::Integer)
             return;
-          if (looseTypeAnalysis) {
+          if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
             if (auto ET = I.getSrcTy()->getScalarType())
               if (ET->isIntOrIntVectorTy()) {
-                EmitWarning("CannotDeduceType", I,
-                            "failed to deduce adding type of cast ", I,
-                            " assumed integral from src");
+                std::string str;
+                raw_string_ostream ss(str);
+                ss << "Cannot deduce adding type (cast) of " << I;
+                EnzymeNoType(str, I, gutils, Builder2,
+                             NoTypeSeverity::LooseFallback,
+                             "integral from src");
                 return;
               }
           }
           std::string str;
           raw_string_ostream ss(str);
           ss << "Cannot deduce adding type (cast) of " << I;
-          EmitNoTypeError(str, I, gutils, Builder2);
+          EnzymeNoType(str, I, gutils, Builder2, NoTypeSeverity::Error);
         }
 
         if (FT) {
@@ -2127,7 +2141,8 @@ public:
           if (allIncoming && lc.exitBlocks.size() == 1) {
             if (!gutils->isConstantValue(SI.getOperand(2 - i))) {
               auto addingType = TR.addingType(size, SI.getOperand(2 - i));
-              if (addingType || !looseTypeAnalysis) {
+              if (addingType ||
+                  shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
                 auto index = gutils->getOrInsertConditionalIndex(
                     gutils->getNewFromOriginal(SI.getOperand(0)), lc, i == 1);
                 IRBuilder<> EB(*lc.exitBlocks.begin());
@@ -2145,6 +2160,12 @@ public:
                                  Constant::getNullValue(gutils->getShadowType(
                                      orig_op1->getType())));
                 addToDiffe(SI.getOperand(2 - i), dif, Builder2, addingType);
+              } else {
+                std::string str;
+                raw_string_ostream ss(str);
+                ss << "Cannot deduce adding type of select " << SI;
+                EnzymeNoType(str, SI, gutils, Builder2,
+                             NoTypeSeverity::LooseFallback, "integral");
               }
             }
             return;
@@ -2167,17 +2188,27 @@ public:
              Builder2);
     if (dif1) {
       Type *addingType = TR.addingType(size, orig_op1);
-      if (addingType || !looseTypeAnalysis)
+      if (addingType || shouldEmitNoTypeError(NoTypeSeverity::LooseFallback))
         addToDiffe(orig_op1, dif1, Builder2, addingType);
-      else
-        llvm::errs() << " warning: assuming integral for " << SI << "\n";
+      else {
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Cannot deduce adding type of select " << SI;
+        EnzymeNoType(str, SI, gutils, Builder2, NoTypeSeverity::LooseFallback,
+                     "integral");
+      }
     }
     if (dif2) {
       Type *addingType = TR.addingType(size, orig_op2);
-      if (addingType || !looseTypeAnalysis)
+      if (addingType || shouldEmitNoTypeError(NoTypeSeverity::LooseFallback))
         addToDiffe(orig_op2, dif2, Builder2, addingType);
-      else
-        llvm::errs() << " warning: assuming integral for " << SI << "\n";
+      else {
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Cannot deduce adding type of select " << SI;
+        EnzymeNoType(str, SI, gutils, Builder2, NoTypeSeverity::LooseFallback,
+                     "integral");
+      }
     }
   }
 
@@ -2477,7 +2508,7 @@ public:
           unsigned size = nextStart - start;
           if (!dt.isKnown()) {
             bool found = false;
-            if (looseTypeAnalysis) {
+            if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
               if (EVI.getType()->isFPOrFPVectorTy()) {
                 dt = ConcreteType(EVI.getType()->getScalarType());
                 found = true;
@@ -2487,14 +2518,16 @@ public:
                 found = true;
               }
             }
-            if (!found) {
-              std::string str;
-              raw_string_ostream ss(str);
-              ss << "Cannot deduce type of extract " << EVI << vd.str()
-                 << " start: " << start << " size: " << size
-                 << " extractSize: " << storeSize;
-              EmitNoTypeError(str, EVI, gutils, Builder2);
-            }
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of extract " << EVI << vd.str()
+               << " start: " << start << " size: " << size
+               << " extractSize: " << storeSize;
+            if (found)
+              EnzymeNoType(str, EVI, gutils, Builder2,
+                           NoTypeSeverity::LooseFallback, dt.str());
+            else
+              EnzymeNoType(str, EVI, gutils, Builder2, NoTypeSeverity::Error);
           }
           if (auto FT = dt.isFloat())
             ((DiffeGradientUtils *)gutils)
@@ -2654,23 +2687,28 @@ public:
           Type *flt = dt.isFloat();
           if (!dt.isKnown()) {
             bool found = false;
-            if (looseTypeAnalysis) {
+            std::string assumed;
+            if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
               if (orig_inserted->getType()->isFPOrFPVectorTy()) {
                 flt = orig_inserted->getType()->getScalarType();
+                assumed = ConcreteType(flt).str();
                 found = true;
               } else if (orig_inserted->getType()->isIntOrIntVectorTy() ||
                          orig_inserted->getType()->isPointerTy()) {
                 flt = nullptr;
+                assumed = "Integer";
                 found = true;
               }
             }
-            if (!found) {
-              std::string str;
-              raw_string_ostream ss(str);
-              ss << "Cannot deduce type of insertvalue ins " << IVI
-                 << " size: " << size0 << " TT: " << TT.str();
-              EmitNoTypeError(str, IVI, gutils, Builder2);
-            }
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of insertvalue ins " << IVI
+               << " size: " << size0 << " TT: " << TT.str();
+            if (found)
+              EnzymeNoType(str, IVI, gutils, Builder2,
+                           NoTypeSeverity::LooseFallback, assumed);
+            else
+              EnzymeNoType(str, IVI, gutils, Builder2, NoTypeSeverity::Error);
           }
 
           if (flt) {
@@ -2742,24 +2780,29 @@ public:
           Type *flt = dt.isFloat();
           if (!dt.isKnown()) {
             bool found = false;
-            if (looseTypeAnalysis) {
+            std::string assumed;
+            if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
               if (orig_agg->getType()->isFPOrFPVectorTy()) {
                 flt = orig_agg->getType()->getScalarType();
+                assumed = ConcreteType(flt).str();
                 found = true;
               } else if (orig_agg->getType()->isIntOrIntVectorTy() ||
                          orig_agg->getType()->isPointerTy()) {
                 flt = nullptr;
+                assumed = "Integer";
                 found = true;
               }
             }
-            if (!found) {
-              std::string str;
-              raw_string_ostream ss(str);
-              ss << "Cannot deduce type of insertvalue agg " << IVI
-                 << " start: " << start << " size: " << size1
-                 << " TT: " << TT.str();
-              EmitNoTypeError(str, IVI, gutils, Builder2);
-            }
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of insertvalue agg " << IVI
+               << " start: " << start << " size: " << size1
+               << " TT: " << TT.str();
+            if (found)
+              EnzymeNoType(str, IVI, gutils, Builder2,
+                           NoTypeSeverity::LooseFallback, assumed);
+            else
+              EnzymeNoType(str, IVI, gutils, Builder2, NoTypeSeverity::Error);
           }
 
           if (flt) {
@@ -3019,6 +3062,17 @@ public:
 
     Type *addingType = BO.getType();
 
+    auto handleLooseIntBinOp = [&]() -> bool {
+      if (shouldEmitNoTypeError(NoTypeSeverity::LooseFallback))
+        return false;
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "Cannot deduce type of binary operator " << BO;
+      EnzymeNoType(str, BO, gutils, Builder2, NoTypeSeverity::LooseFallback,
+                   "integer and constant");
+      return true;
+    };
+
     switch (BO.getOpcode()) {
     case Instruction::LShr: {
       if (!gutils->isConstantValue(orig_op0)) {
@@ -3047,21 +3101,13 @@ public:
           }
         }
       }
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::AShr: {
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::And: {
@@ -3086,12 +3132,8 @@ public:
             }
           }
         }
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Xor: {
@@ -3123,12 +3165,8 @@ public:
             return;
           }
         }
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Or: {
@@ -3251,12 +3289,8 @@ public:
             }
           }
         }
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer or is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Shl: {
@@ -3286,12 +3320,8 @@ public:
           }
         }
       }
-      if (looseTypeAnalysis) {
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::UDiv:
@@ -3301,13 +3331,8 @@ public:
     case Instruction::Mul:
     case Instruction::Sub:
     case Instruction::Add: {
-      if (looseTypeAnalysis) {
-        llvm::errs()
-            << "warning: binary operator is integer and assumed constant: "
-            << BO << "\n";
-        // if loose type analysis, assume this integer add is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     default:
@@ -3360,6 +3385,18 @@ public:
     bool constantval0 = gutils->isConstantValue(orig_op0);
     bool constantval1 = gutils->isConstantValue(orig_op1);
 
+    auto handleLooseIntBinOp = [&]() -> bool {
+      if (shouldEmitNoTypeError(NoTypeSeverity::LooseFallback))
+        return false;
+      forwardModeInvertedPointerFallback(BO);
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "Cannot deduce type of binary operator " << BO;
+      EnzymeNoType(str, BO, gutils, Builder2, NoTypeSeverity::LooseFallback,
+                   "integer and constant");
+      return true;
+    };
+
     switch (BO.getOpcode()) {
     case Instruction::And: {
       // If & against 0b10000000000 and a float the result is 0
@@ -3381,13 +3418,8 @@ public:
             }
           }
         }
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Xor: {
@@ -3418,13 +3450,8 @@ public:
           return;
         }
       }
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer and is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Or: {
@@ -3530,13 +3557,8 @@ public:
             }
           }
         }
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer or is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::LShr: {
@@ -3567,13 +3589,8 @@ public:
           }
         }
       }
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer or is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::Shl: {
@@ -3606,13 +3623,8 @@ public:
           }
         }
       }
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     case Instruction::AShr:
@@ -3623,13 +3635,8 @@ public:
     case Instruction::Mul:
     case Instruction::Sub:
     case Instruction::Add: {
-      if (looseTypeAnalysis) {
-        forwardModeInvertedPointerFallback(BO);
-        llvm::errs() << "warning: binary operator is integer and constant: "
-                     << BO << "\n";
-        // if loose type analysis, assume this integer add is constant
+      if (handleLooseIntBinOp())
         return;
-      }
       goto def;
     }
     default:
@@ -3938,7 +3945,9 @@ public:
         }
       }
       if (!vd.isKnownPastPointer()) {
-        if (looseTypeAnalysis) {
+        std::string assumed;
+        if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+          bool matched = false;
 #if LLVM_VERSION_MAJOR < 17
           if (auto CI = dyn_cast<CastInst>(MS.getOperand(0))) {
             if (auto PT = dyn_cast<PointerType>(CI->getSrcTy())) {
@@ -3958,39 +3967,38 @@ public:
               }
               if (ET->isFPOrFPVectorTy()) {
                 vd = TypeTree(ConcreteType(ET->getScalarType())).Only(0, &MS);
-                goto known;
-              }
-              if (ET->isPointerTy()) {
+                matched = true;
+              } else if (ET->isPointerTy()) {
                 vd = TypeTree(BaseType::Pointer).Only(0, &MS);
-                goto known;
-              }
-              if (ET->isIntOrIntVectorTy()) {
+                matched = true;
+              } else if (ET->isIntOrIntVectorTy()) {
                 vd = TypeTree(BaseType::Integer).Only(0, &MS);
-                goto known;
+                matched = true;
               }
             }
           }
 #endif
-          if (auto gep = dyn_cast<GetElementPtrInst>(MS.getOperand(0))) {
-            if (auto AT = dyn_cast<ArrayType>(gep->getSourceElementType())) {
-              if (AT->getElementType()->isIntegerTy()) {
-                vd = TypeTree(BaseType::Integer).Only(0, &MS);
-                goto known;
+          if (!matched) {
+            if (auto gep = dyn_cast<GetElementPtrInst>(MS.getOperand(0))) {
+              if (auto AT = dyn_cast<ArrayType>(gep->getSourceElementType())) {
+                if (AT->getElementType()->isIntegerTy()) {
+                  vd = TypeTree(BaseType::Integer).Only(0, &MS);
+                  matched = true;
+                }
               }
             }
           }
-          EmitWarning("CannotDeduceType", MS,
-                      "failed to deduce type of memset ", MS);
-          vd = TypeTree(BaseType::Pointer).Only(0, &MS);
-          goto known;
+          if (!matched)
+            vd = TypeTree(BaseType::Pointer).Only(0, &MS);
+          assumed = vd.str();
         }
         std::string str;
         raw_string_ostream ss(str);
         ss << "Cannot deduce type of memset " << MS;
-        EmitNoTypeError(str, MS, gutils, BuilderZ);
-        return;
+        if (EnzymeNoType(str, MS, gutils, BuilderZ,
+                         NoTypeSeverity::LooseFallback, assumed))
+          return;
       }
-    known:;
       {
         unsigned start = 0;
         while (1) {
@@ -4259,7 +4267,8 @@ public:
       }
 
       if (!vd.isKnownPastPointer()) {
-        if (looseTypeAnalysis) {
+        if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+          bool matched = false;
           for (auto val : {orig_dst, orig_src}) {
 #if LLVM_VERSION_MAJOR < 17
             if (auto CI = dyn_cast<CastInst>(val)) {
@@ -4281,15 +4290,18 @@ public:
                 if (ET->isFPOrFPVectorTy()) {
                   vd =
                       TypeTree(ConcreteType(ET->getScalarType())).Only(0, &MTI);
-                  goto known;
+                  matched = true;
+                  break;
                 }
                 if (ET->isPointerTy()) {
                   vd = TypeTree(BaseType::Pointer).Only(0, &MTI);
-                  goto known;
+                  matched = true;
+                  break;
                 }
                 if (ET->isIntOrIntVectorTy()) {
                   vd = TypeTree(BaseType::Integer).Only(0, &MTI);
-                  goto known;
+                  matched = true;
+                  break;
                 }
               }
             }
@@ -4298,7 +4310,8 @@ public:
               if (auto AT = dyn_cast<ArrayType>(gep->getSourceElementType())) {
                 if (AT->getElementType()->isIntegerTy()) {
                   vd = TypeTree(BaseType::Integer).Only(0, &MTI);
-                  goto known;
+                  matched = true;
+                  break;
                 }
               }
             }
@@ -4306,7 +4319,7 @@ public:
           // If the type is known, but outside of the known range
           // (but the memcpy size is a variable), attempt to use
           // the first type out of range as the memcpy type.
-          if (size == 1 && !isa<ConstantInt>(new_size)) {
+          if (!matched && size == 1 && !isa<ConstantInt>(new_size)) {
             for (auto ptr : {orig_dst, orig_src}) {
               vd = TR.query(ptr).Data0();
               if (ptr == orig_src)
@@ -4325,29 +4338,32 @@ public:
                 }
                 if (mv != BaseType::Unknown) {
                   vd.insert({0}, mv);
-                  goto known;
+                  matched = true;
+                  break;
                 }
               }
             }
           }
-          if (errorIfNoType)
-            EmitWarning("CannotDeduceType", MTI,
-                        "failed to deduce type of copy ", MTI);
-          vd = TypeTree(BaseType::Pointer).Only(0, &MTI);
-          goto known;
-        }
-        if (errorIfNoType) {
+          if (!matched)
+            vd = TypeTree(BaseType::Pointer).Only(0, &MTI);
+          if (errorIfNoType) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of copy " << MTI;
+            EnzymeNoType(str, MTI, gutils, BuilderZ,
+                         NoTypeSeverity::LooseFallback, vd.str());
+          }
+        } else if (errorIfNoType) {
           std::string str;
           raw_string_ostream ss(str);
           ss << "Cannot deduce type of copy " << MTI;
-          EmitNoTypeError(str, MTI, gutils, BuilderZ);
+          EnzymeNoType(str, MTI, gutils, BuilderZ,
+                       NoTypeSeverity::LooseFallback);
           vd = TypeTree(BaseType::Integer).Only(0, &MTI);
         } else {
           vd = TypeTree(BaseType::Pointer).Only(0, &MTI);
         }
       }
-
-    known:;
       {
 
         unsigned start = 0;
@@ -4757,9 +4773,14 @@ public:
             ID == Intrinsic::umul_with_overflow ||
             ID == Intrinsic::ssub_with_overflow ||
             ID == Intrinsic::usub_with_overflow)
-          if (looseTypeAnalysis) {
-            EmitWarning("CannotDeduceType", I,
-                        "failed to deduce type of intrinsic ", I);
+          if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+            IRBuilder<> BuilderZ(&I);
+            getForwardBuilder(BuilderZ);
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of intrinsic " << I;
+            EnzymeNoType(str, I, gutils, BuilderZ,
+                         NoTypeSeverity::LooseFallback, "integral");
             return false;
           }
         std::string s;
@@ -4934,9 +4955,12 @@ public:
             ID == Intrinsic::umul_with_overflow ||
             ID == Intrinsic::ssub_with_overflow ||
             ID == Intrinsic::usub_with_overflow)
-          if (looseTypeAnalysis) {
-            EmitWarning("CannotDeduceType", I,
-                        "failed to deduce type of intrinsic ", I);
+          if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of intrinsic " << I;
+            EnzymeNoType(str, I, gutils, Builder2,
+                         NoTypeSeverity::LooseFallback, "integral");
             return false;
           }
         std::string s;
@@ -5022,9 +5046,12 @@ public:
             ID == Intrinsic::umul_with_overflow ||
             ID == Intrinsic::ssub_with_overflow ||
             ID == Intrinsic::usub_with_overflow)
-          if (looseTypeAnalysis) {
-            EmitWarning("CannotDeduceType", I,
-                        "failed to deduce type of intrinsic ", I);
+          if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of intrinsic " << I;
+            EnzymeNoType(str, I, gutils, Builder2,
+                         NoTypeSeverity::LooseFallback, "integral");
             return false;
           }
         std::string s;
@@ -5681,7 +5708,8 @@ public:
     auto vd = TR.query(origArg).Data0().ShiftIndices(DL, 0, size, 0);
     if (!vd.isKnownPastPointer()) {
 #if LLVM_VERSION_MAJOR < 17
-      if (looseTypeAnalysis) {
+      if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+        bool matched = false;
         if (isa<CastInst>(origArg) &&
             cast<CastInst>(origArg)->getSrcTy()->isPointerTy() &&
             cast<CastInst>(origArg)
@@ -5693,29 +5721,39 @@ public:
                                          ->getPointerElementType()
                                          ->getScalarType()))
                    .Only(0, &call);
-          goto knownF;
+          matched = true;
         }
         // Handle LoadInst (common for the Fortran ABI where arguments are
         // passed by reference: the buffer argument is a load of the array's
         // address from an alloca'd variable)
-        if (auto LI = dyn_cast<LoadInst>(origArg)) {
+        else if (auto LI = dyn_cast<LoadInst>(origArg)) {
           auto *PT = dyn_cast<PointerType>(LI->getType());
           if (PT && PT->getPointerElementType()->isFPOrFPVectorTy()) {
             vd = TypeTree(
                      ConcreteType(PT->getPointerElementType()->getScalarType()))
                      .Only(0, &call);
-            goto knownF;
+            matched = true;
           }
         }
         // Handle pointer arguments directly (Fortran MPI routines pass all
         // arguments by reference, so the buffer argument may be a pointer to
         // real data)
-        if (origArg->getType()->isPointerTy() &&
-            origArg->getType()->getPointerElementType()->isFPOrFPVectorTy()) {
+        else if (origArg->getType()->isPointerTy() &&
+                 origArg->getType()
+                     ->getPointerElementType()
+                     ->isFPOrFPVectorTy()) {
           vd = TypeTree(ConcreteType(origArg->getType()
                                          ->getPointerElementType()
                                          ->getScalarType()))
                    .Only(0, &call);
+          matched = true;
+        }
+        if (matched) {
+          std::string str;
+          raw_string_ostream ss(str);
+          ss << "Cannot deduce type of copy " << call;
+          EnzymeNoType(str, call, gutils, Builder2,
+                       NoTypeSeverity::LooseFallback, vd.str());
           goto knownF;
         }
       }
@@ -5742,9 +5780,11 @@ public:
           goto knownF;
         }
       }
-      TR.dump();
-      EmitFailure("CannotDeduceType", call.getDebugLoc(), &call,
-                  "failed to deduce type of copy ", call);
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "failed to deduce type of copy " << call;
+      EnzymeNoType(str, call, gutils, Builder2, NoTypeSeverity::Error);
+      return;
     }
   knownF:
     unsigned start = 0;
