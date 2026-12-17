@@ -1004,8 +1004,8 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 
 llvm::CallInst *
 getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
-                     llvm::IntegerType *IT, llvm::Type *BlasPT,
-                     llvm::Type *BlasIT, llvm::Type *fpTy,
+                     llvm::StringRef calledName, llvm::IntegerType *IT,
+                     llvm::Type *BlasPT, llvm::Type *BlasIT, llvm::Type *fpTy,
                      llvm::ArrayRef<llvm::Value *> args,
                      const llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                      bool byRef, bool cublas, bool julia_decl);

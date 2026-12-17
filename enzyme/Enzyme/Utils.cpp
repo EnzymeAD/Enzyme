@@ -1998,12 +1998,15 @@ struct BlasHelperABI {
     for (Value *arg : callArgs)
       tys.push_back(arg->getType());
     Type *retTy = existing ? existing->getReturnType() : B.getVoidTy();
-    FunctionCallee callee =
-        M.getOrInsertFunction(renamed, FunctionType::get(retTy, tys, false));
+    FunctionType *FT = FunctionType::get(retTy, tys, false);
+    FunctionCallee callee = M.getOrInsertFunction(renamed, FT);
     if (auto *F = dyn_cast<Function>(callee.getCallee())) {
       if (F->empty()) {
         F->addFnAttr("enzyme_math", name);
+        // attributeKnownFunctions may replace F when updating integer pointer
+        // arguments (e.g. Julia declarations), so refresh callee afterwards.
         attributeKnownFunctions(*F);
+        callee = M.getOrInsertFunction(renamed, FT);
       }
     }
     return B.CreateCall(callee, callArgs);
@@ -5697,77 +5700,163 @@ void callMemcpyStridedLapack(llvm::IRBuilder<> &B, llvm::Module &M,
 
 llvm::CallInst *
 getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
-                     IntegerType *IT, Type *BlasPT, Type *BlasIT, Type *fpTy,
+                     llvm::StringRef calledName, IntegerType *IT, Type *BlasPT,
+                     Type *BlasIT, Type *fpTy,
                      llvm::ArrayRef<llvm::Value *> args,
                      const llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                      bool byRef, bool cublas, bool julia_decl) {
   assert(fpTy->isFloatingPointTy());
+  LLVMContext &Ctx = M.getContext();
+  const bool cblas = blas.prefix == "cblas_";
+  const bool hasLead = cblas || cublas;
+  const bool cublasv2 =
+      blas.prefix == "cublas" && StringRef(blas.suffix).contains("v2");
+  const unsigned off = hasLead ? 1 : 0;
+  assert(args.size() == off + 5 &&
+         "getorInsertInnerProd expects [lead,] m, n, A, lda, B");
 
-  // add inner_prod call if not already present
-  std::string prod_name = "__enzyme_inner_prod" + blas.floatType + blas.suffix;
-  auto FInnerProdT =
-      FunctionType::get(fpTy, {BlasIT, BlasIT, BlasPT, BlasIT, BlasPT}, false);
+  SmallVector<Type *, 6> paramTys;
+  for (Value *arg : args)
+    paramTys.push_back(arg->getType());
+  auto FInnerProdT = FunctionType::get(fpTy, paramTys, false);
+
+  // Add inner_prod call if not already present. Include blas.prefix and any
+  // Julia ejl decoration so Fortran, CBLAS, cuBLAS, and ejl wrappers do not
+  // collide in a module, while keeping the canonical __enzyme_inner_prodd_64_
+  // name for plain Fortran calls.
+  std::string prod_name =
+      "__enzyme_inner_prod" + blas.prefix + blas.floatType + blas.suffix;
+  if (startsWith(calledName, "ejl")) {
+    auto &&[ejlPrefix, ejlName, ejlPostfix] = tripleSplitDollar(calledName);
+    (void)ejlName;
+    prod_name += "_" + ejlPrefix.str() + "_" + ejlPostfix.str();
+  }
+  if (Function *existing = M.getFunction(prod_name)) {
+    if (existing->getFunctionType() != FInnerProdT) {
+      for (Type *ty : paramTys)
+        appendTypeKey(prod_name, ty);
+    }
+  }
   Function *F =
       cast<Function>(M.getOrInsertFunction(prod_name, FInnerProdT).getCallee());
 
   if (!F->empty())
     return B.CreateCall(F, args, bundles);
 
-  // add dot call if not already present
-  std::string dot_name = blas.prefix + blas.floatType + "dot" + blas.suffix;
-  auto FDotT =
-      FunctionType::get(fpTy, {BlasIT, BlasPT, BlasIT, BlasPT, BlasIT}, false);
+  // Add dot call if not already present.
+  std::string rawDotName = blas.prefix + blas.floatType + "dot" + blas.suffix;
+  std::string dot_name = getRenamedPerCallingConv(calledName, rawDotName);
+  Function *existingDot = M.getFunction(dot_name);
+  SmallVector<Type *, 7> dotArgTys;
+  if (cublas)
+    dotArgTys.push_back(paramTys[0]);
+  dotArgTys.append({BlasIT, BlasPT, BlasIT, BlasPT, BlasIT});
+  Type *dotResArgTy = nullptr;
+  if (cublasv2) {
+    dotResArgTy =
+        (existingDot && existingDot->getFunctionType()->getNumParams() == 7)
+            ? existingDot->getFunctionType()->getParamType(6)
+            : getUnqual(fpTy);
+    dotArgTys.push_back(dotResArgTy);
+  }
+  Type *dotRetTy =
+      cublasv2 ? (existingDot ? existingDot->getReturnType() : B.getVoidTy())
+               : fpTy;
+  auto FDotT = FunctionType::get(dotRetTy, dotArgTys, false);
   auto FDot = M.getOrInsertFunction(dot_name, FDotT);
 
-  // now add the implementation for the inner_prod call
+  // Now add the implementation for the inner_prod call.
   F->setLinkage(Function::LinkageTypes::InternalLinkage);
-#if LLVM_VERSION_MAJOR >= 16
-  F->setOnlyAccessesArgMemory();
-  F->setOnlyReadsMemory();
-#else
-  F->addFnAttr(Attribute::ArgMemOnly);
-  F->addFnAttr(Attribute::ReadOnly);
-#endif
   F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::NoRecurse);
+#if LLVM_VERSION_MAJOR >= 14
+  F->addFnAttr(Attribute::WillReturn);
+  F->addFnAttr(Attribute::MustProgress);
+#else
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::MustProgress);
+#endif
+  F->addFnAttr(Attribute::NoFree);
+  if (!cublas)
+    F->addFnAttr(Attribute::NoSync);
   F->addFnAttr(Attribute::AlwaysInline);
-  if (!julia_decl) {
-    addFunctionNoCapture(F, 2);
-    addFunctionNoCapture(F, 2);
-    F->addParamAttr(2, Attribute::NoAlias);
-    F->addParamAttr(4, Attribute::NoAlias);
-    F->addParamAttr(2, Attribute::ReadOnly);
-    F->addParamAttr(4, Attribute::ReadOnly);
+
+  bool allPtrMemArgs = !(cublas && !paramTys[0]->isPointerTy());
+  if (byRef) {
+    for (unsigned idx : {off + 0, off + 1, off + 3}) {
+      if (paramTys[idx]->isPointerTy()) {
+        addFunctionNoCapture(F, idx);
+        F->addParamAttr(idx, Attribute::ReadOnly);
+      } else {
+        allPtrMemArgs = false;
+      }
+    }
+  }
+  for (unsigned idx : {off + 2, off + 4}) {
+    if (paramTys[idx]->isPointerTy()) {
+      addFunctionNoCapture(F, idx);
+      F->addParamAttr(idx, Attribute::ReadOnly);
+      if (!cublas)
+        F->addParamAttr(idx, Attribute::NoAlias);
+    } else {
+      allPtrMemArgs = false;
+    }
+  }
+  if (!cublas) {
+#if LLVM_VERSION_MAJOR >= 16
+    if (allPtrMemArgs)
+      F->setOnlyAccessesArgMemory();
+    F->setOnlyReadsMemory();
+#else
+    if (allPtrMemArgs)
+      F->addFnAttr(Attribute::ArgMemOnly);
+    F->addFnAttr(Attribute::ReadOnly);
+#endif
+  } else if (allPtrMemArgs) {
+#if LLVM_VERSION_MAJOR >= 16
+    F->setOnlyAccessesInaccessibleMemOrArgMem();
+#else
+    F->addFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
+#endif
   }
 
-  BasicBlock *entry = BasicBlock::Create(M.getContext(), "entry", F);
-  BasicBlock *init = BasicBlock::Create(M.getContext(), "init.idx", F);
-  BasicBlock *fastPath = BasicBlock::Create(M.getContext(), "fast.path", F);
-  BasicBlock *body = BasicBlock::Create(M.getContext(), "for.body", F);
-  BasicBlock *end = BasicBlock::Create(M.getContext(), "for.end", F);
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *init = BasicBlock::Create(Ctx, "init.idx", F);
+  BasicBlock *fastPath = BasicBlock::Create(Ctx, "fast.path", F);
+  BasicBlock *body = BasicBlock::Create(Ctx, "for.body", F);
+  BasicBlock *end = BasicBlock::Create(Ctx, "for.end", F);
 
-  // This is the .td declaration which we need to match
-  // No need to support ld for the second matrix, as it will
-  // always be based on a matrix which we allocated (contiguous)
-  //(FrobInnerProd<> $m, $n, adj<"C">, $ldc, use<"AB">)
-
-  auto blasm = F->arg_begin();
+  // Match (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB"> /
+  // input<"C">), where $B is always contiguous in the same layout as $A.
+  Value *lead = nullptr;
+  if (hasLead) {
+    lead = F->getArg(0);
+    lead->setName(cublas ? "handle" : "layout");
+  }
+  Value *blasm = F->getArg(off + 0);
   blasm->setName("blasm");
-  auto blasn = blasm + 1;
+  Value *blasn = F->getArg(off + 1);
   blasn->setName("blasn");
-  auto matA = blasn + 1;
+  Value *matA = F->getArg(off + 2);
   matA->setName("A");
-  auto blaslda = matA + 1;
+  Value *blaslda = F->getArg(off + 3);
   blaslda->setName("lda");
-  auto matB = blaslda + 1;
+  Value *matB = F->getArg(off + 4);
   matB->setName("B");
 
   {
     IRBuilder<> B1(entry);
+    AllocaInst *dotRes =
+        cublasv2 ? B1.CreateAlloca(fpTy, nullptr, "dot.res") : nullptr;
     Value *blasOne = to_blas_callconv(B1, ConstantInt::get(IT, 1), byRef,
                                       cublas, nullptr, B1, "constant.one");
 
-    if (blasOne->getType() != BlasIT)
-      blasOne = B1.CreatePointerCast(blasOne, BlasIT, "intcast.constant.one");
+    if (blasOne->getType() != BlasIT) {
+      if (blasOne->getType()->isPointerTy() && BlasIT->isPointerTy())
+        blasOne = B1.CreatePointerCast(blasOne, BlasIT, "intcast.constant.one");
+      else
+        blasOne = castToBlasType(B1, blasOne, BlasIT);
+    }
 
     Value *m = load_if_ref(B1, IT, blasm, byRef);
     Value *n = load_if_ref(B1, IT, blasn, byRef);
@@ -5775,52 +5864,79 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
     Value *blasSize = to_blas_callconv(
         B1, size, byRef, cublas, julia_decl ? IT : nullptr, B1, "mat.size");
 
-    if (blasSize->getType() != BlasIT)
-      blasSize = B1.CreatePointerCast(blasSize, BlasIT, "intcast.mat.size");
-    B1.CreateCondBr(B1.CreateICmpEQ(size, ConstantInt::get(IT, 0)), end, init);
+    if (blasSize->getType() != BlasIT) {
+      if (blasSize->getType()->isPointerTy() && BlasIT->isPointerTy())
+        blasSize = B1.CreatePointerCast(blasSize, BlasIT, "intcast.mat.size");
+      else
+        blasSize = castToBlasType(B1, blasSize, BlasIT);
+    }
+    Value *sizeZero = B1.CreateICmpEQ(size, ConstantInt::get(IT, 0));
+    B1.CreateCondBr(sizeZero, end, init);
+
+    auto emitDotCall = [&](IRBuilder<> &DB, Value *lenArg, Value *xArg,
+                           Value *yArg) -> Value * {
+      SmallVector<Value *, 7> dotArgs;
+      if (cublas)
+        dotArgs.push_back(lead);
+      dotArgs.append({lenArg, xArg, blasOne, yArg, blasOne});
+      if (cublasv2)
+        dotArgs.push_back(castToBlasType(DB, dotRes, dotResArgTy));
+      CallInst *dotCall = DB.CreateCall(FDot, dotArgs);
+      if (cublasv2)
+        return DB.CreateLoad(fpTy, dotRes, "dot.val");
+      return dotCall;
+    };
 
     IRBuilder<> B2(init);
     B2.setFastMathFlags(getFast());
     Value *lda = load_if_ref(B2, IT, blaslda, byRef);
-    Value *Afloat = B2.CreatePointerCast(
-        matA, getPointerType(
-                  fpTy, cast<PointerType>(matA->getType())->getAddressSpace()));
-    Value *Bfloat = B2.CreatePointerCast(
-        matB, getPointerType(
-                  fpTy, cast<PointerType>(matB->getType())->getAddressSpace()));
-    B2.CreateCondBr(B2.CreateICmpEQ(m, lda), fastPath, body);
+    Value *inner = m;
+    Value *outer = n;
+    Value *blasInner = blasm;
+    if (cblas) {
+      Value *rowMajor =
+          B2.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101));
+      inner = B2.CreateSelect(rowMajor, n, m, "inner");
+      outer = B2.CreateSelect(rowMajor, m, n, "outer");
+      blasInner = castToBlasType(B2, inner, BlasIT);
+    }
+    Value *Afloat = asBlasElemPtr(B2, matA, fpTy);
+    Value *Bfloat = asBlasElemPtr(B2, matB, fpTy);
+    IntegerType *idxTy = IT->getBitWidth() < 64 ? Type::getInt64Ty(Ctx) : IT;
+    Value *ldaIdx = idxTy != IT ? B2.CreateZExt(lda, idxTy, "lda.ext") : lda;
+    Value *innerIdx =
+        idxTy != IT ? B2.CreateZExt(inner, idxTy, "inner.ext") : inner;
+    Value *isContig = B2.CreateICmpEQ(inner, lda);
+    B2.CreateCondBr(isContig, fastPath, body);
 
-    // our second matrix is always continuos, by construction.
-    // If our first matrix is continuous too (lda == m), then we can
-    // use a single dot call.
+    // Our second matrix is always contiguous by construction. If our first
+    // matrix is contiguous too (lda == inner), use a single dot call.
     IRBuilder<> B3(fastPath);
     B3.setFastMathFlags(getFast());
-    Value *blasA = B3.CreatePointerCast(matA, BlasPT);
-    Value *blasB = B3.CreatePointerCast(matB, BlasPT);
-    Value *fastSum =
-        B3.CreateCall(FDot, {blasSize, blasA, blasOne, blasB, blasOne});
+    Value *blasA = castToBlasType(B3, matA, BlasPT);
+    Value *blasB = castToBlasType(B3, matB, BlasPT);
+    Value *fastSum = emitDotCall(B3, blasSize, blasA, blasB);
     B3.CreateBr(end);
 
     IRBuilder<> B4(body);
     B4.setFastMathFlags(getFast());
-    PHINode *Aidx = B4.CreatePHI(IT, 2, "Aidx");
-    PHINode *Bidx = B4.CreatePHI(IT, 2, "Bidx");
+    PHINode *Aidx = B4.CreatePHI(idxTy, 2, "Aidx");
+    PHINode *Bidx = B4.CreatePHI(idxTy, 2, "Bidx");
     PHINode *iter = B4.CreatePHI(IT, 2, "iteration");
     PHINode *sum = B4.CreatePHI(fpTy, 2, "sum");
-    Aidx->addIncoming(ConstantInt::get(IT, 0), init);
-    Bidx->addIncoming(ConstantInt::get(IT, 0), init);
+    Aidx->addIncoming(ConstantInt::get(idxTy, 0), init);
+    Bidx->addIncoming(ConstantInt::get(idxTy, 0), init);
     iter->addIncoming(ConstantInt::get(IT, 0), init);
     sum->addIncoming(ConstantFP::get(fpTy, 0.0), init);
 
     Value *Ai = B4.CreateInBoundsGEP(fpTy, Afloat, Aidx, "A.i");
     Value *Bi = B4.CreateInBoundsGEP(fpTy, Bfloat, Bidx, "B.i");
-    Value *AiDot = B4.CreatePointerCast(Ai, BlasPT);
-    Value *BiDot = B4.CreatePointerCast(Bi, BlasPT);
-    Value *newDot =
-        B4.CreateCall(FDot, {blasm, AiDot, blasOne, BiDot, blasOne});
+    Value *AiDot = castToBlasType(B4, Ai, BlasPT);
+    Value *BiDot = castToBlasType(B4, Bi, BlasPT);
+    Value *newDot = emitDotCall(B4, blasInner, AiDot, BiDot);
 
-    Value *Anext = B4.CreateNUWAdd(Aidx, lda, "Aidx.next");
-    Value *Bnext = B4.CreateNUWAdd(Bidx, m, "Bidx.next");
+    Value *Anext = B4.CreateNUWAdd(Aidx, ldaIdx, "Aidx.next");
+    Value *Bnext = B4.CreateNUWAdd(Bidx, innerIdx, "Bidx.next");
     Value *iternext = B4.CreateAdd(iter, ConstantInt::get(IT, 1), "iter.next");
     Value *sumnext = B4.CreateFAdd(sum, newDot);
 
@@ -5829,7 +5945,8 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
     Bidx->addIncoming(Bnext, body);
     sum->addIncoming(sumnext, body);
 
-    B4.CreateCondBr(B4.CreateICmpEQ(iternext, n), end, body);
+    Value *done = B4.CreateICmpEQ(iternext, outer);
+    B4.CreateCondBr(done, end, body);
 
     IRBuilder<> B5(end);
     PHINode *res = B5.CreatePHI(fpTy, 3, "res");
@@ -5840,8 +5957,13 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
   }
 
   auto res = B.CreateCall(F, args, bundles);
-  if (auto F = GetFunctionFromValue(FDot.getCallee()))
-    attributeKnownFunctions(*F);
+  if (auto *dotF = GetFunctionFromValue(FDot.getCallee())) {
+    if (dotF->empty()) {
+      dotF->addFnAttr("enzyme_math", rawDotName);
+      attributeKnownFunctions(*dotF);
+    }
+  }
+  verifyBlasHelper(F);
   return res;
 }
 
