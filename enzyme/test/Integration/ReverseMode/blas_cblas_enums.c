@@ -6,7 +6,6 @@
 
 #define ENZ_HEADERS 1
 #include "../test_utils.h"
-#include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,9 +60,10 @@ __attribute__((noinline)) void cblas_dgemv(int layout, int trans, int m, int n,
                                            double alpha, const double *A,
                                            int lda, const double *x, int ix,
                                            double beta, double *y, int iy) {
-  assert(layout == CblasColMajor);
-  assert(trans == CblasNoTrans || trans == CblasTrans ||
-         trans == CblasConjTrans);
+  if (layout != CblasColMajor)
+    abort();
+  if (trans != CblasNoTrans && trans != CblasTrans && trans != CblasConjTrans)
+    abort();
   int rows = (trans == CblasNoTrans) ? m : n;
   int cols = (trans == CblasNoTrans) ? n : m;
   for (int i = 0; i < rows; i++) {
@@ -78,10 +78,12 @@ __attribute__((noinline)) void cblas_dgemv(int layout, int trans, int m, int n,
 __attribute__((noinline)) void cblas_dtrmv(int layout, int uplo, int trans,
                                            int diag, int n, const double *A,
                                            int lda, double *x, int ix) {
-  assert(layout == CblasColMajor);
-  assert(trans == CblasNoTrans || trans == CblasTrans ||
-         trans == CblasConjTrans);
-  assert(diag == CblasNonUnit || diag == CblasUnit);
+  if (layout != CblasColMajor)
+    abort();
+  if (trans != CblasNoTrans && trans != CblasTrans && trans != CblasConjTrans)
+    abort();
+  if (diag != CblasNonUnit && diag != CblasUnit)
+    abort();
   double tmp[16] = {0};
   for (int i = 0; i < n; i++)
     for (int j = 0; j < n; j++)
@@ -94,11 +96,14 @@ __attribute__((noinline)) void cblas_dtrmm(int layout, int side, int uplo,
                                            int trans, int diag, int m, int n,
                                            double alpha, const double *A,
                                            int lda, double *B, int ldb) {
-  assert(layout == CblasColMajor);
-  assert(side == CblasLeft || side == CblasRight);
-  assert(trans == CblasNoTrans || trans == CblasTrans ||
-         trans == CblasConjTrans);
-  assert(diag == CblasNonUnit || diag == CblasUnit);
+  if (layout != CblasColMajor)
+    abort();
+  if (side != CblasLeft && side != CblasRight)
+    abort();
+  if (trans != CblasNoTrans && trans != CblasTrans && trans != CblasConjTrans)
+    abort();
+  if (diag != CblasNonUnit && diag != CblasUnit)
+    abort();
   double tmp[64] = {0};
   int k = (side == CblasLeft) ? m : n;
   for (int i = 0; i < m; i++)
@@ -119,7 +124,8 @@ __attribute__((noinline)) void
 cblas_dgemm(int layout, int ta, int tb, int m, int n, int k, double alpha,
             const double *A, int lda, const double *B, int ldb, double beta,
             double *C, int ldc) {
-  assert(layout == CblasColMajor);
+  if (layout != CblasColMajor)
+    abort();
   for (int j = 0; j < n; j++)
     for (int i = 0; i < m; i++) {
       double s = 0.0;
@@ -136,11 +142,14 @@ __attribute__((noinline)) void cblas_dtrsm(int layout, int side, int uplo,
                                            int trans, int diag, int m, int n,
                                            double alpha, const double *A,
                                            int lda, double *B, int ldb) {
-  assert(layout == CblasColMajor);
-  assert(side == CblasLeft || side == CblasRight);
-  assert(trans == CblasNoTrans || trans == CblasTrans ||
-         trans == CblasConjTrans);
-  assert(diag == CblasNonUnit || diag == CblasUnit);
+  if (layout != CblasColMajor)
+    abort();
+  if (side != CblasLeft && side != CblasRight)
+    abort();
+  if (trans != CblasNoTrans && trans != CblasTrans && trans != CblasConjTrans)
+    abort();
+  if (diag != CblasNonUnit && diag != CblasUnit)
+    abort();
   int isUpper = (uplo == CblasUpper) == (trans == CblasNoTrans);
   if (side == CblasLeft) {
     for (int j = 0; j < n; j++)
