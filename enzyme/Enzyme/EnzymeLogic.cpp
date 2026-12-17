@@ -1861,6 +1861,10 @@ void clearFunctionAttributes(Function *f) {
   Attribute::AttrKind fnattrs[] = {
 #if LLVM_VERSION_MAJOR >= 16
     Attribute::Memory,
+#else
+    Attribute::ArgMemOnly,
+    Attribute::InaccessibleMemOnly,
+    Attribute::InaccessibleMemOrArgMemOnly,
 #endif
     Attribute::ReadOnly,
     Attribute::ReadNone,
