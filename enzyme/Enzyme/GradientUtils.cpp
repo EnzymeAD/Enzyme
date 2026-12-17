@@ -10060,6 +10060,26 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+// If I is a simple load or store at a constant offset from V, return the
+// half-open range of bytes of V which it accesses.
+static std::optional<std::pair<uint64_t, uint64_t>>
+getConstantByteRange(const DataLayout &DL, const Value *V, Instruction *I) {
+  if (auto *LI = dyn_cast<LoadInst>(I); LI && !LI->isSimple())
+    return std::nullopt;
+  if (auto *SI = dyn_cast<StoreInst>(I); SI && !SI->isSimple())
+    return std::nullopt;
+  const Value *Ptr = getLoadStorePointerOperand(I);
+  if (!Ptr)
+    return std::nullopt;
+  auto Size = DL.getTypeStoreSize(getLoadStoreType(I));
+  int64_t Offset = 0;
+  if (Size.isScalable() ||
+      GetPointerBaseWithConstantOffset(Ptr, Offset, DL) != V || Offset < 0)
+    return std::nullopt;
+  uint64_t Begin = Offset;
+  return std::make_pair(Begin, SaturatingAdd(Begin, Size.getFixedValue()));
+}
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10362,22 +10382,45 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   // need to pre initialize the shadow.
   bool primalInitializationOfShadow = shadowPointerLoads.size() > 0;
 
+  // The bytes of V written by each of storingOps, where known.
+  const DataLayout &DL = oldFunc->getParent()->getDataLayout();
+  SmallVector<std::optional<std::pair<uint64_t, uint64_t>>, 0> storeRanges;
+  for (auto S : storingOps)
+    storeRanges.push_back(getConstantByteRange(DL, V, S));
+
+  // Return a store which could occur after reader and overwrite the memory it
+  // reads, if any. This subsequent store would invalidate the read being
+  // re-performed.
+  auto overwritingStore = [&](Instruction *reader) -> Instruction * {
+    SmallVector<Instruction *, 2> results;
+    if (auto range = getConstantByteRange(DL, V, reader)) {
+      // A store to bytes of V disjoint from those read cannot overwrite them,
+      // so only consider the remaining stores.
+      SetVector<Instruction *> overlapping;
+      for (size_t i = 0, e = storingOps.size(); i != e; ++i)
+        if (!storeRanges[i] || (storeRanges[i]->first < range->second &&
+                                range->first < storeRanges[i]->second))
+          overlapping.insert(storingOps[i]);
+      mayExecuteAfter(results, reader, overlapping, outer);
+    } else {
+      mayExecuteAfter(results, reader, storingOps, outer);
+    }
+    for (auto res : results)
+      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
+                                   reader, res, outer))
+        return res;
+    return nullptr;
+  };
+
   if (shadowpromotable && !isConstantValue(V)) {
     for (auto LI : shadowPointerLoads) {
-      // Is there a store which could occur after the load.
-      // This subsequent store would invalidate any loads being re-performed.
-      SmallVector<Instruction *, 2> results;
-      mayExecuteAfter(results, LI, storingOps, outer);
-      for (auto res : results) {
-        if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI,
-                                     *OrigDT, LI, res, outer)) {
-          EmitWarning("NotPromotable", *LI,
-                      " Could not promote shadow allocation ", *V,
-                      " due to pointer load ", *LI,
-                      " which does not postdominates store ", *res);
-          shadowpromotable = false;
-          goto exitL;
-        }
+      if (auto res = overwritingStore(LI)) {
+        EmitWarning("NotPromotable", *LI,
+                    " Could not promote shadow allocation ", *V,
+                    " due to pointer load ", *LI,
+                    " which does not postdominates store ", *res);
+        shadowpromotable = false;
+        goto exitL;
       }
     }
     // If there is a store not reproduced in the reverse pass (e.g. as part
@@ -10420,35 +10463,21 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   // there is an overwriting store after a load in context,
   // it may no longer be rematerializable.
   for (auto LI : loads) {
-    // Is there a store which could occur after the load.
-    // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI, res, outer)) {
-        EmitWarning("NotPromotable", *LI, " Could not promote allocation ", *V,
-                    " due to load ", *LI,
-                    " which does not postdominates store ", *res);
-        return;
-      }
+    if (auto res = overwritingStore(LI)) {
+      EmitWarning("NotPromotable", *LI, " Could not promote allocation ", *V,
+                  " due to load ", *LI, " which does not postdominates store ",
+                  *res);
+      return;
     }
     rematerializable.insert(LI);
   }
   for (auto LI : loadLikeCalls) {
-    // Is there a store which could occur after the load.
-    // In other words
-    SmallVector<Instruction *, 2> results;
-    mayExecuteAfter(results, LI.loadCall, storingOps, outer);
-    for (auto res : results) {
-      if (overwritesToMemoryReadBy(&TR, *OrigAA, TLI, *OrigSE, *OrigLI, *OrigDT,
-                                   LI.loadCall, res, outer)) {
-        EmitWarning("NotPromotable", *LI.loadCall,
-                    " Could not promote allocation ", *V,
-                    " due to load-like call ", *LI.loadCall,
-                    " which does not postdominates store ", *res);
-        return;
-      }
+    if (auto res = overwritingStore(LI.loadCall)) {
+      EmitWarning("NotPromotable", *LI.loadCall,
+                  " Could not promote allocation ", *V,
+                  " due to load-like call ", *LI.loadCall,
+                  " which does not postdominates store ", *res);
+      return;
     }
   }
   rematerializableAllocations[V] = Rematerializer(
