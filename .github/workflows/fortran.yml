@@ -114,8 +114,8 @@ jobs:
         persist-credentials: false
     - name: install openmpi
       run: |
-        wget https://github.com/EnzymeAD/enzyme-fortran-openmpi-packages/releases/download/v0.2.0/openmpi-ifx-2023.2.4-mpi-5.0.11-deb
-        sudo apt install -y ./openmpi-ifx-2023.2.4-mpi-5.0.11-deb
+        wget https://github.com/EnzymeAD/enzyme-fortran-openmpi-packages/releases/download/v0.2.0/openmpi-ifx-${{ matrix.versions.ifx }}_5.0.11-0_amd64.deb
+        sudo apt install -y ./openmpi-ifx-${{ matrix.versions.ifx }}-mpi-5.0.11-deb
     - name: generate build system
       run: |
         rm -rf build && mkdir build && cd build
