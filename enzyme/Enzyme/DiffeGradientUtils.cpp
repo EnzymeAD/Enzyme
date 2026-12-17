@@ -668,11 +668,19 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
   Value *res = nullptr;
   if (old->getType()->isIntOrIntVectorTy() || old->getType()->isPointerTy()) {
     if (!addingType) {
-      if (looseTypeAnalysis) {
+      if (!shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
         if (old->getType()->isIntegerTy(64))
           addingType = Type::getDoubleTy(old->getContext());
         else if (old->getType()->isIntegerTy(32))
           addingType = Type::getFloatTy(old->getContext());
+        if (addingType) {
+          std::string s;
+          llvm::raw_string_ostream ss(s);
+          ss << "Cannot deduce adding type of: " << *val;
+          EnzymeNoType(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                       BuilderM, NoTypeSeverity::LooseFallback,
+                       ConcreteType(addingType).str());
+        }
       }
     }
     if (!addingType) {
@@ -686,8 +694,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
       // Report this at the location of the builder, which is that of the
       // instruction being differentiated: it is what requires the add, rather
       // than the value whose type is unknown.
-      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
-                      BuilderM);
+      EnzymeNoType(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                   BuilderM, NoTypeSeverity::Error);
       return addedSelects;
     }
     assert(addingType);
@@ -711,8 +719,8 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
          << " old: " << *old << " dif: " << *dif << "\n"
          << " oldBitSize: " << oldBitSize << " newBitSize: " << newBitSize
          << "\n";
-      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
-                      BuilderM);
+      EnzymeNoType(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                   BuilderM, NoTypeSeverity::Error);
       return addedSelects;
     }
 

@@ -816,7 +816,6 @@ public:
 };
 
 extern "C" {
-extern llvm::cl::opt<bool> looseTypeAnalysis;
 extern llvm::cl::opt<bool> nonmarkedglobals_inactiveloads;
 };
 

@@ -7650,7 +7650,7 @@ ConcreteType TypeResults::intType(size_t num, Value *val, llvm::Instruction *I,
     ss << "Cannot deduce type of integer " << *val << "\n  within " << *I
        << "\n  num:" << num << " q:" << q.str() << " \n";
 
-    EmitNoTypeError(str, *I, nullptr, *BuilderIfShouldErr);
+    EnzymeNoType(str, *I, nullptr, *BuilderIfShouldErr, NoTypeSeverity::Error);
   }
   return dt;
 }
@@ -7710,7 +7710,7 @@ ConcreteType TypeResults::firstPointer(size_t num, Value *val, Instruction *I,
     ss << "Cannot deduce type of integer " << *val << "\n  within " << *I
        << "\n  num:" << num << " q:" << q.str() << " \n";
 
-    EmitNoTypeError(str, *I, gutils, *BuilderIfShouldErr);
+    EnzymeNoType(str, *I, gutils, *BuilderIfShouldErr, NoTypeSeverity::Error);
   }
   return dt;
 }

@@ -115,6 +115,14 @@ llvm::cl::opt<int> EnzymeMaxTapeFields(
     cl::desc("Keep a subcall tape with more scalar fields than this in heap "
              "memory and pass it by pointer, instead of returning it by value "
              "(-1: never)"));
+
+llvm::cl::opt<int> EnzymeNoTypeErrorLevel(
+    "enzyme-no-type-error-level", cl::init(2), cl::Hidden,
+    cl::desc(
+        "Control handling of missing type information during differentiation "
+        "(0: loose types, no warnings; 1: loose types with warnings; "
+        "2: default warnings/errors; 3: all warnings and errors become "
+        "NoType errors)"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -8817,7 +8825,7 @@ void EmitNoTypeError(const std::string &message, llvm::Value &val,
   if (CustomErrorHandler) {
     LLVMBuilderRef BR = startCallbackBuilder(Builder2);
     CustomErrorHandler(message.c_str(), wrap(&val), ErrorType::NoType,
-                       gutils->TR.analyzer, nullptr, BR);
+                       gutils ? gutils->TR.analyzer : nullptr, nullptr, BR);
     finishCallbackBuilder(BR, Builder2);
   } else if (EnzymeRuntimeError) {
     auto &M = *F->getParent();
@@ -8856,6 +8864,33 @@ void EmitNoTypeError(const std::string &message, llvm::Value &val,
 void EmitNoTypeError(const std::string &message, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &Builder2) {
   EmitNoTypeError(message, inst, inst.getDebugLoc(), gutils, Builder2);
+}
+
+bool EnzymeNoType(const std::string &message, llvm::Value &val,
+                  const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                  llvm::IRBuilder<> &Builder2, NoTypeSeverity severity,
+                  llvm::StringRef assumed) {
+  if (shouldEmitNoTypeError(severity)) {
+    EmitNoTypeError(message, val, Loc, gutils, Builder2);
+    return true;
+  }
+  if (EnzymeNoTypeErrorLevel >= 1) {
+    auto *inst = dyn_cast<Instruction>(&val);
+    Function *F = inst ? inst->getParent()->getParent() : gutils->oldFunc;
+    if (!assumed.empty())
+      EmitWarningAlways("CannotDeduceType", Loc, *F, message, ", assumed ",
+                        assumed);
+    else
+      EmitWarningAlways("CannotDeduceType", Loc, *F, message);
+  }
+  return false;
+}
+
+bool EnzymeNoType(const std::string &message, llvm::Instruction &inst,
+                  GradientUtils *gutils, llvm::IRBuilder<> &Builder2,
+                  NoTypeSeverity severity, llvm::StringRef assumed) {
+  return EnzymeNoType(message, inst, inst.getDebugLoc(), gutils, Builder2,
+                      severity, assumed);
 }
 
 llvm::Value *EmitNoShadowError(const std::string &message, llvm::Value &val,
