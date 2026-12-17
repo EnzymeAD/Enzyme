@@ -201,6 +201,28 @@ private:
       }
     }
     insertConstantsFrom(TR, Hypothesis);
+
+    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveOp) {
+      ReEvaluateValueIfInactiveOp[pair.first].insert(pair.second.begin(),
+                                                     pair.second.end());
+      if (ConstantOperations.count(pair.first)) {
+        InsertConstantOperation(TR, pair.first);
+      }
+    }
+    for (auto &pair : Hypothesis.ReEvaluateOpIfInactiveValue) {
+      ReEvaluateOpIfInactiveValue[pair.first].insert(pair.second.begin(),
+                                                     pair.second.end());
+      if (ConstantValues.count(pair.first)) {
+        InsertConstantValue(TR, pair.first);
+      }
+    }
+    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveValue) {
+      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
+                                                        pair.second.end());
+      if (ConstantValues.count(pair.first)) {
+        InsertConstantValue(TR, pair.first);
+      }
+    }
   }
 
   /// Is the use of value val as an argument of call CI known to be inactive

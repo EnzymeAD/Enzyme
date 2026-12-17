@@ -223,8 +223,8 @@ private:
     insertConstantsFrom(TR, Hypothesis);
 
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveInst) {
-      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
-                                                        pair.second.end());
+      ReEvaluateValueIfInactiveInst[pair.first].insert(pair.second.begin(),
+                                                       pair.second.end());
       if (ConstantInstructions.count(pair.first)) {
         InsertConstantInstruction(TR, pair.first);
       }
