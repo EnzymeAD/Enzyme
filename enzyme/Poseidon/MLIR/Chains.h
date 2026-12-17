@@ -1,0 +1,89 @@
+//===- Chains.h - Chains of elementwise floating-point ops ----------------===//
+//
+// Part of the Poseidon Project, under the Apache License v2.0 with LLVM
+// Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The chains poseidon-rewrite writes as FPCore, and the names of their cores,
+// which poseidon-profile names the same way.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef POSEIDON_MLIR_CHAINS_H
+#define POSEIDON_MLIR_CHAINS_H
+
+#include "FPCoreInterface.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Operation.h"
+
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
+
+#include <optional>
+#include <string>
+
+namespace mlir::poseidon {
+
+// A chain op's entry in its vocabulary, and the vocabulary. Both are null for
+// an op that is not part of a chain.
+struct ChainOp {
+  const FPCoreOp *op = nullptr;
+  const FPCoreDialectInterface *vocabulary = nullptr;
+};
+
+// The ops of the vocabularies of the context's loaded dialects, by name.
+class ChainOpTable {
+public:
+  explicit ChainOpTable(MLIRContext *context);
+
+  ChainOp forOp(Operation *op) const { return byName.lookup(op->getName()); }
+
+private:
+  llvm::DenseMap<OperationName, ChainOp> byName;
+};
+
+// The op of `vocabulary` that computes `fpcore` of `arity` operands, or null
+// when there is none, or its dialect is not loaded.
+const FPCoreOp *lookupFPCoreOp(const FPCoreDialectInterface &vocabulary,
+                               MLIRContext *context, StringRef fpcore,
+                               unsigned arity);
+
+// Builds `op` of `operands`, with one result of their type.
+Value buildFPCoreOp(OpBuilder &builder, Location loc, const FPCoreOp &op,
+                    ValueRange operands);
+
+// The element of a tensor whose elements are all the same float. Such a
+// tensor is written into the FPCore as a number instead of becoming an input.
+std::optional<llvm::APFloat> splatValue(Value value);
+
+// A connected group of chain ops in one block, connected through the values
+// they pass each other.
+struct Chain {
+  // In block order.
+  llvm::SetVector<Operation *> ops;
+  // The values the chain reads from outside it, in first-use order, each with
+  // its position: input i is the FPCore variable xi. Splat constants are not
+  // inputs.
+  llvm::MapVector<Value, unsigned> inputs;
+  // The chain's results that something outside the chain uses: each is
+  // written as its own FPCore and is what a rewrite replaces.
+  SmallVector<Value> outputs;
+};
+
+// The chains of `func` a rewrite can improve: two or more ops, at least one
+// result used outside the chain.
+SmallVector<Chain> findChains(func::FuncOp func, const ChainOpTable &table);
+
+// The name of the core of the `index`th output of `func`'s chains, counted
+// chain by chain in the order findChains returns them.
+std::string coreName(func::FuncOp func, unsigned index);
+
+} // namespace mlir::poseidon
+
+#endif // POSEIDON_MLIR_CHAINS_H
