@@ -4937,10 +4937,491 @@ void ReplaceFunctionImplementation(Module &M) {
   }
 }
 
+namespace {
+
+static Type *getSincosElemType(Type *RetTy) {
+  if (auto *AT = dyn_cast<ArrayType>(RetTy)) {
+    if (AT->getNumElements() == 2 &&
+        AT->getElementType()->getScalarType()->isFloatingPointTy())
+      return AT->getElementType();
+  } else if (auto *ST = dyn_cast<StructType>(RetTy)) {
+    if (ST->getNumElements() == 2 &&
+        ST->getElementType(0) == ST->getElementType(1) &&
+        ST->getElementType(0)->getScalarType()->isFloatingPointTy())
+      return ST->getElementType(0);
+  }
+  return nullptr;
+}
+
+static bool isKnownPureMathOp(StringRef Op, unsigned Arity) {
+  if (Arity == 1) {
+    return Op == "sin" || Op == "cos" || Op == "tan" || Op == "asin" ||
+           Op == "acos" || Op == "atan" || Op == "sinh" || Op == "cosh" ||
+           Op == "tanh" || Op == "asinh" || Op == "acosh" || Op == "atanh" ||
+           Op == "exp" || Op == "exp2" || Op == "exp10" || Op == "expm1" ||
+           Op == "log" || Op == "log2" || Op == "log10" || Op == "log1p" ||
+           Op == "sqrt" || Op == "cbrt" || Op == "fabs" || Op == "floor" ||
+           Op == "ceil" || Op == "trunc" || Op == "rint";
+  }
+  if (Arity == 2) {
+    return Op == "atan2" || Op == "pow" || Op == "copysign" || Op == "fmin" ||
+           Op == "fmax" || Op == "hypot";
+  }
+  if (Arity == 3) {
+    return Op == "fma";
+  }
+  return false;
+}
+
+static StringRef getCanonicalMathOp(const CallInst *CI) {
+  Function *Callee = getFunctionFromCall(CI);
+  if (!Callee)
+    return "";
+  unsigned NArgs = CI->arg_size();
+  if (NArgs == 0 || NArgs > 3)
+    return "";
+  StringRef Raw = getFuncNameFromCall(CI);
+  if (Raw.empty())
+    return "";
+
+  // Check 2-return sincos calls (e.g. Julia __fd_sincos_1 or llvm.sincos.*).
+  if (NArgs == 1) {
+    if (Type *ElemTy = getSincosElemType(CI->getType())) {
+      if (CI->getArgOperand(0)->getType() == ElemTy &&
+          (Raw == "__fd_sincos_1" || Raw == "__fd_sincos_1f" ||
+           Raw == "__fd_sincos_1l" || Raw == "sincos" || Raw == "sincosf" ||
+           Raw == "sincosl" || startsWith(Raw, "llvm.sincos.")))
+        return "sincos";
+    }
+  }
+
+  Type *RetTy = CI->getType();
+  if (!RetTy->getScalarType()->isFloatingPointTy())
+    return "";
+  for (unsigned k = 0; k < NArgs; ++k) {
+    if (CI->getArgOperand(k)->getType() != RetTy)
+      return "";
+  }
+
+  if (startsWith(Raw, "llvm.")) {
+    StringRef Rest = Raw.drop_front(5);
+    size_t Dot = Rest.find('.');
+    if (Dot == StringRef::npos)
+      return "";
+    StringRef Stem = Rest.slice(0, Dot);
+    if (Stem == "minnum")
+      Stem = "fmin";
+    else if (Stem == "maxnum")
+      Stem = "fmax";
+    return isKnownPureMathOp(Stem, NArgs) ? Stem : StringRef("");
+  }
+
+  if (isKnownPureMathOp(Raw, NArgs))
+    return Raw;
+
+  if (Raw.size() > 1) {
+    Type *ScalarTy = RetTy->getScalarType();
+    if (ScalarTy->isFloatTy() && endsWith(Raw, "f")) {
+      StringRef Stem = Raw.drop_back(1);
+      if (isKnownPureMathOp(Stem, NArgs))
+        return Stem;
+    } else if ((ScalarTy->isX86_FP80Ty() || ScalarTy->isFP128Ty() ||
+                ScalarTy->isPPC_FP128Ty()) &&
+               endsWith(Raw, "l")) {
+      StringRef Stem = Raw.drop_back(1);
+      if (isKnownPureMathOp(Stem, NArgs))
+        return Stem;
+    }
+  }
+
+  return "";
+}
+
+static FastMathFlags intersectFastMathFlags(FastMathFlags A, FastMathFlags B) {
+  FastMathFlags Res;
+  Res.setAllowReassoc(A.allowReassoc() && B.allowReassoc());
+  Res.setNoNaNs(A.noNaNs() && B.noNaNs());
+  Res.setNoInfs(A.noInfs() && B.noInfs());
+  Res.setNoSignedZeros(A.noSignedZeros() && B.noSignedZeros());
+  Res.setAllowReciprocal(A.allowReciprocal() && B.allowReciprocal());
+  Res.setAllowContract(A.allowContract() && B.allowContract());
+  Res.setApproxFunc(A.approxFunc() && B.approxFunc());
+  return Res;
+}
+
+struct MathCallKey {
+  StringRef Op;
+  Type *RetTy;
+  Value *Args[3];
+
+  bool operator==(const MathCallKey &Other) const {
+    return Op == Other.Op && RetTy == Other.RetTy && Args[0] == Other.Args[0] &&
+           Args[1] == Other.Args[1] && Args[2] == Other.Args[2];
+  }
+};
+
+struct MathCallKeyInfo {
+  static MathCallKey getEmptyKey() {
+    return {StringRef(),
+            reinterpret_cast<Type *>(static_cast<uintptr_t>(-1)),
+            {nullptr, nullptr, nullptr}};
+  }
+  static MathCallKey getTombstoneKey() {
+    return {StringRef(),
+            reinterpret_cast<Type *>(static_cast<uintptr_t>(-2)),
+            {nullptr, nullptr, nullptr}};
+  }
+  static unsigned getHashValue(const MathCallKey &K) {
+    return hash_combine(K.Op, K.RetTy, K.Args[0], K.Args[1], K.Args[2]);
+  }
+  static bool isEqual(const MathCallKey &A, const MathCallKey &B) {
+    return A == B;
+  }
+};
+
+struct DomMathEntry {
+  CallInst *CI;
+  int ExtractIdx; // -1 for direct value, 0/1 for extractvalue from sincos
+};
+
+static bool hasAtLeastTwoMathCalls(const Function &F) {
+  unsigned Count = 0;
+  for (const BasicBlock &BB : F) {
+    for (const Instruction &I : BB) {
+      if (auto *CI = dyn_cast<CallInst>(&I)) {
+        if (!getCanonicalMathOp(CI).empty()) {
+          if (++Count >= 2)
+            return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static bool hasInterveningSideEffect(Instruction *First, Instruction *Second) {
+  assert(First->getParent() == Second->getParent());
+  for (Instruction *Cur = First->getNextNode(); Cur && Cur != Second;
+       Cur = Cur->getNextNode()) {
+    if (Cur->mayThrow() || Cur->mayWriteToMemory())
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+bool DeduplicateEnzymeMath(Function &F, DominatorTree &DT) {
+  if (F.isDeclaration() || F.empty() || !hasAtLeastTwoMathCalls(F))
+    return false;
+
+  bool Changed = false;
+  Module *M = F.getParent();
+
+  // Pass 1: Dominance-based CSE across enzyme_math calls, LLVM math
+  // intrinsics, and libm calls (including extracting sin/cos from sincos).
+  {
+    DenseMap<MathCallKey, DomMathEntry, MathCallKeyInfo> Avail;
+    SmallVector<CallInst *, 8> ToErase;
+
+    struct Frame {
+      DomTreeNode *Node;
+      SmallVector<MathCallKey, 8> AddedKeys;
+      bool Visited;
+    };
+    SmallVector<Frame, 16> Stack;
+    Stack.push_back({DT.getRootNode(), {}, false});
+
+    while (!Stack.empty()) {
+      Frame &Top = Stack.back();
+      if (Top.Visited) {
+        for (const MathCallKey &K : Top.AddedKeys)
+          Avail.erase(K);
+        Stack.pop_back();
+        continue;
+      }
+      Top.Visited = true;
+      BasicBlock *BB = Top.Node->getBlock();
+      for (Instruction &I : *BB) {
+        auto *CI = dyn_cast<CallInst>(&I);
+        if (!CI || !CI->doesNotAccessMemory())
+          continue;
+        StringRef Op = getCanonicalMathOp(CI);
+        if (Op.empty())
+          continue;
+
+        MathCallKey Key = {Op, CI->getType(), {nullptr, nullptr, nullptr}};
+        for (unsigned k = 0; k < CI->arg_size(); ++k)
+          Key.Args[k] = CI->getArgOperand(k);
+
+        auto It = Avail.find(Key);
+        if (It != Avail.end()) {
+          DomMathEntry Dom = It->second;
+          bool SameCallee =
+              (Dom.ExtractIdx == -1) &&
+              (getFunctionFromCall(Dom.CI) == getFunctionFromCall(CI));
+          // Replacing CI with Dom.CI removes CI. This is sound when CI cannot
+          // throw (e.g. @llvm.sin/@llvm.cos) or when Dom.CI already executed
+          // the exact same callee on the exact same operands without throwing.
+          if (CI->doesNotThrow() || SameCallee) {
+            if (Dom.ExtractIdx == -1) {
+              if (isa<FPMathOperator>(Dom.CI) && isa<FPMathOperator>(CI)) {
+                Dom.CI->copyFastMathFlags(intersectFastMathFlags(
+                    Dom.CI->getFastMathFlags(), CI->getFastMathFlags()));
+              }
+              CI->replaceAllUsesWith(Dom.CI);
+            } else {
+              IRBuilder<> B(CI);
+              Value *EV = B.CreateExtractValue(
+                  Dom.CI, {static_cast<unsigned>(Dom.ExtractIdx)},
+                  "enzyme_math_cse");
+              CI->replaceAllUsesWith(EV);
+            }
+            ToErase.push_back(CI);
+            Changed = true;
+            continue;
+          }
+        }
+
+        if (Avail.try_emplace(Key, DomMathEntry{CI, -1}).second)
+          Top.AddedKeys.push_back(Key);
+
+        if (Op == "sincos") {
+          Type *ElemTy = getSincosElemType(CI->getType());
+          if (ElemTy) {
+            MathCallKey SinKey = {
+                "sin", ElemTy, {CI->getArgOperand(0), nullptr, nullptr}};
+            MathCallKey CosKey = {
+                "cos", ElemTy, {CI->getArgOperand(0), nullptr, nullptr}};
+            if (Avail.try_emplace(SinKey, DomMathEntry{CI, 0}).second)
+              Top.AddedKeys.push_back(SinKey);
+            if (Avail.try_emplace(CosKey, DomMathEntry{CI, 1}).second)
+              Top.AddedKeys.push_back(CosKey);
+          }
+        }
+      }
+
+      // Push children in reverse order so left-to-right DFS order is preserved.
+      SmallVector<DomTreeNode *, 8> Children(Top.Node->begin(),
+                                             Top.Node->end());
+      for (DomTreeNode *Child : llvm::reverse(Children))
+        Stack.push_back({Child, {}, false});
+    }
+
+    for (CallInst *CI : ToErase)
+      CI->eraseFromParent();
+  }
+
+  // Pass 2: If the module already provides a 2-return pure sincos function for
+  // type T, fuse dominating sin(x) + cos(x) pairs into a single sincos(x).
+  struct SincosCandidates {
+    Function *Nounwind = nullptr;
+    Function *Throwing = nullptr;
+  };
+  DenseMap<Type *, SincosCandidates> SincosForType;
+  for (Function &Cand : *M) {
+    if (&Cand == &F || Cand.arg_size() != 1 || !Cand.doesNotAccessMemory())
+      continue;
+    StringRef Name = getFuncName(&Cand);
+    if (Name != "__fd_sincos_1" && Name != "__fd_sincos_1f" &&
+        Name != "__fd_sincos_1l" && Name != "sincos" && Name != "sincosf" &&
+        Name != "sincosl")
+      continue;
+    Type *ElemTy = getSincosElemType(Cand.getReturnType());
+    if (!ElemTy || Cand.getFunctionType()->getParamType(0) != ElemTy)
+      continue;
+    SincosCandidates &Cands = SincosForType[ElemTy];
+    if (Cand.doesNotThrow()) {
+      if (!Cands.Nounwind)
+        Cands.Nounwind = &Cand;
+    } else {
+      if (!Cands.Throwing)
+        Cands.Throwing = &Cand;
+    }
+  }
+
+  if (!SincosForType.empty()) {
+    struct TrigPairState {
+      CallInst *SinCI = nullptr;
+      CallInst *CosCI = nullptr;
+    };
+    using TrigKey = std::pair<Type *, Value *>;
+    DenseMap<TrigKey, TrigPairState> TrigMap;
+    // Maps a dominating sin/cos CallInst that has already been fused into a
+    // sincos call (at Partner's position) to that CallInst. Because fusion
+    // places SC at Partner, SC dominates everything Partner dominated, so
+    // sibling blocks can reuse SC without dangling pointers to erased Partner.
+    DenseMap<CallInst *, CallInst *> ReplacedBySincos;
+    SmallVector<CallInst *, 8> ToErase;
+
+    struct Frame {
+      DomTreeNode *Node;
+      SmallVector<std::pair<TrigKey, TrigPairState>, 8> PrevStates;
+      bool Visited;
+    };
+    SmallVector<Frame, 16> Stack;
+    Stack.push_back({DT.getRootNode(), {}, false});
+
+    while (!Stack.empty()) {
+      Frame &Top = Stack.back();
+      if (Top.Visited) {
+        for (auto It = Top.PrevStates.rbegin(), E = Top.PrevStates.rend();
+             It != E; ++It) {
+          if (!It->second.SinCI && !It->second.CosCI)
+            TrigMap.erase(It->first);
+          else
+            TrigMap[It->first] = It->second;
+        }
+        Stack.pop_back();
+        continue;
+      }
+      Top.Visited = true;
+      BasicBlock *BB = Top.Node->getBlock();
+      for (Instruction &I : *BB) {
+        auto *CI = dyn_cast<CallInst>(&I);
+        if (!CI || !CI->doesNotAccessMemory())
+          continue;
+        StringRef Op = getCanonicalMathOp(CI);
+        if (Op != "sin" && Op != "cos")
+          continue;
+        Type *Ty = CI->getType();
+        auto SFIt = SincosForType.find(Ty);
+        if (SFIt == SincosForType.end())
+          continue;
+        SincosCandidates Cands = SFIt->second;
+        TrigKey K = {Ty, CI->getArgOperand(0)};
+        TrigPairState Prev = TrigMap.lookup(K);
+
+        // Check if either dominating entry was already fused into a sincos.
+        CallInst *ExistingSC = nullptr;
+        if (Prev.SinCI)
+          ExistingSC = ReplacedBySincos.lookup(Prev.SinCI);
+        if (!ExistingSC && Prev.CosCI)
+          ExistingSC = ReplacedBySincos.lookup(Prev.CosCI);
+        if (ExistingSC) {
+          if (CI->doesNotThrow()) {
+            IRBuilder<> B(CI);
+            Value *EV = B.CreateExtractValue(
+                ExistingSC, {Op == "sin" ? 0u : 1u}, "enzyme_sincos_ext");
+            CI->replaceAllUsesWith(EV);
+            ToErase.push_back(CI);
+            Changed = true;
+          }
+          continue;
+        }
+
+        CallInst *Partner = (Op == "sin") ? Prev.CosCI : Prev.SinCI;
+        if (Partner) {
+          // Partner dominates CI. Select a sincos candidate that preserves
+          // exception behavior: never introduce a throw for nounwind calls,
+          // and never drop a throw from a potentially-throwing call.
+          Function *SincosFn = nullptr;
+          if (Partner->doesNotThrow() && CI->doesNotThrow()) {
+            SincosFn = Cands.Nounwind;
+          } else if (!Partner->doesNotThrow() &&
+                     (CI->doesNotThrow() ||
+                      (Partner->getParent() == CI->getParent() &&
+                       !hasInterveningSideEffect(Partner, CI)))) {
+            SincosFn = Cands.Throwing;
+          }
+          if (SincosFn) {
+            IRBuilder<> B(Partner);
+            CallInst *SC = B.CreateCall(SincosFn->getFunctionType(), SincosFn,
+                                        {CI->getArgOperand(0)});
+            SC->setCallingConv(SincosFn->getCallingConv());
+            SC->setDebugLoc(Partner->getDebugLoc());
+            Value *SinVal = B.CreateExtractValue(SC, {0}, "enzyme_sincos_s");
+            Value *CosVal = B.CreateExtractValue(SC, {1}, "enzyme_sincos_c");
+            if (Op == "sin") {
+              Partner->replaceAllUsesWith(CosVal);
+              CI->replaceAllUsesWith(SinVal);
+            } else {
+              Partner->replaceAllUsesWith(SinVal);
+              CI->replaceAllUsesWith(CosVal);
+            }
+            ToErase.push_back(Partner);
+            ToErase.push_back(CI);
+            ReplacedBySincos[Partner] = SC;
+            Changed = true;
+            continue;
+          }
+        }
+
+        if ((Op == "sin" && !Prev.SinCI) || (Op == "cos" && !Prev.CosCI)) {
+          Top.PrevStates.push_back({K, Prev});
+          TrigPairState Next = Prev;
+          if (Op == "sin")
+            Next.SinCI = CI;
+          else
+            Next.CosCI = CI;
+          TrigMap[K] = Next;
+        }
+      }
+
+      SmallVector<DomTreeNode *, 8> Children(Top.Node->begin(),
+                                             Top.Node->end());
+      for (DomTreeNode *Child : llvm::reverse(Children))
+        Stack.push_back({Child, {}, false});
+    }
+
+    for (CallInst *CI : ToErase)
+      CI->eraseFromParent();
+  }
+
+  return Changed;
+}
+
+namespace {
+
+class EnzymeMathCSE final : public FunctionPass {
+public:
+  static char ID;
+  EnzymeMathCSE() : FunctionPass(ID) {}
+
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<DominatorTreeWrapperPass>();
+  }
+
+  bool runOnFunction(Function &F) override {
+    auto &DT = getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+    return DeduplicateEnzymeMath(F, DT);
+  }
+};
+
+} // namespace
+
+char EnzymeMathCSE::ID = 0;
+
+static RegisterPass<EnzymeMathCSE>
+    XMathCSE("enzyme-math-cse",
+             "Deduplicate enzyme_math and math intrinsic calls");
+
+bool DeduplicateEnzymeMath(Module &M) {
+  bool Changed = false;
+  for (Function &F : M) {
+    if (F.isDeclaration() || F.empty() || !hasAtLeastTwoMathCalls(F))
+      continue;
+    DominatorTree DT(F);
+    Changed |= DeduplicateEnzymeMath(F, DT);
+  }
+  return Changed;
+}
+
+EnzymeMathCSENewPM::Result
+EnzymeMathCSENewPM::run(Function &F, FunctionAnalysisManager &FAM) {
+  bool Changed =
+      DeduplicateEnzymeMath(F, FAM.getResult<DominatorTreeAnalysis>(F));
+  return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
+llvm::AnalysisKey EnzymeMathCSENewPM::Key;
+
 void PreProcessCache::optimizeIntermediate(Function *F) {
   PreservedAnalyses PA;
   PA = PromotePass().run(*F, FAM);
   FAM.invalidate(*F, PA);
+  if (DeduplicateEnzymeMath(*F, FAM.getResult<DominatorTreeAnalysis>(*F)))
+    FAM.invalidate(*F, PreservedAnalyses::none());
 #if !defined(FLANG)
   PA = GVNPass().run(*F, FAM);
 #else
@@ -4955,6 +5436,8 @@ void PreProcessCache::optimizeIntermediate(Function *F) {
   PA = SROA().run(*F, FAM);
 #endif
   FAM.invalidate(*F, PA);
+  if (DeduplicateEnzymeMath(*F, FAM.getResult<DominatorTreeAnalysis>(*F)))
+    FAM.invalidate(*F, PreservedAnalyses::none());
 
   if (EnzymeSelectOpt) {
     SimplifyCFGOptions scfgo;
