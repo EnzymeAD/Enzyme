@@ -1,7 +1,9 @@
 name: Bazel
 
-# TODO: Fix and re-enable this workflow
-# on:
+# TODO: Fix and re-enable this workflow. Until then it only runs by hand: with
+# no `on` at all the workflow file is invalid, and every push fails on it.
+on:
+  workflow_dispatch:
 #   push:
 #     branches:
 #       - main
