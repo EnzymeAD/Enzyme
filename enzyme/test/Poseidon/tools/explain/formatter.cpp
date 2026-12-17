@@ -16,7 +16,7 @@
 // RUN: %{explain} %t/formatter/overlap.explain.json --format source --source %t/formatter.cpp --clang %clang 2>&1 | FileCheck --check-prefix=OVERLAP %s
 // RUN: %poseidon_explain %t/formatter/mixed.explain.json --format source --source %t/formatter_rotation.cpp --clang %clang | FileCheck --check-prefix=MIXED %s
 // RUN: not %{explain} --format source --source %t/formatter.cpp --clang echo 2>&1 | FileCheck --check-prefix=BADAST --implicit-check-not=Traceback %s
-// RUN: mkdir %t/utf8 && sed "15s|^    out\[i\] = |/*$(printf '\303\251')*/out[i]=|" %t/formatter.cpp > %t/utf8/formatter.cpp
+// RUN: mkdir %t/utf8 && sed '15s|^    out\[i\] = |/*\o303\o251*/out[i]=|' %t/formatter.cpp > %t/utf8/formatter.cpp
 // RUN: %{explain} --format source --source %t/utf8/formatter.cpp --clang %clang | FileCheck --check-prefix=UTF8 %s
 // RUN: printf '{"schema": ' > %t/cut.explain.json
 // RUN: not %poseidon_explain %t/cut.explain.json 2>&1 | FileCheck --check-prefix=BADJSON --implicit-check-not=Traceback %s

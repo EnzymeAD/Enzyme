@@ -5,11 +5,13 @@
 ; RUN: FileCheck --check-prefix=PJSON %s < %t/a/tester.explain.json
 ; RUN: %{opt} < %t/precision.ll -poseidon-profile-use=%S/../Inputs/explain/precision -poseidon-early-prune -poseidon-cache=%t/b -poseidon-tau=1e-12 -pass-remarks-missed=poseidon -poseidon-print 2>&1 | FileCheck --check-prefix=KEPT %s
 ; RUN: %python -c "print('tester' + 'x' * 250)" > %t/long.name
-; RUN: sed "s/@tester\b/@$(cat %t/long.name)/" %t/precision.ll > %t/long.ll
-; RUN: mkdir -p %t/long.prof && cp %S/../Inputs/explain/precision/tester.fpprofile %t/long.prof/$(%python -c "print('tester' + 'x' * 154 + '~851579e7fddbfcd5')").fpprofile
+; RUN: sed 's|.*|s/@tester\\b/@&/|' %t/long.name > %t/long.sed
+; RUN: sed -f %t/long.sed %t/precision.ll > %t/long.ll
+; RUN: mkdir -p %t/long.prof && %python -c "import shutil, sys; shutil.copy(sys.argv[1], sys.argv[2] + '/tester' + 'x' * 154 + '~851579e7fddbfcd5.fpprofile')" %S/../Inputs/explain/precision/tester.fpprofile %t/long.prof
 ; RUN: %{opt} < %t/long.ll -poseidon-profile-use=%t/long.prof -poseidon-early-prune -poseidon-cache=%t/c -poseidon-tau=1e-6 -poseidon-explain=%t/long -poseidon-print 2>&1 | FileCheck --check-prefix=LONG --implicit-check-not="Error writing" %s
 ; RUN: ls %t/long | FileCheck --check-prefix=LONGFILES %s
-; RUN: cat %t/long/*.explain.json | FileCheck --check-prefix=LONGJSON -DNAME=$(cat %t/long.name) %s
+; RUN: sed 's/^/-DNAME=/' %t/long.name > %t/long.rsp
+; RUN: cat %t/long/*.explain.json | FileCheck --check-prefix=LONGJSON @%t/long.rsp %s
 
 ; precision.ll: exp(-0.5 x^2) cos(4 x) on [-2, 2], float at tau 1e-6, nothing
 ; at 1e-12. A name too long for a file keeps 160 characters and a hash.

@@ -2,7 +2,10 @@
 // vendor (exit 2) asks the next vendor; a device that fails to initialize or a
 // probe that cannot start ends the run with its reason; no device lists all.
 // RUN: rm -rf %t && mkdir -p %t/init %t/start %t/none %t/amd %t/cm
-// RUN: for d in init start none amd; do cp %poseidon_calibrate %t/$d/; done
+// RUN: cp %poseidon_calibrate %t/init/
+// RUN: cp %poseidon_calibrate %t/start/
+// RUN: cp %poseidon_calibrate %t/none/
+// RUN: cp %poseidon_calibrate %t/amd/
 // RUN: printf '#!/bin/sh\necho initialization error >&2\nexit 1\n' > %t/init/poseidon-calibrate-ops-cuda
 // RUN: printf '#!/bin/sh\nprintf "AMD Instinct MI250X\\tgfx90a\\n"\n' > %t/init/poseidon-calibrate-ops-hip
 // RUN: printf '#!/bin/sh\necho no CUDA-capable device is detected >&2\nexit 2\n' > %t/start/poseidon-calibrate-ops-cuda

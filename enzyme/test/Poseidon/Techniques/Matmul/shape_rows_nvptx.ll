@@ -19,8 +19,8 @@
 ; RUN: %{raise} -poseidon-profile-use=%t/scaled -poseidon-early-prune -poseidon-cost-model=%t/all.csv -poseidon-cache=%t/c_scaled 2>&1 | FileCheck --check-prefix=CLASS \
 ; RUN:   --implicit-check-not='in-kernel raise as' %s
 ; RUN: cp %t/one.csv %t/strict.csv && echo 'wmma_mma_m8n8k4,f64_f64,64' >> %t/strict.csv
-; RUN: for c in f16_f16 bf16_f32 tf32_f32 f64_f64 tcec_n5_f16_f32 tcec_n2_bf16_f32 tcec_n2_tf32_f32 tcec_n3_tf32_f32 tcec_n5_tf32_f32; do echo "inkernel_rel,$c,0.5"; echo \
-; RUN:   "inkernel_rel,${c}_m16n16k16_browmajor,0.5"; done >> %t/strict.csv
+; RUN: printf 'inkernel_rel,%%s,0.5\n' f16_f16 bf16_f32 tf32_f32 f64_f64 tcec_n5_f16_f32 tcec_n2_bf16_f32 tcec_n2_tf32_f32 tcec_n3_tf32_f32 tcec_n5_tf32_f32 > %t/classes.csv
+; RUN: sed -n 'p; s/^\(inkernel_rel,[a-z0-9_]*\),/\1_m16n16k16_browmajor,/p' %t/classes.csv >> %t/strict.csv
 ; RUN: not %{raise} -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cost-model=%t/strict.csv -poseidon-cache=%t/c_strict -poseidon-strict-mode 2>&1 | \
 ; RUN:   FileCheck --check-prefix=STRICT-RAISE %s
 ; RUN: sed 's/^MaxGridDims = 1 1 1$/MaxGridDims = 1 8 1/' %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > %t/rect/matmul_body.fpprofile

@@ -7,9 +7,24 @@
 // RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -foffload-lto=thin -c -DNO_SITE %s -o %t/fpc.thin/k.o
 // RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -foffload-lto=thin -c -I%poseidon_profile_inc %loadClangPoseidon -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.thin -Xclang -mllvm -Xclang -poseidon-print %s -o %t/use.thin/k.o 2>&1 | FileCheck --check-prefix=SOLVE %s
 // RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DSITE_TAU=1e-18 -I%poseidon_profile_inc %loadClangPoseidon -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.refused -Xclang -mllvm -Xclang -poseidon-print %s -o %t/refused/k.o 2>&1 | FileCheck --check-prefix=REFUSED %s
-// RUN: for d in fpc use refused fpc.thin use.thin; do (cd %t/$d && llvm-objdump --offloading k.o && llvm-objdump -d --no-leading-addr k.o.*gfx942 | sed -E 's#// [0-9A-F]+: #// #' > %t/$d.isa) || exit 1; done
+// DEFINE: %{dir} =
+// DEFINE: %{isa} = cd %t/%{dir} && llvm-objdump --offloading k.o && llvm-objdump -d --no-leading-addr k.o.*gfx942 | sed -E -e 's#// [0-9A-F]+: #// #' -e 's#^.*/(k\.o\.)#\1#' > %t/%{dir}.isa
+// DEFINE: %{fns} = awk '/^<.*>:$/{print "NAME " $0; p = $0 ~ /^<_Z(5other|10unprofiled)PKdPdi>:$/} p' %t/%{dir}.isa > %t/%{dir}.fns
+// REDEFINE: %{dir} = fpc
+// RUN: %{isa}
+// RUN: %{fns}
+// REDEFINE: %{dir} = use
+// RUN: %{isa}
+// RUN: %{fns}
+// REDEFINE: %{dir} = refused
+// RUN: %{isa}
+// REDEFINE: %{dir} = fpc.thin
+// RUN: %{isa}
+// RUN: %{fns}
+// REDEFINE: %{dir} = use.thin
+// RUN: %{isa}
+// RUN: %{fns}
 // RUN: diff %t/fpc.isa %t/refused.isa
-// RUN: for d in fpc use fpc.thin use.thin; do awk '/^<.*>:$/{print "NAME " $0; p = $0 ~ /^<_Z(5other|10unprofiled)PKdPdi>:$/} p' %t/$d.isa > %t/$d.fns || exit 1; done
 // RUN: diff %t/fpc.fns %t/use.fns
 // RUN: FileCheck --check-prefix=FNS %s < %t/use.fns
 // RUN: diff %t/fpc.thin.fns %t/use.thin.fns

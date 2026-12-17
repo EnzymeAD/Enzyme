@@ -140,11 +140,11 @@
 ; RUN: %{mm} -poseidon-cache=%t/site -poseidon-explain=%t/site/ex -poseidon-print-dp-table 2>&1 | FileCheck --check-prefix=TABLE %s
 ; RUN: %poseidon_explain %t/site/ex --format budgets > %t/site/budgets
 ; RUN: FileCheck --check-prefix=BUDGETS %s < %t/site/budgets
-; RUN: for b in $(tr , ' ' < %t/site/budgets); do %{mm} -poseidon-cache=%t/site -poseidon-cost-budget=$b 2>&1 | grep -Fx "[poseidon] Computation cost budget used: $(printf %%e $b)" > /dev/null || { echo "budget $b does not select its point"; exit 1; }; done
+; RUN: %python %S/../Inputs/explain/budgets_select.py %t/site/budgets %{mm} -poseidon-cache=%t/site
 ; RUN: %{mm} -poseidon-cache=%t/joint -poseidon-explain=%t/joint/ex -poseidon-solve-jointly
 ; RUN: %poseidon_explain %t/joint/ex --format budgets > %t/joint/budgets
 ; RUN: diff %t/site/budgets %t/joint/budgets
-; RUN: for b in $(tr , ' ' < %t/joint/budgets); do %{mm} -poseidon-cache=%t/joint -poseidon-solve-jointly -poseidon-cost-budget=$b 2>&1 | grep -Fx "[poseidon] Computation cost budget used: $(printf %%e $b)" > /dev/null || { echo "joint budget $b does not select its point"; exit 1; }; done
+; RUN: %python %S/../Inputs/explain/budgets_select.py %t/joint/budgets %{mm} -poseidon-cache=%t/joint -poseidon-solve-jointly
 
 ; TABLE: not offered: direct-dispatch cublas f16/f32: f16 flushes the smallest profiled operand magnitude, 1e-09, to zero
 ; TABLE-NOT: cublas f16/f32 (#

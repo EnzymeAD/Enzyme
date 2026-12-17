@@ -18,7 +18,8 @@
 // RUN: %if amdgpu-registered-target %{ %{amdgpu} -UPOSEIDON_DEVICE_MATH 2>&1 | FileCheck --allow-empty --check-prefix=INACTIVE %s %}
 // RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ rm -rf %t && mkdir -p %t/prof %}
 // RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{waved} -emit-llvm %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen %s -o %t/gen.ll %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' | cat - %S/Inputs/device_math_macro/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
+// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' > %t/waved.body %}
+// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ cat %t/waved.body %S/Inputs/device_math_macro/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
 // RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{wuse} -mllvm -poseidon-cache=%t/defined -mllvm -poseidon-print -o %t/defined.ptx 2>&1 | FileCheck --check-prefix=WAVED %s %}
 // RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ not %{wuse} -UPOSEIDON_DEVICE_MATH -mllvm -poseidon-cache=%t/undefined -o /dev/null 2>&1 | FileCheck -DLIB=libdevice %s %}
 

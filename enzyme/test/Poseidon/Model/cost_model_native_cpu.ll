@@ -7,20 +7,25 @@
 ; RUN: not %{opt} %{fn} -poseidon-cost-model=%cost_models/cm_cpu_foreign.csv -poseidon-cache=%t/foreign 2>&1 | FileCheck --check-prefix=FOREIGN %s
 ; RUN: not %{opt} %{fn} -poseidon-cost-model=%cost_models/cm_cpu_noarch.csv -poseidon-cache=%t/noarch 2>&1 | FileCheck --check-prefix=NOARCH %s
 ; RUN: not %{opt} %{fn} -poseidon-cache=%t/none 2>&1 | FileCheck --check-prefix=NOMODEL %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo 'fadd,float,1') > %t/twice.csv
+; RUN: cp %cost_models/cm_cpu_native.csv %t/twice.csv && echo 'fadd,float,1' >> %t/twice.csv
 ; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/twice.csv -poseidon-cache=%t/twice 2>&1 | FileCheck --check-prefix=TWICE %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo 'fwibble,double,3') > %t/unknown.csv
-; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/unknown.csv -poseidon-cache=%t/unknown 2>&1 | FileCheck --check-prefix=UNKNOWN -DLINE=$(wc -l < %t/unknown.csv) %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo 'fadd,float') > %t/short.csv
-; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/short.csv -poseidon-cache=%t/short 2>&1 | FileCheck --check-prefix=SHORT -DLINE=$(wc -l < %t/short.csv) %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo 'fadd,bf16,nan') > %t/nan.csv
-; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/nan.csv -poseidon-cache=%t/nan 2>&1 | FileCheck --check-prefix=NAN -DLINE=$(wc -l < %t/nan.csv) %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo 'fadd,bf16,-1') > %t/negative.csv
-; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/negative.csv -poseidon-cache=%t/negative 2>&1 | FileCheck --check-prefix=NEGATIVE -DLINE=$(wc -l < %t/negative.csv) %s
+; RUN: cp %cost_models/cm_cpu_native.csv %t/unknown.csv && echo 'fwibble,double,3' >> %t/unknown.csv
+; RUN: awk 'END { print "-DLINE=" NR }' %t/unknown.csv > %t/unknown.rsp
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/unknown.csv -poseidon-cache=%t/unknown 2>&1 | FileCheck --check-prefix=UNKNOWN @%t/unknown.rsp %s
+; RUN: cp %cost_models/cm_cpu_native.csv %t/short.csv && echo 'fadd,float' >> %t/short.csv
+; RUN: awk 'END { print "-DLINE=" NR }' %t/short.csv > %t/short.rsp
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/short.csv -poseidon-cache=%t/short 2>&1 | FileCheck --check-prefix=SHORT @%t/short.rsp %s
+; RUN: cp %cost_models/cm_cpu_native.csv %t/nan.csv && echo 'fadd,bf16,nan' >> %t/nan.csv
+; RUN: awk 'END { print "-DLINE=" NR }' %t/nan.csv > %t/nan.rsp
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/nan.csv -poseidon-cache=%t/nan 2>&1 | FileCheck --check-prefix=NAN @%t/nan.rsp %s
+; RUN: cp %cost_models/cm_cpu_native.csv %t/negative.csv && echo 'fadd,bf16,-1' >> %t/negative.csv
+; RUN: awk 'END { print "-DLINE=" NR }' %t/negative.csv > %t/negative.rsp
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/negative.csv -poseidon-cache=%t/negative 2>&1 | FileCheck --check-prefix=NEGATIVE @%t/negative.rsp %s
 ; RUN: sed 's/^# scalar_types=double,float$/# scalar_types=double,float,fp16/' %cost_models/cm_cpu_native.csv > %t/scalar.csv
 ; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/scalar.csv -poseidon-cache=%t/scalar 2>&1 | FileCheck --check-prefix=SCALAR %s
-; RUN: (cat %cost_models/cm_cpu_native.csv; echo '# native_arch=x86-64') > %t/repeated.csv
-; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/repeated.csv -poseidon-cache=%t/repeated 2>&1 | FileCheck --check-prefix=REPEATED -DLINE=$(wc -l < %t/repeated.csv) %s
+; RUN: cp %cost_models/cm_cpu_native.csv %t/repeated.csv && echo '# native_arch=x86-64' >> %t/repeated.csv
+; RUN: awk 'END { print "-DLINE=" NR }' %t/repeated.csv > %t/repeated.rsp
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/repeated.csv -poseidon-cache=%t/repeated 2>&1 | FileCheck --check-prefix=REPEATED @%t/repeated.rsp %s
 ; RUN: sed 's/^fadd,float,1$/fadd,float,1e12/' %cost_models/cm_cpu_native.csv > %t/axis.csv
 ; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/axis.csv -poseidon-cache=%t/axis 2>&1 | FileCheck --check-prefix=AXIS %s
 ; The measured CSV is the only price source: a model whose native_arch matches

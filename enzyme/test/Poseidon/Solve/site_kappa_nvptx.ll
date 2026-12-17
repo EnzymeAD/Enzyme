@@ -6,8 +6,12 @@
 ; 0.001 on the scalar subgraph): each candidate's accuracy cost is scaled by
 ; Kappa over the site's profiled sensitivity.
 ; RUN: rm -rf %t && mkdir -p %t/kappa %t/nokappa %t/diverged %t/noise
-; RUN: (head -n 3 %S/../Inputs/matmul_site_profile/matmul_body.fpprofile && printf 'SiteId = 0\nKappa = 1000\nKappaMark = ok\n' && tail -n +4 %S/../Inputs/matmul_site_profile/matmul_body.fpprofile) > %t/kappa/matmul_body.fpprofile
-; RUN: (head -n 3 %S/../Inputs/expansion_two_components/fms_body.fpprofile && printf 'SiteId = 1\nKappa = 0.001\nKappaMark = ok\n' && tail -n +4 %S/../Inputs/expansion_two_components/fms_body.fpprofile) > %t/kappa/fms_body.fpprofile
+; RUN: head -n 3 %S/../Inputs/matmul_site_profile/matmul_body.fpprofile > %t/kappa/matmul_body.fpprofile
+; RUN: printf 'SiteId = 0\nKappa = 1000\nKappaMark = ok\n' >> %t/kappa/matmul_body.fpprofile
+; RUN: tail -n +4 %S/../Inputs/matmul_site_profile/matmul_body.fpprofile >> %t/kappa/matmul_body.fpprofile
+; RUN: head -n 3 %S/../Inputs/expansion_two_components/fms_body.fpprofile > %t/kappa/fms_body.fpprofile
+; RUN: printf 'SiteId = 1\nKappa = 0.001\nKappaMark = ok\n' >> %t/kappa/fms_body.fpprofile
+; RUN: tail -n +4 %S/../Inputs/expansion_two_components/fms_body.fpprofile >> %t/kappa/fms_body.fpprofile
 ; RUN: cp %t/kappa/*.fpprofile %t/nokappa/ && cp %t/kappa/*.fpprofile %t/diverged/ && cp %t/kappa/*.fpprofile %t/noise/
 ; RUN: sed -i -e "s/^Kappa = .*/Kappa = 0/" -e "s/^KappaMark = ok/KappaMark = below-noise/" %t/noise/matmul_body.fpprofile %t/noise/fms_body.fpprofile
 ; RUN: sed -i "/^Kappa/d" %t/nokappa/matmul_body.fpprofile %t/nokappa/fms_body.fpprofile

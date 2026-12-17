@@ -4,8 +4,12 @@
 ; DEFINE:   -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv
 ; RUN: rm -rf %t && split-file %s %t && mkdir %t/prof %t/tauprof
-; RUN: sed 's/@KERNEL/@fms_kernel/' %t/body.ll | cat %t/kernel.ll - %t/decls.ll > %t/k.ll
-; RUN: for k in fms_loose fms_tight fms_bare; do sed "s/@KERNEL/@$k/" %t/body.ll; done | cat %t/tau.ll - %t/decls.ll > %t/tau3.ll
+; RUN: sed 's/@KERNEL/@fms_kernel/' %t/body.ll > %t/k.body.ll
+; RUN: cat %t/kernel.ll %t/k.body.ll %t/decls.ll > %t/k.ll
+; RUN: sed 's/@KERNEL/@fms_loose/' %t/body.ll > %t/tau3.body.ll
+; RUN: sed 's/@KERNEL/@fms_tight/' %t/body.ll >> %t/tau3.body.ll
+; RUN: sed 's/@KERNEL/@fms_bare/' %t/body.ll >> %t/tau3.body.ll
+; RUN: cat %t/tau.ll %t/tau3.body.ll %t/decls.ll > %t/tau3.ll
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/tauprof/fms_loose.fpprofile
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/tauprof/fms_tight.fpprofile
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/prof/fms_kernel.fpprofile

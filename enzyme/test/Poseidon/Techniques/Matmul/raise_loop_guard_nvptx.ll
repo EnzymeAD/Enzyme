@@ -1,5 +1,12 @@
 ; RUN: rm -rf %t && mkdir -p %t/prof
-; RUN: for f in or one and fold intra ptr index gather; do cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/${f}_body.fpprofile; done
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/or_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/one_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/and_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/fold_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/intra_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/ptr_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/index_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/gather_body.fpprofile
 ; RUN: %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cache=%t/c -poseidon-enable-algebraic=false \
 ; RUN:   -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-matmul-library-calls=false -poseidon-tau=1e-6 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-print -S \
 ; RUN:   -o %t/out.ll 2>&1 | FileCheck %s

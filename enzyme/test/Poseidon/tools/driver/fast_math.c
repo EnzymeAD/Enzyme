@@ -1,7 +1,7 @@
 // REQUIRES: global-fp-contract, enzyme
-// RUN: (%poseidon_clangxx -poseidon-profile-use -O2 -ffast-math -c %s -o %t.o 2>&1; echo "exit status $?") | FileCheck --check-prefix=FAST %s
-// RUN: (%poseidon_clangxx -poseidon-profile-use -ffp-contract=fast -c %s -o %t.o 2>&1; echo "exit status $?") | FileCheck --check-prefix=CONTRACT %s
-// RUN: (%poseidon_clangxx -poseidon-profile-use -ffp-model=fast -fno-fast-math -c %s -o %t.o 2>&1; echo "exit status $?") | FileCheck --check-prefix=UNDONE %s
+// RUN: %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-use -O2 -ffast-math -c %s -o %t.o | FileCheck --check-prefix=FAST %s
+// RUN: %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-use -ffp-contract=fast -c %s -o %t.o | FileCheck --check-prefix=CONTRACT %s
+// RUN: %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-use -ffp-model=fast -fno-fast-math -c %s -o %t.o | FileCheck --check-prefix=UNDONE %s
 // RUN: %poseidon_clangxx -poseidon-profile-generate -ffast-math -c %s -o %t.o
 
 // A profile-use compile whose flags let the compiler fuse or reorder FP

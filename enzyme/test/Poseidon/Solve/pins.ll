@@ -46,7 +46,8 @@
 ; RUN: %{regime} -poseidon-cache=%t/named/c -poseidon-cost-budget=1e9 -poseidon-print -S -o /dev/null 2>&1 | FileCheck --check-prefix=NAMED-SOLVE %s
 ; RUN: %{regime} -poseidon-cache=%t/named/c -poseidon-cost-budget=1e9 -poseidon-print -S -o %t/named/replay.ll 2> %t/named/replay.err
 ; RUN: FileCheck --check-prefix=NAMED-REPLAY %s < %t/named/replay.err
-; RUN: %{regime} -poseidon-cache=%t/named/c -poseidon-print "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/named/replay.err | paste -sd, -)" -S -o %t/named/pinned.ll 2> %t/named/pinned.err
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/named/replay.err | paste -sd, - | sed 's/.*/"-poseidon-pin=&"/' > %t/named/replay.pin.rsp
+; RUN: %{regime} -poseidon-cache=%t/named/c -poseidon-print @%t/named/replay.pin.rsp -S -o %t/named/pinned.ll 2> %t/named/pinned.err
 ; RUN: diff %t/named/replay.ll %t/named/pinned.ll
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/named/replay.err > %t/named/replay.picks
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/named/pinned.err > %t/named/pinned.picks
@@ -116,14 +117,16 @@
 ; The pins a solve prints apply what it applied, per site and jointly.
 ; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} %{cm} -poseidon-cache=%t/sites/site -poseidon-cost-budget=-0.04 -S -poseidon-print -o %t/sites/site.ll 2> %t/sites/site.err
 ; RUN: FileCheck --check-prefix=SITES-SITE-SOLVE %s < %t/sites/site.err
-; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} %{cm} -poseidon-cache=%t/sites/site -poseidon-print "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/sites/site.err | paste -sd, -)" -S -o %t/sites/site.pinned.ll 2> %t/sites/site.pinned.err
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/sites/site.err | paste -sd, - | sed 's/.*/"-poseidon-pin=&"/' > %t/sites/site.pin.rsp
+; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} %{cm} -poseidon-cache=%t/sites/site -poseidon-print @%t/sites/site.pin.rsp -S -o %t/sites/site.pinned.ll 2> %t/sites/site.pinned.err
 ; RUN: diff %t/sites/site.ll %t/sites/site.pinned.ll
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/sites/site.err > %t/sites/site.picks
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/sites/site.pinned.err > %t/sites/site.pinned.picks
 ; RUN: diff %t/sites/site.picks %t/sites/site.pinned.picks
 ; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} -poseidon-solve-jointly %{cm} -poseidon-cache=%t/sites/joint -poseidon-cost-budget=-0.04 -S -poseidon-print -o %t/sites/joint.ll 2> %t/sites/joint.err
 ; RUN: FileCheck --check-prefix=SITES-JOINT-SOLVE %s < %t/sites/joint.err
-; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} -poseidon-solve-jointly %{cm} -poseidon-cache=%t/sites/joint -poseidon-print "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/sites/joint.err | paste -sd, -)" -S -o %t/sites/joint.pinned.ll 2> %t/sites/joint.pinned.err
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/sites/joint.err | paste -sd, - | sed 's/.*/"-poseidon-pin=&"/' > %t/sites/joint.pin.rsp
+; RUN: %opt %S/Inputs/two_sites.ll %{passfn} %{joint} %{pt} -poseidon-solve-jointly %{cm} -poseidon-cache=%t/sites/joint -poseidon-print @%t/sites/joint.pin.rsp -S -o %t/sites/joint.pinned.ll 2> %t/sites/joint.pinned.err
 ; RUN: diff %t/sites/joint.ll %t/sites/joint.pinned.ll
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/sites/joint.err > %t/sites/joint.picks
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: ' %t/sites/joint.pinned.err > %t/sites/joint.pinned.picks

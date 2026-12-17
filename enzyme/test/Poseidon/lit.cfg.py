@@ -1,6 +1,7 @@
 # -*- Python -*-
 
 import glob
+import inspect
 import os
 import platform
 import subprocess
@@ -10,13 +11,18 @@ import lit
 import lit.formats
 
 config.name = 'Poseidon'
-# RUN lines use subshells, which lit's internal shell does not support.
-LLVM_VERSION_MAJOR = lit.__versioninfo__[0]
-if LLVM_VERSION_MAJOR >= 23:
-    config.test_format = lit.formats.ShTest(platform.system() != 'Windows',
+# As enzyme/test/lit.cfg.py: lit runs the tests in an external shell where it
+# still has one, and in its own where it does not; the RUN lines keep to what
+# both take, and Inputs/shell.py does what only a POSIX shell would.
+execute_external = platform.system() != 'Windows'
+_shtest_params = inspect.signature(lit.formats.ShTest.__init__).parameters
+if 'force_execute_external' in _shtest_params:
+    config.test_format = lit.formats.ShTest(execute_external,
                                             force_execute_external=True)
+elif 'execute_external' in _shtest_params:
+    config.test_format = lit.formats.ShTest(execute_external)
 else:
-    config.test_format = lit.formats.ShTest(platform.system() != 'Windows')
+    config.test_format = lit.formats.ShTest()
 config.suffixes = ['.ll', '.c', '.cpp', '.cu', '.hip']
 config.test_source_root = os.path.dirname(__file__)
 config.test_exec_root = config.poseidon_obj_root

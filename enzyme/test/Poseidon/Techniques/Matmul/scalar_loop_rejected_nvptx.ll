@@ -1,7 +1,9 @@
 ; DEFINE: %{opt} = %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/prof -poseidon-enable-algebraic=false \
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-print -S
 ; RUN: rm -rf %t && mkdir -p %t/prof
-; RUN: for f in trip exit seed; do cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/${f}_body.fpprofile; done
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/trip_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/exit_body.fpprofile
+; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/seed_body.fpprofile
 ; RUN: %{opt} -poseidon-cache=%t/c -poseidon-tau=1e-6 -o %t/out.ll 2>&1 | FileCheck --implicit-check-not='Matmul[' --implicit-check-not='wrote descriptor' %s
 ; RUN: FileCheck --check-prefix=IR --implicit-check-not=wmma %s < %t/out.ll
 ; RUN: %{opt} -poseidon-cache=%t/lib -poseidon-tau=1e-12 -o %t/lib.ll 2>&1 | FileCheck --implicit-check-not='Matmul[' --implicit-check-not='wrote descriptor' %s

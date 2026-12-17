@@ -33,9 +33,9 @@
 // RUN: env POSEIDON_ENZYME_PLUGIN=%t.enzyme/ClangEnzyme.so %{echo} -Werror -poseidon-profile-generate --hip-link --rocm-path=%t.rocm %t.link.o -### -o %t.exe 2>&1 | FileCheck --check-prefix=HIPLINK %s
 // RUN: env POSEIDON_ENZYME_PLUGIN=%t.enzyme/ClangEnzyme.so %{echo} -poseidon-profile-generate %{cuda} -### %s -o %t.o 2>&1 | FileCheck --check-prefix=CUDALTO --implicit-check-not=enzyme-lto-prelink %s
 // Both halves of the workflow at once; a ROCm variable that names no directory.
-// RUN: (%poseidon_clangxx -poseidon-profile-generate -poseidon-profile-use -c %s -o %t.o 2>&1; echo "exit status $?") | FileCheck --check-prefix=MODES %s
-// RUN: (env -u HIP_PATH ROCM_PATH=%t.none %poseidon_clangxx -poseidon-profile-use -x hip --offload-arch=gfx942 -nogpuinc -nogpulib -### %s -o %t.exe 2>&1; echo "exit status $?") | FileCheck --check-prefix=ROCM -DDIR=%t.none %s
-// RUN: (env HIP_PATH=%t.none %poseidon_clangxx -poseidon-profile-use -x hip --offload-arch=gfx942 -nogpuinc -nogpulib -### %s -o %t.exe 2>&1; echo "exit status $?") | FileCheck --check-prefix=HIPDIR -DDIR=%t.none %s
+// RUN: %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-generate -poseidon-profile-use -c %s -o %t.o | FileCheck --check-prefix=MODES %s
+// RUN: env -u HIP_PATH ROCM_PATH=%t.none %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-use -x hip --offload-arch=gfx942 -nogpuinc -nogpulib -### %s -o %t.exe | FileCheck --check-prefix=ROCM -DDIR=%t.none %s
+// RUN: env HIP_PATH=%t.none %python %S/../../Inputs/shell.py status %poseidon_clangxx -poseidon-profile-use -x hip --offload-arch=gfx942 -nogpuinc -nogpulib -### %s -o %t.exe | FileCheck --check-prefix=HIPDIR -DDIR=%t.none %s
 
 int main(void) { return 0; }
 

@@ -9,7 +9,9 @@
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/entry/c 2>&1 | FileCheck --check-prefixes=ENTRY-COMPUTE,ENTRY-PRICED --implicit-check-not=recomputing %s
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/entry/c 2>&1 | FileCheck --check-prefix=ENTRY-PRICED --implicit-check-not='[poseidon] domain error' --implicit-check-not=recomputing %s
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/entry/one -poseidon-threads=1 2>&1 | FileCheck --check-prefixes=ENTRY-COMPUTE,ENTRY-PRICED --implicit-check-not=recomputing %s
-; RUN: diff -r -x 'launches_*' %t/entry/c %t/entry/one
+; RUN: cp -r %t/entry/c %t/entry/c.cmp
+; RUN: rm -f %t/entry/c.cmp/launches_* %t/entry/one/launches_*
+; RUN: diff -r %t/entry/c.cmp %t/entry/one
 ; RUN: cp -r %t/entry/c %t/entry/seed && sed -i 's/^\( *"seed": "\)[0-9]*"/\11"/' %t/entry/seed/matmul_accuracy_*.json
 ; RUN: cat %t/entry/seed/matmul_accuracy_*.json | FileCheck --check-prefix=ENTRY-EDITED-SEED --implicit-check-not='"seed"' %s
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/entry/seed -poseidon-print 2>&1 | FileCheck --check-prefixes=ENTRY-SEED,ENTRY-COMPUTE,ENTRY-PRICED --implicit-check-not="different seed" %s
@@ -33,7 +35,8 @@
 ; Entries that do not parse are recomputed to the same domain errors and pick.
 ; RUN: mkdir -p %t/key/seeded
 ; RUN: ls %t/entry/c | FileCheck --check-prefix=KEY-MEMO %s
-; RUN: for f in %t/entry/c/matmul_accuracy_*; do echo '0 0' > %t/key/seeded/$(basename $f); done
+; RUN: cp %t/entry/c/matmul_accuracy_* %t/key/seeded/
+; RUN: echo '0 0' | tee %t/key/seeded/matmul_accuracy_* > /dev/null
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/key/seeded 2>&1 | FileCheck --check-prefix=ENTRY-PRICED %s
 
 ; KEY-MEMO: matmul_accuracy_

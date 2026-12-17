@@ -20,8 +20,8 @@
 ; RUN: FileCheck --check-prefix=ARITH-IR %s < %t/arith.ll
 ; RUN: %python %S/../Inputs/explain/stderr_matches.py %t/arith.log %t/arith | FileCheck --check-prefix=ARITH-JSON %s
 ; RUN: FileCheck --check-prefix=NO-TIME %s < %t/arith/_Z7midpolyiPKdPd.explain.json
-; RUN: for f in %S/../Inputs/memory_traffic/*.fpprofile; do \
-; RUN:   grep -v '^Traffic' $f > %t/untraced/$(basename $f); done
+; RUN: cp %S/../Inputs/memory_traffic/*.fpprofile %t/untraced/
+; RUN: sed -i '/^Traffic/d' %t/untraced/*.fpprofile
 ; RUN: %{opt} -poseidon-profile-use=%t/untraced %{stream} -poseidon-tau=1e-6 -poseidon-cache=%t/c5 \
 ; RUN:   -o /dev/null 2>&1 | FileCheck --check-prefix=UNTRACED %s
 ; RUN: not %{opt} %{prof} -poseidon-tau=1e-6 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_stream_partial.csv \

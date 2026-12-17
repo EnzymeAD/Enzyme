@@ -6,7 +6,8 @@
 ; RUN: %opt %t/host.ll %loadPoseidon -passes=poseidon -S -o %t/off.ll 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not=warning: %s
 ; RUN: FileCheck --check-prefix=OFFIR %s < %t/off.ll
 ; RUN: %opt %t/host.ll -S -o %t/in.ll
-; RUN: sed -e 's/ #[0-9]* {$/ {/' -e '/^attributes #/d' %t/off.ll | diff -B %t/in.ll -
+; RUN: sed '/^$/d' %t/in.ll > %t/in.cmp
+; RUN: sed -e 's/ #[0-9]* {$/ {/' -e '/^attributes #/d' -e '/^$/d' %t/off.ll | diff %t/in.cmp -
 ; RUN: not %opt %t/value.ll %loadPoseidon -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=VALUE %s
 ; RUN: not %opt %t/byref.ll %loadPoseidon -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=BYREF %s
 ; RUN: not %opt %t/callform.ll %loadPoseidon -passes="poseidon,poseidon-finalize" %{use} -poseidon-cache=%t/cf -S -o /dev/null 2>&1 | FileCheck --check-prefix=CALLFORM %s

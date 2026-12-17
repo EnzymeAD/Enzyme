@@ -39,10 +39,10 @@
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.4 -poseidon-cache=%t/key/c -poseidon-num-samples=512 -poseidon-tau-cheapest=false 2>&1 | FileCheck --check-prefix=KEY-HIT %s
 ; RUN: ls %t/key/c/dp_*.json | count 3
 ; RUN: cp -r %t/key/fresh %t/key/old
-; RUN: for f in %t/key/old/dp_*.json; do echo '{"value": {"frontier": []}}' > $f; done
+; RUN: echo '{"value": {"frontier": []}}' | tee %t/key/old/dp_*.json > /dev/null
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/key/old 2>&1 | FileCheck --check-prefixes=KEY-OLD,KEY-PICK-B %s
 ; RUN: cp -r %t/key/fresh %t/key/bad
-; RUN: for f in %t/key/bad/dp_*.json; do echo '{"key": nan}' > $f; done
+; RUN: echo '{"key": nan}' | tee %t/key/bad/dp_*.json > /dev/null
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/key/bad 2>&1 | FileCheck --check-prefixes=KEY-BAD,KEY-PICK-B %s
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/key/bad 2>&1 | FileCheck --check-prefixes=KEY-HIT,KEY-PICK-B %s
 
@@ -88,12 +88,16 @@
 ; RUN: cp -r %t/parts/base %t/parts/callee
 ; RUN: %opt %t/callee.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/callee 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: ls %t/parts/same/dp_*.json | count 1
-; RUN: for d in profile costmodel flag const callee; do ls %t/parts/$d/dp_*.json | count 2; done
+; RUN: ls %t/parts/profile/dp_*.json | count 2
+; RUN: ls %t/parts/costmodel/dp_*.json | count 2
+; RUN: ls %t/parts/flag/dp_*.json | count 2
+; RUN: ls %t/parts/const/dp_*.json | count 2
+; RUN: ls %t/parts/callee/dp_*.json | count 2
 
 ; A stored key with parts this compile lacks names the first of them by name.
 ; RUN: mkdir %t/extra
 ; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefix=SOLVED %s
-; RUN: for f in %t/extra/c/dp_*.json; do sed -i 's/"key": {/"key": {"zz extra": "1", "aa extra": "1", "mm extra": "1",/' $f; done
+; RUN: sed -i 's/"key": {/"key": {"zz extra": "1", "aa extra": "1", "mm extra": "1",/' %t/extra/c/dp_*.json
 ; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefixes=EXTRA,SOLVED %s
 
 ; EXTRA: [poseidon] DP cache entry for preprocess_tester was solved for a different aa extra; re-solving.
@@ -115,7 +119,7 @@
 ; A truncated entry is reported, solved again and overwritten, then read back.
 ; RUN: mkdir %t/trunc
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/trunc/c 2>&1 | FileCheck --check-prefixes=SOLVED,PICK10 %s
-; RUN: for f in %t/trunc/c/dp_*.json; do head -c $(( $(wc -c < $f) / 2 )) $f > %t/trunc/half.json && mv %t/trunc/half.json $f; done
+; RUN: %python -c "import os, sys; [os.truncate(p, os.path.getsize(p) // 2) for p in sys.argv[1:]]" %t/trunc/c/dp_*.json
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/trunc/c 2>&1 | FileCheck --check-prefixes=TRUNC,SOLVED,PICK10 %s
 ; RUN: %opt %t/noscale.ll %{pass} %{out0} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/trunc/c 2>&1 | FileCheck --check-prefixes=HIT,PICK10 %s
 
@@ -123,7 +127,9 @@
 
 ; Two concurrent compiles of different units into one cache keep both tables.
 ; RUN: mkdir %t/shared
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c 2> %t/shared/with.err & with=$!; %opt %t/noscale.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c 2> %t/shared/without.err; wait $with
+; RUN: %python %S/../Inputs/shell.py together \
+; RUN:   %t/shared/with.err %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c -- \
+; RUN:   %t/shared/without.err %opt %t/noscale.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c
 ; RUN: FileCheck --check-prefix=SOLVED %s < %t/shared/with.err
 ; RUN: FileCheck --check-prefix=SOLVED %s < %t/shared/without.err
 ; RUN: ls %t/shared/c/dp_*.json | count 2
@@ -136,8 +142,9 @@
 ; RUN: %{keys} -poseidon-profile-use=%S/../Inputs/piecewise_rewrite/profiles -poseidon-early-prune -poseidon-cache=%t/ids/c -poseidon-explain=%t/ids/hit -S -o /dev/null 2>&1 | FileCheck --check-prefix=IDS-HIT %s
 ; RUN: %python -c "import json, sys; print(*json.load(open(sys.argv[1]))['result']['applied'])" %t/ids/solve/tester.explain.json > %t/ids/solve.id
 ; RUN: FileCheck --check-prefix=IDS-ID %s < %t/ids/solve.id
-; RUN: FileCheck --check-prefix=IDS-EXPLAIN -DID=$(cat %t/ids/solve.id) %s < %t/ids/solve/tester.explain.json
-; RUN: FileCheck --check-prefix=IDS-EXPLAIN -DID=$(cat %t/ids/solve.id) %s < %t/ids/hit/tester.explain.json
+; RUN: sed 's/^/-DID=/' %t/ids/solve.id > %t/ids/solve.rsp
+; RUN: FileCheck --check-prefix=IDS-EXPLAIN @%t/ids/solve.rsp %s < %t/ids/solve/tester.explain.json
+; RUN: FileCheck --check-prefix=IDS-EXPLAIN @%t/ids/solve.rsp %s < %t/ids/hit/tester.explain.json
 
 ; IDS-SOLVE: Solving the DP for preprocess_tester.
 

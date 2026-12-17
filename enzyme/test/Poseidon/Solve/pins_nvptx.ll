@@ -23,7 +23,8 @@
 ; RUN: %{reprice} -poseidon-early-prune -poseidon-cache=%t/kinds/ord -poseidon-explain=%t/kinds/ex -poseidon-pin='A0_1,P0_0,M0_2' -S -poseidon-print -o %t/kinds/ord.ll > %t/kinds/ord.log 2>&1
 ; RUN: FileCheck --check-prefix=KINDS-ORD %s < %t/kinds/ord.log
 ; RUN: cat %t/kinds/ex/matmul_body.explain.json | FileCheck --check-prefix=KINDS-EXPLAIN %s
-; RUN: %{reprice} -poseidon-early-prune -poseidon-cache=%t/kinds/name "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/kinds/ord.log)" -S -poseidon-print -o %t/kinds/name.ll 2>&1 | FileCheck --check-prefix=KINDS-NAME %s
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/kinds/ord.log | sed 's/.*/"-poseidon-pin=&"/' > %t/kinds/ord.pin.rsp
+; RUN: %{reprice} -poseidon-early-prune -poseidon-cache=%t/kinds/name @%t/kinds/ord.pin.rsp -S -poseidon-print -o %t/kinds/name.ll 2>&1 | FileCheck --check-prefix=KINDS-NAME %s
 ; RUN: diff %t/kinds/ord.ll %t/kinds/name.ll
 ; RUN: not %{reprice} -poseidon-cache=%t/kinds/range_r -poseidon-pin='A9_0' -S -o /dev/null 2>&1 | FileCheck --check-prefix=KINDS-RANGE-R %s
 ; RUN: not %{reprice} -poseidon-cache=%t/kinds/range_pt -poseidon-pin='P9_0' -S -o /dev/null 2>&1 | FileCheck --check-prefix=KINDS-RANGE-PT %s
@@ -42,7 +43,8 @@
 ; and raises M0, and its pin given with the items reversed applies them in that
 ; order again.
 ; RUN: %{reprice} -poseidon-cache=%t/kinds/solve -poseidon-cost-budget=-0.952 -S -poseidon-print -o %t/kinds/solve.ll 2>&1 | tee %t/kinds/solve.log | FileCheck --check-prefix=KINDS-SOLVE %s
-; RUN: %{reprice} -poseidon-cache=%t/kinds/repin -poseidon-print "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/kinds/solve.log | awk -F, '{ for (i = NF; i > 1; --i) printf "%%s,", $i; print $1 }')" -S -o %t/kinds/repin.ll 2>&1 | FileCheck --check-prefix=KINDS-REPIN %s
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/kinds/solve.log | awk -F, '{ for (i = NF; i > 1; --i) printf "%%s,", $i; print $1 }' | sed 's/.*/"-poseidon-pin=&"/' > %t/kinds/solve.pin.rsp
+; RUN: %{reprice} -poseidon-cache=%t/kinds/repin -poseidon-print @%t/kinds/solve.pin.rsp -S -o %t/kinds/repin.ll 2>&1 | FileCheck --check-prefix=KINDS-REPIN %s
 ; RUN: diff %t/kinds/solve.ll %t/kinds/repin.ll
 
 ; KINDS-ORD: [poseidon] Selecting A0_1: (+ (- (sqrt (+ v0 1)) (sqrt v0)) (+ (+ (+ (sinh v1) (asinh v1)) (tan v1)) (asin v1))) -> (+.f64 (-.f64 (sqrt.f64 (+.f64 v0 #s(literal 1 binary64))) (sqrt.f64 v0)) (binary32->binary64 (+.f32 (+.f32 (+.f32 (sinh.f32 (binary64->binary32 v1)) (asinh.f32 (binary64->binary32 v1))) (tan.f32 (binary64->binary32 v1))) (asin.f32 (binary64->binary32 v1))))){{$}}
@@ -104,7 +106,8 @@
 ; and the unit's dispatch manifest is the same, without the tolerance.
 ; RUN: %{dev} -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/label/tau -poseidon-compilation-id=tcec -poseidon-tau=1e-7 -S -poseidon-print -o %t/label/tau.ll 2> %t/label/tau.err
 ; RUN: FileCheck --check-prefix=LABEL-TAU %s < %t/label/tau.err
-; RUN: %{dev} -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/label/pinned -poseidon-compilation-id=tcec -poseidon-print "-poseidon-pin=$(sed -n 's/^\[poseidon\] pin: //p' %t/label/tau.err | paste -sd, -)" -S -o %t/label/pinned.ll 2> %t/label/pinned.err
+; RUN: sed -n 's/^\[poseidon\] pin: //p' %t/label/tau.err | paste -sd, - | sed 's/.*/"-poseidon-pin=&"/' > %t/label/tau.pin.rsp
+; RUN: %{dev} -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/label/pinned -poseidon-compilation-id=tcec -poseidon-print @%t/label/tau.pin.rsp -S -o %t/label/pinned.ll 2> %t/label/pinned.err
 ; RUN: diff %t/label/tau.ll %t/label/pinned.ll
 ; RUN: diff %t/label/tau/launches_tcec_matmul.cu_*.json %t/label/pinned/launches_tcec_matmul.cu_*.json
 ; RUN: grep -E '^\[poseidon\] Applying solution for|^\[poseidon\] pin: |wrote descriptor' %t/label/tau.err > %t/label/tau.picks

@@ -1,13 +1,15 @@
 // REQUIRES: cpu-calibration, enzyme
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -### -c -x c++ %s 2>&1 | sed -n 's/.*"-target-cpu" "\([^"]*\)".*/\1/p' > %t/cpu
-// RUN: env XDG_CACHE_HOME=%t/xdg %poseidon_calibrate --cpu $(cat %t/cpu) --cpu-iterations=1000 | FileCheck --check-prefix=CAL -DCPU=$(cat %t/cpu) %s
-// RUN: cat %t/xdg/poseidon/cm_$(cat %t/cpu)_*.csv | FileCheck --check-prefix=CSV -DCPU=$(cat %t/cpu) %s
+// RUN: sed 's/^/--cpu=/' %t/cpu > %t/cpu.rsp
+// RUN: sed 's/^/-DCPU=/' %t/cpu > %t/check.rsp
+// RUN: env XDG_CACHE_HOME=%t/xdg %poseidon_calibrate @%t/cpu.rsp --cpu-iterations=1000 | FileCheck --check-prefix=CAL @%t/check.rsp %s
+// RUN: cat %t/xdg/poseidon/cm_*.csv | FileCheck --check-prefix=CSV @%t/check.rsp %s
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c %s -o %t/gen
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen > /dev/null
 // RUN: env XDG_CACHE_HOME=%t/xdg %poseidon_clangxx -O2 -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-enable-algebraic=0 -poseidon-enable-precision=1 -poseidon-print -poseidon-cache=%t/c -c %s -o %t/use.o 2>&1 | FileCheck --check-prefix=USE %s
-// RUN: env XDG_CACHE_HOME=%t/xdg %poseidon_calibrate --cpu $(cat %t/cpu) --check | FileCheck --check-prefix=CHECK -DCPU=$(cat %t/cpu) %s
-// RUN: not %poseidon_calibrate --cpu $(cat %t/cpu) --cpu-iterations=1000 --cpu-chain-only --out %t/chain.csv 2>&1 | FileCheck --check-prefix=FOLD %s
+// RUN: env XDG_CACHE_HOME=%t/xdg %poseidon_calibrate @%t/cpu.rsp --check | FileCheck --check-prefix=CHECK @%t/check.rsp %s
+// RUN: not %poseidon_calibrate @%t/cpu.rsp --cpu-iterations=1000 --cpu-chain-only --out %t/chain.csv 2>&1 | FileCheck --check-prefix=FOLD %s
 // RUN: test ! -e %t/chain.csv
 
 // poseidon-calibrate --cpu files a model of this host's default target-cpu in

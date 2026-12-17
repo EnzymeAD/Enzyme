@@ -7,7 +7,8 @@
 ; RUN: %{opt} -poseidon-tau=1e-3 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_floor_normal.csv -poseidon-cache=%t/normal 2>&1 | FileCheck --check-prefixes=PRICED,FLUSH --implicit-check-not=_operand_min, %s
 ; RUN: grep -v _operand_min, %cost_models/cm_sm_120_synthetic_floor_subnormal.csv > %t/cm_sm_120_absent.csv
 ; RUN: %{opt} -poseidon-tau=1e-3 -poseidon-cost-model=%t/cm_sm_120_absent.csv -poseidon-cache=%t/absent 2>&1 | FileCheck --check-prefixes=ABSENT,PRICED,KEEP %s
-; RUN: diff -r -x 'dp_*' -x 'launches_*' %t/subnormal %t/absent
+; RUN: rm -f %t/subnormal/dp_* %t/subnormal/launches_* %t/absent/dp_* %t/absent/launches_*
+; RUN: diff -r %t/subnormal %t/absent
 ; RUN: not grep '"operand min"' %t/subnormal/matmul_accuracy_*.json
 ; RUN: grep -h '"operand min"' %t/normal/matmul_accuracy_*.json | sort | FileCheck --check-prefix=KEY %s
 ; RUN: grep -v library_direct_operand_min,f16_f32, %cost_models/cm_sm_120_synthetic_floor_subnormal.csv > %t/cm_sm_120_partial.csv
@@ -16,7 +17,8 @@
 ; RUN: %if tcec-cumpsgemm %{ cp %cost_models/cm_sm_120_synthetic_floor_normal.csv %t/tcec_normal.csv && echo library_tcec_rel,fp16tcec,0.02734375 >> %t/tcec_normal.csv %}
 ; RUN: %if tcec-cumpsgemm %{ %{opt} -poseidon-tau=1e-6 -poseidon-cost-model=%t/tcec_subnormal.csv -poseidon-cache=%t/tcec-subnormal 2>&1 | FileCheck --check-prefix=TCEC-KEEP %s %}
 ; RUN: %if tcec-cumpsgemm %{ %{opt} -poseidon-tau=1e-6 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_tcec.csv -poseidon-cache=%t/tcec-absent 2>&1 | FileCheck --check-prefixes=TCEC-ABSENT,TCEC-KEEP %s %}
-; RUN: %if tcec-cumpsgemm %{ diff -r -x 'dp_*' -x 'launches_*' %t/tcec-subnormal %t/tcec-absent %}
+; RUN: %if tcec-cumpsgemm %{ rm -f %t/tcec-subnormal/dp_* %t/tcec-subnormal/launches_* %t/tcec-absent/dp_* %t/tcec-absent/launches_* %}
+; RUN: %if tcec-cumpsgemm %{ diff -r %t/tcec-subnormal %t/tcec-absent %}
 ; RUN: %if tcec-cumpsgemm %{ %{opt} -poseidon-tau=1e-6 -poseidon-cost-model=%t/tcec_normal.csv -poseidon-cache=%t/tcec-normal 2>&1 | FileCheck --check-prefix=TCEC-FLUSH %s %}
 ; RUN: %if tcec-cumpsgemm %{ cat %t/tcec-normal/matmul_accuracy_*.json | FileCheck --check-prefix=TCEC-KEY %s %}
 ; RUN: %if amdgpu-registered-target && rocm %{ cp %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile %t/hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~caa5c2a240f1bcf9.fpprofile %}
@@ -24,7 +26,8 @@
 ; RUN: %if amdgpu-registered-target && rocm %{ %{hip} -Xclang -mllvm -Xclang -poseidon-cache=%t/hip-normal -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx90a_synthetic_floor_normal.csv -o %t/hip-normal.co 2>&1 | FileCheck --check-prefixes=HIP,HIP-FLUSH --implicit-check-not=_operand_min, %s %}
 ; RUN: %if amdgpu-registered-target && rocm %{ grep -v _operand_min, %cost_models/cm_gfx90a_synthetic_floor_subnormal.csv > %t/cm_gfx90a_absent.csv %}
 ; RUN: %if amdgpu-registered-target && rocm %{ %{hip} -Xclang -mllvm -Xclang -poseidon-cache=%t/hip-absent -Xclang -mllvm -Xclang -poseidon-cost-model=%t/cm_gfx90a_absent.csv -o %t/hip-absent.co 2>&1 | FileCheck --check-prefixes=HIP-ABSENT,HIP,HIP-KEEP %s %}
-; RUN: %if amdgpu-registered-target && rocm %{ diff -r -x 'dp_*' -x 'launches_*' %t/hip-subnormal %t/hip-absent %}
+; RUN: %if amdgpu-registered-target && rocm %{ rm -f %t/hip-subnormal/dp_* %t/hip-subnormal/launches_* %t/hip-absent/dp_* %t/hip-absent/launches_* %}
+; RUN: %if amdgpu-registered-target && rocm %{ diff -r %t/hip-subnormal %t/hip-absent %}
 ; RUN: %if amdgpu-registered-target && rocm %{ grep -h '"operand min"' %t/hip-normal/matmul_accuracy_*.json | sort | FileCheck --check-prefix=HIP-KEY %s %}
 ; RUN: %if amdgpu-registered-target && rocm %{ grep -v library_direct_operand_min,bf16_f32, %cost_models/cm_gfx90a_synthetic_floor_normal.csv > %t/cm_gfx90a_partial.csv %}
 ; RUN: %if amdgpu-registered-target && rocm %{ %{hip} -Xclang -mllvm -Xclang -poseidon-cache=%t/hip-partial -Xclang -mllvm -Xclang -poseidon-cost-model=%t/cm_gfx90a_partial.csv -o %t/hip-partial.co 2>&1 | FileCheck --check-prefix=HIP-PARTIAL %s %}
