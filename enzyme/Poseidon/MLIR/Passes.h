@@ -10,10 +10,15 @@
 #ifndef POSEIDON_MLIR_PASSES_H
 #define POSEIDON_MLIR_PASSES_H
 
+#include "Dialect/Dialect.h"
+
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/Pass.h"
 
 namespace mlir::poseidon {
+
+// How poseidon-rewrite chooses among the candidates it can build.
+enum class CandidateChoice { Random, MostAccurate };
 
 #define GEN_PASS_DECL
 #include "Passes.h.inc"

@@ -256,6 +256,42 @@
     ],
     []
    ]
+  },
+  {
+   "name": "negation/0",
+   "status": "imp-start",
+   "prec": "binary64",
+   "bits": 64,
+   "output": "(neg.f64 (expm1.f64 (neg.f64 x0)))",
+   "cost-accuracy": [
+    [
+     1.0,
+     20.0
+    ],
+    [
+     1.1,
+     0.3
+    ],
+    []
+   ]
+  },
+  {
+   "name": "unary_minus/0",
+   "status": "imp-start",
+   "prec": "binary64",
+   "bits": 64,
+   "output": "(-.f64 (expm1.f64 (-.f64 x0)))",
+   "cost-accuracy": [
+    [
+     1.0,
+     20.0
+    ],
+    [
+     1.1,
+     0.3
+    ],
+    []
+   ]
   }
  ]
 }

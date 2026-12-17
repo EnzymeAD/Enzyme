@@ -7,8 +7,8 @@
 // RUN:   %s | FileCheck %s --check-prefix=SEED1
 
 // Each chain output is replaced by a candidate Herbie returned, chosen at
-// random among the ones the pass can build, and the old ops are erased. The
-// splat constants they used are left for -canonicalize to remove.
+// random among the ones the pass can build, and the old ops are erased, with
+// the splat constants only they used.
 
 // CHECK-LABEL: func.func @log_one_plus
 // CHECK-NOT:     math.log %
@@ -152,4 +152,30 @@ func.func @subnormal(%x: tensor<4xf64>) -> tensor<4xf64> {
   %0 = arith.mulf %x, %x : tensor<4xf64>
   %1 = arith.addf %0, %x : tensor<4xf64>
   return %1 : tensor<4xf64>
+}
+
+// Herbie writes negation as neg; FPCore's unary - reads the same.
+// CHECK-LABEL: func.func @negation
+// CHECK-NEXT:    %[[N:.*]] = arith.negf %arg0
+// CHECK-NEXT:    %[[E:.*]] = math.expm1 %[[N]]
+// CHECK-NEXT:    %[[R:.*]] = arith.negf %[[E]]
+// CHECK-NEXT:    return %[[R]]
+// CHECK-LABEL: func.func @unary_minus
+// CHECK-NEXT:    %[[N:.*]] = arith.negf %arg0
+// CHECK-NEXT:    %[[E:.*]] = math.expm1 %[[N]]
+// CHECK-NEXT:    %[[R:.*]] = arith.negf %[[E]]
+// CHECK-NEXT:    return %[[R]]
+func.func @negation(%x: tensor<4xf64>) -> tensor<4xf64> {
+  %one = arith.constant dense<1.0> : tensor<4xf64>
+  %0 = arith.negf %x : tensor<4xf64>
+  %1 = math.exp %0 : tensor<4xf64>
+  %2 = arith.subf %one, %1 : tensor<4xf64>
+  return %2 : tensor<4xf64>
+}
+func.func @unary_minus(%x: tensor<4xf64>) -> tensor<4xf64> {
+  %one = arith.constant dense<1.0> : tensor<4xf64>
+  %0 = arith.negf %x : tensor<4xf64>
+  %1 = math.exp %0 : tensor<4xf64>
+  %2 = arith.subf %one, %1 : tensor<4xf64>
+  return %2 : tensor<4xf64>
 }

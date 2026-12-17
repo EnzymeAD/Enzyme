@@ -78,6 +78,14 @@ func.func @split(%x: tensor<4xf64>) -> tensor<4xf64> {
   return %4 : tensor<4xf64>
 }
 
+// Negation is FPCore's unary -.
+func.func @negation(%x: tensor<4xf64>) -> tensor<4xf64> {
+  %0 = arith.negf %x : tensor<4xf64>
+  // expected-remark@below {{(FPCore (x0) :name "negation/0" :precision binary64 (exp (- x0)))}}
+  %1 = math.exp %0 : tensor<4xf64>
+  return %1 : tensor<4xf64>
+}
+
 // Not chains: one op alone, scalars, and integer tensors.
 func.func @not_chains(%x: tensor<4xf64>, %s: f64, %i: tensor<4xi32>) -> (tensor<4xf64>, f64, tensor<4xi32>) {
   %0 = math.exp %x : tensor<4xf64>

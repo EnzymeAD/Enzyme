@@ -176,6 +176,11 @@ if(ENZYME_FLANG AND LLVM_VERSION_MAJOR GREATER_EQUAL 24)
   set(ENZYME_MLIR ON CACHE BOOL "Build enzyme mlir plugin" FORCE)
 endif()
 
+# poseidon-profile builds enzyme.autodiff, of Enzyme's MLIR dialect.
+if(ENZYME_POSEIDON AND POSEIDON_MLIR)
+  set(ENZYME_MLIR ON CACHE BOOL "Build enzyme mlir plugin" FORCE)
+endif()
+
 # Enzyme's MLIR plugin and Poseidon's MLIR tool are built against the same
 # MLIR, found here once.
 if(ENZYME_MLIR OR (ENZYME_POSEIDON AND POSEIDON_MLIR))
