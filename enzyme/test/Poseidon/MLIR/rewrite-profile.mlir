@@ -19,7 +19,7 @@ func.func @sqrt_difference(%x: tensor<4xf64>) -> tensor<4xf64> {
   %1 = math.sqrt %0 : tensor<4xf64>
   %2 = math.sqrt %x : tensor<4xf64>
   // expected-remark@below {{(FPCore (x0) :name "sqrt_difference/0" :precision binary64 :pre (<= 1.0e+8 x0 1.0e+15) (- (sqrt (+ x0 1)) (sqrt x0)))}}
-  // expected-remark@below {{poseidon-rewrite: sqrt_difference/0: SumSens 0.00025, SumGrad -4, SumAbsGrad 4}}
+  // expected-remark@below {{poseidon-rewrite: sqrt_difference/0: SumSens 0.00025, SumGrad -4, SumAbsGrad 4, NonFinite 0}}
   %3 = arith.subf %1, %2 : tensor<4xf64>
   return %3 : tensor<4xf64>
 }
@@ -28,7 +28,7 @@ func.func @sqrt_difference(%x: tensor<4xf64>) -> tensor<4xf64> {
 func.func @two_inputs(%x: tensor<4xf32>, %y: tensor<4xf32>) -> tensor<4xf32> {
   %0 = arith.mulf %x, %y : tensor<4xf32>
   // expected-remark@below {{(FPCore (x0 x1) :name "two_inputs/0" :precision binary32 :pre (and (<= -1.5 x0 2.5) (<= 0.100000001 x1 4)) (+ (* x0 x1) x0))}}
-  // expected-remark@below {{poseidon-rewrite: two_inputs/0: SumSens 1, SumGrad 1, SumAbsGrad 1}}
+  // expected-remark@below {{poseidon-rewrite: two_inputs/0: SumSens 1, SumGrad 1, SumAbsGrad 1, NonFinite 0}}
   %1 = arith.addf %0, %x : tensor<4xf32>
   return %1 : tensor<4xf32>
 }
@@ -59,6 +59,17 @@ func.func @unobserved(%x: tensor<4xf64>) -> tensor<4xf64> {
   // expected-remark@below {{poseidon-rewrite: unobserved/0: no result depends on it; left as is}}
   %1 = math.log %0 : tensor<4xf64>
   return %1 : tensor<4xf64>
+}
+
+// An output whose every element overflows sums to no sensitivity, but the
+// results depend on it.
+func.func @overflowing(%x: tensor<4xf64>) -> tensor<4xf64> {
+  %0 = math.exp %x : tensor<4xf64>
+  %1 = math.sqrt %x : tensor<4xf64>
+  // expected-remark@below {{(FPCore (x0) :name "overflowing/0" :precision binary64 :pre (<= 710 x0 714) (/ (exp x0) (sqrt x0)))}}
+  // expected-remark@below {{poseidon-rewrite: overflowing/0: SumSens 0, SumGrad 0, SumAbsGrad 0, NonFinite 4}}
+  %2 = arith.divf %0, %1 : tensor<4xf64>
+  return %2 : tensor<4xf64>
 }
 
 // -----

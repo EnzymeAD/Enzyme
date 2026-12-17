@@ -230,6 +230,9 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
     // The statistics LLVM Poseidon's profiler folds from an instruction's
     // value v and adjoint g at each execution, here each element, where both
     // are finite: SumSens = sum |g v|, SumGrad = sum g, SumAbsGrad = sum |g|.
+    // NonFinite counts the elements left out where g is not 0, so that a
+    // SumAbsGrad of 0 says that no result depends on the output only when
+    // NonFinite is 0 too.
     Value output = core.output;
     Location loc = output.getLoc();
     auto type = cast<RankedTensorType>(output.getType());
@@ -244,20 +247,32 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
     Value counted = vocabulary.buildAnd(
         builder, loc, finite(magnitude),
         finite(poseidon::buildFPCoreOp(builder, loc, fabs, output)));
-    auto sum = [&](Value x) {
-      x = vocabulary.buildSelect(builder, loc, counted, x, zero);
+    auto total = [&](Value x) {
       if (type.getRank() == 0)
         return x;
       return vocabulary.buildReduce(builder, loc,
                                     poseidon::FPCoreReduction::Sum, x);
     };
+    auto sum = [&](Value x) {
+      return total(vocabulary.buildSelect(builder, loc, counted, x, zero));
+    };
     Value sens = poseidon::buildFPCoreOp(
         builder, loc, fabs,
         poseidon::buildFPCoreOp(builder, loc, mul, {adjoint, output}));
+    auto nonFinite = [&] {
+      Value influenced = vocabulary.buildSelect(
+          builder, loc,
+          vocabulary.buildCompare(builder, loc, poseidon::FPCoreComparison::NE,
+                                  adjoint, zero),
+          splat(builder, loc, vocabulary, type, 1.0), zero);
+      return total(
+          vocabulary.buildSelect(builder, loc, counted, zero, influenced));
+    };
     for (auto [value, statistic] :
          {std::make_pair(sum(sens), "SumSens"),
           std::make_pair(sum(adjoint), "SumGrad"),
-          std::make_pair(sum(magnitude), "SumAbsGrad")}) {
+          std::make_pair(sum(magnitude), "SumAbsGrad"),
+          std::make_pair(nonFinite(), "NonFinite")}) {
       results.push_back(value);
       attrs.push_back(profileAttrs(builder, core.name,
                                    {{"poseidon.sensitivity", statistic}}));

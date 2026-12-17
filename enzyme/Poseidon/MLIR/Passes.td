@@ -29,12 +29,12 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     the range of each of its inputs as its :pre, so that Herbie samples where
     the program runs. The file maps each core's name to its "ranges", an
     object from input name to [min, max], and its "sensitivity", the SumSens,
-    SumGrad and SumAbsGrad poseidon-profile describes, e.g. {"f/0":
-    {"ranges": {"x0": [1e8, 1e15]}, "sensitivity": {"SumSens": 2.5,
-    "SumGrad": -4, "SumAbsGrad": 4}}}, where a number may also be one of
-    "inf", "-inf" and "nan". A core with an input that takes one value, or
-    not only finite ones, or with a SumAbsGrad of 0, which no result depends
-    on, is left as is.
+    SumGrad, SumAbsGrad and NonFinite poseidon-profile describes, e.g.
+    {"f/0": {"ranges": {"x0": [1e8, 1e15]}, "sensitivity": {"SumSens": 2.5,
+    "SumGrad": -4, "SumAbsGrad": 4, "NonFinite": 0}}}, where a number may
+    also be one of "inf", "-inf" and "nan". A core with an input that takes
+    one value, or not only finite ones, or with a SumAbsGrad and a NonFinite
+    of 0, which no result depends on, is left as is.
   }];
   let options = [
     Option<"remarkFPCore", "remark-fpcore", "bool", /*default=*/"false",
@@ -91,7 +91,8 @@ def PoseidonProfilePass : Pass<"poseidon-profile", "ModuleOp"> {
     name. Then the statistics LLVM Poseidon's profiler keeps of an
     instruction's adjoint g and value v, here over the elements of the core's
     output where both are finite: SumSens, the sum of |g v|; SumGrad, the sum
-    of g; and SumAbsGrad, the sum of |g|; each with poseidon.sensitivity, the
+    of g; and SumAbsGrad, the sum of |g|. Then NonFinite, the number of the
+    other elements, where g is not 0. Each has poseidon.sensitivity, the
     statistic's name. All are 0-d tensors with poseidon.core, the core's
     name. Running the function gives the profile poseidon-rewrite reads.
 

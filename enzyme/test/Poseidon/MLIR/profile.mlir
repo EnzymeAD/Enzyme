@@ -20,13 +20,15 @@
 // CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/0", poseidon.sensitivity = "SumSens"},
 // CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/0", poseidon.sensitivity = "SumGrad"},
 // CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/0", poseidon.sensitivity = "SumAbsGrad"},
+// CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/0", poseidon.sensitivity = "NonFinite"},
 // CHECK-SAME:    tensor<f64> {poseidon.bound = "min", poseidon.core = "two_outputs/1", poseidon.input = "x0"},
 // CHECK-SAME:    tensor<f64> {poseidon.bound = "max", poseidon.core = "two_outputs/1", poseidon.input = "x0"},
 // CHECK-SAME:    tensor<f64> {poseidon.bound = "min", poseidon.core = "two_outputs/1", poseidon.input = "x1"},
 // CHECK-SAME:    tensor<f64> {poseidon.bound = "max", poseidon.core = "two_outputs/1", poseidon.input = "x1"},
 // CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/1", poseidon.sensitivity = "SumSens"},
 // CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/1", poseidon.sensitivity = "SumGrad"},
-// CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/1", poseidon.sensitivity = "SumAbsGrad"})
+// CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/1", poseidon.sensitivity = "SumAbsGrad"},
+// CHECK-SAME:    tensor<f64> {poseidon.core = "two_outputs/1", poseidon.sensitivity = "NonFinite"})
 // CHECK:         %[[V0:.*]] = math.sqrt
 // CHECK:         %[[V1:.*]] = arith.addf
 // CHECK:         %[[D0:.*]] = arith.constant dense<0.000000e+00> : tensor<8xf64>
@@ -62,13 +64,20 @@
 // CHECK:         %[[SUMGRAD:.*]] = linalg.reduce ins(%[[GRAD]]
 // CHECK:         %[[ABSGRAD:.*]] = arith.select %[[OK]], %[[ABSG]], %[[ZERO]]
 // CHECK:         %[[SUMABSGRAD:.*]] = linalg.reduce ins(%[[ABSGRAD]]
+// The other elements count where the adjoint is not 0.
+// CHECK:         %[[NZ:.*]] = arith.cmpf une, %[[G]]#0, %[[ZERO]]
+// CHECK:         %[[ONE:.*]] = arith.constant dense<1.000000e+00> : tensor<8xf64>
+// CHECK:         %[[INFLUENCED:.*]] = arith.select %[[NZ]], %[[ONE]], %[[ZERO]]
+// CHECK:         %[[LEFTOUT:.*]] = arith.select %[[OK]], %[[ZERO]], %[[INFLUENCED]]
+// CHECK:         %[[NONFINITE:.*]] = linalg.reduce ins(%[[LEFTOUT]]
 // CHECK:         math.absf %[[G]]#1
 // CHECK:         math.absf %[[V1]]
 // CHECK:         %[[SUMSENS1:.*]] = linalg.reduce
 // CHECK:         %[[SUMGRAD1:.*]] = linalg.reduce
 // CHECK:         %[[SUMABSGRAD1:.*]] = linalg.reduce
+// CHECK:         %[[NONFINITE1:.*]] = linalg.reduce
 // CHECK-NOT:     linalg.reduce
-// CHECK:         return %[[V0]], %[[V1]], %[[XMIN]], %[[XMAX]], %[[YMIN]], %[[YMAX]], %[[SUMSENS]], %[[SUMGRAD]], %[[SUMABSGRAD]], %[[XMIN]], %[[XMAX]], %[[YMIN]], %[[YMAX]], %[[SUMSENS1]], %[[SUMGRAD1]], %[[SUMABSGRAD1]] :
+// CHECK:         return %[[V0]], %[[V1]], %[[XMIN]], %[[XMAX]], %[[YMIN]], %[[YMAX]], %[[SUMSENS]], %[[SUMGRAD]], %[[SUMABSGRAD]], %[[NONFINITE]], %[[XMIN]], %[[XMAX]], %[[YMIN]], %[[YMAX]], %[[SUMSENS1]], %[[SUMGRAD1]], %[[SUMABSGRAD1]], %[[NONFINITE1]] :
 func.func @two_outputs(%x: tensor<8xf64>, %y: tensor<8xf64>) -> (tensor<8xf64>, tensor<8xf64>) {
   %0 = arith.mulf %x, %y : tensor<8xf64>
   %1 = math.sqrt %0 : tensor<8xf64>
@@ -79,12 +88,14 @@ func.func @two_outputs(%x: tensor<8xf64>, %y: tensor<8xf64>) -> (tensor<8xf64>, 
 // A 0-d tensor is its own range and its own sum. A splat constant is not an
 // input.
 // CHECK-LABEL: func.func @scalar
-// CHECK-SAME:    -> (tensor<f32>, tensor<f32> {poseidon.bound = "min", poseidon.core = "scalar/0", poseidon.input = "x0"}, tensor<f32> {poseidon.bound = "max", poseidon.core = "scalar/0", poseidon.input = "x0"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumSens"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumGrad"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumAbsGrad"})
+// CHECK-SAME:    -> (tensor<f32>, tensor<f32> {poseidon.bound = "min", poseidon.core = "scalar/0", poseidon.input = "x0"}, tensor<f32> {poseidon.bound = "max", poseidon.core = "scalar/0", poseidon.input = "x0"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumSens"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumGrad"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "SumAbsGrad"}, tensor<f32> {poseidon.core = "scalar/0", poseidon.sensitivity = "NonFinite"})
 // CHECK-NOT:     linalg.reduce
 // CHECK:         %[[SENS:.*]] = arith.select
 // CHECK:         %[[GRAD:.*]] = arith.select
 // CHECK:         %[[ABSGRAD:.*]] = arith.select
-// CHECK:         return %{{.*}}, %arg0, %arg0, %[[SENS]], %[[GRAD]], %[[ABSGRAD]] :
+// CHECK:         arith.select
+// CHECK:         %[[NONFINITE:.*]] = arith.select
+// CHECK:         return %{{.*}}, %arg0, %arg0, %[[SENS]], %[[GRAD]], %[[ABSGRAD]], %[[NONFINITE]] :
 func.func @scalar(%x: tensor<f32>) -> tensor<f32> {
   %one = arith.constant dense<1.0> : tensor<f32>
   %0 = arith.addf %one, %x : tensor<f32>

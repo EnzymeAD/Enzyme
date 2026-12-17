@@ -306,7 +306,7 @@ struct InputRange {
 // What poseidon-profile measures of one core.
 struct CoreProfile {
   llvm::StringMap<InputRange> ranges;
-  double sumSens, sumGrad, sumAbsGrad;
+  double sumSens, sumGrad, sumAbsGrad, nonFinite;
 };
 
 using Profile = llvm::StringMap<CoreProfile>;
@@ -365,7 +365,8 @@ std::optional<Profile> parseProfile(StringRef text, std::string &error) {
     for (auto [statistic, field] :
          {std::make_pair("SumSens", &CoreProfile::sumSens),
           std::make_pair("SumGrad", &CoreProfile::sumGrad),
-          std::make_pair("SumAbsGrad", &CoreProfile::sumAbsGrad)}) {
+          std::make_pair("SumAbsGrad", &CoreProfile::sumAbsGrad),
+          std::make_pair("NonFinite", &CoreProfile::nonFinite)}) {
       std::optional<double> number = readNumber(sensitivity->get(statistic));
       if (!number) {
         error = name.str() + " has no " + statistic;
@@ -672,7 +673,7 @@ struct PoseidonRewrite
             return signalPassFailure();
           }
           core = &it->second;
-          if (core->sumAbsGrad == 0) {
+          if (core->sumAbsGrad == 0 && core->nonFinite == 0) {
             emitRemark(output.getLoc())
                 << "poseidon-rewrite: " << name
                 << ": no result depends on it; left as is";
@@ -692,10 +693,11 @@ struct PoseidonRewrite
           if (core)
             emitRemark(output.getLoc()) << llvm::formatv(
                 "poseidon-rewrite: {0}: SumSens {1}, SumGrad {2}, SumAbsGrad "
-                "{3}",
+                "{3}, NonFinite {4}",
                 name, llvm::format("%g", core->sumSens),
                 llvm::format("%g", core->sumGrad),
-                llvm::format("%g", core->sumAbsGrad));
+                llvm::format("%g", core->sumAbsGrad),
+                llvm::format("%g", core->nonFinite));
         }
         sent.push_back({&chain, output, std::move(name)});
       }
