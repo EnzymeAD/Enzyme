@@ -313,6 +313,26 @@ dtrsm_(const char *side, const char *uplo, const char *trans, const char *diag,
 }
 
 __attribute__((noinline)) void
+dtrsv_(const char *uplo, const char *trans, const char *diag, const int *n,
+       const double *A, const int *lda, double *x, const int *incx,
+       size_t uplo_len, size_t trans_len, size_t diag_len) {
+  (void)uplo_len;
+  (void)trans_len;
+  (void)diag_len;
+  if (*n <= 0)
+    return;
+  double *v = (double *)malloc((size_t)(*n) * sizeof(double));
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_dtrsm_impl(/*colMajor=*/1, /*left=*/1, is_char_eq(*uplo, 'L'),
+                 !is_char_eq(*trans, 'N'), is_char_eq(*diag, 'U'), *n, 1, 1.0,
+                 A, *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+  free(v);
+}
+
+__attribute__((noinline)) void
 dtrtrs_(const char *uplo, const char *trans, const char *diag, const int *n,
         const int *nrhs, const double *A, const int *lda, double *B,
         const int *ldb, int *info, size_t uplo_len, size_t trans_len,
@@ -614,6 +634,23 @@ ztrtrs_(const char *uplo, const char *trans, const char *diag, const int *n_p,
   }
 }
 
+__attribute__((noinline)) void
+ztrsv_(const char *uplo, const char *trans, const char *diag, const int *n_p,
+       const zcomplex *A, const int *lda_p, zcomplex *x, const int *incx_p,
+       size_t uplo_len, size_t trans_len, size_t diag_len) {
+  int n = *n_p, incx = *incx_p, nrhs = 1, info = 0;
+  if (n <= 0)
+    return;
+  zcomplex *v = (zcomplex *)malloc((size_t)n * sizeof(zcomplex));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ztrtrs_(uplo, trans, diag, n_p, &nrhs, A, lda_p, v, n_p, &info, uplo_len,
+          trans_len, diag_len);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
+}
+
 // ============================================================================
 // Standard i32-enum CBLAS implementations (ColMajor and RowMajor)
 // ============================================================================
@@ -687,6 +724,27 @@ __attribute__((noinline)) void cblas_dtrsm(int layout, int side, int uplo,
   ref_dtrsm_impl(layout == CblasColMajor, side == CblasLeft, uplo == CblasLower,
                  trans != CblasNoTrans, diag == CblasUnit, m, n, alpha, A, lda,
                  B, ldb);
+}
+
+__attribute__((noinline)) void cblas_dtrsv(int layout, int uplo, int trans,
+                                           int diag, int n, const double *A,
+                                           int lda, double *x, int incx) {
+  assert(layout == CblasRowMajor || layout == CblasColMajor);
+  assert(uplo == CblasUpper || uplo == CblasLower);
+  assert(trans == CblasNoTrans || trans == CblasTrans ||
+         trans == CblasConjTrans);
+  assert(diag == CblasNonUnit || diag == CblasUnit);
+  if (n <= 0)
+    return;
+  int cm = (layout == CblasColMajor);
+  double *v = (double *)malloc((size_t)n * sizeof(double));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrsm_impl(cm, /*left=*/1, uplo == CblasLower, trans != CblasNoTrans,
+                 diag == CblasUnit, n, 1, 1.0, A, lda, v, cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
 }
 
 __attribute__((noinline)) void cblas_dtrtrs(int layout, int uplo, int trans,
@@ -870,6 +928,27 @@ __attribute__((noinline)) int cublasDtrsm_v2(void *handle, int side, int uplo,
   ref_dtrsm_impl(/*colMajor=*/1, side == CUBLAS_SIDE_LEFT,
                  uplo == CUBLAS_FILL_MODE_LOWER, trans != CUBLAS_OP_N,
                  diag == CUBLAS_DIAG_UNIT, m, n, *alpha_p, A, lda, B, ldb);
+  return 0;
+}
+
+__attribute__((noinline)) int cublasDtrsv_v2(void *handle, int uplo, int trans,
+                                             int diag, int n, const double *A,
+                                             int lda, double *x, int incx) {
+  (void)handle;
+  assert(uplo == CUBLAS_FILL_MODE_LOWER || uplo == CUBLAS_FILL_MODE_UPPER);
+  assert(trans == CUBLAS_OP_N || trans == CUBLAS_OP_T || trans == CUBLAS_OP_C);
+  assert(diag == CUBLAS_DIAG_NON_UNIT || diag == CUBLAS_DIAG_UNIT);
+  if (n <= 0)
+    return 0;
+  double *v = (double *)malloc((size_t)n * sizeof(double));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrsm_impl(/*colMajor=*/1, /*left=*/1, uplo == CUBLAS_FILL_MODE_LOWER,
+                 trans != CUBLAS_OP_N, diag == CUBLAS_DIAG_UNIT, n, 1, 1.0, A,
+                 lda, v, n);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
   return 0;
 }
 

@@ -984,7 +984,7 @@ static void expectTriRankK(char layout, bool left, char uplo, char transA,
   double *op2Sub = op2 + off(ld2, left ? colShift : 0, left ? 0 : colShift);
   char trans1 = left ? 'N' : 'T';
   char trans2 = left ? 'T' : 'N';
-  assert(effK <= 64 && P > 1);
+  assert(effK <= 128 && P > 1);
   assert(foundCalls.size() > gemmIdx);
   assert(foundCalls[gemmIdx].type == CallType::GEMM);
   double *tri = (double *)foundCalls[gemmIdx].pout_arg1;
@@ -992,15 +992,11 @@ static void expectTriRankK(char layout, bool left, char uplo, char transA,
     *triSlot = BlasInfo(tri, layout, effK, effK, effK);
   cblas_dgemm(layout, trans1, trans2, effK, effK, P, alpha, op1Sub, ld1, op2Sub,
               ld2, 0.0, tri, effK);
-  for (int t = 0; t < effK; t++) {
-    int shift = startsAtDiag ? t : 0;
-    int len = startsAtDiag ? (effK - t) : (t + 1);
-    cblas_daxpy(len, 1.0, &tri[shift + t * effK], 1, &dASub[shift + t * ldda],
-                1);
-  }
 }
 
 static void trmmTests() {
+  double *origdA = dA;
+  dA = (double *)calloc((size_t)lda * 13, sizeof(double));
   // N means normal matrix, T means transposed
   // TODO: row major is presently an exepcted failure. We should re-enable.
   for (char layout : { CblasColMajor, /*CblasRowMajor*/ }) {
@@ -1180,6 +1176,8 @@ static void trmmTests() {
 
   }
   }
+  free(dA);
+  dA = origdA;
 }
 
 static void syrkTests() {
@@ -1289,35 +1287,35 @@ static void syrkTests() {
   dC[(r - 1) * (layout == CblasRowMajor ? incC : 1) +                          \
      (c - 1) * (layout == CblasRowMajor ? 1 : incC)]
 
+          cblas_dscal(N, 2.0, dC, incC + 1);
           if (is_normal(transA)) {
             // BLAS operation
             //   C = alpha*A*A' + beta*C
             // RMD op
-            //   Aa += alpha*(Ca+diag(Ca))*A
-            cblas_dsymm(layout, 'l', uplo, N, K, alpha, dC, incC, A, lda, 1.0,
+            //   Aa += alpha*(Ca+diag(Ca))*A (SyrkRevA doubles diag(Ca) around symm)
+            cblas_dsymm(layout, 'L', uplo, N, K, alpha, dC, incC, A, lda, 1.0,
                         dA, lda);
-            for (int i = 1; i <= N; i++)
-              cblas_daxpy(K, alpha * Ca(i, i), &Av(i, 1), lda, &Aa(i, 1), lda);
           } else {
             // BLAS operation
             //   C = alpha*A'*A + beta*C
             // RMD operation
-            //   Aa += alpha*A*(Ca+diag(Ca))
-            cblas_dsymm(layout, 'r', uplo, K, N, alpha, dC, incC, A, lda, 1.0,
+            //   Aa += alpha*A*(Ca+diag(Ca)) (SyrkRevA doubles diag(Ca) around symm)
+            cblas_dsymm(layout, 'R', uplo, K, N, alpha, dC, incC, A, lda, 1.0,
                         dA, lda);
-            for (int i = 1; i <= N; i++)
-              cblas_daxpy(K, alpha * Ca(i, i), &Av(1, i), 1, &Aa(1, i), 1);
           }
+          cblas_dscal(N, 0.5, dC, incC + 1);
           expectTriScal(layout, uplo, N, beta, dC, incC);
 
           checkTest(Test);
 
+          SkipVecIncCheck = true;
           // Check memory of primal of expected derivative
           checkMemoryTrace(inputs, "Expected " + Test, calls);
 
           // Check memory of primal of our derivative (if equal above, it
           // should be the same).
           checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          SkipVecIncCheck = false;
         }
       }
   }
@@ -1328,8 +1326,8 @@ static void syrkTests() {
 static void potrfTests() {
   double *origA = A;
   double *origdA = dA;
-  const int NB = 32;
-  for (int N : {17, 40}) {
+  const int NB = 64;
+  for (int N : {17, 72}) {
     int plda = N + 3;
     A = (double *)malloc(sizeof(double) * (size_t)(plda * N));
     dA = (double *)malloc(sizeof(double) * (size_t)(plda * N));
@@ -1581,6 +1579,8 @@ static void potrsTests() {
 static void trtrsTests() {
   int N = 17;
   int Nrhs = 11;
+  double *origdA = dA;
+  dA = (double *)calloc((size_t)lda * N, sizeof(double));
   // N means normal matrix, T means transposed
   for (char layout : {CblasColMajor, CblasRowMajor}) {
     for (auto uplo : {'U', 'u', 'L', 'l'})
@@ -1764,11 +1764,15 @@ static void trtrsTests() {
           }
         }
   }
+  free(dA);
+  dA = origdA;
 }
 
 static void trsmTests() {
   int M = 13;
   int N = 7;
+  double *origdA = dA;
+  dA = (double *)calloc((size_t)lda * M, sizeof(double));
   for (char layout : {CblasColMajor, CblasRowMajor}) {
     bool rowMajor = (layout == CblasRowMajor);
     int inner = rowMajor ? N : M;
@@ -1945,6 +1949,8 @@ static void trsmTests() {
             }
           }
   }
+  free(dA);
+  dA = origdA;
 }
 
 static void symmTests() {

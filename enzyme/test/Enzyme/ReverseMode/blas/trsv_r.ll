@@ -138,13 +138,13 @@ entry:
 ; CHECK: define internal void @[[OW]](
 ; CHECK: call void @dtrsv_64_(ptr %uplo, ptr %trans, ptr %diag, ptr %n, ptr %A, ptr %lda, ptr %x, ptr %incx, i64 1, i64 1, i64 1)
 ; CHECK: %avld.uplo = load i8, ptr %uplo
-; CHECK: %cache.A = {{(tail )?}}call {{.*}}@malloc(
-; CHECK: %cache.x = {{(tail )?}}call {{.*}}@malloc(
+; CHECK: %[[cacheA:.+]] = {{(tail )?}}call {{.*}}@malloc(
+; CHECK: %[[cachex:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: store i8 76, ptr %uplo
 ; CHECK: call void @dtrsv_64_(
 ; CHECK: call void @daxpy_64_(
-; CHECK: {{(tail )?}}call void @free(ptr nonnull %cache.A)
-; CHECK: {{(tail )?}}call void @free(ptr nonnull %cache.x)
+; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[cacheA]])
+; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[cachex]])
 ; CHECK: ret void
 
 ; CHECK: define internal void @[[JL]](

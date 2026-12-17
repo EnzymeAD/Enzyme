@@ -1079,7 +1079,7 @@ static void syrkTests() {
 static void potrfTests() {
   double *origA = A;
   double *origdA = dA;
-  for (int N : {17, 40}) {
+  for (int N : {17, 72}) {
     int plda = N + 3;
     A = (double *)malloc(sizeof(double) * (size_t)(plda * N));
     dA = (double *)malloc(sizeof(double) * (size_t)(plda * N));
@@ -1120,7 +1120,7 @@ static void potrfTests() {
         init();
 
         my_potrf(layout, uplo, N, A, plda);
-        const int NB = 32;
+        const int NB = 64;
         if (N > NB) {
           int rem = N - NB;
           assert(foundCalls.size() >= 2);

@@ -79,7 +79,7 @@ define void @active_rt(ptr %uplo, ptr %n, ptr %nrhs, ptr %A, ptr %dA, ptr %lda, 
 ; CHECK: define internal void @[[OW]](
 ; CHECK: call void @dpotrs_64_(
 ; CHECK: %avld.uplo = load i8, ptr %uplo
-; CHECK: %cache.B = {{(tail )?}}call {{.*}}@malloc(
+; CHECK: %[[cacheB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: store double 0.000000e+00, ptr %B
 ; CHECK: store i8 85, ptr %uplo
 ; CHECK: ret void
