@@ -103,7 +103,8 @@ void launch_site(const double *x, double *y, int n) {
 // PKGDEV: %[[DYI:[0-9]+]] = getelementptr inbounds [8 x i8], ptr %[[PDYP]], i64
 // DEV: %[[G:[0-9]+]] = load double, ptr {{(addrspace\(1\) )?}}%[[DYI]], align 8
 // DEV: store double 0.000000e+00, ptr {{(addrspace\(1\) )?}}%[[DYI]], align 8
-// DEV: %[[R2:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[T]], double %[[A]], double 1.000000e+00)
+// DEV: %[[TR:[0-9]+]] = call fastcc double @__poseidon_probe_preprocess__Z4sitePKdPdi_poseidon_body_0(double %[[T]])
+// DEV-NEXT: %[[R2:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[TR]], double %[[A]], double 1.000000e+00)
 // DEV: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @[[SITE]] to ptr), i64 1, double %[[R2]], double %[[G]])
 // DEV: %[[GT:[0-9]+]] = fmul fast double %[[G]], %[[A]]
 // DEV: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @[[SITE]] to ptr), i64 0, double %[[T]], double %[[GT]])
@@ -118,4 +119,4 @@ void launch_site(const double *x, double *y, int n) {
 // PKGENZYME-DAG: {{ }}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fpass-plugin={{[^ ]+}}/Poseidon-{{[0-9]+}}.so {{(-Xclang -load -Xclang [^ ]+ )?}}-ffp-contract=on -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so {{(-Xclang -load -Xclang [^ ]+ )?}}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
 
 // DEFERRED-PKG: FAILED: {{(\[code=[0-9]+\] )?}}CMakeFiles/{{k|k_rdc}}.dir/k.cpp.o
-// DEFERRED-PKG: k.cpp:[[@LINE-79]]:28: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1)
+// DEFERRED-PKG: k.cpp:[[@LINE-80]]:28: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1)

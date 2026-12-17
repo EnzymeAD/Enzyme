@@ -46,11 +46,8 @@ template __attribute__((global)) void stage<FIT>(const double *, double *);
 // WRITTEN: define {{.*}}void @_Z5stageILi6144EEvPKdPd(
 // IR: @[[SHADOW:_ZZ5stageILi[0-9]+EEvPKdPdE3buf_shadow]] = {{.*}}addrspace(3) global {{\[}}[[FIT]] x double] undef,
 // IR: @_ZZ5stageILi[[FIT]]EEvPKdPdE3buf = {{.*}}addrspace(3) global {{\[}}[[FIT]] x double] undef, {{.*}}!enzyme_shadow ![[SHMD:[0-9]+]]{{$}}
-// The NVPTX kernel calls the derivative; the AMDGPU inliner folds it into the
-// kernel.
+// The inliner folds the derivative into the kernel.
 // IR-NVPTX: define {{.*}}ptx_kernel void @_Z5stageILi[[FIT]]EEvPKdPd(
-// IR-NVPTX-NEXT: call {{.*}}void @diffepreprocess__Z5stageILi[[FIT]]EEvPKdPd_poseidon_body(
-// IR-NVPTX: define internal {{.*}}void @diffepreprocess__Z5stageILi[[FIT]]EEvPKdPd_poseidon_body(
 // IR-AMDGPU: define {{.*}}amdgpu_kernel void @_Z5stageILi[[FIT]]EEvPKdPd(
 // IR: call void @llvm.memset.p3.i64(ptr addrspace(3) {{.*}}@[[SHADOW]], i8 0, i64 [[BYTES]], i1 false)
 // IR: call void @__poseidon_device_log_value(

@@ -106,12 +106,13 @@ POSEIDON_OPTIMIZE __global__ void wave(float *o, const float *a, int n) {
 // CALLS-AMDGPU: %[[SIN:[0-9]+]] = call {{.*}}double @__ocml_sin_f64(double {{(noundef )?}}%[[X]])
 // CALLS-AMDGPU-NEXT: %[[SINP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[SIN]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 9, double %[[SINP]], i64 1,
-// CALLS-AMDGPU: call {{.*}}double @__ocml_exp_f64(double %[[NEG]])
+// CALLS-AMDGPU: %[[NEGR:[0-9]+]] = call fastcc double @__poseidon_probe_preprocess__Z4wavePdPKdi_poseidon_body_1(double %[[NEG]])
+// CALLS-AMDGPU-NEXT: call {{.*}}double @__ocml_exp_f64(double %[[NEGR]])
 // CALLS-AMDGPU: call {{.*}}double @__ocml_cos_f64(double %[[X]])
 // CALLS-AMDGPU: call {{.*}}double @__ocml_pow_f64(double %[[X]], double 5.000000e-01)
 // CALLS-AMDGPU: call {{.*}}double @__ocml_sin_f64(double %[[X]])
 // CALLS-AMDGPU: %[[DXP:[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) %[[DAG]], i64 %[[I]]
-// CALLS-AMDGPU-NEXT: atomicrmw fadd ptr addrspace(1) %[[DXP]], double %{{[0-9]+}} monotonic
+// CALLS-AMDGPU-NEXT: atomicrmw fadd ptr addrspace(1) %[[DXP]], double %{{[0-9]+}} syncscope("agent") monotonic
 // CALLS-AMDGPU: {{^}}}
 // PROFILED-AMDGPU: {{^}}[poseidon] _Z4wavePdPKdi_poseidon_body: the profiling run instrumented this site and never executed it ({{.*}}/prof/_Z4wavePdPKdi.fpprofile); left unchanged{{$}}
 // PROFILED-AMDGPU: {{^}}[poseidon] every site of {{.*}}device_math.cu was left alone; emitting the module as written{{$}}
@@ -119,12 +120,8 @@ POSEIDON_OPTIMIZE __global__ void wave(float *o, const float *a, int n) {
 // Each libdevice call is profiled and differentiated by name, adding into the
 // shadow of a. The load of a passes its address to the traffic probe first.
 // CALLS-NVPTX-LABEL: define ptx_kernel void @_Z4wavePfPKfi(
-// CALLS-NVPTX-SAME: ptr {{[^,]*}}[[O:%[0-9]+]], ptr {{[^,]*}}[[A:%[0-9]+]], i32 {{[^,]*}}[[N:%[0-9]+]], ptr {{[^,]*}}[[DO:%[0-9]+]], ptr {{[^,]*}}[[DA:%[0-9]+]])
-// CALLS-NVPTX-NEXT: call {{.*}}void @diffepreprocess__Z4wavePfPKfi_poseidon_body(ptr [[O]], ptr [[DO]], ptr [[A]], ptr [[DA]], i32 [[N]])
-// CALLS-NVPTX-NEXT: ret void
-// CALLS-NVPTX-LABEL: define internal {{.*}}void @diffepreprocess__Z4wavePfPKfi_poseidon_body(
-// CALLS-NVPTX-SAME: ptr {{[^,]*}}%{{[0-9]+}}, ptr {{[^,]*}}%{{[0-9]+}}, ptr {{[^,]*}}[[PA:%[0-9]+]], ptr {{[^,]*}}[[PDA:%[0-9]+]], i32
-// CALLS-NVPTX: [[XP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[PA]], i64 [[I:%[0-9]+]]
+// CALLS-NVPTX-SAME: ptr {{[^,]*}}%{{[0-9]+}}, ptr {{[^,]*}}[[A:%[0-9]+]], i32 {{[^,]*}}%{{[0-9]+}}, ptr {{[^,]*}}%{{[0-9]+}}, ptr {{[^,]*}}[[DA:%[0-9]+]])
+// CALLS-NVPTX: [[XP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[A]], i64 [[I:%[0-9]+]]
 // CALLS-NVPTX-NEXT: [[XA:%[0-9]+]] = ptrtoint ptr [[XP]] to i64
 // CALLS-NVPTX-NEXT: call void @__poseidon_device_log_access(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i32 0, i64 [[XA]], i32 4, i32 0)
 // CALLS-NVPTX-NEXT: [[X:%[0-9]+]] = load float, ptr [[XP]],
@@ -148,12 +145,13 @@ POSEIDON_OPTIMIZE __global__ void wave(float *o, const float *a, int n) {
 // CALLS-NVPTX-NEXT: [[SINP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[SIN]])
 // CALLS-NVPTX-NEXT: [[SIND:%[0-9]+]] = fpext float [[SINP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 9, double [[SIND]], i64 1,
+// CALLS-NVPTX: [[NEGR:%[0-9]+]] = call fastcc float @__poseidon_probe_preprocess__Z4wavePfPKfi_poseidon_body_1(float [[NEG]])
 // CALLS-NVPTX: call {{.*}}float @__nv_cosf(float [[X]])
 // CALLS-NVPTX: call {{.*}}float @__nv_powf(float [[X]], float 5.000000e-01)
 // CALLS-NVPTX: call {{.*}}float @__nv_sinf(float [[X]])
-// CALLS-NVPTX: call {{.*}}float @__nv_expf(float [[NEG]])
-// CALLS-NVPTX: [[DXP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[PDA]], i64 [[I]]
-// CALLS-NVPTX-NEXT: atomicrmw fadd ptr [[DXP]], float %{{[0-9]+}} monotonic
+// CALLS-NVPTX: call {{.*}}float @__nv_expf(float [[NEGR]])
+// CALLS-NVPTX: [[DXP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[DA]], i64 [[I]]
+// CALLS-NVPTX-NEXT: atomicrmw fadd ptr [[DXP]], float %{{[0-9]+}} syncscope("device") monotonic
 // CALLS-NVPTX: {{^}}}
 // PROFILED-NVPTX: {{^}}[poseidon] _Z4wavePfPKfi_poseidon_body: the profiling run instrumented this site and never executed it ({{.*}}/prof/_Z4wavePfPKfi.fpprofile); left unchanged{{$}}
 // PROFILED-NVPTX: {{^}}[poseidon] every site of {{.*}}device_math.cu was left alone; emitting the module as written{{$}}

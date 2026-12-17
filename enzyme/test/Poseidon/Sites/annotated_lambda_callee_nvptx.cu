@@ -58,8 +58,8 @@ POSEIDON_OPTIMIZE __attribute__((global)) void copy(double *y,
 // GEN-NEXT: 2 warnings generated when compiling for {{.*}}
 
 // The four operations of `element` (two FMAs log three operands), logged in
-// the profiled body, which calls `element` no more.
-// PROBES: define internal fastcc void @diffepreprocess__ZL13forall_kernelIZ5applyiPKdPdEUliE_EviT__poseidon_body(
+// the kernel the profiled body is inlined into, which calls `element` no more.
+// PROBES: define ptx_kernel void @_ZL13forall_kernelIZ5applyiPKdPdEUliE_EviT_(
 // PROBES-NOT: call {{.*}}@_Z7elementiPKdPd(
 // PROBES: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL13forall_kernelIZ5applyiPKdPdEUliE_EviT__poseidon_body to ptr), i64 0, double %{{[0-9]+}}, i64 3,
 // PROBES-NOT: call {{.*}}@_Z7elementiPKdPd(

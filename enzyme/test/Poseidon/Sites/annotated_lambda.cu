@@ -111,38 +111,21 @@ POSEIDON_OPTIMIZE __attribute__((device)) double unused(double x) {
 // DESC-NEXT: "header": "SiteId = 0\nCanonicalHash = {{[0-9a-f]+}}\nTrafficArray = 0 1 64\nTrafficArray = 1 1 16\nTrafficArray = 2 1 40\n",
 // DESC-NEXT: "profile": "_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14"
 
-// The kernel gains the three shadows and passes the body a copy of the lambda
-// with each data pointer replaced by its shadow: the adjoints of Q and G
-// accumulate, the one of y is read, cleared and logged as both seeds.
+// The kernel gains the three shadows and the derivative of the body, inlined
+// into it, replaces each data pointer of the lambda by its shadow: the adjoints
+// of Q and G accumulate, the one of y is read, cleared and logged as both seeds.
 // GENIR-NVPTX: @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body = private unnamed_addr addrspace(1) constant [61 x i8] c"_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14\00"
-// GENIR-NVPTX: define ptx_kernel void @_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_(i32 [[N:%[0-9]+]], ptr {{.*}}byval(%class.anon){{.*}} [[L:%[0-9]+]], ptr [[DQ:%[0-9]+]], ptr [[DG:%[0-9]+]], ptr [[DY:%[0-9]+]])
-// GENIR-NVPTX-NEXT: [[SL:%[0-9]+]] = alloca %class.anon
-// GENIR-NVPTX-NEXT: call void @llvm.memcpy.p0.p0.i64(ptr {{.*}}[[SL]], ptr {{.*}}[[L]], i64 80, i1 false)
-// GENIR-NVPTX-NEXT: [[FQ:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SL]], i64 16
-// GENIR-NVPTX-NEXT: store ptr [[DQ]], ptr [[FQ]]
-// GENIR-NVPTX-NEXT: [[FG:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SL]], i64 40
-// GENIR-NVPTX-NEXT: store ptr [[DG]], ptr [[FG]]
-// GENIR-NVPTX-NEXT: [[FY:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SL]], i64 64
-// GENIR-NVPTX-NEXT: store ptr [[DY]], ptr [[FY]]
-// GENIR-NVPTX-NEXT: call fastcc void @diffepreprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body(i32 [[N]], ptr {{.*}}[[L]], ptr [[SL]])
-// GENIR-NVPTX-NEXT: ret void
-// GENIR-NVPTX: define internal fastcc void @diffepreprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body(i32 {{.*}}%{{[0-9]+}}, ptr {{.*}}%{{[0-9]+}}, ptr {{.*}}[[S:%[0-9]+]])
+// GENIR-NVPTX: define ptx_kernel void @_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_(i32 {{.*}}, ptr {{.*}}byval(%class.anon){{.*}}, ptr {{.*}}[[DQ:%[0-9]+]], ptr {{.*}}[[DG:%[0-9]+]], ptr {{.*}}[[DY:%[0-9]+]])
 // GENIR-NVPTX-DAG: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr))
-// GENIR-NVPTX-DAG: [[SQP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[S]], i64 16
-// GENIR-NVPTX-DAG: [[SQ:%[0-9]+]] = load ptr, ptr [[SQP]]
-// GENIR-NVPTX-DAG: [[SGP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[S]], i64 40
-// GENIR-NVPTX-DAG: [[SG:%[0-9]+]] = load ptr, ptr [[SGP]]
-// GENIR-NVPTX-DAG: [[SYP:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[S]], i64 64
-// GENIR-NVPTX-DAG: [[SY:%[0-9]+]] = load ptr, ptr [[SYP]]
-// GENIR-NVPTX-DAG: [[DQI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SQ]], i64 {{%[0-9]+}}
-// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DQI]], double {{%[0-9]+}} monotonic
-// GENIR-NVPTX-DAG: [[DGI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SG]], i64 {{%[0-9]+}}
-// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DGI]], double {{%[0-9]+}} monotonic
-// GENIR-NVPTX-DAG: [[DYI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[SY]], i64 {{%[0-9]+}}
+// GENIR-NVPTX-DAG: [[DQI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[DQ]], i64 {{%[0-9]+}}
+// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DQI]], double {{%[0-9]+}} syncscope("device") monotonic
+// GENIR-NVPTX-DAG: [[DGI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[DG]], i64 {{%[0-9]+}}
+// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DGI]], double {{%[0-9]+}} syncscope("device") monotonic
+// GENIR-NVPTX-DAG: [[DYI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[DY]], i64 {{%[0-9]+}}
 // GENIR-NVPTX-DAG: [[ADJ:%[0-9]+]] = load double, ptr [[DYI]]
 // GENIR-NVPTX-DAG: store double 0.000000e+00, ptr [[DYI]]
 // GENIR-NVPTX-DAG: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), i64 0, double {{%[0-9]+}}, double [[ADJ]])
-// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DYI]], double [[ADJ]] monotonic
+// GENIR-NVPTX-DAG: atomicrmw fadd ptr [[DYI]], double [[ADJ]] syncscope("device") monotonic
 // GENIR-NVPTX-DAG: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), i64 1, double {{%[0-9]+}}, double [[ADJ]])
 // GENIR-NVPTX: {{^}}}
 
@@ -154,18 +137,18 @@ POSEIDON_OPTIMIZE __attribute__((device)) double unused(double x) {
 // GENIR-AMDGPU-DAG: [[DYG:%[0-9]+]] = addrspacecast ptr [[DY]] to ptr addrspace(1)
 // GENIR-AMDGPU-DAG: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr))
 // GENIR-AMDGPU-DAG: [[DQI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[DQG]], i64 {{%[0-9]+}}
-// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DQI]], double {{%[0-9]+}} monotonic
+// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DQI]], double {{%[0-9]+}} syncscope("agent") monotonic
 // GENIR-AMDGPU-DAG: [[DGI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[DGG]], i64 {{%[0-9]+}}
-// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DGI]], double {{%[0-9]+}} monotonic
+// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DGI]], double {{%[0-9]+}} syncscope("agent") monotonic
 // GENIR-AMDGPU-DAG: [[DYI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[DYG]], i64 {{%[0-9]+}}
 // GENIR-AMDGPU-DAG: [[ADJ:%[0-9]+]] = load double, ptr addrspace(1) [[DYI]]
 // GENIR-AMDGPU-DAG: store double 0.000000e+00, ptr addrspace(1) [[DYI]]
 // GENIR-AMDGPU-DAG: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), i64 0, double {{%[0-9]+}}, double [[ADJ]])
-// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DYI]], double [[ADJ]] monotonic
+// GENIR-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DYI]], double [[ADJ]] syncscope("agent") monotonic
 // GENIR-AMDGPU-DAG: call void @__poseidon_device_log_grad(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT__poseidon_body to ptr), i64 1, double {{%[0-9]+}}, double [[ADJ]])
 // GENIR-AMDGPU: {{^}}}
 
 // USE: [poseidon] site void Kernel2D<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, reduce(int, int, int, double*, double*, double*)::'lambda'(int)): accuracy target 1e-09
-// USE-NEXT: annotated_lambda.cu:[[@LINE-117]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14.fpprofile:
+// USE-NEXT: annotated_lambda.cu:[[@LINE-100]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14.fpprofile:
 // USE: [poseidon] every site of {{.*}}annotated_lambda.cu was left alone; emitting the module as written
 // USE-NEXT: 2 warnings generated when compiling for {{.*}}

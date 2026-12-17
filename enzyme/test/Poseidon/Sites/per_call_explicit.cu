@@ -108,7 +108,7 @@ __attribute__((global)) void k(const double *x, double *dx, double *y,
 // GEN-NVPTX: define {{.*}}ptx_kernel void @_Z1kPKdPdS1_S1_i(ptr {{.*}}[[X:%[0-9]+]], ptr {{.*}}[[DX:%[0-9]+]], ptr {{.*}}[[Y:%[0-9]+]], ptr {{.*}}[[DY:%[0-9]+]], i32 {{.*}}[[N:%[0-9]+]])
 // GEN-NVPTX-DAG: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z3sumPKdi to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess__Z3sumPKdi to ptr))
 // GEN-NVPTX-DAG: [[DXI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[DX]], i64 {{%[0-9]+}}
-// GEN-NVPTX-DAG: atomicrmw fadd ptr [[DXI]], double {{%[0-9]+}} monotonic
+// GEN-NVPTX-DAG: atomicrmw fadd ptr [[DXI]], double {{%[0-9]+}} syncscope("device") monotonic
 // GEN-NVPTX-DAG: call {{.*}}double @diffepreprocess__Z5norm2PKd(ptr [[X]], ptr [[DX]])
 // GEN-NVPTX-DAG: call {{.*}}double @diffepreprocess__Z5norm2PKd(ptr [[X]], ptr [[DX]])
 // GEN-NVPTX-DAG: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z5scalePKdPdi to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess__Z5scalePKdPdi to ptr))
@@ -124,7 +124,7 @@ __attribute__((global)) void k(const double *x, double *dx, double *y,
 // GEN-AMDGPU: define protected amdgpu_kernel void @_Z1kPKdPdS1_S1_i(ptr addrspace(1) {{.*}}[[X:%[0-9]+]], ptr addrspace(1) {{.*}}[[DX:%[0-9]+]], ptr addrspace(1) {{.*}}[[Y:%[0-9]+]], ptr addrspace(1) {{.*}}[[DY:%[0-9]+]], i32 {{.*}}[[N:%[0-9]+]])
 // GEN-AMDGPU-DAG: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z3sumPKdi to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess__Z3sumPKdi to ptr))
 // GEN-AMDGPU-DAG: [[DXI:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[DX]], i64 {{%[0-9]+}}
-// GEN-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DXI]], double {{%[0-9]+}} monotonic
+// GEN-AMDGPU-DAG: atomicrmw fadd ptr addrspace(1) [[DXI]], double {{%[0-9]+}} syncscope("agent") monotonic
 // GEN-AMDGPU-DAG: call {{.*}}double @diffepreprocess__Z5norm2PKd(ptr {{.*}}[[XN:%[0-9]+]], ptr [[DXN:%[0-9]+]])
 // GEN-AMDGPU-DAG: [[XN]] = addrspacecast ptr addrspace(1) [[X]] to ptr
 // GEN-AMDGPU-DAG: [[DXN]] = addrspacecast ptr addrspace(1) [[DX]] to ptr
