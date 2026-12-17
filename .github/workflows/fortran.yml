@@ -61,8 +61,8 @@ jobs:
         persist-credentials: false
     - name: install openmpi
       run: |
-        wget https://github.com/EnzymeAD/enzyme-fortran-openmpi-packages/releases/download/v0.2.0/openmpi-llvm-23_5.0.11-0_amd64.deb
-        sudo apt install -y ./openmpi-llvm-23_5.0.11-0_amd64.deb
+        wget https://github.com/EnzymeAD/enzyme-fortran-openmpi-packages/releases/download/v0.2.0/openmpi-llvm-${{ matrix.llvm }}_5.0.11-0_amd64.deb
+        sudo apt install -y ./openmpi-llvm-${{ matrix.llvm }}_5.0.11-0_amd64.deb
     - name: generate build system
       run: |
         rm -rf build && mkdir build && cd build
