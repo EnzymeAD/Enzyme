@@ -6733,7 +6733,7 @@ llvm::Value *getOrInsertOpFloatSum(llvm::Module &M, llvm::Function *templateFn,
 
 void mayExecuteAfter(llvm::SmallVectorImpl<llvm::Instruction *> &results,
                      llvm::Instruction *inst,
-                     const llvm::SetVector<Instruction *> &stores,
+                     llvm::ArrayRef<llvm::Instruction *> stores,
                      const llvm::Loop *region) {
   using namespace llvm;
   std::map<BasicBlock *, SmallVector<Instruction *, 1>> maybeBlocks;
