@@ -4937,8 +4937,6 @@ void ReplaceFunctionImplementation(Module &M) {
   }
 }
 
-namespace {
-
 static Type *getSincosElemType(Type *RetTy) {
   if (auto *AT = dyn_cast<ArrayType>(RetTy)) {
     if (AT->getNumElements() == 2 &&
@@ -5049,6 +5047,8 @@ static FastMathFlags intersectFastMathFlags(FastMathFlags A, FastMathFlags B) {
   return Res;
 }
 
+namespace {
+
 struct MathCallKey {
   StringRef Op;
   Type *RetTy;
@@ -5084,6 +5084,8 @@ struct DomMathEntry {
   int ExtractIdx; // -1 for direct value, 0/1 for extractvalue from sincos
 };
 
+} // namespace
+
 static bool hasAtLeastTwoMathCalls(const Function &F) {
   unsigned Count = 0;
   for (const BasicBlock &BB : F) {
@@ -5108,8 +5110,6 @@ static bool hasInterveningSideEffect(Instruction *First, Instruction *Second) {
   }
   return false;
 }
-
-} // namespace
 
 bool DeduplicateEnzymeMath(Function &F, DominatorTree &DT) {
   if (F.isDeclaration() || F.empty() || !hasAtLeastTwoMathCalls(F))
