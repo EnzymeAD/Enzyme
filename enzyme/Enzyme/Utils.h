@@ -2498,6 +2498,54 @@ static inline llvm::Value *checkedDiv(bool strongZero,
   return res;
 }
 
+static inline llvm::Value *checkedComplexMul(bool strongZero,
+                                             llvm::IRBuilder<> &Builder2,
+                                             llvm::Value *dz, llvm::Value *p,
+                                             bool conjP = false) {
+  llvm::Value *dre = Builder2.CreateExtractValue(dz, {0});
+  llvm::Value *dim = Builder2.CreateExtractValue(dz, {1});
+  llvm::Value *pre = Builder2.CreateExtractValue(p, {0});
+  llvm::Value *pim = Builder2.CreateExtractValue(p, {1});
+  if (conjP)
+    pim = Builder2.CreateFNeg(pim);
+  llvm::Value *re =
+      Builder2.CreateFSub(checkedMul(strongZero, Builder2, dre, pre),
+                          checkedMul(strongZero, Builder2, dim, pim));
+  llvm::Value *im =
+      Builder2.CreateFAdd(checkedMul(strongZero, Builder2, dre, pim),
+                          checkedMul(strongZero, Builder2, dim, pre));
+  llvm::Value *res = llvm::UndefValue::get(dz->getType());
+  res = Builder2.CreateInsertValue(res, re, {0});
+  res = Builder2.CreateInsertValue(res, im, {1});
+  return res;
+}
+
+static inline llvm::Value *checkedComplexScale(bool strongZero,
+                                               llvm::IRBuilder<> &Builder2,
+                                               llvm::Value *dx,
+                                               llvm::Value *p) {
+  llvm::Value *pre = Builder2.CreateExtractValue(p, {0});
+  llvm::Value *pim = Builder2.CreateExtractValue(p, {1});
+  llvm::Value *re = checkedMul(strongZero, Builder2, dx, pre);
+  llvm::Value *im = checkedMul(strongZero, Builder2, dx, pim);
+  llvm::Value *res = llvm::UndefValue::get(p->getType());
+  res = Builder2.CreateInsertValue(res, re, {0});
+  res = Builder2.CreateInsertValue(res, im, {1});
+  return res;
+}
+
+static inline llvm::Value *checkedComplexDot(bool strongZero,
+                                             llvm::IRBuilder<> &Builder2,
+                                             llvm::Value *dret,
+                                             llvm::Value *p) {
+  llvm::Value *dre = Builder2.CreateExtractValue(dret, {0});
+  llvm::Value *dim = Builder2.CreateExtractValue(dret, {1});
+  llvm::Value *pre = Builder2.CreateExtractValue(p, {0});
+  llvm::Value *pim = Builder2.CreateExtractValue(p, {1});
+  return Builder2.CreateFAdd(checkedMul(strongZero, Builder2, dre, pre),
+                             checkedMul(strongZero, Builder2, dim, pim));
+}
+
 /// Bits of the integer value V that are zero by construction, whatever the
 /// values of its operands: the high bits of a zext and the low bits of a shl by
 /// a constant. The shadow of V is computed by the same zext or shl of the

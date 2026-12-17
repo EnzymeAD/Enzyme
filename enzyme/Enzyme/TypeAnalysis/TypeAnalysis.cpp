@@ -199,6 +199,33 @@ const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS = {
     {"__fd_sincos_1", Intrinsic::not_intrinsic},
     {"sincospi", Intrinsic::not_intrinsic},
     {"cmplx_inv", Intrinsic::not_intrinsic},
+    {"cmplx_sqrt", Intrinsic::not_intrinsic},
+    {"cmplx_exp", Intrinsic::not_intrinsic},
+    {"cmplx_expm1", Intrinsic::not_intrinsic},
+    {"cmplx_exp2", Intrinsic::not_intrinsic},
+    {"cmplx_exp10", Intrinsic::not_intrinsic},
+    {"cmplx_cis", Intrinsic::not_intrinsic},
+    {"cmplx_cispi", Intrinsic::not_intrinsic},
+    {"cmplx_sin", Intrinsic::not_intrinsic},
+    {"cmplx_cos", Intrinsic::not_intrinsic},
+    {"cmplx_sinh", Intrinsic::not_intrinsic},
+    {"cmplx_cosh", Intrinsic::not_intrinsic},
+    {"cmplx_tan", Intrinsic::not_intrinsic},
+    {"cmplx_tanh", Intrinsic::not_intrinsic},
+    {"cmplx_sinpi", Intrinsic::not_intrinsic},
+    {"cmplx_cospi", Intrinsic::not_intrinsic},
+    {"cmplx_sincospi", Intrinsic::not_intrinsic},
+    {"cmplx_log", Intrinsic::not_intrinsic},
+    {"cmplx_log1p", Intrinsic::not_intrinsic},
+    {"cmplx_asin", Intrinsic::not_intrinsic},
+    {"cmplx_acos", Intrinsic::not_intrinsic},
+    {"cmplx_asinh", Intrinsic::not_intrinsic},
+    {"cmplx_acosh", Intrinsic::not_intrinsic},
+    {"cmplx_atan", Intrinsic::not_intrinsic},
+    {"cmplx_atanh", Intrinsic::not_intrinsic},
+    {"cmplx_pow", Intrinsic::not_intrinsic},
+    {"cmplx_pow_cr", Intrinsic::not_intrinsic},
+    {"cmplx_pow_rc", Intrinsic::not_intrinsic},
 
     // bessel functions
     {"j0", Intrinsic::not_intrinsic},
@@ -6981,9 +7008,14 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
           else
             nextOffset = getAggregateElementOffset(DL, ST, i + 1);
 
-          if (T->isFloatingPointTy()) {
-            CT = T;
-          } else if (T->isIntegerTy()) {
+          Type *ElemT = T;
+          while (auto InnerAT = dyn_cast<ArrayType>(ElemT)) {
+            assert(InnerAT->getNumElements() >= 1);
+            ElemT = InnerAT->getElementType();
+          }
+          if (ElemT->isFloatingPointTy()) {
+            CT = ElemT->getScalarType();
+          } else if (ElemT->isIntegerTy()) {
             CT = BaseType::Integer;
           }
           if (CT != BaseType::Unknown) {
@@ -6998,11 +7030,15 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
         updateAnalysis(&call, TT, &call);
       } else if (auto AT = dyn_cast<ArrayType>(T)) {
         assert(AT->getNumElements() >= 1);
-        if (AT->getElementType()->isFloatingPointTy())
+        Type *ET = AT->getElementType();
+        while (auto InnerAT = dyn_cast<ArrayType>(ET)) {
+          assert(InnerAT->getNumElements() >= 1);
+          ET = InnerAT->getElementType();
+        }
+        if (ET->isFloatingPointTy())
           updateAnalysis(
               &call,
-              TypeTree(ConcreteType(AT->getElementType()->getScalarType()))
-                  .Only(-1, &call),
+              TypeTree(ConcreteType(ET->getScalarType())).Only(-1, &call),
               &call);
         else {
           std::string str;
