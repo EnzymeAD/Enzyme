@@ -3192,11 +3192,9 @@ static unsigned EnzymeLicmMssaNoAccForPromotionCap() {
 #define EagerlyInvalidateAnalyses false
 #define RunNewGVN false
 #define EnableConstraintElimination true
-#define UseInlineAdvisor InliningAdvisorMode::Default
 #define EnableMemProfContextDisambiguation false
 // extern cl::opt<bool> EnableMatrix;
 #define EnableMatrix false
-#define EnableModuleInliner false
 } // namespace llvm
 
 void augmentPassBuilder(llvm::PassBuilder &PB) {
@@ -3503,16 +3501,30 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // nounwind and generally clean up exception handling overhead. It
     // isn't clear this is valuable as the inliner doesn't currently care
     // whether it is inlining an invoke or a call. Run the inliner now.
-    if (EnableModuleInliner) {
-      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(PB, Level),
-                                    UseInlineAdvisor,
-                                    ThinOrFullLTOPhase::FullLTOPostLink));
-    } else {
-      MPM.addPass(ModuleInlinerWrapperPass(
+    //
+    // The stock full LTO pipeline inlines without simplifying afterwards,
+    // because the per-module pre-link already did. Enzyme differentiates
+    // right after this point, so code inlined across modules here must be
+    // simplified first, as the ThinLTO backend does. Otherwise, e.g., a
+    // callee's load repeated in every case of a switch stays there after
+    // inlining into a loop (no unswitching, no hoisting of common
+    // instructions), and Enzyme caches each copy per iteration.
+    //
+    // Simplify at most at O2: at O3 the pipeline also fully unrolls loops
+    // with the aggressive threshold and unswitches non-trivially, which copy
+    // loop bodies that Enzyme would then cache. The pre-link deferred
+    // exactly that until after differentiation.
+    {
+      ModuleInlinerWrapperPass MIWP(
           getInlineParamsFromOptLevel(PB, Level),
           /* MandatoryFirst */ true,
           InlineContext{ThinOrFullLTOPhase::FullLTOPostLink,
-                        InlinePass::CGSCCInliner}));
+                        InlinePass::CGSCCInliner});
+      MIWP.getPM().addPass(
+          createCGSCCToFunctionPassAdaptor(PB.buildFunctionSimplificationPipeline(
+              Level == OptimizationLevel::O3 ? OptimizationLevel::O2 : Level,
+              ThinOrFullLTOPhase::FullLTOPostLink)));
+      MPM.addPass(std::move(MIWP));
     }
 
     // Perform context disambiguation after inlining, since that would
