@@ -4107,6 +4107,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       preventTypeAnalysisLoops(prevkey.typeInfo, prevkey.todiff);
   auto key = prevkey.replaceTypeInfo(oldTypeInfo);
 
+  // A top-level derivative only differs from the derivative of a call where
+  // there is GPU shared memory. Elsewhere both requests share one derivative.
+  if (!hasGPUSharedMemory(
+          llvm::Triple(key.todiff->getParent()->getTargetTriple())))
+    key.topLevel = false;
+
   if (key.retType != DIFFE_TYPE::CONSTANT)
     assert(!key.todiff->getReturnType()->isVoidTy());
 
@@ -4257,7 +4263,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .topLevel = false},
           TA, &aug, omp);
 
       SmallVector<Value *, 4> revargs;
@@ -4356,7 +4363,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                             .forceAnonymousTape = key.forceAnonymousTape,
                             .typeInfo = key.typeInfo,
                             .runtimeActivity = key.runtimeActivity,
-                            .strongZero = key.strongZero},
+                            .strongZero = key.strongZero,
+                            .topLevel = false},
           TA, augmenteddata, omp);
 
       {
@@ -5034,13 +5042,26 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   auto Arch = TT.getArch();
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
-  if (key.mode == DerivativeMode::ReverseModeCombined) {
-    // Only the shared-memory shadows this derivative can reach are zeroed:
-    // each one it stores to counts towards its kernel's static shared memory.
+  // The shadow of shared memory starts undefined in every kernel launch, so
+  // the top-level derivative zeroes it on entry. The derivative of a call
+  // within it does not: its caller may already have accumulated into that
+  // shadow. In split mode the reverse pass may run in a launch of its own, as
+  // in KernelAbstractions, so the top-level reverse function zeroes as well.
+  bool zeroShadows = key.mode == DerivativeMode::ReverseModeCombined;
+  if (hasGPUSharedMemory(TT)) {
+    bool zeroSplitShadows = key.mode == DerivativeMode::ReverseModeGradient &&
+                            (Arch == Triple::nvptx || Arch == Triple::nvptx64 ||
+                             Arch == Triple::amd_target || isSPIRVArch(TT));
+    zeroShadows = key.topLevel && (zeroShadows || zeroSplitShadows);
+  }
+  if (zeroShadows) {
+    // Only the shared-memory shadows this derivative can reach, itself or
+    // through the functions it calls, are zeroed: each one it stores to counts
+    // towards its kernel's static shared memory.
     SmallPtrSet<const Value *, 16> reachable;
     bool indirectCall = false;
     SmallVector<const Value *, 16> todo;
-    if (isGPUArch(TT))
+    if (hasGPUSharedMemory(TT))
       todo.push_back(gutils->newFunc);
     while (!todo.empty()) {
       const Value *cur = todo.pop_back_val();
@@ -5058,14 +5079,14 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
     BasicBlock *sharedBlock = nullptr;
     for (auto &g : gutils->newFunc->getParent()->globals()) {
       if (hasMetadata(&g, "enzyme_internalshadowglobal")) {
-        if (isGPUArch(TT) &&
+        if (hasGPUSharedMemory(TT) &&
             g.getType()->getAddressSpace() == SharedAddrSpace &&
             !indirectCall && !reachable.count(&g))
           continue;
         IRBuilder<> entryBuilder(gutils->inversionAllocs,
                                  gutils->inversionAllocs->begin());
 
-        if (isGPUArch(TT) &&
+        if (hasGPUSharedMemory(TT) &&
             g.getType()->getAddressSpace() == SharedAddrSpace) {
           if (sharedBlock == nullptr)
             sharedBlock = BasicBlock::Create(entry->getContext(), "shblock",
@@ -5098,6 +5119,10 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
             gutils->newFunc->getParent(), Intrinsic::amdgcn_workitem_id_y));
         tz = ebuilder.CreateCall(getIntrinsicDeclaration(
             gutils->newFunc->getParent(), Intrinsic::amdgcn_workitem_id_z));
+      } else if (isSPIRVArch(TT)) {
+        tx = createSPIRVLocalInvocationId(ebuilder, 0);
+        ty = createSPIRVLocalInvocationId(ebuilder, 1);
+        tz = createSPIRVLocalInvocationId(ebuilder, 2);
       } else {
         llvm_unreachable("unknown gpu architecture");
       }
@@ -5125,9 +5150,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         BarrierArgs.push_back(ConstantInt::get(
             Type::getInt32Ty(gutils->newFunc->getContext()), 0));
 #endif
-      instbuilder.CreateCall(
-          getIntrinsicDeclaration(gutils->newFunc->getParent(), BarrierInst),
-          BarrierArgs);
+      if (isSPIRVArch(TT))
+        createSPIRVWorkgroupBarrier(instbuilder);
+      else
+        instbuilder.CreateCall(
+            getIntrinsicDeclaration(gutils->newFunc->getParent(), BarrierInst),
+            BarrierArgs);
       OldEntryInsts->moveAfter(entry);
       sharedBlock->moveAfter(entry);
       IRBuilder<> sbuilder(sharedBlock);

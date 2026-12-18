@@ -186,6 +186,11 @@ struct ReverseCacheKey {
   const FnTypeInfo typeInfo;
   bool runtimeActivity;
   bool strongZero;
+  /// Whether the derivative is requested from outside of Enzyme: by an
+  /// __enzyme_autodiff or __enzyme_reverse call, or through the C API. False
+  /// for the derivative of a call within another derivative. Only a top-level
+  /// derivative initializes the shadow of GPU shared memory.
+  bool topLevel;
 
   ReverseCacheKey replaceTypeInfo(const FnTypeInfo &newTypeInfo) const {
     return {todiff,
@@ -203,7 +208,8 @@ struct ReverseCacheKey {
             forceAnonymousTape,
             newTypeInfo,
             runtimeActivity,
-            strongZero};
+            strongZero,
+            topLevel};
   }
   /*
   inline bool operator==(const ReverseCacheKey& rhs) const {
@@ -308,6 +314,11 @@ struct ReverseCacheKey {
     if (strongZero < rhs.strongZero)
       return true;
     if (rhs.strongZero < strongZero)
+      return false;
+
+    if (topLevel < rhs.topLevel)
+      return true;
+    if (rhs.topLevel < topLevel)
       return false;
 
     // equal

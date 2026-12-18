@@ -5491,7 +5491,8 @@ public:
                 .forceAnonymousTape = false,
                 .typeInfo = nextTypeInfo,
                 .runtimeActivity = gutils->runtimeActivity,
-                .strongZero = gutils->strongZero},
+                .strongZero = gutils->strongZero,
+                .topLevel = false},
             TR.analyzer->interprocedural, subdata,
             /*omp*/ true);
 
@@ -7069,7 +7070,8 @@ public:
               .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
-              .strongZero = gutils->strongZero},
+              .strongZero = gutils->strongZero,
+              .topLevel = false},
           TR.analyzer->interprocedural, subdata);
       if (!newcalled)
         return;
