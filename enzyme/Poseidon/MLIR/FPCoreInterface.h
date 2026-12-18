@@ -10,8 +10,9 @@
 // What poseidon-rewrite needs from a dialect: which of its ops compute an
 // FPCore operator on each element of their tensors, how to build the
 // constants, conditions and selects of a rewrite, which of its ops reduce a
-// tensor, and how to build reductions, broadcasts and conversions. Attached to
-// a dialect from outside it, with DialectRegistry::addExtension.
+// tensor or sum its windows, and how to build reductions, windowed sums,
+// broadcasts and conversions. Attached to a dialect from outside it, with
+// DialectRegistry::addExtension.
 //
 //===----------------------------------------------------------------------===//
 
@@ -115,6 +116,16 @@ public:
   virtual Value buildReduce(OpBuilder &builder, Location loc,
                             FPCoreReduction reduction, Value tensor,
                             ArrayRef<int64_t> dims) const = 0;
+
+  // The tensor `op` sums windows of, from 0, element by element of its
+  // result, when it is a floating-point tensor: a sliding or cumulative sum.
+  // Null otherwise.
+  virtual Value matchWindowSum(Operation *op) const = 0;
+
+  // The windowed sum `like`, which matchWindowSum accepted, computes, of
+  // `value`, in the element type of `value`.
+  virtual Value buildWindowSum(OpBuilder &builder, Location loc,
+                               Operation *like, Value value) const = 0;
 
   // Whether `op` is a contraction of two floating-point tensors with
   // dimensions it neither contracts nor batches, whose operands and result

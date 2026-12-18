@@ -186,6 +186,15 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
     return reduce.getResult(0);
   }
 
+  // linalg sums windows only with the pooling ops, of fixed layouts and
+  // without padding of their own: none is read as a windowed sum.
+  Value matchWindowSum(Operation *) const override { return nullptr; }
+
+  Value buildWindowSum(OpBuilder &, Location, Operation *,
+                       Value) const override {
+    llvm_unreachable("arith and math read no op as a windowed sum");
+  }
+
   // A linalg contraction computes in the element types of its body, which a
   // rebuild in another type would have to rewrite: none is read as one.
   bool isContraction(Operation *) const override { return false; }

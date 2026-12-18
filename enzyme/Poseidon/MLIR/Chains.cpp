@@ -41,6 +41,14 @@ ChainOpTable::matchReduce(Operation *op) const {
   return std::nullopt;
 }
 
+std::optional<std::pair<Value, const FPCoreDialectInterface *>>
+ChainOpTable::matchWindowSum(Operation *op) const {
+  for (const FPCoreDialectInterface *vocabulary : vocabularies)
+    if (Value summed = vocabulary->matchWindowSum(op))
+      return std::make_pair(summed, vocabulary);
+  return std::nullopt;
+}
+
 const FPCoreDialectInterface *
 ChainOpTable::contractionVocabulary(Operation *op) const {
   for (const FPCoreDialectInterface *vocabulary : vocabularies)

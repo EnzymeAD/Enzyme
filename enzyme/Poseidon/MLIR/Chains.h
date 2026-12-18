@@ -49,6 +49,11 @@ public:
   std::optional<std::pair<FPCoreReduce, const FPCoreDialectInterface *>>
   matchReduce(Operation *op) const;
 
+  // The tensor `op` sums windows of, as the first vocabulary that recognizes
+  // it reads it, and that vocabulary.
+  std::optional<std::pair<Value, const FPCoreDialectInterface *>>
+  matchWindowSum(Operation *op) const;
+
   // The first vocabulary that reads `op` as a contraction, or null.
   const FPCoreDialectInterface *contractionVocabulary(Operation *op) const;
 

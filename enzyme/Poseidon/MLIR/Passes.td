@@ -54,10 +54,14 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     once) and wide-through (rounded after the add and subtract ops that
     consume it, which compute in the wider type); at a contraction with free
     dimensions, wide-product and wide-product-through, likewise; at
-    sqrt(sum(x * x)), scaled-norm (scaled by the greatest |x|). Only choices
-    builds them, e.g. {"f/r0": "merge-sums"}. A rewrite reads only its own
-    inputs, as earlier rewrites left them, so overlapping units may be chosen
-    together.
+    sqrt(sum(x * x)), scaled-norm (scaled by the greatest |x|); at a sum over
+    windows, and at a tree of add and subtract ops of at least
+    unrolled-sum-min-terms terms, wide-accumulator and wide-through, a term
+    that is a product multiplied in the wider type. Only choices builds
+    them, e.g. {"f/r0": "merge-sums"}. A rewrite reads only its own inputs,
+    as earlier rewrites left them, so overlapping units may be chosen
+    together; a chosen rule whose root another chosen rewrite replaced is
+    not applied, with a remark.
   }];
   let options = [
     Option<"remarkFPCore", "remark-fpcore", "bool", /*default=*/"false",
@@ -89,6 +93,10 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     Option<"choices", "choices", "std::string", /*default=*/"\"\"",
            "With choice=measured, a JSON file of the candidate to build for "
            "each core, by core name">,
+    Option<"unrolledSumMinTerms", "unrolled-sum-min-terms", "unsigned",
+           /*default=*/"8",
+           "The fewest terms of a tree of add and subtract ops that is "
+           "offered as a sum unit">,
     Option<"seed", "seed", "uint64_t", /*default=*/"0",
            "Seed of the random choice among Herbie's candidates">,
     Option<"runHerbie", "run-herbie", "bool", /*default=*/"false",
