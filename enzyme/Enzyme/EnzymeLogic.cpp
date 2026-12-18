@@ -389,11 +389,6 @@ struct CacheAnalysis {
     if (hasNoCache(&li))
       return false;
 
-    if (EnzymeJuliaAddrLoad)
-      if (auto PT = dyn_cast<PointerType>(li.getType()))
-        if (PT->getAddressSpace() == 13)
-          return false;
-
     // Only use invariant load data if either, we are not using Julia
     // or we can guarantee that no following instruction will write to memory.
     // The reason for this is that Julia
