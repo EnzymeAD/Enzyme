@@ -18,7 +18,7 @@
 namespace mlir::poseidon {
 
 // How poseidon-rewrite chooses among the candidates it can build.
-enum class CandidateChoice { Random, MostAccurate };
+enum class CandidateChoice { Random, MostAccurate, Measured };
 
 #define GEN_PASS_DECL
 #include "Passes.h.inc"

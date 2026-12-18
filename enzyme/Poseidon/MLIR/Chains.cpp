@@ -26,10 +26,27 @@ ChainOpTable::ChainOpTable(MLIRContext *context) {
         dialect->getRegisteredInterface<FPCoreDialectInterface>();
     if (!vocabulary)
       continue;
+    vocabularies.push_back(vocabulary);
     for (const FPCoreOp &op : vocabulary->getOps())
       byName.try_emplace(OperationName(op.opName, context),
                          ChainOp{&op, vocabulary});
   }
+}
+
+std::optional<std::pair<FPCoreReduce, const FPCoreDialectInterface *>>
+ChainOpTable::matchReduce(Operation *op) const {
+  for (const FPCoreDialectInterface *vocabulary : vocabularies)
+    if (std::optional<FPCoreReduce> reduce = vocabulary->matchReduce(op))
+      return std::make_pair(std::move(*reduce), vocabulary);
+  return std::nullopt;
+}
+
+const FPCoreDialectInterface *
+ChainOpTable::contractionVocabulary(Operation *op) const {
+  for (const FPCoreDialectInterface *vocabulary : vocabularies)
+    if (vocabulary->isContraction(op))
+      return vocabulary;
+  return nullptr;
 }
 
 const FPCoreOp *

@@ -9,7 +9,9 @@
 //
 // The poseidon-rewrite pass: chains of elementwise ops on floating-point
 // tensors, of the dialects that have an FPCoreDialectInterface, are written as
-// FPCore, rewritten by Herbie, and replaced by the rewrite.
+// FPCore, rewritten by Herbie, and replaced by the rewrite. Rules over sum
+// reductions propose further rewrites, which the program that runs the pass
+// measures and names in choices.
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,10 +35,12 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
 
@@ -297,6 +301,321 @@ SmallVector<Value> usableInputs(const Chain &chain, Value output) {
   return usable;
 }
 
+// Reads a value that an earlier rewrite may have replaced.
+using Resolve = llvm::function_ref<Value(Value)>;
+
+// One way a rule computes the value of its unit's root, at the builder's
+// insertion point, from the values the rule matched.
+struct RuleCandidate {
+  // Where the value is narrowed back to the root's type: Same builds it in
+  // that type; Wide builds it in a wider type and the pass narrows it at
+  // once; Through builds it wide and the pass keeps it wide through the add
+  // and subtract ops that consume it, narrowing after them.
+  enum class Width { Same, Wide, Through };
+  StringRef name;
+  Width width;
+  std::function<Value(OpBuilder &, Location, Resolve)> build;
+};
+
+// The candidates the rules propose for the value `root` computes, in
+// `vocabulary`; `footprint` holds the ops they may make unused.
+struct RuleSite {
+  Value root;
+  const poseidon::FPCoreDialectInterface *vocabulary;
+  SmallVector<Operation *> footprint;
+  SmallVector<RuleCandidate> candidates;
+};
+
+// The vocabulary's op for `fpcore` of `arity` operands, of `root`'s context.
+const poseidon::FPCoreOp *
+fpcoreOp(const poseidon::FPCoreDialectInterface &vocabulary, Operation *root,
+         StringRef fpcore, unsigned arity) {
+  return poseidon::lookupFPCoreOp(vocabulary, root->getContext(), fpcore,
+                                  arity);
+}
+
+// Whether `op` is the vocabulary's + or - of two operands.
+bool isAddOrSubtract(const ChainOpTable &table, Operation *op) {
+  poseidon::ChainOp chainOp = table.forOp(op);
+  return chainOp.op && chainOp.op->arity == 2 &&
+         (chainOp.op->fpcore == "+" || chainOp.op->fpcore == "-");
+}
+
+// The element type of `value`, a tensor of floats.
+FloatType elementType(Value value) {
+  return cast<FloatType>(getElementTypeOrSelf(value));
+}
+
+// `value` converted to `type`, unless it is of it.
+Value convertTo(OpBuilder &builder, Location loc,
+                const poseidon::FPCoreDialectInterface &vocabulary, Value value,
+                FloatType type) {
+  if (elementType(value) == type)
+    return value;
+  return vocabulary.buildConvert(builder, loc, value, type);
+}
+
+// The elementwise product of `factors`, each converted to `type`, a factor
+// that repeats converted once.
+Value buildProduct(OpBuilder &builder, Location loc,
+                   const poseidon::FPCoreDialectInterface &vocabulary,
+                   const poseidon::FPCoreOp &mul, ArrayRef<Value> factors,
+                   FloatType type) {
+  llvm::SmallDenseMap<Value, Value, 2> converted;
+  auto convert = [&](Value factor) {
+    Value &value = converted[factor];
+    if (!value)
+      value = convertTo(builder, loc, vocabulary, factor, type);
+    return value;
+  };
+  Value product = convert(factors.front());
+  for (Value factor : factors.drop_front())
+    product =
+        poseidon::buildFPCoreOp(builder, loc, mul, {product, convert(factor)});
+  return product;
+}
+
+// Whether a rule can build on a reduction: a tensor of static shape, which a
+// broadcast can be built to, is reduced.
+bool isStatic(const poseidon::FPCoreReduce &reduce) {
+  return cast<RankedTensorType>(reduce.operands.front().getType())
+      .hasStaticShape();
+}
+
+// The reduction of `kind` `value` is the result of, as `vocabulary` reads
+// it, with the op that computes it.
+std::optional<std::pair<poseidon::FPCoreReduce, Operation *>>
+reductionOf(const poseidon::FPCoreDialectInterface &vocabulary, Value value,
+            poseidon::FPCoreReduction kind) {
+  Operation *def = value.getDefiningOp();
+  if (!def)
+    return std::nullopt;
+  std::optional<poseidon::FPCoreReduce> reduce = vocabulary.matchReduce(def);
+  if (!reduce || reduce->kind != kind || !isStatic(*reduce))
+    return std::nullopt;
+  return std::make_pair(std::move(*reduce), def);
+}
+
+// The candidates that compute `build`'s value in `wide` instead: Wide, and
+// Through where an add or subtract op consumes the root.
+void addWide(RuleSite &site, const ChainOpTable &table, StringRef wide,
+             StringRef through,
+             std::function<Value(OpBuilder &, Location, Resolve)> build) {
+  site.candidates.push_back({wide, RuleCandidate::Width::Wide, build});
+  if (llvm::any_of(site.root.getUsers(), [&](Operation *user) {
+        return isAddOrSubtract(table, user);
+      }))
+    site.candidates.push_back(
+        {through, RuleCandidate::Width::Through, std::move(build)});
+}
+
+// merge-sums: sum(a) - sum(b) as sum(a - b), and sum(a) + sum(b) as
+// sum(a + b), for a and b of one type summed over the same dimensions;
+// merge-sums-wide does the same in the next wider type.
+std::optional<RuleSite> matchMergeSums(Operation *root,
+                                       const ChainOpTable &table) {
+  if (!isAddOrSubtract(table, root))
+    return std::nullopt;
+  poseidon::ChainOp chainOp = table.forOp(root);
+  const poseidon::FPCoreDialectInterface &vocabulary = *chainOp.vocabulary;
+  auto lhs = reductionOf(vocabulary, root->getOperand(0),
+                         poseidon::FPCoreReduction::Sum);
+  auto rhs = reductionOf(vocabulary, root->getOperand(1),
+                         poseidon::FPCoreReduction::Sum);
+  const poseidon::FPCoreOp *mul = fpcoreOp(vocabulary, root, "*", 2);
+  if (!lhs || !rhs || !mul || lhs->first.dims != rhs->first.dims ||
+      lhs->first.operands.front().getType() !=
+          rhs->first.operands.front().getType())
+    return std::nullopt;
+  const poseidon::FPCoreOp *combine = chainOp.op;
+  auto merged = [&vocabulary, combine, mul, lhs = lhs->first,
+                 rhs = rhs->first](FloatType type) {
+    return [&vocabulary, combine, mul, lhs, rhs,
+            type](OpBuilder &builder, Location loc, Resolve resolve) {
+      auto product = [&](const poseidon::FPCoreReduce &reduce) {
+        return buildProduct(builder, loc, vocabulary, *mul,
+                            llvm::map_to_vector(reduce.operands, resolve),
+                            type);
+      };
+      Value merged = poseidon::buildFPCoreOp(builder, loc, *combine,
+                                             {product(lhs), product(rhs)});
+      return vocabulary.buildReduce(
+          builder, loc, poseidon::FPCoreReduction::Sum, merged, lhs.dims);
+    };
+  };
+  FloatType narrow = elementType(root->getResult(0));
+  RuleSite site{root->getResult(0),
+                &vocabulary,
+                {root, lhs->second, rhs->second},
+                {{"merge-sums", RuleCandidate::Width::Same, merged(narrow)}}};
+  if (FloatType wide = vocabulary.getWiderFloatType(narrow))
+    site.candidates.push_back(
+        {"merge-sums-wide", RuleCandidate::Width::Wide, merged(wide)});
+  return site;
+}
+
+// wide-accumulator and wide-through: sum(x) as sum(widen(x)), in the next
+// wider type the vocabulary computes in.
+std::optional<RuleSite> matchWideSum(Operation *root,
+                                     const ChainOpTable &table) {
+  auto matched = table.matchReduce(root);
+  if (!matched || matched->first.kind != poseidon::FPCoreReduction::Sum ||
+      !isStatic(matched->first))
+    return std::nullopt;
+  const poseidon::FPCoreDialectInterface &vocabulary = *matched->second;
+  FloatType wide =
+      vocabulary.getWiderFloatType(elementType(root->getResult(0)));
+  const poseidon::FPCoreOp *mul = fpcoreOp(vocabulary, root, "*", 2);
+  if (!wide || !mul)
+    return std::nullopt;
+  RuleSite site{root->getResult(0), &vocabulary, {root}, {}};
+  addWide(site, table, "wide-accumulator", "wide-through",
+          [&vocabulary, mul, wide, reduce = matched->first](
+              OpBuilder &builder, Location loc, Resolve resolve) {
+            return vocabulary.buildReduce(
+                builder, loc, poseidon::FPCoreReduction::Sum,
+                buildProduct(builder, loc, vocabulary, *mul,
+                             llvm::map_to_vector(reduce.operands, resolve),
+                             wide),
+                reduce.dims);
+          });
+  return site;
+}
+
+// wide-product and wide-product-through: a contraction with free dimensions
+// computed in the next wider type the vocabulary computes in.
+std::optional<RuleSite> matchWideProduct(Operation *root,
+                                         const ChainOpTable &table) {
+  const poseidon::FPCoreDialectInterface *vocabulary =
+      table.contractionVocabulary(root);
+  if (!vocabulary || !llvm::all_of(root->getOperandTypes(), [](Type type) {
+        return cast<RankedTensorType>(type).hasStaticShape();
+      }))
+    return std::nullopt;
+  FloatType wide =
+      vocabulary->getWiderFloatType(elementType(root->getResult(0)));
+  if (!wide)
+    return std::nullopt;
+  RuleSite site{root->getResult(0), vocabulary, {root}, {}};
+  addWide(site, table, "wide-product", "wide-product-through",
+          [vocabulary, root, wide, lhs = root->getOperand(0),
+           rhs = root->getOperand(1)](OpBuilder &builder, Location loc,
+                                      Resolve resolve) {
+            return vocabulary->buildContraction(
+                builder, loc, root,
+                vocabulary->buildConvert(builder, loc, resolve(lhs), wide),
+                vocabulary->buildConvert(builder, loc, resolve(rhs), wide),
+                wide);
+          });
+  return site;
+}
+
+// scaled-norm: sqrt(sum(x * x)) as s * sqrt(sum((x / s) * (x / s))), with s
+// the greatest |x| over the same dimensions, and 0 where s is 0, so that the
+// squares neither overflow nor underflow.
+std::optional<RuleSite> matchScaledNorm(Operation *root,
+                                        const ChainOpTable &table) {
+  poseidon::ChainOp chainOp = table.forOp(root);
+  if (!chainOp.op || chainOp.op->fpcore != "sqrt" || chainOp.op->arity != 1)
+    return std::nullopt;
+  const poseidon::FPCoreDialectInterface &vocabulary = *chainOp.vocabulary;
+  auto sum = reductionOf(vocabulary, root->getOperand(0),
+                         poseidon::FPCoreReduction::Sum);
+  if (!sum)
+    return std::nullopt;
+  const poseidon::FPCoreOp *mul = fpcoreOp(vocabulary, root, "*", 2);
+  const poseidon::FPCoreOp *div = fpcoreOp(vocabulary, root, "/", 2);
+  const poseidon::FPCoreOp *fabs = fpcoreOp(vocabulary, root, "fabs", 1);
+  if (!mul || !div || !fabs)
+    return std::nullopt;
+  // The x whose squares are summed: by a contraction of x with itself, or by a
+  // reduction of the vocabulary's product of x with itself.
+  SmallVector<Operation *> footprint = {root, sum->second};
+  ArrayRef<Value> operands = sum->first.operands;
+  Value x;
+  if (operands.size() == 2 && operands[0] == operands[1]) {
+    x = operands[0];
+  } else if (Operation *square =
+                 operands.size() == 1 ? operands[0].getDefiningOp() : nullptr;
+             square && table.forOp(square).op == mul &&
+             square->getOperand(0) == square->getOperand(1)) {
+    x = square->getOperand(0);
+    footprint.push_back(square);
+  } else {
+    return std::nullopt;
+  }
+  const poseidon::FPCoreOp *sqrt = chainOp.op;
+  auto build = [&vocabulary, mul, div, fabs, sqrt, x, dims = sum->first.dims](
+                   OpBuilder &builder, Location loc, Resolve resolve) {
+    Value value = resolve(x);
+    auto type = cast<RankedTensorType>(value.getType());
+    Value scale = vocabulary.buildReduce(
+        builder, loc, poseidon::FPCoreReduction::Max,
+        poseidon::buildFPCoreOp(builder, loc, *fabs, value), dims);
+    SmallVector<int64_t> kept;
+    for (int64_t i : llvm::seq<int64_t>(0, type.getRank()))
+      if (!llvm::is_contained(dims, i))
+        kept.push_back(i);
+    Value scaled = poseidon::buildFPCoreOp(
+        builder, loc, *div,
+        {value, vocabulary.buildBroadcast(builder, loc, scale, type, kept)});
+    Value sum = vocabulary.buildReduce(
+        builder, loc, poseidon::FPCoreReduction::Sum,
+        poseidon::buildFPCoreOp(builder, loc, *mul, {scaled, scaled}), dims);
+    Value norm = poseidon::buildFPCoreOp(
+        builder, loc, *mul,
+        {scale, poseidon::buildFPCoreOp(builder, loc, *sqrt, sum)});
+    auto scaleType = cast<RankedTensorType>(scale.getType());
+    Value zero = vocabulary.buildConstant(
+        builder, loc,
+        DenseElementsAttr::get(
+            scaleType, builder.getFloatAttr(scaleType.getElementType(), 0)));
+    return vocabulary.buildSelect(
+        builder, loc,
+        vocabulary.buildCompare(builder, loc, poseidon::FPCoreComparison::EQ,
+                                scale, zero),
+        zero, norm);
+  };
+  return RuleSite{root->getResult(0),
+                  &vocabulary,
+                  std::move(footprint),
+                  {{"scaled-norm", RuleCandidate::Width::Same, build}}};
+}
+
+// The rules, each tried at every op.
+using MatchRule = std::optional<RuleSite> (*)(Operation *,
+                                              const ChainOpTable &);
+const MatchRule rules[] = {matchMergeSums, matchWideSum, matchWideProduct,
+                           matchScaledNorm};
+
+// A rule's rewrites of one value of a function, a unit of its own beside the
+// cores: <function>/r<k>, counted in the order the ops are walked.
+struct RuleUnit {
+  std::string name;
+  RuleSite site;
+};
+
+// The rule units of `func`: the ops whose result something uses, in pre-order,
+// and at each the rules that match, in order. Only static shapes of floats.
+SmallVector<RuleUnit> findRuleUnits(func::FuncOp func,
+                                    const ChainOpTable &table) {
+  SmallVector<RuleUnit> units;
+  func.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (op->getNumResults() != 1 || op->use_empty())
+      return;
+    auto type = dyn_cast<RankedTensorType>(op->getResult(0).getType());
+    if (!type || !type.hasStaticShape() ||
+        !isa<FloatType>(type.getElementType()))
+      return;
+    for (MatchRule match : rules)
+      if (std::optional<RuleSite> site = match(op, table))
+        units.push_back(
+            {llvm::formatv("{0}/r{1}", func.getSymName(), units.size()).str(),
+             std::move(*site)});
+  });
+  return units;
+}
+
 // The range of one input of a core over a run, as poseidon-profile measures
 // it.
 struct InputRange {
@@ -552,12 +871,50 @@ struct PoseidonRewrite
     return std::move(*parsed);
   }
 
+  struct Core {
+    const Chain *chain;
+    Value output;
+    std::string name;
+  };
+
   // One output and the rewrite chosen for it.
   struct Rewrite {
     Value output;
     poseidon::HerbieExpr expr;
     SmallVector<Value> inputs;
   };
+
+  using Buildable = SmallVector<
+      std::pair<const poseidon::HerbieCandidate *, poseidon::HerbieExpr>>;
+
+  // The candidates of `answer`, Herbie's for the core of `output`, that can be
+  // built, in Herbie's order.
+  Buildable buildable(const ChainOpTable &table,
+                      const poseidon::HerbieAnswer &answer, const Chain &chain,
+                      Value output) const {
+    // The rewrite is built in the vocabulary of the op it replaces.
+    SmallVector<Value> inputs = usableInputs(chain, output);
+    ExprBuilder builder(*table.forOp(output.getDefiningOp()).vocabulary,
+                        cast<RankedTensorType>(output.getType()), inputs);
+    Buildable buildable;
+    for (const poseidon::HerbieCandidate &candidate : answer.candidates) {
+      // Why the candidate cannot be built, when it cannot: unparseable, or no
+      // ops for it.
+      std::string why;
+      std::optional<poseidon::HerbieExpr> expr =
+          poseidon::parseHerbieExpr(candidate.expr, why);
+      llvm::raw_string_ostream whyOS(why);
+      bool canBuild = expr && succeeded(builder.canBuild(*expr, whyOS));
+      LLVM_DEBUG(DBGS() << "  " << llvm::format("%g", candidate.errorBits)
+                        << " bits, cost " << llvm::format("%g", candidate.cost)
+                        << ": " << candidate.expr
+                        << (canBuild ? "" : " [cannot build: " + why + "]")
+                        << "\n");
+      if (canBuild)
+        buildable.emplace_back(&candidate, std::move(*expr));
+    }
+    return buildable;
+  }
 
   // Chooses one of the candidates Herbie returned for core `name` that can be
   // built, as `choice` says. None when Herbie has no answer or none can be
@@ -575,30 +932,7 @@ struct PoseidonRewrite
         DBGS() << name << ": Herbie's status " << answer.status << ", "
                << answer.candidates.size() << " candidate(s), original error "
                << llvm::format("%g", answer.initialErrorBits) << " bits\n");
-
-    // The rewrite is built in the vocabulary of the op it replaces.
-    SmallVector<Value> inputs = usableInputs(chain, output);
-    ExprBuilder builder(*table.forOp(output.getDefiningOp()).vocabulary,
-                        cast<RankedTensorType>(output.getType()), inputs);
-    SmallVector<
-        std::pair<const poseidon::HerbieCandidate *, poseidon::HerbieExpr>>
-        buildable;
-    for (const poseidon::HerbieCandidate &candidate : answer.candidates) {
-      // Why the candidate cannot be built, when it cannot: unparseable, or no
-      // ops for it.
-      std::string why;
-      std::optional<poseidon::HerbieExpr> expr =
-          poseidon::parseHerbieExpr(candidate.expr, why);
-      llvm::raw_string_ostream whyOS(why);
-      bool canBuild = expr && succeeded(builder.canBuild(*expr, whyOS));
-      LLVM_DEBUG(DBGS() << "  " << llvm::format("%g", candidate.errorBits)
-                        << " bits, cost " << llvm::format("%g", candidate.cost)
-                        << ": " << candidate.expr
-                        << (canBuild ? "" : " [cannot build: " + why + "]")
-                        << "\n");
-      if (canBuild)
-        buildable.emplace_back(&candidate, std::move(*expr));
-    }
+    Buildable buildable = this->buildable(table, answer, chain, output);
     if (buildable.empty()) {
       LLVM_DEBUG(DBGS() << "  no candidate can be built; left as is\n");
       return std::nullopt;
@@ -628,11 +962,136 @@ struct PoseidonRewrite
              buildable.begin();
       break;
     }
+    case poseidon::CandidateChoice::Measured:
+      llvm_unreachable("choice=measured builds what choices names");
     }
     LLVM_DEBUG(buildable[pick].second.print(DBGS() << "  chose "));
     LLVM_DEBUG(llvm::dbgs() << "\n");
     return Rewrite{output, std::move(buildable[pick].second),
-                   std::move(inputs)};
+                   usableInputs(chain, output)};
+  }
+
+  // Writes, to <candidates>/<function>.json, the candidates of each core
+  // Herbie answered for that can be built: {"f/0": {"start": 25.1,
+  // "candidates": [{"expr": "...", "error": 10.7, "cost": 3.2}, ...]}}, with
+  // Herbie's error in bits of the core as written and of each candidate, and
+  // the candidate's cost relative to the core's; and of each rule unit, its
+  // rules' candidates, of which Herbie estimates nothing: {"f/r0": {"start":
+  // null, "candidates": [{"expr": "merge-sums", "error": null, "cost": null},
+  // ...]}}.
+  LogicalResult writeCandidates(func::FuncOp func, const ChainOpTable &table,
+                                const Answers &known, ArrayRef<Core> sent,
+                                ArrayRef<RuleUnit> units) const {
+    llvm::json::Object cores;
+    for (const Core &core : sent) {
+      auto it = known.find(core.name);
+      if (it == known.end())
+        continue;
+      llvm::json::Array listed;
+      for (const auto &[candidate, expr] :
+           buildable(table, it->second, *core.chain, core.output))
+        listed.push_back(llvm::json::Object{{"expr", candidate->expr},
+                                            {"error", candidate->errorBits},
+                                            {"cost", candidate->cost}});
+      cores[core.name] =
+          llvm::json::Object{{"start", it->second.initialErrorBits},
+                             {"candidates", std::move(listed)}};
+    }
+    for (const RuleUnit &unit : units) {
+      llvm::json::Array listed;
+      for (const RuleCandidate &candidate : unit.site.candidates)
+        listed.push_back(llvm::json::Object{
+            {"expr", candidate.name}, {"error", nullptr}, {"cost", nullptr}});
+      cores[unit.name] = llvm::json::Object{{"start", nullptr},
+                                            {"candidates", std::move(listed)}};
+    }
+    SmallString<128> path(candidates.getValue());
+    std::error_code ec = llvm::sys::fs::create_directories(path);
+    llvm::sys::path::append(path, func.getSymName() + ".json");
+    std::optional<llvm::raw_fd_ostream> os;
+    if (!ec)
+      os.emplace(path, ec);
+    if (ec)
+      return func.emitError() << "poseidon-rewrite: candidates " << path
+                              << ": cannot write: " << ec.message();
+    *os << llvm::json::Value(std::move(cores));
+    return success();
+  }
+
+  // What choices names for `func`: a JSON object from the name of a core to
+  // the expression to build, one of the candidates writeCandidates lists, or
+  // from the name of a rule unit to one of its candidates.
+  struct Chosen {
+    SmallVector<Rewrite> rewrites;
+    // In the order of `units`.
+    SmallVector<std::pair<const RuleUnit *, const RuleCandidate *>> rules;
+  };
+
+  FailureOr<Chosen>
+  chosen(func::FuncOp func, const ChainOpTable &table,
+         const llvm::StringMap<std::pair<const Chain *, Value>> &all,
+         ArrayRef<RuleUnit> units) const {
+    auto fail = [&]() {
+      return func.emitError()
+             << "poseidon-rewrite: choices " << choices << ": ";
+    };
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> file =
+        llvm::MemoryBuffer::getFile(choices);
+    if (!file)
+      return fail() << "cannot read: " << file.getError().message();
+    llvm::Expected<llvm::json::Value> json =
+        llvm::json::parse((*file)->getBuffer());
+    if (!json)
+      return fail() << llvm::toString(json.takeError());
+    const llvm::json::Object *named = json->getAsObject();
+    if (!named)
+      return fail() << "not a JSON object";
+    std::string prefix = (func.getSymName() + "/").str();
+    Chosen chosen;
+    for (const RuleUnit &unit : units) {
+      const llvm::json::Value *value = named->get(unit.name);
+      if (!value)
+        continue;
+      std::optional<StringRef> name = value->getAsString();
+      const RuleCandidate *candidate =
+          llvm::find_if(unit.site.candidates,
+                        [&](const RuleCandidate &c) { return c.name == name; });
+      if (candidate == unit.site.candidates.end())
+        return fail() << unit.name << ": cannot build "
+                      << name.value_or("a non-string") << ": the candidates "
+                      << "here are "
+                      << llvm::join(llvm::map_range(unit.site.candidates,
+                                                    [](const RuleCandidate &c) {
+                                                      return c.name;
+                                                    }),
+                                    ", ");
+      chosen.rules.emplace_back(&unit, candidate);
+    }
+    for (const auto &[key, value] : *named) {
+      StringRef name = key;
+      if (!name.starts_with(prefix) ||
+          llvm::any_of(units,
+                       [&](const RuleUnit &unit) { return unit.name == name; }))
+        continue;
+      auto core = all.find(name);
+      if (core == all.end())
+        return fail() << "@" << func.getSymName() << " has no core " << name;
+      std::optional<StringRef> text = value.getAsString();
+      if (!text)
+        return fail() << name << " is not an expression";
+      auto [chain, output] = core->second;
+      SmallVector<Value> inputs = usableInputs(*chain, output);
+      ExprBuilder builder(*table.forOp(output.getDefiningOp()).vocabulary,
+                          cast<RankedTensorType>(output.getType()), inputs);
+      std::string why;
+      std::optional<poseidon::HerbieExpr> expr =
+          poseidon::parseHerbieExpr(*text, why);
+      llvm::raw_string_ostream whyOS(why);
+      if (!expr || failed(builder.canBuild(*expr, whyOS)))
+        return fail() << name << ": cannot build " << *text << ": " << why;
+      chosen.rewrites.push_back({output, std::move(*expr), std::move(inputs)});
+    }
+    return chosen;
   }
 
   void runOnOperation() override {
@@ -640,6 +1099,7 @@ struct PoseidonRewrite
     // The chain ops, as this function's context names them.
     ChainOpTable table(&getContext());
     SmallVector<Chain> chains = poseidon::findChains(func, table);
+    SmallVector<RuleUnit> units = findRuleUnits(func, table);
 
     std::optional<Profile> measured;
     if (!profile.empty()) {
@@ -652,17 +1112,14 @@ struct PoseidonRewrite
     // One core per chain output, named after the function and the output's
     // position in it, except where the profile says that Herbie cannot sample
     // it or that no result depends on it.
-    struct Core {
-      const Chain *chain;
-      Value output;
-      std::string name;
-    };
     SmallVector<Core> sent;
+    llvm::StringMap<std::pair<const Chain *, Value>> all;
     std::vector<std::string> cores;
     unsigned index = 0;
     for (const Chain &chain : chains)
       for (Value output : chain.outputs) {
         std::string name = poseidon::coreName(func, index++);
+        all[name] = {&chain, output};
         const CoreProfile *core = nullptr;
         std::string pre;
         if (measured) {
@@ -721,24 +1178,46 @@ struct PoseidonRewrite
         answers = std::move(*asked);
       }
     }
-    if (!answers)
-      return;
+    if (!candidates.empty() && (answers || !units.empty()) &&
+        failed(writeCandidates(func, table, answers ? *answers : Answers(),
+                               sent, units)))
+      return signalPassFailure();
+    if (!choices.empty() && choice != poseidon::CandidateChoice::Measured) {
+      func.emitError() << "poseidon-rewrite: choices is read with "
+                          "choice=measured only";
+      return signalPassFailure();
+    }
 
     // First decide every rewrite, then change the IR, so that what is
-    // decided is about the function as it came in.
-    SmallVector<Rewrite> rewrites;
-    for (const Core &core : sent)
-      if (std::optional<Rewrite> rewrite =
-              choose(table, *answers, core.name, *core.chain, core.output))
-        rewrites.push_back(std::move(*rewrite));
-    if (rewrites.empty())
+    // decided is about the function as it came in. Rule units are built only
+    // when choices names them.
+    Chosen decided;
+    if (choice == poseidon::CandidateChoice::Measured) {
+      if (choices.empty())
+        return;
+      FailureOr<Chosen> named = chosen(func, table, all, units);
+      if (failed(named))
+        return signalPassFailure();
+      decided = std::move(*named);
+    } else {
+      if (!answers)
+        return;
+      for (const Core &core : sent)
+        if (std::optional<Rewrite> rewrite =
+                choose(table, *answers, core.name, *core.chain, core.output))
+          decided.rewrites.push_back(std::move(*rewrite));
+    }
+    if (decided.rewrites.empty() && decided.rules.empty())
       return;
 
     // Each rewrite is built just before the op that computed the output, where
     // every input it uses is already defined, and takes over all of the
-    // output's uses.
+    // output's uses. Herbie's first; then the rules', which read a value an
+    // earlier rewrite replaced as replaced, so that rewrites of nested units
+    // compose.
     IRRewriter rewriter(&getContext());
-    for (Rewrite &rewrite : rewrites) {
+    llvm::DenseMap<Value, Value> replaced;
+    for (Rewrite &rewrite : decided.rewrites) {
       Operation *old = rewrite.output.getDefiningOp();
       rewriter.setInsertionPoint(old);
       ExprBuilder builder(*table.forOp(old).vocabulary,
@@ -746,24 +1225,105 @@ struct PoseidonRewrite
                           rewrite.inputs);
       Value replacement = builder.build(rewriter, old->getLoc(), rewrite.expr);
       rewriter.replaceAllUsesWith(rewrite.output, replacement);
+      replaced[rewrite.output] = replacement;
     }
 
-    // The chains' old ops that nothing uses any more, and then the splat
-    // constants only they used. Last to first, so that an op's users are gone
-    // before it is looked at.
-    llvm::SetVector<Operation *> literals;
+    // What may be left unused: the chains' old ops, the ops the chosen rules
+    // replace, and what the rules built, which a later rewrite of the same
+    // value leaves unused.
+    llvm::SetVector<Operation *> stale;
     for (Chain &chain : chains)
-      for (Operation *op : llvm::reverse(chain.ops)) {
-        if (!op->use_empty())
+      stale.insert(chain.ops.begin(), chain.ops.end());
+    auto resolve = [&](Value value) {
+      return replaced.lookup(value) ? replaced.lookup(value) : value;
+    };
+    // Builds the value `op` computes another way, just before it, and makes
+    // it take over the uses of `op`'s result.
+    auto replace = [&](Operation *op, function_ref<Value()> build) {
+      Operation *previous = op->getPrevNode();
+      rewriter.setInsertionPoint(op);
+      Value replacement = build();
+      for (Operation *built = previous ? previous->getNextNode()
+                                       : &op->getBlock()->front();
+           built != op; built = built->getNextNode())
+        stale.insert(built);
+      rewriter.replaceAllUsesWith(op->getResult(0), replacement);
+      replaced[op->getResult(0)] = replacement;
+      stale.insert(op);
+      return replacement;
+    };
+    // The wide value each narrowed one was rounded from, and the narrowed
+    // values of the Through candidates.
+    llvm::DenseMap<Value, Value> wideOf;
+    SmallVector<Value> through;
+    for (const auto &[unit, picked] : decided.rules) {
+      const RuleSite &site = unit->site;
+      const RuleCandidate *candidate = picked;
+      Operation *root = site.root.getDefiningOp();
+      Location loc = root->getLoc();
+      replace(root, [&] {
+        Value value = candidate->build(rewriter, loc, resolve);
+        if (candidate->width == RuleCandidate::Width::Same)
+          return value;
+        Value narrow = site.vocabulary->buildConvert(rewriter, loc, value,
+                                                     elementType(site.root));
+        wideOf[narrow] = value;
+        if (candidate->width == RuleCandidate::Width::Through)
+          through.push_back(narrow);
+        return narrow;
+      });
+      stale.insert(site.footprint.begin(), site.footprint.end());
+    }
+    // A Through value stays wide through the add and subtract ops that
+    // consume it, and those that consume theirs: each is computed again in
+    // the wide type, its other operand widened unless it was narrowed from
+    // one, and its result narrowed after it.
+    while (!through.empty()) {
+      Value narrow = through.pop_back_val();
+      Value wide = wideOf.lookup(narrow);
+      for (Operation *user : llvm::make_early_inc_range(narrow.getUsers())) {
+        if (!isAddOrSubtract(table, user) || user->use_empty())
           continue;
-        for (Value operand : op->getOperands())
-          if (splatValue(operand))
-            literals.insert(operand.getDefiningOp());
-        rewriter.eraseOp(op);
+        poseidon::ChainOp chainOp = table.forOp(user);
+        replace(user, [&] {
+          Location loc = user->getLoc();
+          SmallVector<Value> operands;
+          for (Value operand : user->getOperands()) {
+            Value known = wideOf.lookup(operand);
+            operands.push_back(known && elementType(known) == elementType(wide)
+                                   ? known
+                                   : convertTo(rewriter, loc,
+                                               *chainOp.vocabulary, operand,
+                                               elementType(wide)));
+          }
+          Value value =
+              poseidon::buildFPCoreOp(rewriter, loc, *chainOp.op, operands);
+          Value narrowed = chainOp.vocabulary->buildConvert(
+              rewriter, loc, value, elementType(user->getResult(0)));
+          wideOf[narrowed] = value;
+          through.push_back(narrowed);
+          return narrowed;
+        });
       }
-    for (Operation *literal : literals)
-      if (literal->use_empty())
-        rewriter.eraseOp(literal);
+    }
+
+    // The ops of `stale` that nothing uses any more, and then the splat
+    // constants only they used. Last to first, so that an op's users are
+    // looked at before it; an op is looked at again when a user goes.
+    llvm::SmallPtrSet<Operation *, 32> erasable(stale.begin(), stale.end());
+    SmallVector<Operation *> worklist = stale.takeVector();
+    while (!worklist.empty()) {
+      Operation *op = worklist.pop_back_val();
+      if (!erasable.contains(op) || !op->use_empty())
+        continue;
+      erasable.erase(op);
+      for (Value operand : op->getOperands())
+        if (Operation *def = operand.getDefiningOp())
+          if (erasable.contains(def) ||
+              (splatValue(operand) && erasable.insert(def).second))
+            worklist.push_back(def);
+      rewriter.eraseOp(op);
+    }
   }
 };
 

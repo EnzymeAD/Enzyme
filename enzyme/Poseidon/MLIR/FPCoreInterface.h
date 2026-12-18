@@ -9,9 +9,9 @@
 //
 // What poseidon-rewrite needs from a dialect: which of its ops compute an
 // FPCore operator on each element of their tensors, how to build the
-// constants, conditions and selects of a rewrite, and how poseidon-profile
-// reduces a tensor to its range and sums. Attached to a dialect from outside
-// it, with DialectRegistry::addExtension.
+// constants, conditions and selects of a rewrite, which of its ops reduce a
+// tensor, and how to build reductions, broadcasts and conversions. Attached to
+// a dialect from outside it, with DialectRegistry::addExtension.
 //
 //===----------------------------------------------------------------------===//
 
@@ -19,9 +19,17 @@
 #define POSEIDON_MLIR_FPCOREINTERFACE_H
 
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectInterface.h"
+#include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallVector.h"
+
+#include <optional>
 
 namespace mlir {
 class DialectRegistry;
@@ -43,6 +51,15 @@ enum class FPCoreComparison { LT, LE, GT, GE, EQ, NE };
 
 enum class FPCoreReduction { Min, Max, Sum };
 
+// A reduction of the elementwise product of `operands`, which are all of one
+// tensor type, over `dims`, starting from the identity of `kind`. One operand
+// is reduced as it is.
+struct FPCoreReduce {
+  FPCoreReduction kind;
+  SmallVector<Value, 2> operands;
+  SmallVector<int64_t> dims;
+};
+
 // The value a reduction starts from.
 inline llvm::APFloat reductionIdentity(FPCoreReduction reduction,
                                        const llvm::fltSemantics &semantics) {
@@ -50,6 +67,17 @@ inline llvm::APFloat reductionIdentity(FPCoreReduction reduction,
     return llvm::APFloat::getZero(semantics);
   return llvm::APFloat::getInf(semantics,
                                /*Negative=*/reduction == FPCoreReduction::Max);
+}
+
+// Whether `init` is a tensor whose every element is the identity of
+// `reduction`, bit for bit: a reduction from it is the reduction alone.
+inline bool isReductionIdentity(Value init, FPCoreReduction reduction) {
+  DenseFPElementsAttr dense;
+  if (!matchPattern(init, m_Constant(&dense)) || !dense.isSplat())
+    return false;
+  APFloat value = dense.getSplatValue<APFloat>();
+  return value.bitwiseIsEqual(
+      reductionIdentity(reduction, value.getSemantics()));
 }
 
 class FPCoreDialectInterface
@@ -77,11 +105,55 @@ public:
   virtual Value buildSelect(OpBuilder &builder, Location loc, Value condition,
                             Value trueValue, Value falseValue) const = 0;
 
+  // The reduction `op` computes, when it computes one of a floating-point
+  // tensor: as buildReduce builds it, or as a contraction.
+  virtual std::optional<FPCoreReduce> matchReduce(Operation *op) const = 0;
+
   // The least element, greatest element or sum of the elements of a
-  // floating-point tensor, as a 0-d tensor: NaN when an element is NaN.
+  // floating-point tensor over `dims`, the other dimensions kept in order: NaN
+  // when an element is NaN.
   virtual Value buildReduce(OpBuilder &builder, Location loc,
-                            FPCoreReduction reduction, Value tensor) const = 0;
+                            FPCoreReduction reduction, Value tensor,
+                            ArrayRef<int64_t> dims) const = 0;
+
+  // Whether `op` is a contraction of two floating-point tensors with
+  // dimensions it neither contracts nor batches, whose operands and result
+  // have one element type, and which buildContraction can build in another.
+  virtual bool isContraction(Operation *op) const = 0;
+
+  // The contraction `like` computes, of `lhs` and `rhs`, which are of `type`,
+  // with a result of `type`.
+  virtual Value buildContraction(OpBuilder &builder, Location loc,
+                                 Operation *like, Value lhs, Value rhs,
+                                 FloatType type) const = 0;
+
+  // `value` broadcast to `type`, its dimension i becoming dimension dims[i].
+  virtual Value buildBroadcast(OpBuilder &builder, Location loc, Value value,
+                               RankedTensorType type,
+                               ArrayRef<int64_t> dims) const = 0;
+
+  // The next wider float type this vocabulary computes in, or null.
+  virtual FloatType getWiderFloatType(FloatType type) const = 0;
+
+  // `value` converted elementwise to `type`, rounded to nearest.
+  virtual Value buildConvert(OpBuilder &builder, Location loc, Value value,
+                             FloatType type) const = 0;
 };
+
+// The dimensions of a tensor of rank `rank`, 0 to rank - 1.
+inline SmallVector<int64_t> allDims(int64_t rank) {
+  return llvm::to_vector(llvm::seq<int64_t>(0, rank));
+}
+
+// The type of `type` reduced over `dims`.
+inline RankedTensorType reducedType(RankedTensorType type,
+                                    ArrayRef<int64_t> dims) {
+  SmallVector<int64_t> kept;
+  for (auto [i, size] : llvm::enumerate(type.getShape()))
+    if (!llvm::is_contained(dims, static_cast<int64_t>(i)))
+      kept.push_back(size);
+  return RankedTensorType::get(kept, type.getElementType());
+}
 
 // Attaches the arith and math vocabulary to both dialects.
 void registerArithMathFPCoreInterface(DialectRegistry &registry);

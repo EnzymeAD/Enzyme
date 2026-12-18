@@ -35,6 +35,29 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     also be one of "inf", "-inf" and "nan". A core with an input that takes
     one value, or not only finite ones, or with a SumAbsGrad and a NonFinite
     of 0, which no result depends on, is left as is.
+
+    With candidates, a directory, the candidates of each core Herbie
+    answered for that can be built are written to <function>.json, with
+    Herbie's error and cost: {"f/0": {"start": 25.1, "candidates":
+    [{"expr": "...", "error": 10.7, "cost": 3.2}, ...]}}. With choice=measured,
+    the pass chooses nothing: it builds, for each core choices names, the
+    expression it names, e.g. {"f/0": "(log1p.f32 x0)"}, and leaves the
+    other cores as they are. The program that calls it measures which
+    candidate is best on its own inputs.
+
+    Rules over sum reductions and products propose candidates too, each
+    match a unit of its own, <function>/r<k> in the order the ops are
+    walked, listed in candidates with no error or cost: at a + or - of two
+    sums over the same dimensions, merge-sums (sum(a) - sum(b) as
+    sum(a - b)) and merge-sums-wide (the same in the next wider type); at a
+    sum, wide-accumulator (accumulated in the next wider type and rounded at
+    once) and wide-through (rounded after the add and subtract ops that
+    consume it, which compute in the wider type); at a contraction with free
+    dimensions, wide-product and wide-product-through, likewise; at
+    sqrt(sum(x * x)), scaled-norm (scaled by the greatest |x|). Only choices
+    builds them, e.g. {"f/r0": "merge-sums"}. A rewrite reads only its own
+    inputs, as earlier rewrites left them, so overlapping units may be chosen
+    together.
   }];
   let options = [
     Option<"remarkFPCore", "remark-fpcore", "bool", /*default=*/"false",
@@ -55,7 +78,17 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
              clEnumValN(mlir::poseidon::CandidateChoice::MostAccurate,
                         "most-accurate",
                         "The lowest error Herbie estimates, then the lowest "
-                        "cost"))}]>,
+                        "cost"),
+             clEnumValN(mlir::poseidon::CandidateChoice::Measured,
+                        "measured",
+                        "The one choices names, chosen by measuring the "
+                        "program; none without choices"))}]>,
+    Option<"candidates", "candidates", "std::string", /*default=*/"\"\"",
+           "A directory to write, for each function, the candidates of its "
+           "cores that can be built, to <function>.json">,
+    Option<"choices", "choices", "std::string", /*default=*/"\"\"",
+           "With choice=measured, a JSON file of the candidate to build for "
+           "each core, by core name">,
     Option<"seed", "seed", "uint64_t", /*default=*/"0",
            "Seed of the random choice among Herbie's candidates">,
     Option<"runHerbie", "run-herbie", "bool", /*default=*/"false",

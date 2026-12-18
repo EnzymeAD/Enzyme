@@ -1,0 +1,1 @@
+{"sqrt_difference/0": "(/.f64 #s(literal 1 binary64) (+.f64 (sqrt.f64 (+.f64 x0 #s(literal 1 binary64))) (sqrt.f64 x0)))"}

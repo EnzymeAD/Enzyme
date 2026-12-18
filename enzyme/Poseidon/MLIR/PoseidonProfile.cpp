@@ -209,14 +209,16 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
       auto [it, inserted] = reduced.try_emplace(input);
       if (inserted) {
         // A 0-d tensor is its own least and greatest element.
-        if (cast<RankedTensorType>(input.getType()).getRank() == 0)
+        int64_t rank = cast<RankedTensorType>(input.getType()).getRank();
+        if (rank == 0)
           it->second = {input, input};
         else
-          it->second = {
-              vocabulary.buildReduce(builder, input.getLoc(),
-                                     poseidon::FPCoreReduction::Min, input),
-              vocabulary.buildReduce(builder, input.getLoc(),
-                                     poseidon::FPCoreReduction::Max, input)};
+          it->second = {vocabulary.buildReduce(builder, input.getLoc(),
+                                               poseidon::FPCoreReduction::Min,
+                                               input, poseidon::allDims(rank)),
+                        vocabulary.buildReduce(builder, input.getLoc(),
+                                               poseidon::FPCoreReduction::Max,
+                                               input, poseidon::allDims(rank))};
       }
       for (auto [value, bound] : {std::make_pair(it->second.first, "min"),
                                   std::make_pair(it->second.second, "max")}) {
@@ -251,7 +253,8 @@ LogicalResult profile(func::FuncOp func, const poseidon::ChainOpTable &table,
       if (type.getRank() == 0)
         return x;
       return vocabulary.buildReduce(builder, loc,
-                                    poseidon::FPCoreReduction::Sum, x);
+                                    poseidon::FPCoreReduction::Sum, x,
+                                    poseidon::allDims(type.getRank()));
     };
     auto sum = [&](Value x) {
       return total(vocabulary.buildSelect(builder, loc, counted, x, zero));

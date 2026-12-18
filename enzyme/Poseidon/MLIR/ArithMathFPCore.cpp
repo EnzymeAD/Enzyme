@@ -12,7 +12,11 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/TypeUtilities.h"
+
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 using namespace mlir::poseidon;
@@ -122,17 +126,46 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
                                    falseValue);
   }
 
+  // A linalg.reduce of one tensor whose body combines the element and the
+  // accumulator with the op buildReduce builds, from the identity.
+  std::optional<FPCoreReduce> matchReduce(Operation *op) const override {
+    auto reduce = dyn_cast<linalg::ReduceOp>(op);
+    if (!reduce || reduce.getInputs().size() != 1 ||
+        !isa<FloatType>(getElementTypeOrSelf(reduce.getInputs()[0])))
+      return std::nullopt;
+    Block &body = reduce.getCombiner().front();
+    if (!llvm::hasSingleElement(body.without_terminator()))
+      return std::nullopt;
+    Operation &combine = body.front();
+    Operation *yield = body.getTerminator();
+    if (combine.getNumOperands() != 2 || yield->getNumOperands() != 1 ||
+        yield->getOperand(0) != combine.getResult(0) ||
+        !llvm::is_contained(combine.getOperands(), body.getArgument(0)) ||
+        !llvm::is_contained(combine.getOperands(), body.getArgument(1)))
+      return std::nullopt;
+    std::optional<FPCoreReduction> kind =
+        llvm::TypeSwitch<Operation *, std::optional<FPCoreReduction>>(&combine)
+            .Case([](arith::AddFOp) { return FPCoreReduction::Sum; })
+            .Case([](arith::MinimumFOp) { return FPCoreReduction::Min; })
+            .Case([](arith::MaximumFOp) { return FPCoreReduction::Max; })
+            .Default(std::nullopt);
+    if (!kind || !isReductionIdentity(reduce.getInits()[0], *kind))
+      return std::nullopt;
+    return FPCoreReduce{*kind,
+                        {reduce.getInputs()[0]},
+                        llvm::to_vector(reduce.getDimensions())};
+  }
+
   Value buildReduce(OpBuilder &builder, Location loc, FPCoreReduction reduction,
-                    Value tensor) const override {
+                    Value tensor, ArrayRef<int64_t> dims) const override {
     auto type = cast<RankedTensorType>(tensor.getType());
-    auto scalar = RankedTensorType::get({}, type.getElementType());
     APFloat identity = reductionIdentity(
         reduction, cast<FloatType>(type.getElementType()).getFloatSemantics());
     Value init = arith::ConstantOp::create(
-        builder, loc, DenseElementsAttr::get(scalar, ArrayRef(identity)));
+        builder, loc,
+        DenseElementsAttr::get(reducedType(type, dims), ArrayRef(identity)));
     auto reduce = linalg::ReduceOp::create(
-        builder, loc, tensor, init,
-        llvm::to_vector(llvm::seq<int64_t>(0, type.getRank())),
+        builder, loc, tensor, init, dims,
         [&](OpBuilder &builder, Location loc, ValueRange args) {
           Value combined;
           switch (reduction) {
@@ -152,6 +185,49 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
         });
     return reduce.getResult(0);
   }
+
+  // A linalg contraction computes in the element types of its body, which a
+  // rebuild in another type would have to rewrite: none is read as one.
+  bool isContraction(Operation *) const override { return false; }
+
+  Value buildContraction(OpBuilder &, Location, Operation *, Value, Value,
+                         FloatType) const override {
+    llvm_unreachable("arith and math read no op as a contraction");
+  }
+
+  // linalg.broadcast names the dimensions it adds.
+  Value buildBroadcast(OpBuilder &builder, Location loc, Value value,
+                       RankedTensorType type,
+                       ArrayRef<int64_t> dims) const override {
+    SmallVector<int64_t> added;
+    for (int64_t i : llvm::seq<int64_t>(0, type.getRank()))
+      if (!llvm::is_contained(dims, i))
+        added.push_back(i);
+    Value init = tensor::EmptyOp::create(builder, loc, type.getShape(),
+                                         type.getElementType());
+    return linalg::BroadcastOp::create(builder, loc, value, init, added)
+        ->getResult(0);
+  }
+
+  // No wider than f64: the measurement that judges a candidate has nothing
+  // wider.
+  FloatType getWiderFloatType(FloatType type) const override {
+    if (type.getWidth() < 32)
+      return Float32Type::get(type.getContext());
+    if (type.isF32())
+      return Float64Type::get(type.getContext());
+    return nullptr;
+  }
+
+  Value buildConvert(OpBuilder &builder, Location loc, Value value,
+                     FloatType type) const override {
+    auto from = cast<RankedTensorType>(value.getType());
+    Type to = from.clone(type);
+    if (type.getWidth() > getElementTypeOrSelf(from).getIntOrFloatBitWidth())
+      return arith::ExtFOp::create(builder, loc, to, value,
+                                   arith::FastMathFlagsAttr());
+    return arith::TruncFOp::create(builder, loc, to, value);
+  }
 };
 
 } // namespace
@@ -159,15 +235,17 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
 void mlir::poseidon::registerArithMathFPCoreInterface(
     DialectRegistry &registry) {
   // A rewrite of an arith chain may need math ops, and of a math chain arith
-  // ops, so loading either dialect loads the other; tensors are reduced with
-  // linalg.
+  // ops, so loading either dialect loads the other; tensors are reduced and
+  // broadcast with linalg.
   registry.addExtension(
       +[](MLIRContext *context, arith::ArithDialect *dialect) {
         dialect->addInterfaces<ArithMathFPCore>();
-        context->loadDialect<math::MathDialect, linalg::LinalgDialect>();
+        context->loadDialect<math::MathDialect, linalg::LinalgDialect,
+                             tensor::TensorDialect>();
       });
   registry.addExtension(+[](MLIRContext *context, math::MathDialect *dialect) {
     dialect->addInterfaces<ArithMathFPCore>();
-    context->loadDialect<arith::ArithDialect, linalg::LinalgDialect>();
+    context->loadDialect<arith::ArithDialect, linalg::LinalgDialect,
+                         tensor::TensorDialect>();
   });
 }

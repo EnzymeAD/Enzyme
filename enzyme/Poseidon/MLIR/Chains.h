@@ -44,8 +44,17 @@ public:
 
   ChainOp forOp(Operation *op) const { return byName.lookup(op->getName()); }
 
+  // The reduction `op` computes, as the first vocabulary that recognizes it
+  // reads it, and that vocabulary.
+  std::optional<std::pair<FPCoreReduce, const FPCoreDialectInterface *>>
+  matchReduce(Operation *op) const;
+
+  // The first vocabulary that reads `op` as a contraction, or null.
+  const FPCoreDialectInterface *contractionVocabulary(Operation *op) const;
+
 private:
   llvm::DenseMap<OperationName, ChainOp> byName;
+  SmallVector<const FPCoreDialectInterface *> vocabularies;
 };
 
 // The op of `vocabulary` that computes `fpcore` of `arity` operands, or null

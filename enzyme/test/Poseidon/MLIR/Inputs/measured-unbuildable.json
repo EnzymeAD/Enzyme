@@ -1,0 +1,2 @@
+{"fdim/0": "(fdim.f64 (sqrt.f64 (+.f64 x0 #s(literal 1 binary64))) (sqrt.f64 x0))",
+ "absent/1": "(sqrt.f64 x0)"}
