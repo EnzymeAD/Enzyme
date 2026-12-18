@@ -15,22 +15,47 @@ include "mlir/Pass/PassBase.td"
 def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
   let summary = "Rewrite chains of elementwise floating-point tensor ops";
   let description = [{
-    Finds chains of elementwise arith and math ops on floating-point tensors,
-    writes each chain as an FPCore expression, asks Herbie for a more accurate
-    expression, and replaces the chain with the one Herbie returns.
+    Finds chains of elementwise ops on floating-point tensors, writes each
+    chain as an FPCore expression, asks Herbie for a more accurate expression,
+    and replaces the chain with the one Herbie returns. The ops are those of
+    the dialects that have an FPCoreDialectInterface, and a rewrite is built
+    from the ops of the dialect of the op it replaces.
 
     Herbie's answers come from a results.json of an earlier run
     (herbie-results), or from running Herbie on each function (run-herbie).
     Without either, the chains are only found.
+
+    With profile, a JSON file of poseidon-profile's results, each core states
+    the range of each of its inputs as its :pre, so that Herbie samples where
+    the program runs. The file maps each core's name to its "ranges", an
+    object from input name to [min, max], and its "sensitivity", the SumSens,
+    SumGrad, SumAbsGrad and NonFinite poseidon-profile describes, e.g.
+    {"f/0": {"ranges": {"x0": [1e8, 1e15]}, "sensitivity": {"SumSens": 2.5,
+    "SumGrad": -4, "SumAbsGrad": 4, "NonFinite": 0}}}, where a number may
+    also be one of "inf", "-inf" and "nan". A core with an input that takes
+    one value, or not only finite ones, or with a SumAbsGrad and a NonFinite
+    of 0, which no result depends on, is left as is.
   }];
-  let dependentDialects = ["arith::ArithDialect", "math::MathDialect"];
   let options = [
     Option<"remarkFPCore", "remark-fpcore", "bool", /*default=*/"false",
-           "Emit a remark on each chain output with its FPCore expression">,
+           "Emit a remark on each chain output with its FPCore expression, "
+           "and with its sensitivity from the profile">,
     Option<"herbieResults", "herbie-results", "std::string",
            /*default=*/"\"\"",
            "A results.json from an earlier Herbie run, read instead of "
            "running Herbie">,
+    Option<"profile", "profile", "std::string", /*default=*/"\"\"",
+           "A JSON file of the input ranges and the sensitivity of each core">,
+    Option<"choice", "choice", "mlir::poseidon::CandidateChoice",
+           /*default=*/"mlir::poseidon::CandidateChoice::Random",
+           "How a rewrite is chosen among the candidates that can be built",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::poseidon::CandidateChoice::Random, "random",
+                        "At random, drawn from the seed"),
+             clEnumValN(mlir::poseidon::CandidateChoice::MostAccurate,
+                        "most-accurate",
+                        "The lowest error Herbie estimates, then the lowest "
+                        "cost"))}]>,
     Option<"seed", "seed", "uint64_t", /*default=*/"0",
            "Seed of the random choice among Herbie's candidates">,
     Option<"runHerbie", "run-herbie", "bool", /*default=*/"false",
@@ -53,6 +78,36 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
            /*default=*/"\"./.poseidon\"",
            "Directory of cached Herbie results (empty: no cache)">,
   ];
+}
+
+def PoseidonProfilePass : Pass<"poseidon-profile", "ModuleOp"> {
+  let summary = "Return the input ranges and the sensitivity of "
+                "poseidon-rewrite's cores";
+  let description = [{
+    Adds results to each function with chains, for each core poseidon-rewrite
+    would write, in its order. First, for each of the core's inputs, the
+    least and then the greatest element of the input, with the result
+    attribute poseidon.bound, "min" or "max", and poseidon.input, the input's
+    name. Then the statistics LLVM Poseidon's profiler keeps of an
+    instruction's adjoint g and value v, here over the elements of the core's
+    output where both are finite: SumSens, the sum of |g v|; SumGrad, the sum
+    of g; and SumAbsGrad, the sum of |g|. Then NonFinite, the number of the
+    other elements, where g is not 0. Each has poseidon.sensitivity, the
+    statistic's name. All are 0-d tensors with poseidon.core, the core's
+    name. Running the function gives the profile poseidon-rewrite reads.
+
+    The adjoint g of a core's output is the derivative of the sum of the
+    elements of the function's floating-point results with respect to the
+    output, as the uses outside its chain read it. It is computed by
+    enzyme.autodiff, in reverse mode, of a private clone of the function
+    named <function>.poseidon.perturbed, in which those uses read the output
+    plus a new argument, at 0; the enzyme pass then differentiates it.
+
+    The function must have no callers in the module, its floating-point
+    results must be ranked tensors, and every core must be computed in its
+    entry block.
+  }];
+  let dependentDialects = ["enzyme::EnzymeDialect"];
 }
 
 #endif // POSEIDON_MLIR_PASSES

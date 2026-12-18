@@ -122,6 +122,9 @@ private:
         e.name = op.take_front(dot).str();
         e.precision = op.drop_front(dot + 1).str();
       }
+      // Herbie's name for FPCore's unary -.
+      if (e.name == "neg")
+        e.name = "-";
       while (true) {
         skipSpace();
         if (text.consume_front(")"))

@@ -32,7 +32,8 @@ namespace mlir::poseidon {
 struct HerbieExpr {
   enum class Kind { Op, Var, Number };
   Kind kind;
-  // Op: the operator without its precision suffix ("+", "log1p", "if").
+  // Op: the FPCore operator, without Herbie's precision suffix ("+", "log1p",
+  // "if"; "-" for Herbie's neg).
   // Var: the variable name. Number: the literal as Herbie wrote it ("1/2",
   // "-inf.0", "3.5").
   std::string name;
