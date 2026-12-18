@@ -1685,6 +1685,10 @@ static inline bool hasNoCache(llvm::Value *op) {
         if (isa<CastInst>(op) || isa<GetElementPtrInst>(op))
           return true;
       }
+      // The data pointer loaded from a Julia array is reloaded in the reverse
+      // pass rather than cached.
+      if (PT->getAddressSpace() == 13 && isa<LoadInst>(op))
+        return true;
     }
   }
   if (auto IT = dyn_cast<IntegerType>(op->getType()))
