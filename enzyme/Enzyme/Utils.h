@@ -37,6 +37,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Type.h"
 
 #include "llvm/IR/Function.h"
@@ -2522,6 +2523,29 @@ static inline llvm::APInt structurallyZeroBits(const llvm::Value *V) {
         if (CI->getValue().ult(bits))
           return llvm::APInt::getLowBitsSet(bits, CI->getZExtValue());
   return llvm::APInt(bits, 0);
+}
+
+/// Whether every element of the integer V is all ones or all zeros, such as a
+/// sign-extended boolean, and spans whole floats of type FT. Masking floats by
+/// it keeps each of them or makes it zero.
+static inline bool isMaskOfFloats(const llvm::Value *V, llvm::Type *FT,
+                                  const llvm::DataLayout &DL) {
+  unsigned bits = V->getType()->getScalarSizeInBits();
+  // One significant bit: each element is the sign extension of a single bit.
+  return bits % DL.getTypeSizeInBits(FT) == 0 &&
+         llvm::ComputeMaxSignificantBits(V, DL) == 1;
+}
+
+/// Whether V0 and V1 are X & M and Y & ~M, in either order: the two sides of a
+/// select between the bits of X and of Y by the mask M.
+static inline bool isSelectByMask(const llvm::Value *V0,
+                                  const llvm::Value *V1) {
+  using namespace llvm::PatternMatch;
+  const llvm::Value *M;
+  return (match(V0, m_c_And(m_Value(), m_Not(m_Value(M)))) &&
+          match(V1, m_c_And(m_Value(), m_Specific(M)))) ||
+         (match(V1, m_c_And(m_Value(), m_Not(m_Value(M)))) &&
+          match(V0, m_c_And(m_Value(), m_Specific(M))));
 }
 
 /// Whether `or` of V0 and V1 only combines disjoint bit fields that are zero by
