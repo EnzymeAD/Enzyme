@@ -3768,6 +3768,10 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   }
                 }
               }
+              // Loop-scoped shadows with !forwardsShadow are rematerialized
+              // (and zeroed) in prepRematerializedLoopEntry and jumped to
+              // endAnti above; any allocation created here (including
+              // forwardsShadow && inLoop) must be zero-initialized now.
               if (Mode == DerivativeMode::ReverseModeCombined ||
                   (Mode == DerivativeMode::ReverseModePrimal &&
                    forwardsShadow) ||
@@ -3775,11 +3779,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                    backwardsShadow) ||
                   (Mode == DerivativeMode::ForwardModeSplit &&
                    backwardsShadow)) {
-                if (!inLoop) {
-                  zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
-                                      &call);
-                  zeroed = true;
-                }
+                zeroKnownAllocation(bb, anti, args, funcName, gutils->TLI,
+                                    &call);
+                zeroed = true;
               }
               idx++;
               prev = anti;
@@ -3897,9 +3899,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 (Mode == DerivativeMode::ReverseModeGradient &&
                  backwardsShadow) ||
                 (Mode == DerivativeMode::ForwardModeSplit && backwardsShadow)) {
-              if (!inLoop) {
-                assert(zeroed);
-              }
+              assert(zeroed);
             }
           }
           gutils->invertedPointers.insert(
