@@ -3945,25 +3945,28 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
         }
       } else if (auto SI = dyn_cast<SwitchInst>(TI)) {
         BasicBlock *newDest = nullptr;
+        SmallVector<std::pair<ConstantInt *, BasicBlock *>, 4> cases;
         if (!notForAnalysis.count(SI->getDefaultDest()))
           newDest = remap(SI->getDefaultDest());
-        else {
-          for (auto cas : SI->cases()) {
-            if (!notForAnalysis.count(cas.getCaseSuccessor()))
-              newDest = remap(cas.getCaseSuccessor());
-            break;
+        for (auto cas : SI->cases()) {
+          if (notForAnalysis.count(cas.getCaseSuccessor()))
+            continue;
+          if (!newDest) {
+            newDest = remap(cas.getCaseSuccessor());
+            continue;
           }
+          cases.emplace_back(cas.getCaseValue(), remap(cas.getCaseSuccessor()));
         }
         if (!newDest) {
           NB.CreateUnreachable();
+        } else if (cases.empty()) {
+          NB.CreateBr(newDest);
         } else {
-          auto NSI = NB.CreateSwitch(
-              lookupM(getNewFromOriginal(SI->getCondition()), NB, available),
-              newDest);
-          for (auto cas : SI->cases()) {
-            if (!notForAnalysis.count(cas.getCaseSuccessor()))
-              NSI->addCase(cas.getCaseValue(), remap(cas.getCaseSuccessor()));
-          }
+          Value *cond =
+              lookupM(getNewFromOriginal(SI->getCondition()), NB, available);
+          auto NSI = NB.CreateSwitch(cond, newDest, cases.size());
+          for (auto &cas : cases)
+            NSI->addCase(cas.first, cas.second);
         }
       } else {
         assert(isa<UnreachableInst>(TI));
