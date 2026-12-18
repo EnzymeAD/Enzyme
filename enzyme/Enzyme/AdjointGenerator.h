@@ -7411,7 +7411,8 @@ public:
         Value *invertedReturn = nullptr;
         auto ifound = gutils->invertedPointers.find(&call);
         if (ifound != gutils->invertedPointers.end()) {
-          invertedReturn = cast<PHINode>(&*ifound->second);
+          if (shadowReturnUsed)
+            invertedReturn = cast<PHINode>(&*ifound->second);
         }
 
         Value *normalReturn = subretused ? newCall : nullptr;
@@ -7427,7 +7428,8 @@ public:
         ifound = gutils->invertedPointers.find(&call);
         if (ifound != gutils->invertedPointers.end()) {
           auto placeholder = cast<PHINode>(&*ifound->second);
-          if (invertedReturn && invertedReturn != placeholder) {
+          if (shadowReturnUsed && invertedReturn &&
+              invertedReturn != placeholder) {
             if (invertedReturn->getType() !=
                 gutils->getShadowType(call.getType())) {
               llvm::errs() << " o: " << call << "\n";
