@@ -410,7 +410,8 @@ void EnzymeRegisterCallHandler(const char *Name,
   };
 }
 
-void EnzymeRegisterFwdCallHandler(char *Name, CustomFunctionForward FwdHandle) {
+void EnzymeRegisterFwdCallHandler(const char *Name,
+                                  CustomFunctionForward FwdHandle) {
   auto &pair = customFwdCallHandlers[Name];
   pair = [=](IRBuilder<> &B, CallInst *CI, GradientUtils &gutils,
              Value *&normalReturn, Value *&shadowReturn) -> bool {

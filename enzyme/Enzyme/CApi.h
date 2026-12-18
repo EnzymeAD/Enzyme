@@ -220,7 +220,8 @@ void EnzymeRegisterAllocationHandler(char *Name, CustomShadowAlloc AHandle,
 typedef uint8_t (*CustomFunctionForward)(LLVMBuilderRef, LLVMValueRef,
                                          GradientUtils *, LLVMValueRef *,
                                          LLVMValueRef *);
-void EnzymeRegisterFwdCallHandler(char *Name, CustomFunctionForward FwdHandle);
+void EnzymeRegisterFwdCallHandler(const char *Name,
+                                  CustomFunctionForward FwdHandle);
 
 typedef uint8_t (*CustomFunctionDiffUse)(LLVMValueRef, const GradientUtils *,
                                          LLVMValueRef, uint8_t, CDerivativeMode,
