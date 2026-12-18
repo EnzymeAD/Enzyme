@@ -15,10 +15,11 @@
 // A tree of add and subtract ops with unrolled-sum-min-terms terms or more,
 // 8 by default, is a sum unit over its terms, of which Herbie estimates
 // nothing: accumulated in f64 and rounded at once (wide-accumulator) or,
-// where an add or subtract also consumes it, after them (wide-through).
-// EIGHT: {"eight/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"}],"start":null}}
-// SEVEN: {"seven/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"}],"start":null}}
-// WEIGHTED: {"weighted/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"},{"cost":null,"error":null,"expr":"wide-through"}],"start":null}}
+// where an add or subtract also consumes it, after them (wide-through), and
+// both in limbs.
+// EIGHT: {"eight/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-3xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf64"}],"start":null}}
+// SEVEN: {"seven/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-3xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf64"}],"start":null}}
+// WEIGHTED: {"weighted/r0":{"candidates":[{"cost":null,"error":null,"expr":"wide-accumulator"},{"cost":null,"error":null,"expr":"wide-through"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf32"},{"cost":null,"error":null,"expr":"wide-through-2xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-3xf32"},{"cost":null,"error":null,"expr":"wide-through-3xf32"},{"cost":null,"error":null,"expr":"wide-accumulator-2xf64"},{"cost":null,"error":null,"expr":"wide-through-2xf64"}],"start":null}}
 
 // The tree is computed again in f64, with its own adds and subtracts, and
 // rounded once.
@@ -150,4 +151,84 @@ func.func @core_below(%a: tensor<4xf32>, %b: tensor<4xf32>, %c: tensor<4xf32>, %
   %2 = arith.addf %1, %d : tensor<4xf32>
   %3 = arith.mulf %2, %2 : tensor<4xf32>
   return %3 : tensor<4xf32>
+}
+
+// wide-accumulator-2xf64 on f64: the product exact, as p and fma(w, x, -p),
+// each other term a pair (t, 0), added in pairs in the order written, and
+// rounded once.
+// CHECK-LABEL: func.func @pairs
+// CHECK-NEXT:    %[[MULF_0:.*]] = arith.mulf %arg0, %arg1 : tensor<4xf64>
+// CHECK-NEXT:    %[[NEGF_0:.*]] = arith.negf %[[MULF_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[FMA_0:.*]] = math.fma %arg0, %arg1, %[[NEGF_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[CONSTANT_0:.*]] = arith.constant dense<0.000000e+00> : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_0:.*]] = arith.addf %[[MULF_0]], %arg2 : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_0:.*]] = arith.subf %[[ADDF_0]], %arg2 : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_1:.*]] = arith.subf %[[ADDF_0]], %[[SUBF_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_2:.*]] = arith.subf %[[MULF_0]], %[[SUBF_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_3:.*]] = arith.subf %arg2, %[[SUBF_1]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_1:.*]] = arith.addf %[[SUBF_2]], %[[SUBF_3]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_2:.*]] = arith.addf %[[FMA_0]], %[[CONSTANT_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_4:.*]] = arith.subf %[[ADDF_2]], %[[CONSTANT_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_5:.*]] = arith.subf %[[ADDF_2]], %[[SUBF_4]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_6:.*]] = arith.subf %[[FMA_0]], %[[SUBF_4]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_7:.*]] = arith.subf %[[CONSTANT_0]], %[[SUBF_5]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_3:.*]] = arith.addf %[[SUBF_6]], %[[SUBF_7]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_4:.*]] = arith.addf %[[ADDF_0]], %[[ADDF_2]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_8:.*]] = arith.subf %[[ADDF_4]], %[[ADDF_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_9:.*]] = arith.subf %[[ADDF_2]], %[[SUBF_8]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_5:.*]] = arith.addf %[[ADDF_1]], %[[ADDF_3]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_6:.*]] = arith.addf %[[ADDF_5]], %[[SUBF_9]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_7:.*]] = arith.addf %[[ADDF_4]], %[[ADDF_6]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_10:.*]] = arith.subf %[[ADDF_7]], %[[ADDF_4]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_11:.*]] = arith.subf %[[ADDF_6]], %[[SUBF_10]] : tensor<4xf64>
+// CHECK-NEXT:    %[[NEGF_1:.*]] = arith.negf %arg3 : tensor<4xf64>
+// CHECK-NEXT:    %[[NEGF_2:.*]] = arith.negf %[[CONSTANT_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_8:.*]] = arith.addf %[[ADDF_7]], %[[NEGF_1]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_12:.*]] = arith.subf %[[ADDF_8]], %[[NEGF_1]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_13:.*]] = arith.subf %[[ADDF_8]], %[[SUBF_12]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_14:.*]] = arith.subf %[[ADDF_7]], %[[SUBF_12]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_15:.*]] = arith.subf %[[NEGF_1]], %[[SUBF_13]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_9:.*]] = arith.addf %[[SUBF_14]], %[[SUBF_15]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_10:.*]] = arith.addf %[[SUBF_11]], %[[NEGF_2]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_16:.*]] = arith.subf %[[ADDF_10]], %[[NEGF_2]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_17:.*]] = arith.subf %[[ADDF_10]], %[[SUBF_16]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_18:.*]] = arith.subf %[[SUBF_11]], %[[SUBF_16]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_19:.*]] = arith.subf %[[NEGF_2]], %[[SUBF_17]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_11:.*]] = arith.addf %[[SUBF_18]], %[[SUBF_19]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_12:.*]] = arith.addf %[[ADDF_8]], %[[ADDF_10]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_20:.*]] = arith.subf %[[ADDF_12]], %[[ADDF_8]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_21:.*]] = arith.subf %[[ADDF_10]], %[[SUBF_20]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_13:.*]] = arith.addf %[[ADDF_9]], %[[ADDF_11]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_14:.*]] = arith.addf %[[ADDF_13]], %[[SUBF_21]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_15:.*]] = arith.addf %[[ADDF_12]], %[[ADDF_14]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_22:.*]] = arith.subf %[[ADDF_15]], %[[ADDF_12]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_23:.*]] = arith.subf %[[ADDF_14]], %[[SUBF_22]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_16:.*]] = arith.addf %[[ADDF_15]], %arg0 : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_24:.*]] = arith.subf %[[ADDF_16]], %arg0 : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_25:.*]] = arith.subf %[[ADDF_16]], %[[SUBF_24]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_26:.*]] = arith.subf %[[ADDF_15]], %[[SUBF_24]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_27:.*]] = arith.subf %arg0, %[[SUBF_25]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_17:.*]] = arith.addf %[[SUBF_26]], %[[SUBF_27]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_18:.*]] = arith.addf %[[SUBF_23]], %[[CONSTANT_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_28:.*]] = arith.subf %[[ADDF_18]], %[[CONSTANT_0]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_29:.*]] = arith.subf %[[ADDF_18]], %[[SUBF_28]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_30:.*]] = arith.subf %[[SUBF_23]], %[[SUBF_28]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_31:.*]] = arith.subf %[[CONSTANT_0]], %[[SUBF_29]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_19:.*]] = arith.addf %[[SUBF_30]], %[[SUBF_31]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_20:.*]] = arith.addf %[[ADDF_16]], %[[ADDF_18]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_32:.*]] = arith.subf %[[ADDF_20]], %[[ADDF_16]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_33:.*]] = arith.subf %[[ADDF_18]], %[[SUBF_32]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_21:.*]] = arith.addf %[[ADDF_17]], %[[ADDF_19]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_22:.*]] = arith.addf %[[ADDF_21]], %[[SUBF_33]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_23:.*]] = arith.addf %[[ADDF_20]], %[[ADDF_22]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_34:.*]] = arith.subf %[[ADDF_23]], %[[ADDF_20]] : tensor<4xf64>
+// CHECK-NEXT:    %[[SUBF_35:.*]] = arith.subf %[[ADDF_22]], %[[SUBF_34]] : tensor<4xf64>
+// CHECK-NEXT:    %[[ADDF_24:.*]] = arith.addf %[[ADDF_23]], %[[SUBF_35]] : tensor<4xf64>
+// CHECK-NEXT:    return %[[ADDF_24]] : tensor<4xf64>
+func.func @pairs(%w: tensor<4xf64>, %x: tensor<4xf64>, %y: tensor<4xf64>, %z: tensor<4xf64>) -> tensor<4xf64> {
+  %p = arith.mulf %w, %x : tensor<4xf64>
+  %0 = arith.addf %p, %y : tensor<4xf64>
+  %1 = arith.subf %0, %z : tensor<4xf64>
+  %2 = arith.addf %1, %w : tensor<4xf64>
+  return %2 : tensor<4xf64>
 }

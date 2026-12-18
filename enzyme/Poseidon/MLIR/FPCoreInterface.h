@@ -81,6 +81,12 @@ inline bool isReductionIdentity(Value init, FPCoreReduction reduction) {
       reductionIdentity(reduction, value.getSemantics()));
 }
 
+// Builds the body of a reduction of several tensors at once: from the values
+// of `lhs` and of `rhs`, each one element of each tensor (or a partial result),
+// the values that combine them, one per tensor.
+using SumCombiner = llvm::function_ref<SmallVector<Value>(
+    OpBuilder &, Location, ValueRange lhs, ValueRange rhs)>;
+
 class FPCoreDialectInterface
     : public DialectInterface::Base<FPCoreDialectInterface> {
 public:
@@ -117,6 +123,13 @@ public:
                             FPCoreReduction reduction, Value tensor,
                             ArrayRef<int64_t> dims) const = 0;
 
+  // The reduction of `tensors`, all of one shape, together over `dims`, each
+  // from 0, `combine` building its body: one result per tensor.
+  virtual SmallVector<Value> buildSumReduce(OpBuilder &builder, Location loc,
+                                            ValueRange tensors,
+                                            ArrayRef<int64_t> dims,
+                                            SumCombiner combine) const = 0;
+
   // The tensor `op` sums windows of, from 0, element by element of its
   // result, when it is a floating-point tensor: a sliding or cumulative sum.
   // Null otherwise.
@@ -126,6 +139,12 @@ public:
   // `value`, in the element type of `value`.
   virtual Value buildWindowSum(OpBuilder &builder, Location loc,
                                Operation *like, Value value) const = 0;
+
+  // The windows of `like`, which matchWindowSum accepted, of `values`, all of
+  // one shape, reduced together, each from 0, `combine` building the body.
+  virtual SmallVector<Value> buildWindowSum(OpBuilder &builder, Location loc,
+                                            Operation *like, ValueRange values,
+                                            SumCombiner combine) const = 0;
 
   // Whether `op` is a contraction of two floating-point tensors with
   // dimensions it neither contracts nor batches, whose operands and result
@@ -137,6 +156,19 @@ public:
   virtual Value buildContraction(OpBuilder &builder, Location loc,
                                  Operation *like, Value lhs, Value rhs,
                                  FloatType type) const = 0;
+
+  // The type of the terms of the contraction `like` (which isContraction
+  // accepted), in its element type: its result's shape followed by its
+  // contracting dimensions.
+  virtual RankedTensorType getContractionTermsType(Operation *like) const = 0;
+
+  // `lhs` and `rhs`, the operands of the contraction `like` (which
+  // isContraction accepted) in any one element type, broadcast to the shape of
+  // getContractionTermsType: the contraction is the sum of their elementwise
+  // product over the trailing dimensions.
+  virtual std::pair<Value, Value>
+  buildContractionTerms(OpBuilder &builder, Location loc, Operation *like,
+                        Value lhs, Value rhs) const = 0;
 
   // `value` broadcast to `type`, its dimension i becoming dimension dims[i].
   virtual Value buildBroadcast(OpBuilder &builder, Location loc, Value value,

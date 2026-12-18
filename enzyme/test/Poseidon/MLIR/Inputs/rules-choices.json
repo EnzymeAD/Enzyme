@@ -1,11 +1,14 @@
 {"difference/r2": "merge-sums",
  "widened/r0": "wide-accumulator",
- "row_sums/r0": "merge-sums",
- "row_norms/r0": "scaled-norm",
+ "row_sums/r2": "merge-sums",
+ "row_norms/r1": "scaled-norm",
  "shadowed/r0": "wide-accumulator",
  "shadowed/r2": "merge-sums",
  "composed/0": "(/.f64 #s(literal 1 binary64) (+.f64 (sqrt.f64 (+.f64 x0 #s(literal 1 binary64))) (sqrt.f64 x0)))",
- "composed/r0": "merge-sums",
+ "composed/r2": "merge-sums",
  "merged_wide/r2": "merge-sums-wide",
  "through/r0": "wide-through",
- "through/r1": "wide-through"}
+ "through/r1": "wide-through",
+ "pair/r0": "wide-accumulator-2xf32",
+ "triple/r0": "wide-accumulator-3xf32",
+ "exact_dot/r0": "wide-through-2xf64"}

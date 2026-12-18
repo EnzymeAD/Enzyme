@@ -186,6 +186,28 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
     return reduce.getResult(0);
   }
 
+  SmallVector<Value> buildSumReduce(OpBuilder &builder, Location loc,
+                                    ValueRange tensors, ArrayRef<int64_t> dims,
+                                    SumCombiner combine) const override {
+    SmallVector<Value> inits;
+    for (Value tensor : tensors) {
+      auto type = reducedType(cast<RankedTensorType>(tensor.getType()), dims);
+      inits.push_back(arith::ConstantOp::create(
+          builder, loc,
+          DenseElementsAttr::get(
+              type, builder.getFloatAttr(type.getElementType(), 0))));
+    }
+    auto reduce = linalg::ReduceOp::create(
+        builder, loc, tensors, inits, dims,
+        [&](OpBuilder &builder, Location loc, ValueRange args) {
+          linalg::YieldOp::create(builder, loc,
+                                  combine(builder, loc,
+                                          args.take_front(tensors.size()),
+                                          args.drop_front(tensors.size())));
+        });
+    return llvm::to_vector_of<Value>(reduce->getResults());
+  }
+
   // linalg sums windows only with the pooling ops, of fixed layouts and
   // without padding of their own: none is read as a windowed sum.
   Value matchWindowSum(Operation *) const override { return nullptr; }
@@ -195,12 +217,27 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
     llvm_unreachable("arith and math read no op as a windowed sum");
   }
 
+  SmallVector<Value> buildWindowSum(OpBuilder &, Location, Operation *,
+                                    ValueRange, SumCombiner) const override {
+    llvm_unreachable("arith and math read no op as a windowed sum");
+  }
+
   // A linalg contraction computes in the element types of its body, which a
   // rebuild in another type would have to rewrite: none is read as one.
   bool isContraction(Operation *) const override { return false; }
 
   Value buildContraction(OpBuilder &, Location, Operation *, Value, Value,
                          FloatType) const override {
+    llvm_unreachable("arith and math read no op as a contraction");
+  }
+
+  RankedTensorType getContractionTermsType(Operation *) const override {
+    llvm_unreachable("arith and math read no op as a contraction");
+  }
+
+  std::pair<Value, Value> buildContractionTerms(OpBuilder &, Location,
+                                                Operation *, Value,
+                                                Value) const override {
     llvm_unreachable("arith and math read no op as a contraction");
   }
 

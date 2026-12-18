@@ -57,7 +57,12 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     sqrt(sum(x * x)), scaled-norm (scaled by the greatest |x|); at a sum over
     windows, and at a tree of add and subtract ops of at least
     unrolled-sum-min-terms terms, wide-accumulator and wide-through, a term
-    that is a product multiplied in the wider type. Only choices builds
+    that is a product multiplied in the wider type. Each but merge-sums and
+    scaled-norm is also offered in limbs, its value the unevaluated sum of
+    floats: of an f32 root in 2 and 3 f32 and 2 f64 (named with
+    "-2xf32", "-3xf32", "-2xf64"), of an f64 root in 2 and 3 f64, with
+    products exact and sums as MultiFloats.jl adds; a contraction with free
+    dimensions only up to limb-product-max-terms terms. Only choices builds
     them, e.g. {"f/r0": "merge-sums"}. A rewrite reads only its own inputs,
     as earlier rewrites left them, so overlapping units may be chosen
     together; a chosen rule whose root another chosen rewrite replaced is
@@ -97,6 +102,11 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
            /*default=*/"8",
            "The fewest terms of a tree of add and subtract ops that is "
            "offered as a sum unit">,
+    Option<"limbProductMaxTerms", "limb-product-max-terms", "uint64_t",
+           /*default=*/"16777216",
+           "The most terms (result elements times the contracted extent) of "
+           "a contraction with free dimensions that is offered in more than "
+           "one limb, where each term is built">,
     Option<"seed", "seed", "uint64_t", /*default=*/"0",
            "Seed of the random choice among Herbie's candidates">,
     Option<"runHerbie", "run-herbie", "bool", /*default=*/"false",
