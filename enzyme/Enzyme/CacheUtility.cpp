@@ -74,6 +74,16 @@ void CacheUtility::erase(Instruction *I) {
     scopeFrees.erase(AI);
     scopeAllocs.erase(AI);
     scopeInstructions.erase(AI);
+    for (auto it = allocaScopeMap.begin(); it != allocaScopeMap.end();) {
+      if (it->first.first == AI || it->second.first == AI) {
+        scopeFrees.erase(it->second.first);
+        scopeAllocs.erase(it->second.first);
+        scopeInstructions.erase(it->second.first);
+        it = allocaScopeMap.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
   scopeMap.erase(I);
   SE.eraseValueFromMap(I);
