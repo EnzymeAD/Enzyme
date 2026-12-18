@@ -230,9 +230,58 @@ else:
   ret void
 }
 
-; A loop in each of two mutually exclusive branches caches a double per
-; iteration. The cache of a loop is a pointer, so the two do not share a slot.
+; A loop in each of two mutually exclusive branches, and a loop which a call
+; runs after either of them, each cache a double per iteration. The caches of
+; the two branches share a slot and that of the last loop has its own:
+; { ptr, ptr } instead of { ptr, ptr, ptr }.
 define void @loops_in_branches(ptr %p, ptr %q, i64 %n, i1 %c) noinline {
+entry:
+  br i1 %c, label %then, label %else
+
+then:
+  br label %ploop
+
+ploop:
+  %i = phi i64 [ 0, %then ], [ %i.next, %ploop ]
+  %gp = getelementptr inbounds double, ptr %p, i64 %i
+  %vp = load double, ptr %gp, align 8
+  %sp = fmul double %vp, %vp
+  store double %sp, ptr %gp, align 8
+  %i.next = add nuw nsw i64 %i, 1
+  %pdone = icmp eq i64 %i.next, %n
+  br i1 %pdone, label %rloop, label %ploop
+
+else:
+  br label %qloop
+
+qloop:
+  %j = phi i64 [ 0, %else ], [ %j.next, %qloop ]
+  %gq = getelementptr inbounds double, ptr %q, i64 %j
+  %vq = load double, ptr %gq, align 8
+  %sq = fmul double %vq, %vq
+  store double %sq, ptr %gq, align 8
+  %j.next = add nuw nsw i64 %j, 1
+  %qdone = icmp eq i64 %j.next, %n
+  br i1 %qdone, label %rloop, label %qloop
+
+rloop:
+  %k = phi i64 [ 0, %ploop ], [ 0, %qloop ], [ %k.next, %rloop ]
+  %gr = getelementptr inbounds double, ptr %p, i64 %k
+  %vr = load double, ptr %gr, align 8
+  %sr = fmul double %vr, %vr
+  store double %sr, ptr %gr, align 8
+  %k.next = add nuw nsw i64 %k, 1
+  %rdone = icmp eq i64 %k.next, %n
+  br i1 %rdone, label %exit, label %rloop
+
+exit:
+  ret void
+}
+
+; The loop of one branch caches a double per iteration and the loop of the
+; other an integer: a cache of doubles and a cache of integers do not share a
+; slot.
+define void @loops_int_double(ptr %p, ptr %ip, i64 %n, i1 %c) noinline {
 entry:
   br i1 %c, label %then, label %else
 
@@ -254,15 +303,86 @@ else:
 
 qloop:
   %j = phi i64 [ 0, %else ], [ %j.next, %qloop ]
-  %gq = getelementptr inbounds double, ptr %q, i64 %j
+  %gi = getelementptr inbounds i64, ptr %ip, i64 %j
+  %idx = load i64, ptr %gi, align 8
+  store i64 0, ptr %gi, align 8
+  %gq = getelementptr inbounds double, ptr %p, i64 %idx
   %vq = load double, ptr %gq, align 8
-  %sq = fmul double %vq, %vq
+  %sq = fadd double %vq, 1.000000e+00
   store double %sq, ptr %gq, align 8
   %j.next = add nuw nsw i64 %j, 1
   %qdone = icmp eq i64 %j.next, %n
   br i1 %qdone, label %exit, label %qloop
 
 exit:
+  ret void
+}
+
+; Both branches cache a double per iteration, one of them in a loop whose
+; number of iterations depends on the loop around it. The cache of that loop
+; nest has two levels, a pointer to pointers to doubles, so it does not share a
+; slot with the cache of the single loop, a pointer to doubles.
+define void @loops_of_depths(ptr %p, i64 %n, i1 %c) noinline {
+entry:
+  br i1 %c, label %then, label %else
+
+then:
+  br label %outer
+
+outer:
+  %i = phi i64 [ 0, %then ], [ %i.next, %latch ]
+  br label %inner
+
+inner:
+  %j = phi i64 [ 0, %outer ], [ %j.next, %inner ]
+  %gp = getelementptr inbounds double, ptr %p, i64 %j
+  %vp = load double, ptr %gp, align 8
+  %sp = fmul double %vp, %vp
+  store double %sp, ptr %gp, align 8
+  %j.next = add nuw nsw i64 %j, 1
+  %idone = icmp ugt i64 %j.next, %i
+  br i1 %idone, label %latch, label %inner
+
+latch:
+  %i.next = add nuw nsw i64 %i, 1
+  %odone = icmp eq i64 %i.next, %n
+  br i1 %odone, label %exit, label %outer
+
+else:
+  br label %qloop
+
+qloop:
+  %k = phi i64 [ 0, %else ], [ %k.next, %qloop ]
+  %gq = getelementptr inbounds double, ptr %p, i64 %k
+  %vq = load double, ptr %gq, align 8
+  %sq = fmul double %vq, %vq
+  store double %sq, ptr %gq, align 8
+  %k.next = add nuw nsw i64 %k, 1
+  %qdone = icmp eq i64 %k.next, %n
+  br i1 %qdone, label %exit, label %qloop
+
+exit:
+  ret void
+}
+
+; Two mutually exclusive branches each cache a pointer which has an
+; `enzyme_type`, the argument of a call. Only the cache of a loop is told apart
+; by its `enzyme_type`, so the pointers do not share a slot, nor do their
+; shadows, while the tapes of the calls do: { double, ptr, ptr, ptr, ptr }.
+define void @mutually_exclusive_typed_ptr(ptr %pp, ptr %qq, i1 %c) noinline {
+entry:
+  br i1 %c, label %then, label %else
+
+then:
+  %p1 = load ptr, ptr %pp, align 8, !enzyme_type !2
+  store ptr null, ptr %pp, align 8
+  call void @sq(ptr %p1)
+  ret void
+
+else:
+  %p2 = load ptr, ptr %qq, align 8, !enzyme_type !2
+  store ptr null, ptr %qq, align 8
+  call void @sq(ptr %p2)
   ret void
 }
 
@@ -347,11 +467,20 @@ define void @caller(ptr %p, ptr %dp, ptr %q, ptr %dq, i32 %tag, i1 %c, i64 %n) {
   call void (...) @__enzyme_reverse(ptr @mutually_exclusive_diff_truetype, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_dup", ptr %q, ptr %dq, metadata !"enzyme_dup", ptr %p, ptr %dp, i1 %c, ptr %t10)
   %t11 = call ptr (...) @__enzyme_augmentfwd(ptr @mutually_exclusive_struct_truetype, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_dup", ptr %q, ptr %dq, metadata !"enzyme_dup", ptr %p, ptr %dp, i1 %c)
   call void (...) @__enzyme_reverse(ptr @mutually_exclusive_struct_truetype, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_dup", ptr %q, ptr %dq, metadata !"enzyme_dup", ptr %p, ptr %dp, i1 %c, ptr %t11)
+  %t12 = call ptr (...) @__enzyme_augmentfwd(ptr @loops_int_double, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_const", ptr %q, i64 %n, i1 %c)
+  call void (...) @__enzyme_reverse(ptr @loops_int_double, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_const", ptr %q, i64 %n, i1 %c, ptr %t12)
+  %t13 = call ptr (...) @__enzyme_augmentfwd(ptr @loops_of_depths, metadata !"enzyme_dup", ptr %p, ptr %dp, i64 %n, i1 %c)
+  call void (...) @__enzyme_reverse(ptr @loops_of_depths, metadata !"enzyme_dup", ptr %p, ptr %dp, i64 %n, i1 %c, ptr %t13)
+  %t14 = call ptr (...) @__enzyme_augmentfwd(ptr @mutually_exclusive_typed_ptr, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_dup", ptr %q, ptr %dq, i1 %c)
+  call void (...) @__enzyme_reverse(ptr @mutually_exclusive_typed_ptr, metadata !"enzyme_dup", ptr %p, ptr %dp, metadata !"enzyme_dup", ptr %q, ptr %dq, i1 %c, ptr %t14)
   ret void
 }
 
 !0 = !{!"Float@double", i64 0, !"Integer", i64 8}
 !1 = !{!"Integer", i64 0, !"Float@double", i64 8}
+!2 = !{!"Unknown", i32 -1, !3}
+!3 = !{!"Pointer", i32 -1, !4}
+!4 = !{!"Float@double"}
 
 ; CHECK-LABEL: define internal ptr @augmented_mutually_exclusive_scalar(
 ; CHECK-NEXT: entry:
@@ -412,6 +541,15 @@ define void @caller(ptr %p, ptr %dp, ptr %q, ptr %dq, i32 %tag, i1 %c, i64 %n) {
 ; CHECK-LABEL: define internal void @diffemutually_exclusive_struct_truetype(
 ; CHECK:        %truetape = load { { double, i64 } }, ptr %tapeArg
 
+; CHECK-LABEL: define internal void @diffeloops_int_double(
+; CHECK:        %truetape = load { ptr, ptr }, ptr %tapeArg
+
+; CHECK-LABEL: define internal void @diffeloops_of_depths(
+; CHECK:        %truetape = load { ptr, ptr }, ptr %tapeArg
+
+; CHECK-LABEL: define internal void @diffemutually_exclusive_typed_ptr(
+; CHECK:        %truetape = load { double, ptr, ptr, ptr, ptr }, ptr %tapeArg
+
 ; NOCOALESCE-LABEL: define internal void @diffemutually_exclusive_scalar(
 ; NOCOALESCE:        %truetape = load { double, double, double }, ptr %tapeArg
 
@@ -420,3 +558,6 @@ define void @caller(ptr %p, ptr %dp, ptr %q, ptr %dq, i32 %tag, i1 %c, i64 %n) {
 
 ; NOCOALESCE-LABEL: define internal void @diffesubcall_same(
 ; NOCOALESCE:        %truetape = load { double, double }, ptr %tapeArg
+
+; NOCOALESCE-LABEL: define internal void @diffeloops_in_branches(
+; NOCOALESCE:        %truetape = load { ptr, ptr, ptr }, ptr %tapeArg

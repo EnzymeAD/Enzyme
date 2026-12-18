@@ -2264,13 +2264,13 @@ static bool isExclusiveWith(unsigned BB, ArrayRef<unsigned> Others,
 
 /// Let tape values of the augmented function of \p gutils share a slot of its
 /// tape when no call of the function stores more than one of them and they hold
-/// the same types: either both have the same `enzyme_truetype` in
-/// \p trueTypes, or both are the tape of a call of the same augmented function.
-/// The augmented function may itself be differentiated, and type analysis then
-/// rejects a tape field which is stored values of conflicting types. Updates
-/// \p slotOf, the slot of each tape value, \p MallocTypes and \p trueTypes,
-/// the LLVM type and the `enzyme_truetype` of each slot, and the tape indices
-/// of \p augRet.
+/// the same types: both have the same `enzyme_truetype` in \p trueTypes, both
+/// are loop caches with the same `enzyme_type`, or both are the tape of a call
+/// of the same augmented function. The augmented function may itself be
+/// differentiated, and type analysis then rejects a tape field which is stored
+/// values of conflicting types. Updates \p slotOf, the slot of each tape value,
+/// \p MallocTypes and \p trueTypes, the LLVM type and the `enzyme_truetype` of
+/// each slot, and the tape indices of \p augRet.
 static void coalesceTapeSlots(const GradientUtils *gutils,
                               AugmentedReturn &augRet,
                               SmallVectorImpl<Type *> &MallocTypes,
@@ -2281,14 +2281,26 @@ static void coalesceTapeSlots(const GradientUtils *gutils,
          "expected a tape slot per tape value");
 
   // What tells that tape values hold the same types: their `enzyme_truetype`,
-  // or the augmentation of the call whose tape they are. Null if neither.
+  // the `enzyme_type` which a loop cache is given when created, or the
+  // augmentation of the call whose tape they are. Null if none.
   using SlotType = PointerUnion<const MDNode *, const AugmentedReturn *>;
   SmallVector<SlotType, 4> slotKey(trueTypes.begin(), trueTypes.end());
-  for (const auto &pair : augRet.tapeIndices)
-    if (pair.second >= 0 && pair.first.second == CacheType::Tape)
-      if (auto *sub = getSubAugmentation(augRet, pair.first.first,
-                                         tapeVals[pair.second]))
+  for (const auto &pair : augRet.tapeIndices) {
+    if (pair.second < 0)
+      continue;
+    Instruction *origInst = pair.first.first;
+    Value *V = tapeVals[pair.second];
+    if (pair.first.second == CacheType::Tape) {
+      if (auto *sub = getSubAugmentation(augRet, origInst, V))
         slotKey[pair.second] = sub;
+    } else if (pair.first.second == CacheType::Self &&
+               V->getType()->isPointerTy()) {
+      auto *cache = dyn_cast<Instruction>(V);
+      if (cache && !gutils->isOriginal(cache))
+        if (MDNode *MD = cache->getMetadata("enzyme_type"))
+          slotKey[pair.second] = MD;
+    }
+  }
 
   // The block defining each tape value which may share a slot (-1 if it may
   // not), by an index, and which of those blocks each of them reaches.
@@ -3111,7 +3123,9 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   SmallVector<unsigned, 4> tapeSlots(gutils->getTapeValues().size());
   for (unsigned i = 0; i < tapeSlots.size(); ++i)
     tapeSlots[i] = i;
-  if (EnzymeCoalesceTape && !MallocTypes.empty())
+  // The caller of an OpenMP outlined function allocates each of its tape values
+  // itself, whichever of them a thread stores, so they do not share slots.
+  if (EnzymeCoalesceTape && !omp && !MallocTypes.empty())
     coalesceTapeSlots(gutils, AugmentedCachedFunctions.find(tup)->second,
                       MallocTypes, tapeTrueTypes, tapeSlots);
 
