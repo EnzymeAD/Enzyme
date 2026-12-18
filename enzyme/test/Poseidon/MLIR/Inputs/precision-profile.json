@@ -1,0 +1,2 @@
+{"carried/c0": {"precision": {"SumSqErr": 9.094947017729282e-13, "NonFinite": 0, "NonFiniteAdjoint": 0, "SumSqBound": 1, "MaxAbsValue": 2, "MaxAbsAdjoint": 0.5, "SumSqErrPair": 8.271806125530277e-25, "NonFinitePair": 0}},
+ "carried/c1": {"precision": {"SumSqErr": 1.4210854715202004e-14, "NonFinite": 0, "NonFiniteAdjoint": 0, "SumSqBound": 4, "MaxAbsValue": 2, "MaxAbsAdjoint": 0.5}}}

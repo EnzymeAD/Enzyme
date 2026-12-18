@@ -57,6 +57,12 @@ public:
   // The first vocabulary that reads `op` as a contraction, or null.
   const FPCoreDialectInterface *contractionVocabulary(Operation *op) const;
 
+  // The operands `op` carries without rounding, as the first vocabulary that
+  // recognizes it reads them, and that vocabulary; none for another op.
+  std::optional<
+      std::pair<SmallVector<unsigned>, const FPCoreDialectInterface *>>
+  carriedOperands(Operation *op) const;
+
 private:
   llvm::DenseMap<OperationName, ChainOp> byName;
   SmallVector<const FPCoreDialectInterface *> vocabularies;
@@ -90,9 +96,13 @@ struct Chain {
   SmallVector<Value> outputs;
 };
 
-// The chains of `func` a rewrite can improve: two or more ops, at least one
-// result used outside the chain.
-SmallVector<Chain> findChains(func::FuncOp func, const ChainOpTable &table);
+// The chain of `ops`, in block order: its inputs and outputs.
+Chain makeChain(ArrayRef<Operation *> ops);
+
+// The chains of `func` of at least `minOps` ops with a result used outside the
+// chain; by default those a rewrite can improve.
+SmallVector<Chain> findChains(func::FuncOp func, const ChainOpTable &table,
+                              unsigned minOps = 2);
 
 // The name of the core of the `index`th output of `func`'s chains, counted
 // chain by chain in the order findChains returns them.

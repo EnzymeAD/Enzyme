@@ -67,6 +67,28 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
     as earlier rewrites left them, so overlapping units may be chosen
     together; a chosen rule whose root another chosen rewrite replaced is
     not applied, with a remark.
+
+    With precision-units, each chain of f64 ops of the function's entry
+    block, single ops included, is a precision unit, <function>/c<k> in the
+    order the chains are found, with the candidate f32: every op of the
+    chain computed in f32, listed in candidates and built by choices, e.g.
+    {"f/c0": "f32"}. The ops that move, select or compare values without
+    rounding them carry f32 when every value they carry is f32 or a constant
+    exact in f32; every other op, and the function's arguments and results,
+    keep their types, and a value is converted once for the uses that want
+    the other type. Precision units are not chosen together with other
+    rewrites.
+
+    With choice=solve, the precision units are chosen by Poseidon's solver:
+    each unit's f32 candidate is priced from cost-model, as its ops' cost in
+    f32 minus in f64 and the conversions it adds or removes given the units
+    chosen with it, each times its elements, and its error predicted from the
+    profile's precision statistics (poseidon-profile precision=true) as
+    precision-error says; the errors of the units chosen combine as
+    error-sum says. The solver's
+    frontier is written to frontier, and the cheapest strategy whose error is
+    at most tolerance is built. choice=solve needs precision-units, a
+    profile and a positive tolerance.
   }];
   let options = [
     Option<"remarkFPCore", "remark-fpcore", "bool", /*default=*/"false",
@@ -91,7 +113,10 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
              clEnumValN(mlir::poseidon::CandidateChoice::Measured,
                         "measured",
                         "The one choices names, chosen by measuring the "
-                        "program; none without choices"))}]>,
+                        "program; none without choices"),
+             clEnumValN(mlir::poseidon::CandidateChoice::Solve, "solve",
+                        "The precision units of the cheapest strategy on "
+                        "the solver's frontier within tolerance"))}]>,
     Option<"candidates", "candidates", "std::string", /*default=*/"\"\"",
            "A directory to write, for each function, the candidates of its "
            "cores that can be built, to <function>.json">,
@@ -107,6 +132,59 @@ def PoseidonRewritePass : Pass<"poseidon-rewrite", "func::FuncOp"> {
            "The most terms (result elements times the contracted extent) of "
            "a contraction with free dimensions that is offered in more than "
            "one limb, where each term is built">,
+    Option<"precisionUnits", "precision-units", "bool", /*default=*/"false",
+           "Offer each chain of f64 ops of the entry block computed in f32">,
+    Option<"frontier", "frontier", "std::string", /*default=*/"\"\"",
+           "With choice=solve, a directory to write, for each function, the "
+           "solver's frontier to, to <function>.json">,
+    Option<"tolerance", "tolerance", "double", /*default=*/"0",
+           "With choice=solve, the greatest predicted error of the strategy "
+           "built">,
+    Option<"costModel", "cost-model", "std::string", /*default=*/"\"\"",
+           "With choice=solve, the cost table (empty: POSEIDON_COST_MODEL)">,
+    Option<"precisionError", "precision-error",
+           "mlir::poseidon::PrecisionError",
+           /*default=*/"mlir::poseidon::PrecisionError::Measured",
+           "With choice=solve, how a unit's error in f32 is predicted",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::poseidon::PrecisionError::Measured, "measured",
+                        "The measured local error, weighted by the adjoint"),
+             clEnumValN(mlir::poseidon::PrecisionError::Projected,
+                        "projected",
+                        "The measured local error, projected on the "
+                        "adjoint"),
+             clEnumValN(mlir::poseidon::PrecisionError::Bound, "bound",
+                        "The unit roundoff times the value, weighted by the "
+                        "adjoint"),
+             clEnumValN(mlir::poseidon::PrecisionError::Coarse, "coarse",
+                        "The unit roundoff times the greatest value and "
+                        "adjoint"))}]>,
+    Option<"solver", "solver", "mlir::poseidon::PrecisionSolver",
+           /*default=*/"mlir::poseidon::PrecisionSolver::Exact",
+           "With choice=solve, Poseidon's solver to run",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::poseidon::PrecisionSolver::Exact, "exact",
+                        "The exact DP"),
+             clEnumValN(mlir::poseidon::PrecisionSolver::Pruned, "pruned",
+                        "The DP pruned after each unit"))}]>,
+    Option<"errorSum", "error-sum", "mlir::poseidon::PrecisionSum",
+           /*default=*/"mlir::poseidon::PrecisionSum::RootSumSquare",
+           "With choice=solve, how the errors of the units chosen combine",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::poseidon::PrecisionSum::RootSumSquare, "rss",
+                        "The root of the sum of their squares"),
+             clEnumValN(mlir::poseidon::PrecisionSum::Linear, "linear",
+                        "Their sum"))}]>,
+    Option<"split", "split", "std::string", /*default=*/"\"\"",
+           "A JSON object from precision unit names to the indices of the "
+           "ops each is split at">,
+    Option<"unitCosts", "unit-costs", "std::string", /*default=*/"\"\"",
+           "With choice=solve, a JSON object from unit names to the cost "
+           "change of their f32 candidate, in the cost table's unit, that "
+           "replaces the table's">,
+    Option<"pairs", "pairs", "bool", /*default=*/"false",
+           "With choice=solve, also offer pairs of f32 where they can "
+           "compute a unit">,
     Option<"seed", "seed", "uint64_t", /*default=*/"0",
            "Seed of the random choice among Herbie's candidates">,
     Option<"runHerbie", "run-herbie", "bool", /*default=*/"false",
@@ -157,7 +235,45 @@ def PoseidonProfilePass : Pass<"poseidon-profile", "ModuleOp"> {
     The function must have no callers in the module, its floating-point
     results must be ranked tensors, and every core must be computed in its
     entry block.
+
+    With precision, the results profile poseidon-rewrite's precision units
+    instead, each named as the unit: with v an output's value, e the output
+    computed with the unit in f32 from its inputs rounded to f32 minus v, and
+    g its adjoint, here of the sum over the function's floating-point results
+    of each finite element times a random sign over the l2 norm of the
+    result's finite elements (0 for a norm of 0), SumSqErr, the sum of
+    (g e)^2 where g e is finite, and SumSqErr@k the same over the kth output
+    alone where the unit has more than one; NonFinite, the number of the
+    other elements where g and v are finite and g is not 0;
+    NonFiniteAdjoint, the number where g is not finite; SumSqBound, the sum
+    of (g v)^2 where g v is finite; MaxAbsValue and MaxAbsAdjoint, the
+    greatest finite |v| and |g|. With pairs, of a unit whose ops pairs of
+    f32 compute, SumSqErrPair and NonFinitePair are SumSqErr and NonFinite with e computed
+    in pairs of f32 from its inputs split into two f32. MeanSqSignedErr is
+    the square of the sum of g e where finite, averaged over the adjoints of
+    probes seeds, and MeanSqSignedErrPair the same in pairs of f32; it
+    estimates the squared 2-norm of the error the unit in f32 makes in the
+    results, each over its norm, without assuming its elements' errors
+    independent. Of each op of the
+    units ops-of names, with i its index among its unit's ops, SumSqBound%i
+    is SumSqBound of its result alone and SignedErr%i the sum of g e where
+    finite, with e the op in f32 from its operands rounded to f32 minus its
+    result. Each has poseidon.precision, the
+    statistic's name.
   }];
+  let options = [Option<"precision", "precision", "bool", "false",
+                        "Profile the precision units">,
+                 Option<"pairs", "pairs", "bool", "false",
+                        "With precision, also profile pairs of f32">,
+                 Option<"split", "split", "std::string", "\"\"",
+                        "With precision, a JSON object from precision unit "
+                        "names to the indices of the ops each is split at">,
+                 ListOption<"opsOf", "ops-of", "std::string",
+                            "With precision, the units each of whose ops "
+                            "is profiled">,
+                 Option<"probes", "probes", "unsigned", "1",
+                        "With precision, the random seeds MeanSqSignedErr "
+                        "averages over, each a reverse pass">];
   let dependentDialects = ["enzyme::EnzymeDialect"];
 }
 

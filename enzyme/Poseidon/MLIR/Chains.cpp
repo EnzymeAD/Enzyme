@@ -57,6 +57,16 @@ ChainOpTable::contractionVocabulary(Operation *op) const {
   return nullptr;
 }
 
+std::optional<std::pair<SmallVector<unsigned>, const FPCoreDialectInterface *>>
+ChainOpTable::carriedOperands(Operation *op) const {
+  for (const FPCoreDialectInterface *vocabulary : vocabularies) {
+    SmallVector<unsigned> carried = vocabulary->getCarriedOperands(op);
+    if (!carried.empty())
+      return std::make_pair(std::move(carried), vocabulary);
+  }
+  return std::nullopt;
+}
+
 const FPCoreOp *
 mlir::poseidon::lookupFPCoreOp(const FPCoreDialectInterface &vocabulary,
                                MLIRContext *context, StringRef fpcore,
@@ -131,34 +141,38 @@ static SmallVector<Chain> findChains(Block &block, const ChainOpTable &table) {
     llvm::sort(sorted, [](Operation *a, Operation *b) {
       return a->isBeforeInBlock(b);
     });
-    Chain chain;
-    chain.ops.insert(sorted.begin(), sorted.end());
-    for (Operation *op : chain.ops) {
-      for (Value operand : op->getOperands()) {
-        Operation *def = operand.getDefiningOp();
-        if (def && chain.ops.contains(def))
-          continue;
-        if (!splatValue(operand))
-          chain.inputs.try_emplace(operand, chain.inputs.size());
-      }
-      for (Value result : op->getResults())
-        if (llvm::any_of(result.getUsers(), [&](Operation *user) {
-              return !chain.ops.contains(user);
-            }))
-          chain.outputs.push_back(result);
-    }
-    chains.push_back(std::move(chain));
+    chains.push_back(mlir::poseidon::makeChain(sorted));
   }
   return chains;
 }
 
+Chain mlir::poseidon::makeChain(ArrayRef<Operation *> ops) {
+  Chain chain;
+  chain.ops.insert(ops.begin(), ops.end());
+  for (Operation *op : chain.ops) {
+    for (Value operand : op->getOperands()) {
+      Operation *def = operand.getDefiningOp();
+      if (def && chain.ops.contains(def))
+        continue;
+      if (!splatValue(operand))
+        chain.inputs.try_emplace(operand, chain.inputs.size());
+    }
+    for (Value result : op->getResults())
+      if (llvm::any_of(result.getUsers(), [&](Operation *user) {
+            return !chain.ops.contains(user);
+          }))
+        chain.outputs.push_back(result);
+  }
+  return chain;
+}
+
 SmallVector<Chain> mlir::poseidon::findChains(func::FuncOp func,
-                                              const ChainOpTable &table) {
+                                              const ChainOpTable &table,
+                                              unsigned minOps) {
   SmallVector<Chain> chains;
   func.walk([&](Block *block) {
     for (Chain &chain : ::findChains(*block, table))
-      // One op alone is a single rounding, which no rewrite improves.
-      if (chain.ops.size() >= 2 && !chain.outputs.empty())
+      if (chain.ops.size() >= minOps && !chain.outputs.empty())
         chains.push_back(std::move(chain));
   });
   return chains;

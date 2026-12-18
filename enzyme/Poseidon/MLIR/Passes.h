@@ -11,6 +11,7 @@
 #define POSEIDON_MLIR_PASSES_H
 
 #include "Dialect/Dialect.h"
+#include "PrecisionSolve.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/Pass.h"
@@ -18,7 +19,7 @@
 namespace mlir::poseidon {
 
 // How poseidon-rewrite chooses among the candidates it can build.
-enum class CandidateChoice { Random, MostAccurate, Measured };
+enum class CandidateChoice { Random, MostAccurate, Measured, Solve };
 
 #define GEN_PASS_DECL
 #include "Passes.h.inc"

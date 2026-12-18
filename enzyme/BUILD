@@ -1173,6 +1173,36 @@ cc_library(
     deps = ["@llvm-project//llvm:Support"],
 )
 
+# Poseidon's solver and cost table, which read no LLVM IR.
+cc_library(
+    name = "PoseidonSolve",
+    srcs = [
+        "Poseidon/Core/NumberFormat.cpp",
+        "Poseidon/Core/Unit.cpp",
+        "Poseidon/Model/CostTable.cpp",
+        "Poseidon/Solve/DP.cpp",
+    ],
+    hdrs = [
+        "Poseidon/Core/ErrorMoment.h",
+        "Poseidon/Core/FPNode.h",
+        "Poseidon/Core/NumberFormat.def",
+        "Poseidon/Core/NumberFormat.h",
+        "Poseidon/Core/Session.h",
+        "Poseidon/Core/Technique.h",
+        "Poseidon/Core/Unit.h",
+        "Poseidon/Model/CostTable.h",
+        "Poseidon/Solve/DP.h",
+        "Poseidon/Support/Diagnostics.h",
+        "Poseidon/Targets/MathLibrary.h",
+    ],
+    includes = ["Poseidon"],
+    deps = [
+        ":PoseidonHerbie",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 gentbl_cc_library(
     name = "PoseidonPassesIncGen",
     strip_include_prefix = "Poseidon/MLIR",
@@ -1197,6 +1227,8 @@ cc_library(
         "Poseidon/MLIR/Chains.cpp",
         "Poseidon/MLIR/HerbieResults.cpp",
         "Poseidon/MLIR/PoseidonProfile.cpp",
+        "Poseidon/MLIR/Precision.cpp",
+        "Poseidon/MLIR/PrecisionSolve.cpp",
         "Poseidon/MLIR/PoseidonRewrite.cpp",
     ],
     hdrs = [
@@ -1204,6 +1236,8 @@ cc_library(
         "Poseidon/MLIR/FPCoreInterface.h",
         "Poseidon/MLIR/HerbieResults.h",
         "Poseidon/MLIR/Passes.h",
+        "Poseidon/MLIR/Precision.h",
+        "Poseidon/MLIR/PrecisionSolve.h",
     ],
     includes = ["Poseidon/MLIR"],
     deps = [
@@ -1213,6 +1247,7 @@ cc_library(
         "@enzyme//:EnzymeMLIR",
         ":PoseidonHerbie",
         ":PoseidonPassesIncGen",
+        ":PoseidonSolve",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
         "@llvm-project//mlir:FuncDialect",

@@ -274,6 +274,23 @@ struct ArithMathFPCore : public FPCoreDialectInterface {
                                    arith::FastMathFlagsAttr());
     return arith::TruncFOp::create(builder, loc, to, value);
   }
+
+  SmallVector<unsigned> getCarriedOperands(Operation *op) const override {
+    return llvm::TypeSwitch<Operation *, SmallVector<unsigned>>(op)
+        .Case<tensor::ExtractSliceOp>(
+            [](auto) { return SmallVector<unsigned>{0}; })
+        .Case<arith::SelectOp>([](auto) {
+          return SmallVector<unsigned>{1, 2};
+        })
+        .Case<arith::CmpFOp>([](auto) {
+          return SmallVector<unsigned>{0, 1};
+        })
+        .Case<tensor::ConcatOp>([](tensor::ConcatOp concat) {
+          return llvm::to_vector(
+              llvm::seq<unsigned>(0, concat.getNumOperands()));
+        })
+        .Default([](Operation *) { return SmallVector<unsigned>(); });
+  }
 };
 
 } // namespace

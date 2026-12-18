@@ -30,7 +30,9 @@
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
 #include <optional>
+#include <random>
 
 namespace mlir {
 class DialectRegistry;
@@ -181,6 +183,31 @@ public:
   // `value` converted elementwise to `type`, rounded to nearest.
   virtual Value buildConvert(OpBuilder &builder, Location loc, Value value,
                              FloatType type) const = 0;
+
+  // The operands of `op` that it moves, selects or compares without rounding
+  // them, when it is such an op: built with those operands of another float
+  // type, its floating-point results have that type and the same values. Empty
+  // for any other op.
+  virtual SmallVector<unsigned> getCarriedOperands(Operation *op) const {
+    return {};
+  }
+
+  // A tensor of `type`, a floating-point type, whose elements are 1 or -1,
+  // each drawn from a pseudo-random sequence that `seed` fixes. By default a
+  // constant.
+  virtual Value buildRandomSigns(OpBuilder &builder, Location loc,
+                                 RankedTensorType type, uint64_t seed) const {
+    const llvm::fltSemantics &semantics =
+        cast<FloatType>(type.getElementType()).getFloatSemantics();
+    llvm::APFloat one = llvm::APFloat::getOne(semantics);
+    llvm::APFloat minusOne =
+        llvm::APFloat::getOne(semantics, /*Negative=*/true);
+    std::mt19937_64 random(seed);
+    SmallVector<llvm::APFloat> signs;
+    for (int64_t i = 0, e = type.getNumElements(); i < e; ++i)
+      signs.push_back(random() & 1 ? one : minusOne);
+    return buildConstant(builder, loc, DenseElementsAttr::get(type, signs));
+  }
 };
 
 // The dimensions of a tensor of rank `rank`, 0 to rank - 1.

@@ -18,7 +18,14 @@ add_mlir_library(
   Chains.cpp
   HerbieResults.cpp
   PoseidonProfile.cpp
+  Precision.cpp
+  PrecisionSolve.cpp
   PoseidonRewrite.cpp
+  # Poseidon's solver and cost table, as the plugin builds them.
+  ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp
+  ${POSEIDON_SOURCE_DIR}/Core/Unit.cpp
+  ${POSEIDON_SOURCE_DIR}/Model/CostTable.cpp
+  ${POSEIDON_SOURCE_DIR}/Solve/DP.cpp
   PARTIAL_SOURCES_INTENDED
   DEPENDS
   MLIRPoseidonPassIncGen
@@ -27,6 +34,7 @@ add_mlir_library(
   MLIREnzymeAttributesIncGen
   LINK_LIBS
   PUBLIC
+  LLVMCore
   LLVMSupport
   MLIRArithDialect
   MLIREnzyme

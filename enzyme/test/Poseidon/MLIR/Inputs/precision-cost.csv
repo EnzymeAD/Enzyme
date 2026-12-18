@@ -1,0 +1,16 @@
+# A made-up cost table: an operation costs 8 in f64 and 1 in f32, a
+# conversion 1 per element.
+fadd,float,1
+fadd,double,8
+fmul,float,1
+fmul,double,8
+sqrt,float,1
+sqrt,double,8
+fptrunc_double_to_float,double,1
+fpext_float_to_double,float,1
+fsub,float,1
+fsub,double,8
+fneg,float,1
+fneg,double,8
+fma,float,1
+fma,double,8

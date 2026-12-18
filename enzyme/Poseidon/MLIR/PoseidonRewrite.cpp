@@ -18,7 +18,9 @@
 #include "Chains.h"
 #include "FPCoreInterface.h"
 #include "HerbieResults.h"
+#include "Limbs.h"
 #include "Passes.h"
+#include "Precision.h"
 #include "Support/Options.h"
 #include "Techniques/Algebraic/HerbieRun.h"
 
@@ -26,6 +28,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
@@ -58,6 +61,10 @@ namespace mlir::poseidon {
 } // namespace mlir::poseidon
 
 using namespace mlir;
+using mlir::poseidon::elementType;
+using mlir::poseidon::LimbBuilder;
+using mlir::poseidon::Limbs;
+using mlir::poseidon::Representation;
 
 #define DEBUG_TYPE "poseidon-rewrite"
 // Debug output, each line marked as this pass's.
@@ -303,296 +310,6 @@ SmallVector<Value> usableInputs(const Chain &chain, Value output) {
 
 // Reads a value that an earlier rewrite may have replaced.
 using Resolve = llvm::function_ref<Value(Value)>;
-
-// A value as the unevaluated sum of its limbs, the most significant first.
-using Limbs = SmallVector<Value, 3>;
-
-// How a candidate computes a value: as `limbs` floats of `element`.
-struct Representation {
-  FloatType element;
-  unsigned limbs;
-
-  bool operator==(const Representation &other) const {
-    return element == other.element && limbs == other.limbs;
-  }
-};
-
-// The element type of `value`, a tensor of floats.
-FloatType elementType(Value value) {
-  return cast<FloatType>(getElementTypeOrSelf(value));
-}
-
-// Builds arithmetic on values in limbs, at one insertion point, from the
-// vocabulary's +, -, * and negation, and its fma where it has one. The
-// error-free transformations and the networks for two and three limbs are
-// those of MultiFloats.jl (mfadd, mfmul); the two-limb ones are also LLVM
-// Poseidon's (Expansion.cpp) and Enzyme-JAX's multi-float-conversion's. A
-// product is split as multi-float-conversion splits it where there is no fma.
-class LimbBuilder {
-public:
-  LimbBuilder(OpBuilder &builder, Location loc,
-              const poseidon::FPCoreDialectInterface &vocabulary)
-      : builder(builder), loc(loc), vocabulary(vocabulary),
-        plusOp(lookup("+", 2)), minusOp(lookup("-", 2)),
-        timesOp(lookup("*", 2)), negateOp(lookup("-", 1)),
-        fmaOp(lookup("fma", 3)) {}
-
-  // Whether `vocabulary` has the ops limbs are computed with.
-  static bool canBuild(const poseidon::FPCoreDialectInterface &vocabulary,
-                       MLIRContext *context) {
-    return llvm::all_of(
-        ArrayRef<std::pair<StringRef, unsigned>>{
-            {"+", 2}, {"-", 2}, {"*", 2}, {"-", 1}},
-        [&](auto op) {
-          return poseidon::lookupFPCoreOp(vocabulary, context, op.first,
-                                          op.second);
-        });
-  }
-
-  // `value` in `type`, converted once.
-  Value convert(Value value, FloatType type) {
-    if (elementType(value) == type)
-      return value;
-    Value &known = converted[{value, type}];
-    if (!known)
-      known = vocabulary.buildConvert(builder, loc, value, type);
-    return known;
-  }
-
-  // `value` in `representation`: converted, and the limbs after the first 0.
-  Limbs lift(Value value, Representation representation) {
-    Limbs limbs = {convert(value, representation.element)};
-    while (limbs.size() < representation.limbs)
-      limbs.push_back(zero(limbs.front()));
-    return limbs;
-  }
-
-  // `limbs` rounded to `type`: their sum, last to first, converted.
-  Value round(const Limbs &limbs, FloatType type) {
-    Value sum = limbs.back();
-    for (Value limb : llvm::reverse(ArrayRef(limbs).drop_back()))
-      sum = plus(limb, sum);
-    return convert(sum, type);
-  }
-
-  // The product of `factors` in `representation`, each factor converted
-  // once: in one limb, multiplied in order; in more, the first two
-  // multiplied exactly.
-  Limbs product(ArrayRef<Value> factors, Representation representation) {
-    Value first = convert(factors.front(), representation.element);
-    if (representation.limbs == 1) {
-      for (Value factor : factors.drop_front())
-        first = times(first, convert(factor, representation.element));
-      return {first};
-    }
-    if (factors.size() == 1)
-      return lift(first, representation);
-    auto [p, e] = twoProd(first, convert(factors[1], representation.element));
-    Limbs limbs = {p, e};
-    while (limbs.size() < representation.limbs)
-      limbs.push_back(zero(p));
-    for (Value factor : factors.drop_front(2))
-      limbs = multiply(limbs, lift(factor, representation));
-    return limbs;
-  }
-
-  // mfadd of MultiFloats.jl.
-  Limbs add(const Limbs &x, const Limbs &y) {
-    assert(x.size() == y.size() && "adding values of different limbs");
-    if (x.size() == 1)
-      return {plus(x[0], y[0])};
-    if (x.size() == 2) {
-      auto [a, b] = twoSum(x[0], y[0]);
-      auto [c, d] = twoSum(x[1], y[1]);
-      std::tie(a, c) = fastTwoSum(a, c);
-      b = plus(b, d);
-      b = plus(b, c);
-      std::tie(a, b) = fastTwoSum(a, b);
-      return {a, b};
-    }
-    assert(x.size() == 3 && "more than three limbs");
-    auto [a, b] = twoSum(x[0], y[0]);
-    auto [c, d] = twoSum(x[1], y[1]);
-    auto [e, f] = twoSum(x[2], y[2]);
-    std::tie(a, c) = fastTwoSum(a, c);
-    b = plus(b, f);
-    std::tie(d, e) = twoSum(d, e);
-    std::tie(a, d) = fastTwoSum(a, d);
-    std::tie(b, c) = twoSum(b, c);
-    c = plus(c, e);
-    std::tie(c, d) = twoSum(c, d);
-    std::tie(b, c) = twoSum(b, c);
-    std::tie(a, b) = fastTwoSum(a, b);
-    c = plus(c, d);
-    std::tie(b, c) = fastTwoSum(b, c);
-    std::tie(a, b) = fastTwoSum(a, b);
-    std::tie(b, c) = fastTwoSum(b, c);
-    return {a, b, c};
-  }
-
-  // `x` + `y` or `x` - `y`, as the + or - `op` computes them.
-  Limbs combine(const poseidon::FPCoreOp &op, const Limbs &x, const Limbs &y) {
-    if (x.size() == 1)
-      return {poseidon::buildFPCoreOp(builder, loc, op, {x[0], y[0]})};
-    return add(x, op.fpcore == "-" ? negate(y) : y);
-  }
-
-  Limbs negate(const Limbs &x) {
-    return llvm::map_to_vector<3>(x, [&](Value limb) {
-      return poseidon::buildFPCoreOp(builder, loc, *negateOp, limb);
-    });
-  }
-
-  // mfmul of MultiFloats.jl.
-  Limbs multiply(const Limbs &x, const Limbs &y) {
-    assert(x.size() == y.size() && "multiplying values of different limbs");
-    if (x.size() == 1)
-      return {times(x[0], y[0])};
-    if (x.size() == 2) {
-      auto [p00, e00] = twoProd(x[0], y[0]);
-      Value p01 = times(x[0], y[1]);
-      Value p10 = times(x[1], y[0]);
-      p01 = plus(p01, p10);
-      e00 = plus(e00, p01);
-      std::tie(p00, e00) = fastTwoSum(p00, e00);
-      return {p00, e00};
-    }
-    assert(x.size() == 3 && "more than three limbs");
-    auto [p00, e00] = twoProd(x[0], y[0]);
-    auto [p01, e01] = twoProd(x[0], y[1]);
-    auto [p10, e10] = twoProd(x[1], y[0]);
-    Value p02 = times(x[0], y[2]);
-    Value p11 = times(x[1], y[1]);
-    Value p20 = times(x[2], y[0]);
-    std::tie(p01, p10) = twoSum(p01, p10);
-    e01 = plus(e01, e10);
-    p02 = plus(p02, p20);
-    std::tie(e00, p01) = twoSum(e00, p01);
-    p02 = plus(p02, p11);
-    std::tie(p00, e00) = fastTwoSum(p00, e00);
-    p01 = plus(p01, p10);
-    e01 = plus(e01, p02);
-    p01 = plus(p01, e01);
-    std::tie(e00, p01) = twoSum(e00, p01);
-    std::tie(p00, e00) = fastTwoSum(p00, e00);
-    std::tie(e00, p01) = fastTwoSum(e00, p01);
-    std::tie(p00, e00) = fastTwoSum(p00, e00);
-    return {p00, e00, p01};
-  }
-
-  // The body of a reduction of values in limbs: their sum.
-  static auto combiner(const poseidon::FPCoreDialectInterface &vocabulary) {
-    return [&vocabulary](OpBuilder &builder, Location loc, ValueRange lhs,
-                         ValueRange rhs) -> SmallVector<Value> {
-      LimbBuilder limbs(builder, loc, vocabulary);
-      return SmallVector<Value>(limbs.add(Limbs(lhs.begin(), lhs.end()),
-                                          Limbs(rhs.begin(), rhs.end())));
-    };
-  }
-
-  // The sum of `x` over `dims`: in one limb, the vocabulary's sum; in more, a
-  // reduction of the limbs together whose body is `add`.
-  Limbs sum(const Limbs &x, ArrayRef<int64_t> dims) {
-    if (x.size() == 1)
-      return {vocabulary.buildReduce(
-          builder, loc, poseidon::FPCoreReduction::Sum, x[0], dims)};
-    return Limbs(
-        vocabulary.buildSumReduce(builder, loc, x, dims, combiner(vocabulary)));
-  }
-
-private:
-  OpBuilder &builder;
-  Location loc;
-  const poseidon::FPCoreDialectInterface &vocabulary;
-  const poseidon::FPCoreOp *plusOp, *minusOp, *timesOp, *negateOp, *fmaOp;
-  llvm::DenseMap<std::pair<Value, Type>, Value> converted;
-  llvm::DenseMap<Type, Value> zeros, splitFactors;
-
-  const poseidon::FPCoreOp *lookup(StringRef fpcore, unsigned arity) const {
-    return poseidon::lookupFPCoreOp(vocabulary, builder.getContext(), fpcore,
-                                    arity);
-  }
-
-  Value plus(Value a, Value b) {
-    return poseidon::buildFPCoreOp(builder, loc, *plusOp, {a, b});
-  }
-  Value minus(Value a, Value b) {
-    return poseidon::buildFPCoreOp(builder, loc, *minusOp, {a, b});
-  }
-  Value times(Value a, Value b) {
-    return poseidon::buildFPCoreOp(builder, loc, *timesOp, {a, b});
-  }
-
-  // A tensor of `like`'s type whose every element is `value`.
-  Value splat(Value like, const APFloat &value) {
-    return vocabulary.buildConstant(
-        builder, loc,
-        DenseElementsAttr::get(cast<RankedTensorType>(like.getType()),
-                               ArrayRef(value)));
-  }
-
-  Value zero(Value like) {
-    Value &known = zeros[like.getType()];
-    if (!known)
-      known =
-          splat(like, APFloat::getZero(elementType(like).getFloatSemantics()));
-    return known;
-  }
-
-  std::pair<Value, Value> twoSum(Value a, Value b) {
-    Value s = plus(a, b);
-    Value aPrime = minus(s, b);
-    Value bPrime = minus(s, aPrime);
-    Value aErr = minus(a, aPrime);
-    Value bErr = minus(b, bPrime);
-    return {s, plus(aErr, bErr)};
-  }
-
-  std::pair<Value, Value> fastTwoSum(Value a, Value b) {
-    Value s = plus(a, b);
-    Value bPrime = minus(s, a);
-    return {s, minus(b, bPrime)};
-  }
-
-  // a * b and its rounding error: by fma, or by Veltkamp's split of each
-  // factor into halves whose products are exact (Dekker).
-  std::pair<Value, Value> twoProd(Value a, Value b) {
-    Value p = times(a, b);
-    if (fmaOp)
-      return {p,
-              poseidon::buildFPCoreOp(
-                  builder, loc, *fmaOp,
-                  {a, b, poseidon::buildFPCoreOp(builder, loc, *negateOp, p)})};
-    auto [aHi, aLo] = split(a);
-    auto [bHi, bLo] = split(b);
-    Value p1 = times(aHi, bHi);
-    Value p2 = times(aHi, bLo);
-    Value p3 = times(aLo, bHi);
-    Value p4 = times(aLo, bLo);
-    Value err = plus(plus(minus(p1, p), plus(p2, p3)), p4);
-    return {p, err};
-  }
-
-  // `a` as the sum of two halves of its significand, split at the
-  // constant 2^ceil(p/2) + 1 for p bits.
-  std::pair<Value, Value> split(Value a) {
-    Value &factor = splitFactors[a.getType()];
-    if (!factor) {
-      const llvm::fltSemantics &semantics = elementType(a).getFloatSemantics();
-      APFloat value(
-          static_cast<double>((uint64_t(1) << llvm::divideCeil(
-                                   APFloat::semanticsPrecision(semantics), 2)) +
-                              1));
-      bool losesInfo;
-      value.convert(semantics, APFloat::rmNearestTiesToEven, &losesInfo);
-      factor = splat(a, value);
-    }
-    Value c = times(a, factor);
-    Value aBig = minus(c, a);
-    Value aHi = minus(c, aBig);
-    return {aHi, minus(a, aHi)};
-  }
-};
 
 // Computes the value of a rule's root in the given representation, at the
 // builder's insertion point, from the values the rule matched.
@@ -1089,7 +806,12 @@ struct CoreProfile {
   double sumSens, sumGrad, sumAbsGrad, nonFinite;
 };
 
-using Profile = llvm::StringMap<CoreProfile>;
+// What poseidon-profile measures: of cores, and with precision=true, of
+// precision units.
+struct Profile {
+  llvm::StringMap<CoreProfile> cores;
+  llvm::StringMap<poseidon::PrecisionProfile> precision;
+};
 
 // A number in the profile, or a value JSON has no number for.
 std::optional<double> readNumber(const llvm::json::Value *value) {
@@ -1119,16 +841,55 @@ std::optional<Profile> parseProfile(StringRef text, std::string &error) {
   Profile profile;
   for (const auto &[name, value] : *cores) {
     const llvm::json::Object *core = value.getAsObject();
+    if (const llvm::json::Object *precision =
+            core ? core->getObject("precision") : nullptr) {
+      poseidon::PrecisionProfile &measured = profile.precision[name];
+      for (auto [statistic, field] :
+           {std::make_pair("SumSqErr", &poseidon::PrecisionProfile::sumSqErr),
+            std::make_pair("NonFinite", &poseidon::PrecisionProfile::nonFinite),
+            std::make_pair("NonFiniteAdjoint",
+                           &poseidon::PrecisionProfile::nonFiniteAdjoint),
+            std::make_pair("SumSqBound",
+                           &poseidon::PrecisionProfile::sumSqBound),
+            std::make_pair("MaxAbsValue",
+                           &poseidon::PrecisionProfile::maxAbsValue),
+            std::make_pair("MaxAbsAdjoint",
+                           &poseidon::PrecisionProfile::maxAbsAdjoint)}) {
+        std::optional<double> number = readNumber(precision->get(statistic));
+        if (!number) {
+          error = name.str() + " has no " + statistic;
+          return std::nullopt;
+        }
+        measured.*field = *number;
+      }
+      for (auto [statistic, field] :
+           {std::make_pair("SumSqErrPair",
+                           &poseidon::PrecisionProfile::sumSqErrPair),
+            std::make_pair("NonFinitePair",
+                           &poseidon::PrecisionProfile::nonFinitePair),
+            std::make_pair("MeanSqSignedErr",
+                           &poseidon::PrecisionProfile::meanSqSignedErr),
+            std::make_pair("MeanSqSignedErrPair",
+                           &poseidon::PrecisionProfile::meanSqSignedErrPair)})
+        if (const llvm::json::Value *value = precision->get(statistic)) {
+          measured.*field = readNumber(value);
+          if (!(measured.*field)) {
+            error = name.str() + ": " + statistic + " is not a number";
+            return std::nullopt;
+          }
+        }
+      continue;
+    }
     const llvm::json::Object *ranges =
         core ? core->getObject("ranges") : nullptr;
     const llvm::json::Object *sensitivity =
         core ? core->getObject("sensitivity") : nullptr;
     if (!ranges || !sensitivity) {
-      error =
-          name.str() + " is not an object of \"ranges\" and \"sensitivity\"";
+      error = name.str() + " is not an object of \"ranges\" and "
+                           "\"sensitivity\", or of \"precision\"";
       return std::nullopt;
     }
-    CoreProfile &measured = profile[name];
+    CoreProfile &measured = profile.cores[name];
     for (const auto &[input, bounds] : *ranges) {
       const llvm::json::Array *pair = bounds.getAsArray();
       std::optional<double> min, max;
@@ -1425,6 +1186,8 @@ struct PoseidonRewrite
     }
     case poseidon::CandidateChoice::Measured:
       llvm_unreachable("choice=measured builds what choices names");
+    case poseidon::CandidateChoice::Solve:
+      llvm_unreachable("choice=solve chooses precision units only");
     }
     LLVM_DEBUG(buildable[pick].second.print(DBGS() << "  chose "));
     LLVM_DEBUG(llvm::dbgs() << "\n");
@@ -1439,10 +1202,15 @@ struct PoseidonRewrite
   // the candidate's cost relative to the core's; and of each rule unit, its
   // rules' candidates, of which Herbie estimates nothing: {"f/r0": {"start":
   // null, "candidates": [{"expr": "merge-sums", "error": null, "cost": null},
-  // ...]}}.
+  // ...]}}; and of each precision unit, its candidate f32, its number of ops,
+  // whether it feeds a result and the location of its first op: {"f/c0":
+  // {"start": null, "candidates": [{"expr": "f32", "error": null, "cost":
+  // null}], "ops": 3, "result": true, "loc": "loc(unknown)"}}.
   LogicalResult writeCandidates(func::FuncOp func, const ChainOpTable &table,
                                 const Answers &known, ArrayRef<Core> sent,
-                                ArrayRef<RuleUnit> units) const {
+                                ArrayRef<RuleUnit> units,
+                                ArrayRef<std::string> precision,
+                                ArrayRef<Chain> precisionChains) const {
     llvm::json::Object cores;
     for (const Core &core : sent) {
       auto it = known.find(core.name);
@@ -1466,6 +1234,27 @@ struct PoseidonRewrite
       cores[unit.name] = llvm::json::Object{{"start", nullptr},
                                             {"candidates", std::move(listed)}};
     }
+    for (auto [name, chain] : llvm::zip_equal(precision, precisionChains)) {
+      llvm::json::Array candidates;
+      for (StringRef format : {"f32", "f32x2"})
+        if (format == "f32" || poseidon::pairable(chain, table))
+          candidates.push_back(llvm::json::Object{
+              {"expr", format}, {"error", nullptr}, {"cost", nullptr}});
+      llvm::json::Object kinds;
+      for (Operation *op : chain.ops) {
+        const poseidon::FPCoreOp &fpcore = *table.forOp(op).op;
+        llvm::json::Value &count =
+            kinds[(fpcore.fpcore + "/" + Twine(fpcore.arity)).str()];
+        count = count.getAsInteger().value_or(0) + 1;
+      }
+      cores[name] = llvm::json::Object{
+          {"start", nullptr},
+          {"candidates", std::move(candidates)},
+          {"kinds", std::move(kinds)},
+          {"ops", static_cast<int64_t>(chain.ops.size())},
+          {"result", poseidon::feedsResult(chain, table)},
+          {"loc", poseidon::locationText(chain.ops.front()->getLoc())}};
+    }
     SmallString<128> path(candidates.getValue());
     std::error_code ec = llvm::sys::fs::create_directories(path);
     llvm::sys::path::append(path, func.getSymName() + ".json");
@@ -1479,19 +1268,62 @@ struct PoseidonRewrite
     return success();
   }
 
+  // Chooses the precision units of `func` with Poseidon's solver, writes its
+  // frontier and builds the cheapest strategy within tolerance.
+  LogicalResult
+  solve(func::FuncOp func, const ChainOpTable &table, ArrayRef<Chain> chains,
+        ArrayRef<std::string> names,
+        const llvm::StringMap<poseidon::PrecisionProfile> *measured) const {
+    if (!precisionUnits || !measured || !(tolerance > 0))
+      return func.emitError() << "poseidon-rewrite: choice=solve needs "
+                                 "precision-units, a profile and a positive "
+                                 "tolerance";
+    if (chains.empty())
+      return success();
+    poseidon::FormatGraph graph(func, table, chains);
+    FailureOr<poseidon::PrecisionFrontier> solved = poseidon::solvePrecision(
+        func, table, chains, names, graph, *measured,
+        {costModel, precisionError, solver, errorSum, pairs, unitCosts});
+    if (failed(solved))
+      return failure();
+    if (!frontier.empty()) {
+      llvm::SmallString<256> path(frontier);
+      std::error_code ec = llvm::sys::fs::create_directories(path);
+      llvm::sys::path::append(path, func.getSymName() + ".json");
+      std::optional<llvm::raw_fd_ostream> os;
+      if (!ec)
+        os.emplace(path, ec);
+      if (ec)
+        return func.emitError() << "poseidon-rewrite: frontier " << path
+                                << ": cannot write: " << ec.message();
+      *os << llvm::json::Value(std::move(solved->json));
+    }
+    const poseidon::PrecisionPoint *cheapest =
+        llvm::find_if(solved->points, [&](const poseidon::PrecisionPoint &p) {
+          return p.error <= tolerance;
+        });
+    graph.materialize(cheapest->narrowed);
+    poseidon::computeInPairs(chains, table, cheapest->paired);
+    return success();
+  }
+
   // What choices names for `func`: a JSON object from the name of a core to
   // the expression to build, one of the candidates writeCandidates lists, or
-  // from the name of a rule unit to one of its candidates.
+  // from the name of a rule unit or a precision unit to one of its
+  // candidates.
   struct Chosen {
     SmallVector<Rewrite> rewrites;
     // In the order of `units`.
     SmallVector<std::pair<const RuleUnit *, const OfferedCandidate *>> rules;
+    // The precision units computed in f32, and in pairs of f32.
+    llvm::BitVector narrowed, paired;
   };
 
   FailureOr<Chosen>
   chosen(func::FuncOp func, const ChainOpTable &table,
          const llvm::StringMap<std::pair<const Chain *, Value>> &all,
-         ArrayRef<RuleUnit> units) const {
+         ArrayRef<RuleUnit> units, ArrayRef<std::string> precision,
+         ArrayRef<Chain> chains) const {
     auto fail = [&]() {
       return func.emitError()
              << "poseidon-rewrite: choices " << choices << ": ";
@@ -1509,6 +1341,22 @@ struct PoseidonRewrite
       return fail() << "not a JSON object";
     std::string prefix = (func.getSymName() + "/").str();
     Chosen chosen;
+    chosen.narrowed.resize(precision.size());
+    chosen.paired.resize(precision.size());
+    for (auto [i, name] : llvm::enumerate(precision)) {
+      const llvm::json::Value *value = named->get(name);
+      if (!value)
+        continue;
+      std::optional<StringRef> format = value->getAsString();
+      if (format == "f32")
+        chosen.narrowed.set(i);
+      else if (format == "f32x2" && poseidon::pairable(chains[i], table))
+        chosen.paired.set(i);
+      else
+        return fail() << name << ": the candidates here are f32"
+                      << (poseidon::pairable(chains[i], table) ? " and f32x2"
+                                                               : "");
+    }
     for (const RuleUnit &unit : units) {
       const llvm::json::Value *value = named->get(unit.name);
       if (!value)
@@ -1533,8 +1381,9 @@ struct PoseidonRewrite
     for (const auto &[key, value] : *named) {
       StringRef name = key;
       if (!name.starts_with(prefix) ||
-          llvm::any_of(units,
-                       [&](const RuleUnit &unit) { return unit.name == name; }))
+          llvm::any_of(
+              units, [&](const RuleUnit &unit) { return unit.name == name; }) ||
+          llvm::is_contained(precision, name))
         continue;
       auto core = all.find(name);
       if (core == all.end())
@@ -1564,6 +1413,19 @@ struct PoseidonRewrite
     SmallVector<Chain> chains = poseidon::findChains(func, table);
     SmallVector<RuleUnit> units =
         findRuleUnits(func, table, {unrolledSumMinTerms, limbProductMaxTerms});
+    SmallVector<Chain> precisionChains;
+    SmallVector<std::string> precision;
+    if (precisionUnits) {
+      poseidon::PrecisionSplit cut;
+      if (failed(poseidon::readPrecisionSplit(func, split, cut)))
+        return signalPassFailure();
+      FailureOr<poseidon::PrecisionUnits> found =
+          poseidon::findPrecisionUnits(func, table, cut);
+      if (failed(found))
+        return signalPassFailure();
+      precisionChains = std::move(found->chains);
+      precision = std::move(found->names);
+    }
 
     std::optional<Profile> measured;
     if (!profile.empty()) {
@@ -1590,9 +1452,9 @@ struct PoseidonRewrite
         all[name] = {&chain, output};
         const CoreProfile *core = nullptr;
         std::string pre;
-        if (measured) {
-          auto it = measured->find(name);
-          if (it == measured->end()) {
+        if (measured && choice != poseidon::CandidateChoice::Solve) {
+          auto it = measured->cores.find(name);
+          if (it == measured->cores.end()) {
             func.emitError() << "poseidon-rewrite: profile " << profile
                              << ": no profile of " << name;
             return signalPassFailure();
@@ -1647,10 +1509,17 @@ struct PoseidonRewrite
         answers = std::move(*asked);
       }
     }
-    if (!candidates.empty() && (answers || !units.empty()) &&
+    if (!candidates.empty() &&
+        (answers || !units.empty() || !precision.empty()) &&
         failed(writeCandidates(func, table, answers ? *answers : Answers(),
-                               sent, units)))
+                               sent, units, precision, precisionChains)))
       return signalPassFailure();
+    if (choice == poseidon::CandidateChoice::Solve) {
+      if (failed(solve(func, table, precisionChains, precision,
+                       measured ? &measured->precision : nullptr)))
+        return signalPassFailure();
+      return;
+    }
     if (!choices.empty() && choice != poseidon::CandidateChoice::Measured) {
       func.emitError() << "poseidon-rewrite: choices is read with "
                           "choice=measured only";
@@ -1664,10 +1533,23 @@ struct PoseidonRewrite
     if (choice == poseidon::CandidateChoice::Measured) {
       if (choices.empty())
         return;
-      FailureOr<Chosen> named = chosen(func, table, all, units);
+      FailureOr<Chosen> named =
+          chosen(func, table, all, units, precision, precisionChains);
       if (failed(named))
         return signalPassFailure();
       decided = std::move(*named);
+      if (decided.narrowed.any() || decided.paired.any()) {
+        if (!decided.rewrites.empty() || !decided.rules.empty()) {
+          func.emitError() << "poseidon-rewrite: choices " << choices
+                           << ": precision units are not chosen together "
+                              "with other rewrites";
+          return signalPassFailure();
+        }
+        poseidon::FormatGraph(func, table, precisionChains)
+            .materialize(decided.narrowed);
+        poseidon::computeInPairs(precisionChains, table, decided.paired);
+        return;
+      }
     } else {
       if (!answers)
         return;
