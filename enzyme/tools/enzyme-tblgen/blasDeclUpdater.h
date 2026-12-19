@@ -2,6 +2,7 @@
 #define ENZYME_TBLGEN_BLAS_DECL_UPDATER_H
 
 #include "datastructures.h"
+#include "enzyme-tblgen.h"
 
 inline void emit_attributeBLASCaller(ArrayRef<TGPattern> blasPatterns,
                                      raw_ostream &os) {
@@ -244,6 +245,7 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
   {
     const auto &patterns = RK.getAllDerivedDefinitions("CallPattern");
     for (const Record *pattern : patterns) {
+      LLVMVersionGuard VersionGuard(os, pattern);
       auto tree = pattern->getValueAsDag("PatternToMatch");
       os << "  if ((";
       bool prev = false;
