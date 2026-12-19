@@ -90,6 +90,7 @@
 #include "FunctionUtils.h"
 #include "GradientUtils.h"
 #include "InstructionBatcher.h"
+#include "InvariantGlobals.h"
 #include "LibraryFuncs.h"
 #include "TraceGenerator.h"
 #include "Utils.h"
@@ -359,8 +360,9 @@ struct CacheAnalysis {
         // this function.
       } else if (auto GV = dyn_cast<GlobalVariable>(obj)) {
         // In the absense of more fine-grained global info, assume object is
-        // written to in a subseqent call unless this is known to be constant
-        if (!GV->isConstant()) {
+        // written to in a subseqent call unless this is known to be constant,
+        // or no code that runs while differentiating writes it.
+        if (!GV->isConstant() && !isADInvariantGlobal(GV)) {
           mustcache = true;
         }
       } else {
@@ -440,6 +442,16 @@ struct CacheAnalysis {
     // such stores.
     if (rematerializableAllocations.count(obj))
       return false;
+
+    // Nothing that runs while differentiating writes the global (or the
+    // bytes of it this load reads).
+    if (auto GV = dyn_cast<GlobalVariable>(obj)) {
+      if (isADInvariantGlobal(GV))
+        return false;
+      if (auto Load = dyn_cast<LoadInst>(&li))
+        if (isADInvariantLoad(GV, *Load))
+          return false;
+    }
 
     // Check if pointer operand is overwritten after this function returns.
     bool can_modref = is_origin_overwritten(obj);
@@ -713,6 +725,11 @@ struct CacheAnalysis {
 
         if (!TR.anyPointer(args[i]))
           continue;
+
+        // Nothing that runs while differentiating writes the global.
+        if (auto GV = dyn_cast<GlobalVariable>(objs[i]))
+          if (isADInvariantGlobal(GV))
+            continue;
 
         if (!callsite_op->getArgOperand(i)->getType()->isPointerTy() ||
             writesToMemoryReadBy(
@@ -7416,6 +7433,7 @@ void EnzymeLogic::replaceLocalGlobalShadows(GlobalVariable *Global,
 }
 
 void EnzymeLogic::clear() {
+  clearADInvariantGlobals();
   PPC.clear();
   LocalGlobalShadows.clear();
   AugmentedCachedFunctions.clear();
