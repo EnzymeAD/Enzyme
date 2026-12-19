@@ -1900,60 +1900,41 @@ struct BlasHelperABI {
     return castToBlasType(B, slot, blasFPType);
   }
 
-  /// Passes a non-unit diagonal flag, given the type \p diagTy of the diag
-  /// argument of the differentiated call.
+  /// Passes the flag \p c of a character argument, given the type \p ty of
+  /// such an argument of the differentiated call: by reference in Fortran, and
+  /// otherwise as the value it has in the CBLAS or cuBLAS enum.
+  Value *flagArg(IRBuilder<> &B, Type *ty, char c, unsigned cblasVal,
+                 unsigned cublasVal, const Twine &name) const {
+    if (byRef()) {
+      Function *F = B.GetInsertBlock()->getParent();
+      IRBuilder<> AllocaB(&F->getEntryBlock().front());
+      Value *C = ConstantInt::get(Type::getInt8Ty(B.getContext()), c);
+      Value *arg = to_blas_callconv(B, C, /*byRef=*/true, cublas(), nullptr,
+                                    AllocaB, name);
+      return castToBlasType(B, arg, ty);
+    }
+    if (cublas())
+      return ConstantInt::get(ty, cublasVal);
+    if (ty->isIntegerTy(32))
+      return ConstantInt::get(ty, cblasVal);
+    return ConstantInt::get(ty, c);
+  }
+
+  /// Passes a non-unit diagonal flag.
   Value *nonUnitDiagArg(IRBuilder<> &B, Type *diagTy) const {
-    if (byRef()) {
-      Function *F = B.GetInsertBlock()->getParent();
-      IRBuilder<> AllocaB(&F->getEntryBlock().front());
-      Value *N = ConstantInt::get(Type::getInt8Ty(B.getContext()), 'N');
-      Value *arg = to_blas_callconv(B, N, /*byRef=*/true, cublas(), nullptr,
-                                    AllocaB, "diag.N");
-      return castToBlasType(B, arg, diagTy);
-    }
-    if (cublas())
-      return ConstantInt::get(diagTy, 0); // CUBLAS_DIAG_NON_UNIT
-    if (diagTy->isIntegerTy(32))
-      return ConstantInt::get(diagTy, 131); // CblasNonUnit
-    return ConstantInt::get(diagTy, 'N');
+    return flagArg(B, diagTy, 'N', 131, 0, "diag.N");
   }
 
-  /// Passes a side flag ('L' or 'R'), given the type \p flagTy of a flag
-  /// argument of the differentiated call.
+  /// Passes a side flag ('L' or 'R').
   Value *sideArg(IRBuilder<> &B, Type *flagTy, bool isLeft) const {
-    if (byRef()) {
-      Function *F = B.GetInsertBlock()->getParent();
-      IRBuilder<> AllocaB(&F->getEntryBlock().front());
-      Value *C =
-          ConstantInt::get(Type::getInt8Ty(B.getContext()), isLeft ? 'L' : 'R');
-      Value *arg = to_blas_callconv(B, C, /*byRef=*/true, cublas(), nullptr,
-                                    AllocaB, isLeft ? "side.L" : "side.R");
-      return castToBlasType(B, arg, flagTy);
-    }
-    if (cublas())
-      return ConstantInt::get(flagTy, isLeft ? 0 : 1);
-    if (flagTy->isIntegerTy(32))
-      return ConstantInt::get(flagTy, isLeft ? 141 : 142);
-    return ConstantInt::get(flagTy, isLeft ? 'L' : 'R');
+    return isLeft ? flagArg(B, flagTy, 'L', 141, 0, "side.L")
+                  : flagArg(B, flagTy, 'R', 142, 1, "side.R");
   }
 
-  /// Passes a transpose flag ('N', 'T', or 'C'), given the type \p transTy of a
-  /// transpose argument of the differentiated call.
+  /// Passes a transpose flag ('N', 'T', or 'C').
   Value *transCharArg(IRBuilder<> &B, Type *transTy, char op) const {
-    if (byRef()) {
-      Function *F = B.GetInsertBlock()->getParent();
-      IRBuilder<> AllocaB(&F->getEntryBlock().front());
-      Value *C = ConstantInt::get(Type::getInt8Ty(B.getContext()), op);
-      Value *arg = to_blas_callconv(B, C, /*byRef=*/true, cublas(), nullptr,
-                                    AllocaB, Twine("trans.") + Twine(op));
-      return castToBlasType(B, arg, transTy);
-    }
-    if (cublas())
-      return ConstantInt::get(transTy, op == 'N' ? 0 : (op == 'T' ? 1 : 2));
-    if (transTy->isIntegerTy(32))
-      return ConstantInt::get(transTy,
-                              op == 'N' ? 111 : (op == 'T' ? 112 : 113));
-    return ConstantInt::get(transTy, op);
+    const unsigned idx = op == 'N' ? 0 : (op == 'T' ? 1 : 2);
+    return flagArg(B, transTy, op, 111 + idx, idx, Twine("trans.") + Twine(op));
   }
 
   Value *transArg(IRBuilder<> &B, Type *transTy, bool isTrans) const {
