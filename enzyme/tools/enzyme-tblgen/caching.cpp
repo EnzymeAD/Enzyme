@@ -389,6 +389,12 @@ if (pattern.cacheAfterPrimal()) {
 << "      for (auto&& tup : llvm::enumerate(cacheValues))\n"
 << "        cacheval = BuilderZ.CreateInsertValue(cacheval, tup.value(), tup.index());\n"
 << "    }\n"
+// Arguments passed by reference may be overwritten before the reverse pass,
+// which is therefore not to recompute this value, by loading them again, where
+// it is not available.
+<< "    if (auto *I = dyn_cast<Instruction>(cacheval))\n"
+<< "      if (llvm::any_of(cacheValues, [](Value *V) { return isa<LoadInst>(V); }))\n"
+<< "        I->setMetadata(\"enzyme_mustcache\", MDNode::get(I->getContext(), {}));\n"
 << "    gutils->cacheForReverse(BuilderZ, cacheval,\n"
 << "                            getIndex(&call, CacheType::Tape, BuilderZ));\n"
 << "  }\n"
