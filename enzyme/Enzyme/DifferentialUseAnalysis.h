@@ -138,6 +138,26 @@ inline bool is_value_needed_in_reverse(
 
   bool inst_cv = gutils->isConstantValue(const_cast<Value *>(inst));
 
+  // Check the direct uses before recursing into any user. A recursive query
+  // can cycle back to `inst` while `seen[idx]` is still the inductive false,
+  // and the users visited on that path would keep their unneeded answer even
+  // once a direct use marks `inst` needed.
+  if (VT == QueryType::Primal) {
+    for (auto use : inst->users()) {
+      auto user = dyn_cast<Instruction>(use);
+      if (!user || user == inst || isAnyBranch(user) || isa<SwitchInst>(user))
+        continue;
+      if (!is_use_directly_needed_in_reverse(gutils, inst, mode, user,
+                                             oldUnreachable, QueryType::Primal))
+        continue;
+      if (inst->getType()->isTokenTy())
+        llvm::errs() << " need " << *inst << " via " << *user << '\n';
+      assert(!inst->getType()->isTokenTy() &&
+             "token value cannot be needed in the reverse pass");
+      return seen[idx] = true;
+    }
+  }
+
   // Consider all users of this value, do any of them need this in the reverse?
   for (auto use : inst->users()) {
     if (use == inst)
@@ -405,18 +425,6 @@ inline bool is_value_needed_in_reverse(
           return seen[idx] = true;
         }
       }
-
-    bool direct = is_use_directly_needed_in_reverse(
-        gutils, inst, mode, user, oldUnreachable, QueryType::Primal);
-    if (!direct)
-      continue;
-
-    if (inst->getType()->isTokenTy()) {
-      llvm::errs() << " need " << *inst << " via " << *user << "\n";
-    }
-    assert(!inst->getType()->isTokenTy());
-
-    return seen[idx] = true;
   }
 
   // Anything we may try to rematerialize requires its store operands for
