@@ -151,7 +151,7 @@ inline bool is_value_needed_in_reverse(
                                              oldUnreachable, QueryType::Primal))
         continue;
       if (inst->getType()->isTokenTy())
-        llvm::errs() << " need " << *inst << " via " << *user << "\n";
+        llvm::errs() << " need " << *inst << " via " << *user << '\n';
       assert(!inst->getType()->isTokenTy() &&
              "token value cannot be needed in the reverse pass");
       return seen[idx] = true;
