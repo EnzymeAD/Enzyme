@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Implementations/CoreDialectsAutoDiffImplementations.h"
+#include "Dialect/Ops.h"
 #include "Interfaces/AutoDiffOpInterface.h"
 #include "Interfaces/AutoDiffTypeInterface.h"
 #include "Interfaces/GradientUtils.h"
@@ -847,12 +848,174 @@ LogicalResult edetail::callForwardHandler(Operation *orig, OpBuilder &builder,
   return success();
 }
 
-// The reverse call runs long after the forward one, against whatever memory
-// looks like by then -- even argument memory may have been overwritten in
-// between, and deciding which of it was is the overwritten-args analysis
-// Enzyme's LLVM side has and this side does not yet. Until it does, only a
-// callee that touches no memory at all is differentiable here: readnone, or
-// every op in its body free of memory effects.
+/// Split mode builds the callee's augmented primal and reverse out of a split
+/// rule, whose signatures are spelled as builtin FunctionTypes (see
+/// CreateSplitModeDiff). An llvm.func spells its signature as an
+/// LLVMFunctionType, so a call to one still takes the combined-mode path
+/// below.
+static bool splitModeSupported(FunctionOpInterface fn) {
+  return isa<FunctionType>(fn.getFunctionType());
+}
+
+/// A call to a func-like callee is differentiated in split mode: the primal
+/// becomes a call to the callee's augmented primal, which returns a tape, and
+/// the adjoint becomes a call to the callee's reverse, which reads that tape.
+/// Nothing the callee overwrote has to be reconstructed by the caller --
+/// whatever the reverse needs was put on the tape while the primal ran.
+static LogicalResult callReverseHandlerSplit(Operation *orig,
+                                             OpBuilder &builder,
+                                             MGradientUtilsReverse *gutils,
+                                             SmallVector<Value> caches,
+                                             FunctionOpInterface fn) {
+  DerivativeMode mode = DerivativeMode::ReverseModeGradient;
+
+  unsigned nret = orig->getNumResults();
+
+  std::vector<DIFFE_TYPE> retActivity;
+  for (auto res : orig->getResults()) {
+    retActivity.push_back(
+        gutils->isConstantValue(res) ? DIFFE_TYPE::CONSTANT
+        : cast<AutoDiffTypeInterface>(res.getType()).isMutable()
+            ? DIFFE_TYPE::DUP_ARG
+            : DIFFE_TYPE::OUT_DIFF);
+  }
+
+  // A split rule spells its argument activities as enzyme_dup /
+  // enzyme_active / enzyme_const, so dupnoneed is not distinguished here --
+  // a dupnoneed pointer is passed as plain dup, which is conservative.
+  std::vector<DIFFE_TYPE> argActivity;
+  for (auto arg : orig->getOperands()) {
+    argActivity.push_back(
+        gutils->isConstantValue(arg) ? DIFFE_TYPE::CONSTANT
+        : cast<AutoDiffTypeInterface>(arg.getType()).isMutable()
+            ? DIFFE_TYPE::DUP_ARG
+            : DIFFE_TYPE::OUT_DIFF);
+  }
+
+  if (llvm::any_of(retActivity,
+                   [&](auto act) { return act == DIFFE_TYPE::DUP_ARG; })) {
+    return orig->emitError()
+           << "could not emit adjoint with mutable return types in: " << *orig
+           << "\n";
+  }
+
+  SmallVector<bool> returnShadow(nret, false);
+  SmallVector<bool> returnPrimal(nret, false);
+
+  SplitRuleOp rule = gutils->Logic.CreateSplitModeDiff(
+      fn, retActivity, argActivity, gutils->TA, returnPrimal, returnShadow,
+      mode, gutils->width, gutils->omp, gutils->postpasses,
+      gutils->verifyPostPasses, gutils->strongZero);
+  if (!rule)
+    return orig->emitError()
+           << "failed to create reverse-mode adjoint for callee "
+           << fn.getNameAttr() << '\n';
+
+  // The primal was already replaced by an augmented primal in cacheValues;
+  // point it at the rule.
+  auto primalCall =
+      cast<CallAugmentedPrimalOp>(gutils->getNewFromOriginal(orig));
+  FlatSymbolRefAttr ruleSet =
+      FlatSymbolRefAttr::get(rule.getRuleSet().getSymNameAttr());
+  primalCall.setRuleSetAttr(ruleSet);
+  primalCall.setRuleAttr(rule.getRuleNameAttr());
+
+  Value tape = gutils->popCache(caches[0], builder);
+
+  SmallVector<Value> operands;
+  SmallVector<Type> resultTypes;
+
+  for (auto [act, res] : llvm::zip_equal(retActivity, orig->getResults())) {
+    if (act == DIFFE_TYPE::OUT_DIFF) {
+      operands.push_back(gutils->diffe(res, builder));
+    }
+  }
+
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(primalCall);
+
+    int operandIndex = 0;
+    for (auto [act, operand] :
+         llvm::zip_equal(argActivity, orig->getOperands())) {
+      if (act == DIFFE_TYPE::OUT_DIFF) {
+        resultTypes.push_back(cast<AutoDiffTypeInterface>(operand.getType())
+                                  .getShadowType(/*width=*/1));
+      }
+      if (act == DIFFE_TYPE::DUP_ARG) {
+        operandIndex++;
+        primalCall->insertOperands(operandIndex,
+                                   gutils->invertPointerM(operand, builder));
+      }
+      operandIndex++;
+    }
+  }
+
+  auto revCall =
+      CallReverseOp::create(builder, orig->getLoc(), resultTypes, ruleSet,
+                            rule.getRuleNameAttr(), operands, tape);
+
+  int didx = 0;
+  for (auto [act, operand] :
+       llvm::zip_equal(argActivity, orig->getOperands())) {
+    if (act == DIFFE_TYPE::OUT_DIFF) {
+      Value diffe = revCall->getResult(didx);
+      gutils->addToDiffe(operand, diffe, builder);
+      didx++;
+    }
+  }
+
+  for (auto [act, res] : llvm::zip_equal(retActivity, orig->getResults())) {
+    if (act == DIFFE_TYPE::OUT_DIFF)
+      gutils->zeroDiffe(res, builder);
+  }
+
+  return success();
+}
+
+static SmallVector<Value> callCacheValuesSplit(Operation *orig,
+                                               MGradientUtilsReverse *gutils,
+                                               FunctionOpInterface fn) {
+  SmallVector<Value> cachedArguments;
+
+  Operation *newOp = gutils->getNewFromOriginal(orig);
+  OpBuilder cacheBuilder(newOp);
+
+  // The rule to call is only known once the adjoint has derived it; until
+  // then the augmented primal names a placeholder.
+  auto placeholder =
+      FlatSymbolRefAttr::get(orig->getContext(), "<placeholder>");
+
+  SmallVector<Value> operands(newOp->getOperands());
+
+  SmallVector<Type> resultTypes(newOp->getResultTypes());
+  resultTypes.push_back(enzyme::TapeType::get(orig->getContext()));
+
+  auto primal = CallAugmentedPrimalOp::create(cacheBuilder, orig->getLoc(),
+                                              resultTypes, placeholder,
+                                              placeholder.getAttr(), operands);
+
+  for (auto [oldRes, newRes] :
+       llvm::zip(newOp->getResults(), primal->getResults()))
+    oldRes.replaceAllUsesWith(newRes);
+
+  Value tape = primal.getTape();
+  cachedArguments.push_back(gutils->initAndPushCache(tape, cacheBuilder));
+
+  gutils->erase(newOp);
+  gutils->originalToNewFn.map(orig, primal.getOperation());
+
+  return cachedArguments;
+}
+
+// The combined-mode reverse call runs long after the forward one, against
+// whatever memory looks like by then -- even argument memory may have been
+// overwritten in between, and deciding which of it was is the overwritten-args
+// analysis Enzyme's LLVM side has and this side does not yet. Until it does,
+// only a callee that touches no memory at all is differentiable this way:
+// readnone, or every op in its body free of memory effects. (A func-like
+// callee sidesteps this entirely -- it goes through split mode above.)
+
 // Whether a memory-effects attribute -- later LLVM's spelling of
 // readnone -- rules out every kind of access.
 static bool memoryEffectsNone(LLVM::MemoryEffectsAttr me) {
@@ -912,22 +1075,13 @@ static LogicalResult checkSplitReverseMemory(Operation *orig,
          << fn.getNameAttr() << "\n";
 }
 
-LogicalResult edetail::callReverseHandler(Operation *orig, OpBuilder &builder,
-                                          MGradientUtilsReverse *gutils,
-                                          SmallVector<Value> caches) {
+static LogicalResult callReverseHandlerCombined(Operation *orig,
+                                                OpBuilder &builder,
+                                                MGradientUtilsReverse *gutils,
+                                                SmallVector<Value> caches,
+                                                FunctionOpInterface fn) {
   DerivativeMode mode = DerivativeMode::ReverseModeGradient;
 
-  auto fn = getDirectCallee(orig);
-  if (!fn) {
-    return orig->emitError()
-           << "could not find the callee of: " << *orig << "\n";
-  }
-  if (fn.getFunctionBody().empty()) {
-    return orig->emitError()
-           << "cannot differentiate a call to a function without a body and "
-              "without a registered derivative: "
-           << fn.getNameAttr() << "\n";
-  }
   if (failed(checkSplitReverseMemory(orig, fn)))
     return failure();
 
@@ -1030,15 +1184,15 @@ LogicalResult edetail::callReverseHandler(Operation *orig, OpBuilder &builder,
   return success();
 }
 
-SmallVector<Value> edetail::callCacheValues(Operation *orig,
-                                            MGradientUtilsReverse *gutils) {
+static SmallVector<Value> callCacheValuesCombined(Operation *orig,
+                                                  MGradientUtilsReverse *gutils,
+                                                  FunctionOpInterface fn) {
   SmallVector<Value> cachedArguments;
 
   // A callee the adjoint will refuse gets nothing cached: the caching of
   // pointer arguments would already need the sizes and copies that the
   // refusal is about.
-  auto fn = getDirectCallee(orig);
-  if (!fn || fn.getFunctionBody().empty() || !splitReverseMemoryOk(orig, fn))
+  if (!splitReverseMemoryOk(orig, fn))
     return cachedArguments;
 
   Operation *newOp = gutils->getNewFromOriginal(orig);
@@ -1065,4 +1219,37 @@ SmallVector<Value> edetail::callCacheValues(Operation *orig,
   }
 
   return cachedArguments;
+}
+
+LogicalResult edetail::callReverseHandler(Operation *orig, OpBuilder &builder,
+                                          MGradientUtilsReverse *gutils,
+                                          SmallVector<Value> caches) {
+  auto fn = getDirectCallee(orig);
+  if (!fn) {
+    return orig->emitError()
+           << "could not find the callee of: " << *orig << "\n";
+  }
+  if (fn.getFunctionBody().empty()) {
+    return orig->emitError()
+           << "cannot differentiate a call to a function without a body and "
+              "without a registered derivative: "
+           << fn.getNameAttr() << "\n";
+  }
+
+  if (splitModeSupported(fn))
+    return callReverseHandlerSplit(orig, builder, gutils, caches, fn);
+  return callReverseHandlerCombined(orig, builder, gutils, caches, fn);
+}
+
+SmallVector<Value> edetail::callCacheValues(Operation *orig,
+                                            MGradientUtilsReverse *gutils) {
+  // A callee the adjoint will refuse gets nothing cached, and the primal is
+  // left as the plain call it already is.
+  auto fn = getDirectCallee(orig);
+  if (!fn || fn.getFunctionBody().empty())
+    return SmallVector<Value>();
+
+  if (splitModeSupported(fn))
+    return callCacheValuesSplit(orig, gutils, fn);
+  return callCacheValuesCombined(orig, gutils, fn);
 }
