@@ -2824,6 +2824,16 @@ void callPotrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
+/// Redirects the calls of \p F to the LAPACK routine getrs, which solves a
+/// linear system given the LU factorization of its matrix, to a function that
+/// calls the routines it consists of: the row interchanges of laswp, and two
+/// triangular solves (trsv for a single right-hand side, and trsm otherwise).
+/// These are then differentiated in its place. Calls that are marked inactive
+/// or have a custom derivative are left alone. All the others are redirected,
+/// as which of them are active is not known yet. Returns whether \p F was
+/// changed.
+bool lowerGetrs(llvm::Function &F);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,

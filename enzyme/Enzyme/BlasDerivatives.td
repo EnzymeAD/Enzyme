@@ -911,3 +911,8 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                     )
                   )
                   >;
+
+// getrs, which solves op(A) X = B given the LU factorization of A, has no rule
+// here: lowerGetrs redirects its calls, in the function that is differentiated,
+// to a function that calls the laswp, and the trsv or trsm, that it consists
+// of.
