@@ -2,9 +2,10 @@
 // the LU routines getrf and getrs and their derivatives call, for tests.
 //
 // Including this file defines them for the scalar type LU_T, which is real
-// unless LU_COMPLEX is defined, with the routine prefix LU_P (e.g. d or z), in
-// the Fortran interface (dgemm_, ...) with 32-bit integers. It can be included
-// once per scalar type.
+// unless LU_COMPLEX is defined, with the routine prefix LU_P (e.g. d or z):
+// the Fortran interface (dgemm_, ...) with 32-bit integers and, if LU_CBLAS
+// is defined, the same routines taking a CBLAS layout and enums (cblas_dgemm,
+// ...). It can be included once per scalar type.
 
 #ifndef ENZYME_TEST_BLAS_LU_REF_H
 #define ENZYME_TEST_BLAS_LU_REF_H
@@ -36,6 +37,7 @@ static inline int lu_is(char c, char upper) {
 // <prefix><name>_, its Fortran interface.
 #define LU_R(name) LU_CAT(lu_, LU_CAT(LU_P, name))
 #define LU_F(name) LU_CAT(LU_P, LU_CAT(name, _))
+#define LU_C(name) LU_CAT(cblas_, LU_CAT(LU_P, name))
 #ifdef LU_COMPLEX
 #define LU_CONJ(x) conj(x)
 #define LU_ABS(x) (fabs(creal(x)) + fabs(cimag(x)))
@@ -254,6 +256,11 @@ __attribute__((noinline)) void LU_F(laswp)(const int *n, LU_T *A,
                                            const int *incx) {
   LU_R(laswp)(1, *n, A, *lda, *k1, *k2, ipiv, *incx);
 }
+__attribute__((noinline)) void LU_F(getrf)(const int *m, const int *n, LU_T *A,
+                                           const int *lda, int *ipiv,
+                                           int *info) {
+  LU_R(getrf)(1, *m, *n, A, *lda, ipiv, info);
+}
 __attribute__((noinline)) void LU_F(getrs)(const char *trans, const int *n,
                                            const int *nrhs, const LU_T *A,
                                            const int *lda, const int *ipiv,
@@ -261,7 +268,41 @@ __attribute__((noinline)) void LU_F(getrs)(const char *trans, const int *n,
   LU_R(getrs)(1, lu_trans(*trans), *n, *nrhs, A, *lda, ipiv, B, *ldb, info);
 }
 
+#ifdef LU_CBLAS
+__attribute__((noinline)) void LU_C(gemm)(int lay, int ta, int tb, int m, int n,
+                                          int k, LU_T alpha, const LU_T *A,
+                                          int lda, const LU_T *B, int ldb,
+                                          LU_T beta, LU_T *C, int ldc) {
+  LU_R(gemm)(lay == 102, ta - 111, tb - 111, m, n, k, alpha, A, lda, B, ldb,
+             beta, C, ldc);
+}
+__attribute__((noinline)) void LU_C(trmm)(int lay, int side, int uplo,
+                                          int trans, int diag, int m, int n,
+                                          LU_T alpha, const LU_T *A, int lda,
+                                          LU_T *B, int ldb) {
+  LU_R(trmm)(lay == 102, side == 141, uplo == 122, trans - 111, diag == 132, m,
+             n, alpha, A, lda, B, ldb);
+}
+__attribute__((noinline)) void LU_C(trsm)(int lay, int side, int uplo,
+                                          int trans, int diag, int m, int n,
+                                          LU_T alpha, const LU_T *A, int lda,
+                                          LU_T *B, int ldb) {
+  LU_R(trsm)(lay == 102, side == 141, uplo == 122, trans - 111, diag == 132, m,
+             n, alpha, A, lda, B, ldb);
+}
+__attribute__((noinline)) void LU_C(laswp)(int lay, int n, LU_T *A, int lda,
+                                           int k1, int k2, const int *ipiv,
+                                           int incx) {
+  LU_R(laswp)(lay == 102, n, A, lda, k1, k2, ipiv, incx);
+}
+__attribute__((noinline)) void LU_C(getrf)(int lay, int m, int n, LU_T *A,
+                                           int lda, int *ipiv, int *info) {
+  LU_R(getrf)(lay == 102, m, n, A, lda, ipiv, info);
+}
+#endif
+
 #undef LU_R
 #undef LU_F
+#undef LU_C
 #undef LU_CONJ
 #undef LU_ABS

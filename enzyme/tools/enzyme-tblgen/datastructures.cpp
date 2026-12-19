@@ -312,6 +312,8 @@ void fillArgTypes(const Record *pattern, DenseMap<size_t, ArgType> &argTypes) {
     } else if (val->isSubClassOf("ivinc")) {
       argTypes.insert(std::make_pair(pos, ArgType::ivec));
       argTypes.insert(std::make_pair(pos + 1, ArgType::vincInc));
+    } else if (val->isSubClassOf("ivec")) {
+      argTypes.insert(std::make_pair(pos, ArgType::ivec));
     } else {
       // TODO: fix assertion
       // assert(isa<DefInit>(val));
@@ -363,7 +365,8 @@ void fillRelatedLenghts(
   size_t pos = 0;
   for (auto val : inputTypes) {
     if (!val->isSubClassOf("vinc") && !val->isSubClassOf("mld") &&
-        !val->isSubClassOf("ap") && !val->isSubClassOf("ivinc")) {
+        !val->isSubClassOf("ap") && !val->isSubClassOf("ivinc") &&
+        !val->isSubClassOf("ivec")) {
       pos += val->getValueAsInt("nelem");
       continue;
     }
@@ -395,6 +398,14 @@ void fillRelatedLenghts(
       assert(argsSize == 2 && argTypes.lookup(lengths[0]) == ArgType::len &&
              argTypes.lookup(lengths[1]) == ArgType::len &&
              "ivinc takes the len arguments of its first and last index");
+      relatedLengths.insert(std::make_pair(pos, lengths));
+    } else if (val->isSubClassOf("ivec")) {
+      assert(argsSize >= 1 &&
+             llvm::all_of(lengths,
+                          [&](size_t length) {
+                            return argTypes.lookup(length) == ArgType::len;
+                          }) &&
+             "ivec takes the len arguments that bound it");
       relatedLengths.insert(std::make_pair(pos, lengths));
     } else if (val->isSubClassOf("mld")) {
       assert(argsSize == 2 || argsSize == 3);

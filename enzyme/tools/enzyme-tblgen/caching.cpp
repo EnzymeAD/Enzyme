@@ -173,18 +173,19 @@ static void emit_contiguous_copy(const TGPattern &pattern, size_t argIdx,
 << "    }\n";
 }
 
-// Emits the copy of the integer vector argIdx, of which the elements up to
-// first + (last - first) * abs(inc) are used, and none if inc is zero or last
-// is less than first, into a cache.
+// Emits the copy of the integer vector argIdx into a cache. If an increment
+// follows it, its elements up to first + (last - first) * abs(inc) are used,
+// and none if inc is zero or last is less than first. Otherwise as many are
+// used as the smallest of its lengths.
 static void emit_ivec_copy(const TGPattern &pattern, size_t argIdx,
                            StringRef valueTypes, raw_ostream &os) {
   auto nameVec = pattern.getArgNames();
   auto lengths = pattern.getRelatedLengthArgs(argIdx);
-  assert(pattern.getArgTypeMap().lookup(argIdx + 1) == ArgType::vincInc &&
-         "an integer vector is followed by its increment");
   os
 << "    if (cache_" << nameVec[argIdx] << ") {\n"
-<< "      Value *zero_int = ConstantInt::get(intType, 0);\n"
+<< "      Value *zero_int = ConstantInt::get(intType, 0);\n";
+  if (pattern.getArgTypeMap().lookup(argIdx + 1) == ArgType::vincInc) {
+    os
 << "      Value *first = load_if_ref(BuilderZ, intType, arg_" << nameVec[lengths[0]] << ", byRef);\n"
 << "      Value *last = load_if_ref(BuilderZ, intType, arg_" << nameVec[lengths[1]] << ", byRef);\n"
 << "      Value *inc = load_if_ref(BuilderZ, intType, arg_" << nameVec[argIdx + 1] << ", byRef);\n"
@@ -194,7 +195,21 @@ static void emit_ivec_copy(const TGPattern &pattern, size_t argIdx,
 << "      // No element is used if the increment is zero or the range is empty.\n"
 << "      Value *unused = BuilderZ.CreateICmpEQ(inc, zero_int);\n"
 << "      unused = BuilderZ.CreateOr(unused, BuilderZ.CreateICmpSLT(last, first));\n"
-<< "      unused = BuilderZ.CreateOr(unused, BuilderZ.CreateICmpSLE(n_val, zero_int));\n"
+<< "      unused = BuilderZ.CreateOr(unused, BuilderZ.CreateICmpSLE(n_val, zero_int));\n";
+  } else {
+    os
+<< "      Value *n_val = load_if_ref(BuilderZ, intType, arg_" << nameVec[lengths[0]] << ", byRef);\n";
+    for (size_t i = 1; i < lengths.size(); i++) {
+      os
+<< "      {\n"
+<< "        Value *len = load_if_ref(BuilderZ, intType, arg_" << nameVec[lengths[i]] << ", byRef);\n"
+<< "        n_val = BuilderZ.CreateSelect(BuilderZ.CreateICmpSLT(len, n_val), len, n_val);\n"
+<< "      }\n";
+    }
+    os
+<< "      Value *unused = BuilderZ.CreateICmpSLE(n_val, zero_int);\n";
+  }
+  os
 << "      Value *n_pos = BuilderZ.CreateSelect(unused, zero_int, n_val);\n"
 << "      const DataLayout &DL = gutils->oldFunc->getParent()->getDataLayout();\n"
 << "      Type *sizeTy = DL.getIntPtrType(call.getContext(), 0);\n"

@@ -937,8 +937,16 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         return;
       }
       if (Def->getName() == "ld") {
+        if (Dag->getNumArgs() == 3) {
+          //(ld $A, $lda, $m)
+          os << "{cache_" << Dag->getArgNameStr(0) << " ? arg_"
+             << Dag->getArgNameStr(2) << " : arg_" << Dag->getArgNameStr(1)
+             << '}';
+          return;
+        }
         if (Dag->getNumArgs() != 5)
-          PrintFatalError(pattern.getLoc(), "only 5-arg ld operands supported");
+          PrintFatalError(pattern.getLoc(),
+                          "only 3-arg and 5-arg ld operands supported");
         //(ld $A, $transa, $lda, $m, $k)
         const auto ldName = Dag->getArgNameStr(2);
         const auto dim1Name = Dag->getArgNameStr(3);

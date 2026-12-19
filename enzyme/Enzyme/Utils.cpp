@@ -1927,6 +1927,17 @@ struct BlasHelperABI {
     return flagArg(B, diagTy, 'N', 131, 0, "diag.N");
   }
 
+  /// Passes a unit diagonal flag.
+  Value *unitDiagArg(IRBuilder<> &B, Type *diagTy) const {
+    return flagArg(B, diagTy, 'U', 132, 1, "diag.U");
+  }
+
+  /// Passes a triangle flag ('L' or 'U').
+  Value *uploArg(IRBuilder<> &B, Type *flagTy, bool isLower) const {
+    return isLower ? flagArg(B, flagTy, 'L', 122, 0, "uplo.L")
+                   : flagArg(B, flagTy, 'U', 121, 1, "uplo.U");
+  }
+
   /// Passes a side flag ('L' or 'R').
   Value *sideArg(IRBuilder<> &B, Type *flagTy, bool isLeft) const {
     return isLeft ? flagArg(B, flagTy, 'L', 141, 0, "side.L")
@@ -2288,6 +2299,53 @@ static void emitBlasIf(IRBuilder<> &B, Value *cond, const Twine &name,
   body();
   B.CreateBr(end);
   B.SetInsertPoint(end);
+}
+
+/// Emits the product of two matrix elements, which are vectors of a real and
+/// an imaginary part if complex.
+static Value *emitBlasElemProduct(IRBuilder<> &B, Value *a, Value *b) {
+  if (!isa<FixedVectorType>(a->getType()))
+    return B.CreateFMul(a, b);
+  Value *ar = B.CreateExtractElement(a, uint64_t(0));
+  Value *ai = B.CreateExtractElement(a, uint64_t(1));
+  Value *br = B.CreateExtractElement(b, uint64_t(0));
+  Value *bi = B.CreateExtractElement(b, uint64_t(1));
+  Value *rr = B.CreateFMul(ar, br);
+  Value *ii = B.CreateFMul(ai, bi);
+  Value *ri = B.CreateFMul(ar, bi);
+  Value *ir = B.CreateFMul(ai, br);
+  Value *re = B.CreateFSub(rr, ii);
+  Value *im = B.CreateFAdd(ri, ir);
+  Value *res =
+      B.CreateInsertElement(UndefValue::get(a->getType()), re, uint64_t(0));
+  return B.CreateInsertElement(res, im, uint64_t(1));
+}
+
+/// Emits the inverse of a matrix element. That of a complex one, x + i y with
+/// |x| >= |y|, is (1 - i r) / (x + y r) for r = y / x, which only overflows or
+/// underflows if the inverse does (Smith's formula). The inverse of zero is
+/// not finite, so no fast-math flags are set.
+static Value *emitBlasElemInverse(IRBuilder<> &B, Value *a) {
+  IRBuilder<>::FastMathFlagGuard guard(B);
+  B.clearFastMathFlags();
+  if (!isa<FixedVectorType>(a->getType()))
+    return B.CreateFDiv(ConstantFP::get(a->getType(), 1.0), a);
+  Value *re = B.CreateExtractElement(a, uint64_t(0));
+  Value *im = B.CreateExtractElement(a, uint64_t(1));
+  Value *absRe = B.CreateUnaryIntrinsic(Intrinsic::fabs, re);
+  Value *absIm = B.CreateUnaryIntrinsic(Intrinsic::fabs, im);
+  Value *reLarger = B.CreateFCmpOGE(absRe, absIm);
+  Value *x = B.CreateSelect(reLarger, re, im);
+  Value *y = B.CreateSelect(reLarger, im, re);
+  Value *r = B.CreateFDiv(y, x);
+  Value *denom = B.CreateFAdd(x, B.CreateFMul(y, r));
+  Value *t = B.CreateFDiv(ConstantFP::get(x->getType(), 1.0), denom);
+  Value *rt = B.CreateFMul(r, t);
+  Value *invRe = B.CreateSelect(reLarger, t, rt);
+  Value *invIm = B.CreateFNeg(B.CreateSelect(reLarger, rt, t));
+  Value *res =
+      B.CreateInsertElement(UndefValue::get(a->getType()), invRe, uint64_t(0));
+  return B.CreateInsertElement(res, invIm, uint64_t(1));
 }
 
 llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
@@ -5654,6 +5712,408 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
+}
+
+/// Stores into \p found whether an entry of a matrix is nonzero or NaN.
+/// The matrix is given as \p strips contiguous strips of \p len entries (its
+/// columns, or its rows if it is row-major), \p ld entries apart. The strips
+/// after the first one that has such an entry are not read.
+static void emitBlasMatIsNonZero(IRBuilder<> &B, Type *fpType, Align elemAlign,
+                                 Value *mat, Value *ld, Value *strips,
+                                 Value *len, AllocaInst *found) {
+  Type *boolTy = B.getInt1Ty();
+  Value *zero = ConstantInt::get(strips->getType(), 0);
+  // NaN is not zero: the comparison must not assume that there is none.
+  IRBuilder<>::FastMathFlagGuard guard(B);
+  B.clearFastMathFlags();
+  B.CreateStore(B.getFalse(), found);
+  emitBlasFor(B, zero, strips, 1, "nz.strip", [&](Value *s) {
+    Value *searching = B.CreateNot(B.CreateLoad(boolTy, found));
+    emitBlasIf(B, searching, "nz.scan", [&] {
+      Value *offset =
+          lookup_with_layout(B, fpType, nullptr, mat, ld, s, nullptr);
+      Value *strip = asBlasElemPtr(B, offset, fpType);
+      emitBlasFor(B, zero, len, 1, "nz.elem", [&](Value *e) {
+        Value *elem = B.CreateGEP(fpType, strip, e);
+        Value *val = B.CreateAlignedLoad(fpType, elem, elemAlign);
+        Value *nz = B.CreateFCmpUNE(val, Constant::getNullValue(fpType));
+        // A complex element is a vector of its real and imaginary parts.
+        if (nz->getType()->isVectorTy())
+          nz = B.CreateOrReduce(nz);
+        B.CreateStore(B.CreateOr(B.CreateLoad(boolTy, found), nz), found);
+      });
+    });
+  });
+}
+
+/// Emits a call to the helper that differentiates the LU factorization of
+/// getrf, P A = L U, given the factors F = L \ U and the pivots that it
+/// returns. In forward mode the helper turns the tangent of A, in place, into
+/// those of L, below the diagonal, and of U. In reverse mode it turns the
+/// adjoints of L and U into that of A, for real matrices.
+/// \p args are [layout,] m, n, F, ldf, ipiv, D, ldd.
+///
+/// The derivative D has its rows interchanged like those of A, and is then
+/// processed a block of columns at a time. With the square block F11 of those
+/// columns on the diagonal, and the blocks
+///   [ F11 F12 ]       [ D11 D12 ]
+///   [ F21 F22 ],      [ D21 D22 ]
+/// to its right and below it, the tangent of the factorization of the block
+/// itself, computed by loops over its entries, turns D11 into dL11 \ dU11, and
+///   D21 = (D21 - F21 dU11) U11^-1,     D12 = L11^-1 (D12 - dL11 F12),
+///   D22 = D22 - D21 F12 - F21 D12
+/// is the tangent that the next block starts from. The adjoint applies the
+/// transposes of these operations in the opposite order. Outside of the
+/// diagonal blocks these are calls to trsm and gemm, which do about twice the
+/// work of the factorization.
+///
+/// No row is eliminated with the last one of a matrix with no more rows than
+/// columns, so nothing is divided by its pivot: the derivative is finite even
+/// if that pivot is zero, as it is for a singular matrix.
+static void callGetrfDiff(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                          Type *blasFPType, Type *blasIntType, Type *vecType,
+                          ArrayRef<Value *> args,
+                          ArrayRef<OperandBundleDef> bundles, Value *cond,
+                          bool forward) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 7 &&
+         "expected [layout,] m, n, F, ldf, ipiv, D, ldd");
+  assert(!abi.onDevice() && "getrf is not a cuBLAS routine");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 8> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadOnly,
+              BlasArgAccess::ReadWrite, S});
+  Function *F = getOrInsertBlasHelper(
+      B, abi, forward ? "__enzyme_getrf_fwd" : "__enzyme_getrf_rev", args,
+      bundles, cond, acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+  // The helper is not inlined, as its panel would then take up stack space in
+  // its callers for as long as they run.
+  F->removeFnAttr(Attribute::AlwaysInline);
+  F->addFnAttr(Attribute::NoInline);
+
+  LLVMContext &Ctx = F->getContext();
+  Type *fpType = abi.fpType;
+  IntegerType *intType = abi.intType;
+  // A complex element is represented as a vector, but is only aligned as its
+  // real type.
+  const Align elemAlign =
+      F->getParent()->getDataLayout().getABITypeAlign(fpType->getScalarType());
+  const char *names[] = {"m", "n", "F", "ldf", "ipiv", "D", "ldd"};
+  for (unsigned i = 0; i < 7; i++)
+    F->getArg(off + i)->setName(names[i]);
+  Value *lead = off ? F->getArg(0) : nullptr;
+  if (lead)
+    lead->setName("layout");
+  Value *m = F->getArg(off);
+  Value *n = F->getArg(off + 1);
+  Value *factors = F->getArg(off + 2);
+  Value *ldf = F->getArg(off + 3);
+  Value *ipiv = F->getArg(off + 4);
+  Value *D = F->getArg(off + 5);
+  Value *ldd = F->getArg(off + 6);
+
+  // The loops over a diagonal block of up to this many columns take about as
+  // long as its factorization, and larger matrices are mostly processed by
+  // trsm and gemm.
+  constexpr int64_t kNB = 64;
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  IRBuilder<> WB(BasicBlock::Create(Ctx, "entry", F, work));
+  // Holds a triangle of a diagonal block of D, with zeros elsewhere, or the
+  // product that is added to one.
+  AllocaInst *panelSlot = WB.CreateAlloca(ArrayType::get(fpType, kNB * kNB),
+                                          nullptr, "getrf.panel");
+  panelSlot->setAlignment(Align(16));
+  // Holds the sum that a loop over a diagonal block of the adjoint accumulates.
+  AllocaInst *sumSlot =
+      forward ? nullptr : WB.CreateAlloca(fpType, nullptr, "getrf.sum");
+  // Holds whether the adjoint has a nonzero entry.
+  AllocaInst *nonzeroSlot =
+      forward ? nullptr
+              : WB.CreateAlloca(WB.getInt1Ty(), nullptr, "getrf.nonzero");
+  WB.setFastMathFlags(getFast());
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+  Value *mVal = load_if_ref(WB, intType, m, byRef);
+  Value *nVal = load_if_ref(WB, intType, n, byRef);
+  Value *k = WB.CreateSelect(WB.CreateICmpSLT(mVal, nVal), mVal, nVal, "k");
+  WB.CreateCondBr(WB.CreateICmpSGT(k, zero), work, exit);
+
+  WB.SetInsertPoint(work);
+  Value *ldfVal = load_if_ref(WB, intType, ldf, byRef);
+  Value *lddVal = load_if_ref(WB, intType, ldd, byRef);
+  if (!forward) {
+    // The adjoint of A is zero if those of the factors are, so nothing is done
+    // when all their entries are zero.
+    Value *strips = nVal;
+    Value *len = mVal;
+    if (abi.cblas()) {
+      Value *rowMajor =
+          WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101));
+      strips = WB.CreateSelect(rowMajor, mVal, nVal);
+      len = WB.CreateSelect(rowMajor, nVal, mVal);
+    }
+    emitBlasMatIsNonZero(WB, fpType, elemAlign, D, lddVal, strips, len,
+                         nonzeroSlot);
+    Value *nonzero = WB.CreateLoad(WB.getInt1Ty(), nonzeroSlot);
+    BasicBlock *rest = BasicBlock::Create(Ctx, "nonzero", F, exit);
+    WB.CreateCondBr(nonzero, rest, exit);
+    WB.SetInsertPoint(rest);
+  }
+  Value *maxNB = ConstantInt::get(intType, kNB);
+  Value *panel = castToBlasType(WB, panelSlot, vecType);
+  Type *flagTy = byRef ? static_cast<Type *>(getInt8PtrTy(Ctx))
+                       : static_cast<Type *>(Type::getInt32Ty(Ctx));
+  Value *left = abi.sideArg(WB, flagTy, /*isLeft=*/true);
+  Value *right = abi.sideArg(WB, flagTy, /*isLeft=*/false);
+  Value *lower = abi.uploArg(WB, flagTy, /*isLower=*/true);
+  Value *upper = abi.uploArg(WB, flagTy, /*isLower=*/false);
+  Value *unit = abi.unitDiagArg(WB, flagTy);
+  Value *nonUnit = abi.nonUnitDiagArg(WB, flagTy);
+  Value *noTrans = abi.transArg(WB, flagTy, /*isTrans=*/false);
+  // How the factors enter the products and solves.
+  Value *op = forward ? noTrans : abi.transArg(WB, flagTy, /*isTrans=*/true);
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpMinusOne = abi.fpArg(WB, -1.0, "fp.minus.one");
+  Value *fpZero = forward ? nullptr : abi.fpArg(WB, 0.0, "fp.zero");
+  Value *panelLD = abi.intArg(WB, maxNB, "panel.ld");
+
+  auto at = [&](Value *base, Value *ld, Value *row, Value *col,
+                const Twine &name = "") {
+    Value *elem = lookup_with_layout(WB, fpType, abi.cblas() ? lead : nullptr,
+                                     base, ld, row, col);
+    elem->setName(name);
+    return elem;
+  };
+  auto load = [&](Value *ptr) {
+    return WB.CreateAlignedLoad(fpType, asBlasElemPtr(WB, ptr, fpType),
+                                elemAlign);
+  };
+  auto store = [&](Value *val, Value *ptr) {
+    WB.CreateAlignedStore(val, asBlasElemPtr(WB, ptr, fpType), elemAlign);
+  };
+
+  // Interchanges the rows of D like getrf does those of A, or back.
+  auto interchange = [&](int64_t inc) {
+    SmallVector<Value *, 8> swapArgs;
+    if (abi.cblas())
+      swapArgs.push_back(lead);
+    Value *first = abi.intArg(WB, one, "one");
+    Value *last = abi.intArg(WB, k, "k");
+    Value *incArg = abi.intArg(WB, ConstantInt::getSigned(intType, inc), "inc");
+    swapArgs.append({n, D, ldd, first, last, ipiv, incArg});
+    abi.call(WB, "laswp", 0, nullptr, swapArgs);
+  };
+
+  // Differentiates the block of the columns from j on.
+  auto block = [&](Value *j) {
+    Value *rem = WB.CreateSub(k, j);
+    Value *nb = WB.CreateSelect(WB.CreateICmpSLT(rem, maxNB), rem, maxNB, "nb");
+    Value *j1 = WB.CreateAdd(j, nb, "end");
+    Value *blasNB = abi.intArg(WB, nb, "nb");
+    // Numbers of rows below the block and of columns to its right.
+    Value *belowVal = WB.CreateSub(mVal, j1, "below");
+    Value *beyondVal = WB.CreateSub(nVal, j1, "beyond");
+    Value *below = abi.intArg(WB, belowVal, "below");
+    Value *beyond = abi.intArg(WB, beyondVal, "beyond");
+    Value *F11 = at(factors, ldfVal, j, j, "F11");
+    Value *F21 = at(factors, ldfVal, j1, j, "F21");
+    Value *F12 = at(factors, ldfVal, j, j1, "F12");
+    Value *D11 = at(D, lddVal, j, j, "D11");
+    Value *D21 = at(D, lddVal, j1, j, "D21");
+    Value *D12 = at(D, lddVal, j, j1, "D12");
+    Value *D22 = at(D, lddVal, j1, j1, "D22");
+    auto inF = [&](Value *row, Value *col) {
+      return at(F11, ldfVal, row, col);
+    };
+    auto inD = [&](Value *row, Value *col) {
+      return at(D11, lddVal, row, col);
+    };
+
+    // The tangent of the factorization of the diagonal block: row i of what
+    // is right of the pivot p has L(i, p) times row p subtracted from it, and
+    // L(i, p) is the quotient of the entry (i, p) by the pivot. Or its
+    // adjoint.
+    auto factorDiagonal = [&] {
+      Value *last = WB.CreateSub(nb, one);
+      if (forward) {
+        emitBlasFor(WB, zero, last, 1, "piv", [&](Value *p) {
+          Value *p1 = WB.CreateAdd(p, one);
+          Value *inv = emitBlasElemInverse(WB, load(inF(p, p)));
+          Value *dpp = load(inD(p, p));
+          emitBlasFor(WB, p1, nb, 1, "l", [&](Value *i) {
+            Value *dip = inD(i, p);
+            Value *ldu = emitBlasElemProduct(WB, load(inF(i, p)), dpp);
+            Value *rest = WB.CreateFSub(load(dip), ldu);
+            store(emitBlasElemProduct(WB, rest, inv), dip);
+          });
+          emitBlasFor(WB, p1, nb, 1, "u", [&](Value *c) {
+            Value *upc = load(inF(p, c));
+            Value *dpc = load(inD(p, c));
+            emitBlasFor(WB, p1, nb, 1, "s", [&](Value *i) {
+              Value *dic = inD(i, c);
+              Value *dlu = emitBlasElemProduct(WB, load(inD(i, p)), upc);
+              Value *ldu = emitBlasElemProduct(WB, load(inF(i, p)), dpc);
+              Value *rest = WB.CreateFSub(load(dic), dlu);
+              store(WB.CreateFSub(rest, ldu), dic);
+            });
+          });
+        });
+        return;
+      }
+      // The sums over a column are accumulated outside of D, for the loops
+      // to be vectorized.
+      auto subtractSum = [&](Value *elem) {
+        Value *sum = load(sumSlot);
+        store(WB.CreateFSub(load(elem), sum), elem);
+      };
+      emitBlasFor(WB, WB.CreateSub(last, one), zero, -1, "piv", [&](Value *p) {
+        Value *p1 = WB.CreateAdd(p, one);
+        emitBlasFor(WB, p1, nb, 1, "u", [&](Value *c) {
+          Value *upc = load(inF(p, c));
+          store(Constant::getNullValue(fpType), sumSlot);
+          emitBlasFor(WB, p1, nb, 1, "s", [&](Value *i) {
+            Value *dic = load(inD(i, c));
+            Value *dip = inD(i, p);
+            Value *dlu = emitBlasElemProduct(WB, dic, upc);
+            store(WB.CreateFSub(load(dip), dlu), dip);
+            Value *ldu = emitBlasElemProduct(WB, load(inF(i, p)), dic);
+            store(WB.CreateFAdd(load(sumSlot), ldu), sumSlot);
+          });
+          subtractSum(inD(p, c));
+        });
+        Value *inv = emitBlasElemInverse(WB, load(inF(p, p)));
+        store(Constant::getNullValue(fpType), sumSlot);
+        emitBlasFor(WB, p1, nb, 1, "l", [&](Value *i) {
+          Value *dip = inD(i, p);
+          Value *quot = emitBlasElemProduct(WB, load(dip), inv);
+          store(quot, dip);
+          Value *lq = emitBlasElemProduct(WB, load(inF(i, p)), quot);
+          store(WB.CreateFAdd(load(sumSlot), lq), sumSlot);
+        });
+        subtractSum(inD(p, p));
+      });
+    };
+    // Copies the upper triangle of D11, or the part strictly below its
+    // diagonal, to the panel, the rest of which is zeroed, or adds that of the
+    // panel to it.
+    auto triangle = [&](bool isUpper, bool toPanel) {
+      emitBlasFor(WB, zero, nb, 1, "col", [&](Value *c) {
+        emitBlasFor(WB, zero, nb, 1, "row", [&](Value *r) {
+          Value *inPanel = at(panel, maxNB, r, c);
+          Value *elem = inD(r, c);
+          Value *inTriangle =
+              isUpper ? WB.CreateICmpSLE(r, c) : WB.CreateICmpSGT(r, c);
+          Value *val =
+              WB.CreateSelect(inTriangle, load(toPanel ? elem : inPanel),
+                              Constant::getNullValue(fpType));
+          if (toPanel)
+            store(val, inPanel);
+          else
+            store(WB.CreateFAdd(load(elem), val), elem);
+        });
+      });
+    };
+    // Z = beta Z - op(X) op(Y)
+    auto subtractProduct = [&](Value *opX, Value *opY, Value *numRows,
+                               Value *numCols, Value *inner, Value *X,
+                               Value *ldx, Value *Y, Value *ldy, Value *beta,
+                               Value *Z, Value *ldz) {
+      abi.call(WB, "gemm", 2, lead,
+               {opX, opY, numRows, numCols, inner, fpMinusOne, X, ldx, Y, ldy,
+                beta, Z, ldz});
+    };
+    // D21 = D21 op(U11)^-1 and D12 = op(L11)^-1 D12
+    auto solveBelow = [&] {
+      abi.call(WB, "trsm", 4, lead,
+               {right, upper, op, nonUnit, below, blasNB, fpOne, F11, ldf, D21,
+                ldd});
+    };
+    auto solveBeyond = [&] {
+      abi.call(
+          WB, "trsm", 4, lead,
+          {left, lower, op, unit, blasNB, beyond, fpOne, F11, ldf, D12, ldd});
+    };
+    Value *hasBelow = WB.CreateICmpSGT(belowVal, zero);
+    Value *hasBeyond = WB.CreateICmpSGT(beyondVal, zero);
+
+    if (forward) {
+      factorDiagonal();
+      emitBlasIf(WB, hasBelow, "below", [&] {
+        triangle(/*isUpper=*/true, /*toPanel=*/true);
+        subtractProduct(noTrans, noTrans, below, blasNB, blasNB, F21, ldf,
+                        panel, panelLD, fpOne, D21, ldd);
+        solveBelow();
+      });
+      emitBlasIf(WB, hasBeyond, "beyond", [&] {
+        triangle(/*isUpper=*/false, /*toPanel=*/true);
+        subtractProduct(noTrans, noTrans, blasNB, beyond, blasNB, panel,
+                        panelLD, F12, ldf, fpOne, D12, ldd);
+        solveBeyond();
+        subtractProduct(noTrans, noTrans, below, beyond, blasNB, D21, ldd, F12,
+                        ldf, fpOne, D22, ldd);
+        subtractProduct(noTrans, noTrans, below, beyond, blasNB, F21, ldf, D12,
+                        ldd, fpOne, D22, ldd);
+      });
+    } else {
+      emitBlasIf(WB, hasBeyond, "beyond", [&] {
+        subtractProduct(noTrans, op, below, blasNB, beyond, D22, ldd, F12, ldf,
+                        fpOne, D21, ldd);
+        subtractProduct(op, noTrans, blasNB, beyond, below, F21, ldf, D22, ldd,
+                        fpOne, D12, ldd);
+        solveBeyond();
+        subtractProduct(noTrans, op, blasNB, blasNB, beyond, D12, ldd, F12, ldf,
+                        fpZero, panel, panelLD);
+        triangle(/*isUpper=*/false, /*toPanel=*/false);
+      });
+      emitBlasIf(WB, hasBelow, "below", [&] {
+        solveBelow();
+        subtractProduct(op, noTrans, blasNB, blasNB, below, F21, ldf, D21, ldd,
+                        fpZero, panel, panelLD);
+        triangle(/*isUpper=*/true, /*toPanel=*/false);
+      });
+      factorDiagonal();
+    }
+  };
+
+  // The blocks are visited in the order of the factorization, or in the
+  // opposite order for the adjoint.
+  if (forward) {
+    interchange(1);
+    emitBlasFor(WB, zero, k, kNB, "blk", block);
+  } else {
+    Value *lastBlock =
+        WB.CreateMul(WB.CreateSDiv(WB.CreateSub(k, one), maxNB), maxNB);
+    emitBlasFor(WB, lastBlock, zero, -kNB, "blk", block);
+    interchange(-1);
+  }
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callGetrfFwd(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
+  callGetrfDiff(B, blas, calledName, blasFPType, blasIntType, vecType, args,
+                bundles, cond, /*forward=*/true);
+}
+
+void callGetrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
+  callGetrfDiff(B, blas, calledName, blasFPType, blasIntType, vecType, args,
+                bundles, cond, /*forward=*/false);
 }
 
 /// Returns a constant that holds \p C, to pass by reference. Unlike a stack
