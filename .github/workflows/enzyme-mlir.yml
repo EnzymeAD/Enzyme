@@ -1,19 +1,28 @@
 name: MLIR
 
 on:
+  # Triggers the workflow on pushes to the "main" branch, i.e., PR merges
   push:
     branches:
-    - main
+      - main
+    paths: &paths
+      - '.github/workflows/enzyme-mlir.yml'
+      - 'enzyme/**'
+  # Triggers the workflow on pushes to open pull requests affecting '&paths' above
   pull_request:
-    branches:
-    - main
+    paths: *paths
   merge_group:
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
 
 concurrency:
   # Skip intermediate builds: always.
   # Cancel intermediate builds: only if it is a pull request build.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+# Write permissions are not needed for all jobs in this workflow
+permissions: {}
 
 jobs:
   build-linux:
@@ -23,10 +32,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ["Release", "Debug"] # "RelWithDebInfo"
-        llbuild: ["Release"]
-        os: [linux-x86-n4-32]
-
+        build:
+          - Release
+          - Debug
+          # - RelWithDebInfo
+        llbuild:
+          - Release
+        os:
+          - linux-x86-n4-32
     timeout-minutes: 500
 
     env:
@@ -64,7 +77,7 @@ jobs:
       with:
         persist-credentials: false
         repository: 'llvm/llvm-project'
-        ref: '746f15b85750a8d75912dfd4c88d481cc9d5c6ad'
+        ref: '5bef2bfb8e0bc2799ea59359996bc50a31260b4b'
         path: 'llvm-project'
 
     - name: Set BASE_DIR

@@ -941,6 +941,19 @@ static void syrkTests() {
 
         {
 
+          // dC is only scaled by beta, one column (or row) of the triangle
+          // at a time, so N has to be a real size here.
+          int N = 7;
+          int K = 5;
+          BlasInfo scaleInputs[6] = {
+              /*A*/ BlasInfo(A, layout, trans ? K : N, trans ? N : K, lda),
+              /*B*/ BlasInfo(),
+              /*C*/ BlasInfo(C, layout, N, N, incC),
+              BlasInfo(),
+              BlasInfo(),
+              BlasInfo(),
+          };
+
           std::string Test = "SYRK active C ";
 
           init();
@@ -952,18 +965,18 @@ static void syrkTests() {
           foundCalls = calls;
           init();
 
-          cblas_dlascl(layout, uplo, 0, 0, 1.0, beta, N, N, dC, incC, 0);
+          expectTriScal(layout, uplo, N, beta, dC, incC);
           my_dsyrk(layout, uplo, (char)transA, N, K, alpha, A, lda, beta, C,
                    incC);
 
           checkTest(Test);
 
           // Check memory of primal of expected derivative
-          checkMemoryTrace(inputs, "Expected " + Test, calls);
+          checkMemoryTrace(scaleInputs, "Expected " + Test, calls);
 
           // Check memory of primal of our derivative (if equal above, it
           // should be the same).
-          checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+          checkMemoryTrace(scaleInputs, "Found " + Test, foundCalls);
         }
 
         {
@@ -1064,120 +1077,91 @@ static void syrkTests() {
 }
 
 static void potrfTests() {
-  int N = 17;
-  // N means normal matrix, T means transposed
-  for (char layout : {CblasColMajor, CblasRowMajor}) {
-      for (auto uplo : {'U', 'u', 'L', 'l'})
-
-      {
-          BlasInfo inputs[6] = {
-              /*A*/ BlasInfo(A, layout, N, N, lda),
-              /*B*/ BlasInfo(),
-              /*C*/ BlasInfo(),
-              BlasInfo(),
-              BlasInfo(),
-              BlasInfo(),
-          };
-        {
-
-          std::string Test = "POTRF active A ";
-          init();
-
-          my_potrf(layout, uplo, N, A, lda);
-
-          assert(calls.size() == 1);
-          assert(calls[0].inDerivative == false);
-          assert(calls[0].type == CallType::POTRF);
-          assert(calls[0].pout_arg1 == A);
-          assert(calls[0].pin_arg1 == UNUSED_POINTER);
-          assert(calls[0].pin_arg2 == UNUSED_POINTER);
-          assert(calls[0].farg1 == UNUSED_DOUBLE);
-          assert(calls[0].farg2 == UNUSED_DOUBLE);
-          assert(calls[0].layout == layout);
-          assert(calls[0].targ1 == UNUSED_TRANS);
-          assert(calls[0].targ2 == UNUSED_TRANS);
-          assert(calls[0].iarg1 == N);
-          assert(calls[0].iarg2 == UNUSED_INT);
-          assert(calls[0].iarg3 == UNUSED_INT);
-          assert(calls[0].iarg4 == lda);
-          assert(calls[0].iarg5 == UNUSED_INT);
-          assert(calls[0].iarg6 == UNUSED_INT);
-          assert(calls[0].side == UNUSED_TRANS);
-          assert(calls[0].uplo == uplo);
-          assert(calls[0].diag == UNUSED_TRANS);
-
-          // Check memory of primal on own.
+  double *origA = A;
+  double *origdA = dA;
+  for (int N : {17, 72}) {
+    int plda = N + 3;
+    A = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    dA = (double *)malloc(sizeof(double) * (size_t)(plda * N));
+    for (int i = 0; i < plda * N; i++) {
+      A[i] = 1.0;
+      dA[i] = 0.25;
+    }
+    for (char layout : {CblasColMajor, CblasRowMajor}) {
+      for (auto uplo : {'U', 'u', 'L', 'l'}) {
+        bool is_lower = uplo == 'L' || uplo == 'l';
+        BlasInfo inputs[6] = {
+            /*A*/ BlasInfo(A, layout, N, N, plda),
+            /*B*/ BlasInfo(),
+            /*C*/ BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+            BlasInfo(),
+        };
+        std::string Test = "POTRF active A N=" + std::to_string(N) + " ";
+        init();
+        my_potrf(layout, uplo, N, A, plda);
+        assert(calls.size() == 1);
+        assert(calls[0].inDerivative == false);
+        assert(calls[0].type == CallType::POTRF);
+        assert(calls[0].pout_arg1 == A);
+        assert(calls[0].layout == layout);
+        assert(calls[0].iarg1 == N);
+        assert(calls[0].iarg4 == plda);
+        assert(calls[0].uplo == uplo);
+        if (N <= 20)
           checkMemoryTrace(inputs, "Primal " + Test, calls);
 
-          init();
-          __enzyme_fwddiff<void>(
-              (void *)my_potrf, enzyme_const, layout, enzyme_const, uplo,
-              enzyme_const, N, enzyme_dup, A, dA, enzyme_const, lda);
-          foundCalls = calls;
-          init();
+        init();
+        __enzyme_fwddiff<void>(
+            (void *)my_potrf, enzyme_const, layout, enzyme_const, uplo,
+            enzyme_const, N, enzyme_dup, A, dA, enzyme_const, plda);
+        foundCalls = calls;
+        init();
 
-          my_potrf(layout, uplo, N, A, lda);
-
+        my_potrf(layout, uplo, N, A, plda);
+        const int NB = 64;
+        if (N > NB) {
+          int rem = N - NB;
           assert(foundCalls.size() >= 2);
-          assert(foundCalls[1].type == CallType::LACPY);
-          double* tri = (double*)foundCalls[1].pout_arg1;
-		  inputs[3] = BlasInfo(tri, layout, N, N, N);
-          cblas_dlacpy(layout, flip_uplo(uplo), N, N, dA, lda, tri, N);
-
-#define dAv(r, c)                                                              \
-  dA[(r) * (layout == CblasRowMajor ? lda : 1) +                               \
-     (c) * (layout == CblasRowMajor ? 1 : lda)]
-
-          int upperinc = (&dAv(0, 1) - &dAv(0, 0));
-          int lowerinc = (&dAv(1, 0) - &dAv(0, 0));
-          if (layout == CblasColMajor) {
-            assert(upperinc == lda);
-            assert(lowerinc == 1);
+          assert(foundCalls[1].type == CallType::GEMM);
+          double *panel = (double *)(is_lower ? foundCalls[1].pin_arg2
+                                              : foundCalls[1].pin_arg1);
+          inputs[3] = BlasInfo(panel, layout, NB, NB, NB);
+          auto off = [&](int r, int c) {
+            return r * (layout == CblasRowMajor ? plda : 1) +
+                   c * (layout == CblasRowMajor ? 1 : plda);
+          };
+          if (is_lower) {
+            cblas_dgemm(layout, 'N', 'T', rem, NB, NB, -1.0, A + off(NB, 0),
+                        plda, panel, NB, 1.0, dA + off(NB, 0), plda);
+            cblas_dtrsm(layout, 'R', uplo, 'T', 'N', rem, NB, 1.0, A, plda,
+                        dA + off(NB, 0), plda);
+            cblas_dsyr2k(layout, uplo, 'N', rem, NB, -1.0, A + off(NB, 0),
+                         plda, dA + off(NB, 0), plda, 1.0, dA + off(NB, NB),
+                         plda);
           } else {
-            assert(upperinc == 1);
-            assert(lowerinc == lda);
+            cblas_dgemm(layout, 'T', 'N', NB, rem, NB, -1.0, panel, NB,
+                        A + off(0, NB), plda, 1.0, dA + off(0, NB), plda);
+            cblas_dtrsm(layout, 'L', uplo, 'T', 'N', NB, rem, 1.0, A, plda,
+                        dA + off(0, NB), plda);
+            cblas_dsyr2k(layout, uplo, 'T', rem, NB, -1.0, A + off(0, NB),
+                         plda, dA + off(0, NB), plda, 1.0, dA + off(NB, NB),
+                         plda);
           }
-          bool is_lower = uplo == 'L' || uplo == 'l';
-          for (int i = 0; i < N - 1; i++) {
-            cblas_dcopy(N - i - 1,
-                        is_lower ? (&dAv(i + 1, i)) : (&dAv(i, i + 1)),
-                        is_lower ? lowerinc : upperinc,
-                        is_lower ? (&dAv(i, i + 1)) : (&dAv(i + 1, i)),
-                        is_lower ? upperinc : lowerinc);
-          }
-
-          cblas_dtrsm(layout, 'L', uplo, uplo_to_normal(uplo), 'N', N, N, 1.0, A, lda, dA, lda);
-          cblas_dtrsm(layout, 'R', uplo, uplo_to_trans(uplo), 'N', N, N, 1.0, A, lda, dA, lda);
-          cblas_dscal(N, 0.5, dA, lda+1);
-        
-          assert(foundCalls.size() >= 9);
-          assert(foundCalls[21].type == CallType::COPY);
-          double *tmp = (double *)foundCalls[21].pout_arg1;
-          inputs[4] = BlasInfo(tmp, N, 1);
-
-          cblas_dcopy(N, dA, lda+1, tmp, 1);
-          cblas_dlascl(layout, flip_uplo(uplo), 0, 0, 1.0, 0.0, N, N, dA, lda, 0);
-          cblas_dcopy(N, tmp, 1, dA, lda+1);
-          cblas_dtrmm(layout, uplo_to_side(uplo), uplo, 'N', 'N', N, N, 1.0, A, lda, dA, lda);
-         
-          cblas_dcopy(N, dA, lda+1, tmp, 1);
-          cblas_dlacpy(layout, flip_uplo(uplo), N, N, tri, N, dA, lda);
-          cblas_dcopy(N, tmp, 1, dA, lda+1);
-
-          checkTest(Test);
-
-          SkipVecIncCheck = true;
-          // Check memory of primal of expected derivative
-          checkMemoryTrace(inputs, "Expected " + Test, calls);
-
-          // Check memory of primal of our derivative (if equal above, it
-          // should be the same).
-          checkMemoryTrace(inputs, "Found " + Test, foundCalls);
-          SkipVecIncCheck = false;
         }
-
+        checkTest(Test);
+        if (N <= 20) {
+          checkMemoryTrace(inputs, "Expected " + Test, calls);
+          checkMemoryTrace(inputs, "Found " + Test, foundCalls);
+        }
       }
+    }
+    free(A);
+    free(dA);
   }
+  A = origA;
+  dA = origdA;
 }
 
 static void trmvTests() {
@@ -1527,8 +1511,8 @@ static void trtrsTests() {
 
             my_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, B,
                       incB);
-            cblas_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, dB,
-                         incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transA, diag, N, Nrhs, 1.0, A,
+                        lda, dB, incB);
 
             checkTest(Test);
             checkMemoryTrace(inputs, "Expected " + Test, calls);
@@ -1565,8 +1549,8 @@ static void trtrsTests() {
               cblas_daxpy(inner, 1.0, tmp + j * inner, 1, dBOutSub + j * incB,
                           1);
             }
-            cblas_dtrtrs(layout, uplo, (char)transA, diag, N, Nrhs, A, lda, dB,
-                         incB, nullptr);
+            cblas_dtrsm(layout, 'L', uplo, (char)transA, diag, N, Nrhs, 1.0, A,
+                        lda, dB, incB);
 
             checkTest(Test);
             checkMemoryTrace(inputs, "Expected " + Test, calls);

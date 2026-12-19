@@ -30,10 +30,17 @@ entry:
 ; CHECK: %[[OLD:.+]] = load double, ptr %[[ALPHA_DIFFE]]
 ; CHECK-NEXT: %[[NEW:.+]] = fadd fast double %[[OLD]], %[[DOT]]
 ; CHECK-NEXT: store double %[[NEW]], ptr %[[ALPHA_DIFFE]]
-; CHECK: Gfor.body.i:
-; CHECK: %[[GEP:.+]] = getelementptr double, ptr %"C'", i32
-; CHECK-NEXT: store double 0.000000e+00, ptr %[[GEP]]
-; CHECK: __enzyme_cblas_lascl_double_32.exit:
-; CHECK: %[[RESULT:.+]] = load double, ptr %[[ALPHA_DIFFE]]
-; CHECK: insertvalue { double } {{(undef|poison)}}, double %[[RESULT]], 0
-; CHECK-LABEL: define internal void @__enzyme_cblas_lascl_double_32(i32 %layout, i32 %type, double %cfrom, double %cto, i32 %M, i32 %N, ptr noalias nocapture %A, i32 %lda)
+; beta is zero, so the shadow of C is cleared without being read.
+; CHECK: zero.i:
+; CHECK-NEXT: %zero.j.i = phi i32 [ 0, %invertentry ], [ %zero.next.i, %zero.i ]
+; CHECK-NEXT: %[[SEXT:.+]] = sext i32 %zero.j.i to i64
+; CHECK-NEXT: %[[OFF:.+]] = mul i64 %[[SEXT]], 3
+; CHECK-NEXT: %[[GEP:.+]] = getelementptr double, ptr %"C'", i64 %[[OFF]]
+; CHECK-NEXT: call void @llvm.memset.p0.i64(ptr %[[GEP]], i8 0, i64 72, i1 false)
+; CHECK-NEXT: %zero.next.i = add nuw nsw i32 %zero.j.i, 1
+; CHECK-NEXT: %[[DONE:.+]] = icmp eq i32 %zero.next.i, 1
+; CHECK-NEXT: br i1 %[[DONE]], label %__enzyme_mat_axpby_cblas_d_i32_i32_i32_f64_p0_i32.exit, label %zero.i
+; CHECK: __enzyme_mat_axpby_cblas_d_i32_i32_i32_f64_p0_i32.exit:
+; CHECK-NEXT: %[[RESULT:.+]] = load double, ptr %[[ALPHA_DIFFE]]
+; CHECK-NEXT: %[[RES:.+]] = insertvalue { double } {{(undef|poison)}}, double %[[RESULT]], 0
+; CHECK-NEXT: ret { double } %[[RES]]

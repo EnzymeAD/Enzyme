@@ -7,6 +7,7 @@
 class TGPattern;
 
 void emitBlasDerivatives(const llvm::RecordKeeper &RK, llvm::raw_ostream &os);
+bool hasActiveRevRule(const TGPattern &pattern);
 bool hasDiffeRet(const llvm::Init *resultTree);
 bool hasAdjoint(const TGPattern &pattern, const llvm::Init *resultTree,
                 llvm::StringRef argName);

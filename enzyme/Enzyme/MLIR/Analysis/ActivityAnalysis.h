@@ -96,6 +96,11 @@ private:
   /// Values that may contain derivative information
   ScopedPtrSet<Value, 2> ActiveValues;
 
+  /// Values currently assumed active by this or an enclosing hypothesis.
+  /// They must not be erased from ActiveValues and re-evaluated until the
+  /// hypothesis finishes and merges back into its parent.
+  ScopedPtrSet<Value, 2> AssumedActiveValues;
+
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
   /// activity.
@@ -147,7 +152,8 @@ private:
         readOnlyCache(Other.readOnlyCache), ActiveReturns(Other.ActiveReturns),
         directions(directions), ConstantOperations(Other.ConstantOperations),
         ActiveOperations(Other.ActiveOperations),
-        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues) {
+        ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        AssumedActiveValues(Other.AssumedActiveValues) {
     // DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);
@@ -173,7 +179,11 @@ private:
   /// Import known data from an existing analyzer
   void insertAllFrom(MTypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      Value Orig) {
-    insertConstantsFrom(TR, Hypothesis);
+    // Record what the hypothesis found active before importing its constants.
+    // Importing a constant re-evaluates whatever was waiting on it, but only
+    // if that is already recorded as active. In the other order, a value the
+    // hypothesis found active is recorded as active after the constant it was
+    // waiting on has been imported, and is never re-evaluated.
     llvm::SmallPtrSet<Operation *, 8> NewActiveOps;
     ActiveOperations.collectDiffFrom(Hypothesis.ActiveOperations, NewActiveOps);
     for (Operation *I : NewActiveOps) {
@@ -188,6 +198,29 @@ private:
       bool inserted = ActiveValues.insert(V);
       if (inserted && directions == 3) {
         ReEvaluateValueIfInactiveValue[Orig].insert(V);
+      }
+    }
+    insertConstantsFrom(TR, Hypothesis);
+
+    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveOp) {
+      ReEvaluateValueIfInactiveOp[pair.first].insert(pair.second.begin(),
+                                                     pair.second.end());
+      if (ConstantOperations.count(pair.first)) {
+        InsertConstantOperation(TR, pair.first);
+      }
+    }
+    for (auto &pair : Hypothesis.ReEvaluateOpIfInactiveValue) {
+      ReEvaluateOpIfInactiveValue[pair.first].insert(pair.second.begin(),
+                                                     pair.second.end());
+      if (ConstantValues.count(pair.first)) {
+        InsertConstantValue(TR, pair.first);
+      }
+    }
+    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveValue) {
+      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
+                                                        pair.second.end());
+      if (ConstantValues.count(pair.first)) {
+        InsertConstantValue(TR, pair.first);
       }
     }
   }

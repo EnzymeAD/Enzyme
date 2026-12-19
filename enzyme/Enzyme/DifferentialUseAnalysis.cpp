@@ -1063,6 +1063,13 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         if (auto G = dyn_cast<GetElementPtrInst>((*mp.begin()).V)) {
           if (G->getType()->getPointerAddressSpace() == 13)
             continue;
+          // A GEP into a Julia object that stays in addrspace(10) is a
+          // derived (interior) pointer. Caching it would put a non-object
+          // pointer in a GC-tracked tape slot, which the GC then marks as if
+          // it were an object. Cache the base object instead.
+          if (G->getType()->getPointerAddressSpace() == 10 &&
+              !G->hasAllZeroIndices())
+            continue;
         }
         if (hasNoCache((*mp.begin()).V)) {
           continue;

@@ -1,8 +1,10 @@
+// clang-format off
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O0 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O1 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O3 %s -S -emit-llvm -o - %loadClangEnzyme | %lli - ; fi
 // RUN: if [ %llvmver -ge 12 ]; then %clang -O2 %s -S -emit-llvm -o - %loadClangEnzyme -mllvm -enzyme-inline=1 | %lli - ; fi
+// clang-format on
 
 #define ENZ_HEADERS 1
 #include "../test_utils.h"
@@ -60,9 +62,11 @@ __attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
   for (int i = 0; i < *n; i++)
     x[i * *ix] *= *a;
 }
+static int daxpy_calls = 0;
 __attribute__((noinline)) void daxpy_(const int *n, const double *a,
                                       const double *x, const int *ix, double *y,
                                       const int *iy) {
+  daxpy_calls++;
   if (*n <= 0 || *a == 0.0)
     return;
   for (int i = 0; i < *n; i++)
@@ -298,7 +302,7 @@ static void fill_zmat(zcomplex *M, int rows, int cols, int ld, int tri, int lo,
     fill_mat(C, m, n, ldc, 1, 0, 0, 161);                                      \
     fill_mat(dC, m, n, ldc, 1, 0, 0, 201);                                     \
     int clen = n * ldc;                                                        \
-    if (be0 == 0.0 && (fa || fb || fal))                                       \
+    if (be0 == 0.0)                                                            \
       for (int i = 0; i < clen; i++)                                           \
         dC[i] = NAN;                                                           \
     memcpy(Cr, C, clen * sizeof(double));                                      \
@@ -339,7 +343,7 @@ static void fill_zmat(zcomplex *M, int rows, int cols, int ld, int tri, int lo,
     fill_mat(C, m, n, ldc, 1, 0, 0, 163);                                      \
     fill_mat(dC, m, n, ldc, 1, 0, 0, 203);                                     \
     int clen = n * ldc;                                                        \
-    if (be0 == 0.0 && (fa || fb || fal))                                       \
+    if (be0 == 0.0)                                                            \
       for (int i = 0; i < clen; i++)                                           \
         dC[i] = NAN;                                                           \
     memcpy(Cr, C, clen * sizeof(double));                                      \
@@ -389,6 +393,7 @@ int main(void) {
         RUN_GEMM_F(DUP, DUP, DUP, DUP, DUP, 1, 1, 1, 1, 1);
         RUN_GEMM_F(CST, DUP, CST, CST, DUP, 0, 1, 0, 0, 1);
         RUN_GEMM_F(CST, CST, CST, DUP, CST, 0, 0, 0, 1, 0);
+        RUN_GEMM_F(CST, CST, CST, CST, DUP, 0, 0, 0, 0, 1);
 
         for (int li = 0; li < 2; li++) {
           int cm = (lays[li] == CblasColMajor), clen = (cm ? n : m) * ldc;
@@ -400,7 +405,7 @@ int main(void) {
             fill_mat(dB, tb ? n : k, tb ? k : n, ldb, cm, 0, 0, 125 + li);
             fill_mat(C, m, n, ldc, cm, 0, 0, 165 + li);
             fill_mat(dC, m, n, ldc, cm, 0, 0, 205 + li);
-            if (be0 == 0.0 && all)
+            if (be0 == 0.0)
               for (int i = 0; i < clen; i++)
                 dC[i] = NAN;
             memcpy(Cr, C, clen * sizeof(double));
@@ -447,6 +452,7 @@ int main(void) {
         RUN_SYMM_F(CST, DUP, CST, DUP, DUP, 0, 1, 0, 1, 1);
         RUN_SYMM_F(DUP, DUP, DUP, DUP, DUP, 1, 1, 1, 1, 1);
         RUN_SYMM_F(CST, CST, CST, DUP, CST, 0, 0, 0, 1, 0);
+        RUN_SYMM_F(CST, CST, CST, CST, DUP, 0, 0, 0, 0, 1);
 
         for (int li = 0; li < 2; li++) {
           int cm = (lays[li] == CblasColMajor), clen = (cm ? n : m) * ldc;
@@ -458,7 +464,7 @@ int main(void) {
             fill_mat(dB, m, n, 5, cm, 0, 0, 129 + li);
             fill_mat(C, m, n, ldc, cm, 0, 0, 169 + li);
             fill_mat(dC, m, n, ldc, cm, 0, 0, 209 + li);
-            if (be0 == 0.0 && all)
+            if (be0 == 0.0)
               for (int i = 0; i < clen; i++)
                 dC[i] = NAN;
             memcpy(Cr, C, clen * sizeof(double));
@@ -622,6 +628,33 @@ int main(void) {
       check_zbuf("zsymm primal", C, Cr, clen);
       check_zbuf("zsymm deriv", dC, dCr, clen);
     }
+  }
+
+  // When beta != 0, 1 and dbeta == 0, MatAxpby must skip daxpy_ completely.
+  {
+    int m = 3, n = 4, k = 2, ld = 5;
+    double A[25], B[25], C[25], dC[25], dCr[25];
+    fill_mat(A, m, k, ld, 1, 0, 0, 1);
+    fill_mat(B, k, n, ld, 1, 0, 0, 10);
+    fill_mat(C, m, n, ld, 1, 0, 0, 20);
+    fill_mat(dC, m, n, ld, 1, 0, 0, 30);
+    memcpy(dCr, dC, sizeof(dC));
+    double al = 1.2, be = 2.5, dbe = 0.0;
+    for (int j = 0; j < n; j++)
+      for (int i = 0; i < m; i++)
+        dCr[i + j * ld] *= be;
+    daxpy_calls = 0;
+    __enzyme_fwddiff((void *)w_dgemm, enzyme_const, (int)'N', enzyme_const,
+                     (int)'N', enzyme_const, m, enzyme_const, n, enzyme_const,
+                     k, enzyme_const, &al, enzyme_const, A, enzyme_const, ld,
+                     enzyme_const, B, enzyme_const, ld, DUP(&be, &dbe),
+                     DUP(C, dC), enzyme_const, ld);
+    if (daxpy_calls != 0) {
+      fprintf(stderr, "FAIL dgemm dbeta=0 called daxpy_ %d times\n",
+              daxpy_calls);
+      abort();
+    }
+    check_buf("dgemm dbeta=0 deriv", dC, dCr, 25);
   }
   return 0;
 }

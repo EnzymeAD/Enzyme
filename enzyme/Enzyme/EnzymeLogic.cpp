@@ -33,6 +33,9 @@
 #include "CApi.h"
 #include "EnzymeLogic.h"
 #include "TypeAnalysis/TypeAnalysis.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/PointerUnion.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalValue.h"
@@ -122,6 +125,10 @@ cl::opt<bool> EnzymeJuliaAddrLoad(
 cl::opt<bool> EnzymeAssumeUnknownNoFree(
     "enzyme-assume-unknown-nofree", cl::init(false), cl::Hidden,
     cl::desc("Assume unknown instructions are nofree as needed"));
+
+cl::opt<bool>
+    EnzymeCoalesceTape("enzyme-coalesce-tape", cl::init(true), cl::Hidden,
+                       cl::desc("Coalesce mutually exclusive tape slots"));
 
 LLVMValueRef (*EnzymeFixupReturn)(LLVMBuilderRef, LLVMValueRef) = nullptr;
 }
@@ -381,11 +388,6 @@ struct CacheAnalysis {
 
     if (hasNoCache(&li))
       return false;
-
-    if (EnzymeJuliaAddrLoad)
-      if (auto PT = dyn_cast<PointerType>(li.getType()))
-        if (PT->getAddressSpace() == 13)
-          return false;
 
     // Only use invariant load data if either, we are not using Julia
     // or we can guarantee that no following instruction will write to memory.
@@ -2131,6 +2133,207 @@ void restoreCache(
   }
 }
 
+/// The `enzyme_truetype` of the tape value \p V, which caches the value or
+/// shadow of \p origInst. Null if not known: a tape value is only given a type
+/// if the instruction has an `enzyme_truetype`, or is a float or an integer
+/// throughout.
+static MDNode *getTapeTrueType(const Value *V, Instruction *origInst,
+                               const TypeResults &TR) {
+  // A cache within a loop or per OpenMP thread is a pointer to what is cached,
+  // and the shadow of a vector mode derivative an array of it.
+  Type *T = V->getType();
+  if (isa<UndefValue>(V) || T->isPointerTy() || T != origInst->getType())
+    return nullptr;
+  if (MDNode *MD = hasMetadata(origInst, "enzyme_truetype"))
+    return MD;
+  ConcreteType CT = TR.query(origInst)[{-1}];
+  if (!CT.isFloat() && CT != BaseType::Integer)
+    return nullptr;
+  LLVMContext &Ctx = T->getContext();
+  return MDNode::get(Ctx, {MDString::get(Ctx, CT.str()),
+                           ConstantAsMetadata::get(
+                               ConstantInt::get(Type::getInt64Ty(Ctx), 0))});
+}
+
+/// The `enzyme_truetype` of a tape of type \p tapeType (unwrapped if
+/// \p removeTapeStruct) whose slots have `enzyme_truetype`s \p slotTrueTypes.
+/// Null if any slot has no type or the struct has padding, so that no byte of
+/// the tape is left unknown.
+static MDNode *combineTapeTrueTypes(ArrayRef<MDNode *> slotTrueTypes,
+                                    Type *tapeType, bool removeTapeStruct,
+                                    const DataLayout &DL) {
+  if (slotTrueTypes.empty())
+    return nullptr;
+  if (removeTapeStruct)
+    return slotTrueTypes[0];
+
+  auto *ST = cast<StructType>(tapeType);
+  const StructLayout *SL = DL.getStructLayout(ST);
+  LLVMContext &Ctx = tapeType->getContext();
+  Type *I64 = Type::getInt64Ty(Ctx);
+  SmallVector<Metadata *, 8> entries;
+  uint64_t expectedOff = 0;
+  for (unsigned i = 0; i < ST->getNumElements(); ++i) {
+    MDNode *slotMD = slotTrueTypes[i];
+    uint64_t off = SL->getElementOffset(i);
+    uint64_t sz = (DL.getTypeSizeInBits(ST->getElementType(i)) + 7) / 8;
+    if (!slotMD || slotMD->getNumOperands() < 2 || sz == 0 ||
+        off != expectedOff)
+      return nullptr;
+    for (unsigned j = 0; j + 1 < slotMD->getNumOperands(); j += 2) {
+      auto *offMD = cast<ConstantAsMetadata>(slotMD->getOperand(j + 1));
+      uint64_t subOff = cast<ConstantInt>(offMD->getValue())->getZExtValue();
+      entries.push_back(slotMD->getOperand(j));
+      entries.push_back(
+          ConstantAsMetadata::get(ConstantInt::get(I64, off + subOff)));
+    }
+    expectedOff = off + sz;
+  }
+  if (entries.empty() || expectedOff != SL->getSizeInBytes())
+    return nullptr;
+  return MDNode::get(Ctx, entries);
+}
+
+/// The augmentation in \p augRet of the call \p origInst, if the tape value
+/// \p V is the tape which a call of its augmented function returns.
+static const AugmentedReturn *getSubAugmentation(const AugmentedReturn &augRet,
+                                                 Instruction *origInst,
+                                                 const Value *V) {
+  // A call differentiated by a custom handler has an opaque tape, and
+  // subaugmentations holds the type of that tape in place of an augmentation.
+  auto *call = dyn_cast<CallInst>(origInst);
+  if (!call || customCallHandlers.count(getFuncNameFromCall(call)))
+    return nullptr;
+  auto found = augRet.subaugmentations.find(call);
+  if (found == augRet.subaugmentations.end())
+    return nullptr;
+  // The call of the augmented function returns the tape, by itself or in a
+  // struct. A tape cached within a loop is a pointer to the cache instead.
+  if (auto *EV = dyn_cast<ExtractValueInst>(V))
+    V = EV->getAggregateOperand();
+  auto *CB = dyn_cast<CallBase>(V);
+  if (!CB || CB->getCalledFunction() != found->second->fn)
+    return nullptr;
+  return found->second;
+}
+
+/// Set \p reach to, for each block of \p index by its index there, which of
+/// those blocks it reaches along at least one edge of \p F.
+static void getReachability(const Function &F,
+                            const DenseMap<const BasicBlock *, unsigned> &index,
+                            SmallVectorImpl<BitVector> &reach) {
+  reach.assign(index.size(), BitVector(index.size()));
+  // The strongly connected components are visited after those they lead to,
+  // so what the successors of a block outside of its component reach is known.
+  DenseMap<const BasicBlock *, BitVector> reached;
+  for (scc_iterator<const Function *> SCC = scc_begin(&F); !SCC.isAtEnd();
+       ++SCC) {
+    BitVector out(index.size());
+    for (const BasicBlock *BB : *SCC)
+      for (const BasicBlock *succ : successors(BB)) {
+        auto found = index.find(succ);
+        if (found != index.end())
+          out.set(found->second);
+        auto prior = reached.find(succ);
+        if (prior != reached.end())
+          out |= prior->second;
+      }
+    for (const BasicBlock *BB : *SCC) {
+      auto found = index.find(BB);
+      if (found != index.end())
+        reach[found->second] = out;
+      reached[BB] = out;
+    }
+  }
+}
+
+/// Whether no call of the function runs both the block \p BB and one of the
+/// blocks \p Others, given which blocks each reaches in \p reach.
+static bool isExclusiveWith(unsigned BB, ArrayRef<unsigned> Others,
+                            ArrayRef<BitVector> reach) {
+  for (unsigned Other : Others)
+    if (BB == Other || reach[BB].test(Other) || reach[Other].test(BB))
+      return false;
+  return true;
+}
+
+/// Let tape values of the augmented function of \p gutils share a slot of its
+/// tape when no call of the function stores more than one of them and they hold
+/// the same types: either both have the same `enzyme_truetype` in
+/// \p trueTypes, or both are the tape of a call of the same augmented function.
+/// The augmented function may itself be differentiated, and type analysis then
+/// rejects a tape field which is stored values of conflicting types. Updates
+/// \p slotOf, the slot of each tape value, \p MallocTypes and \p trueTypes,
+/// the LLVM type and the `enzyme_truetype` of each slot, and the tape indices
+/// of \p augRet.
+static void coalesceTapeSlots(const GradientUtils *gutils,
+                              AugmentedReturn &augRet,
+                              SmallVectorImpl<Type *> &MallocTypes,
+                              SmallVectorImpl<MDNode *> &trueTypes,
+                              SmallVectorImpl<unsigned> &slotOf) {
+  ArrayRef<WeakTrackingVH> tapeVals = gutils->getTapeValues();
+  assert(MallocTypes.size() == tapeVals.size() &&
+         "expected a tape slot per tape value");
+
+  // What tells that tape values hold the same types: their `enzyme_truetype`,
+  // or the augmentation of the call whose tape they are. Null if neither.
+  using SlotType = PointerUnion<const MDNode *, const AugmentedReturn *>;
+  SmallVector<SlotType, 4> slotKey(trueTypes.begin(), trueTypes.end());
+  for (const auto &pair : augRet.tapeIndices)
+    if (pair.second >= 0 && pair.first.second == CacheType::Tape)
+      if (auto *sub = getSubAugmentation(augRet, pair.first.first,
+                                         tapeVals[pair.second]))
+        slotKey[pair.second] = sub;
+
+  // The block defining each tape value which may share a slot (-1 if it may
+  // not), by an index, and which of those blocks each of them reaches.
+  DenseMap<const BasicBlock *, unsigned> blockIndex;
+  SmallVector<int, 4> blockOf(tapeVals.size(), -1);
+  for (unsigned i = 0; i < tapeVals.size(); ++i)
+    if (slotKey[i])
+      if (auto *I = dyn_cast<Instruction>(tapeVals[i]))
+        blockOf[i] = blockIndex.try_emplace(I->getParent(), blockIndex.size())
+                         .first->second;
+  if (blockIndex.size() < 2)
+    return;
+  SmallVector<BitVector, 0> reach;
+  getReachability(*gutils->newFunc, blockIndex, reach);
+
+  // The blocks defining the tape values in each slot.
+  SmallVector<SmallVector<unsigned, 1>, 4> blocksIn;
+  // The slots which can be shared, by LLVM type and by what they hold.
+  DenseMap<std::pair<Type *, SlotType>, SmallVector<unsigned, 4>> sharable;
+
+  for (unsigned i = 0; i < tapeVals.size(); ++i) {
+    unsigned slot = blocksIn.size();
+    if (blockOf[i] >= 0) {
+      auto &candidates = sharable[{MallocTypes[i], slotKey[i]}];
+      for (unsigned other : candidates)
+        if (isExclusiveWith(blockOf[i], blocksIn[other], reach)) {
+          slot = other;
+          break;
+        }
+      if (slot == blocksIn.size())
+        candidates.push_back(slot);
+    }
+
+    if (slot == blocksIn.size()) {
+      blocksIn.emplace_back();
+      MallocTypes[slot] = MallocTypes[i];
+      trueTypes[slot] = trueTypes[i];
+    }
+    if (blockOf[i] >= 0)
+      blocksIn[slot].push_back(blockOf[i]);
+    slotOf[i] = slot;
+  }
+  MallocTypes.resize(blocksIn.size());
+  trueTypes.resize(blocksIn.size());
+
+  for (auto &pair : augRet.tapeIndices)
+    if (pair.second >= 0)
+      pair.second = slotOf[pair.second];
+}
+
 //! return structtype if recursive function
 const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     RequestContext context, Function *todiff, DIFFE_TYPE retType,
@@ -2890,9 +3093,29 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   if (!nonRecursiveUse)
     MallocTypes.clear();
 
+  // The `enzyme_truetype` of each tape value, null if not known.
+  SmallVector<MDNode *, 4> tapeTrueTypes(gutils->getTapeValues().size());
+  for (const auto &pair :
+       AugmentedCachedFunctions.find(tup)->second.tapeIndices)
+    if (pair.second >= 0 && pair.first.second != CacheType::Tape)
+      tapeTrueTypes[pair.second] = getTapeTrueType(
+          gutils->getTapeValues()[pair.second], pair.first.first, gutils->TR);
+
+  // The slot of the tape each tape value is kept in. Where tape values share a
+  // slot, MallocTypes and tapeTrueTypes become those of the slots.
+  SmallVector<unsigned, 4> tapeSlots(gutils->getTapeValues().size());
+  for (unsigned i = 0; i < tapeSlots.size(); ++i)
+    tapeSlots[i] = i;
+  if (EnzymeCoalesceTape && !MallocTypes.empty())
+    coalesceTapeSlots(gutils, AugmentedCachedFunctions.find(tup)->second,
+                      MallocTypes, tapeTrueTypes, tapeSlots);
+
   Type *tapeType = StructType::get(nf->getContext(), MallocTypes);
 
-  bool removeTapeStruct = MallocTypes.size() == 1;
+  // A tape of one slot which tape values share stays a struct: each of the
+  // values needs its own extractvalue in the reverse pass, so that
+  // newToOriginalFn remains one-to-one.
+  bool removeTapeStruct = MallocTypes.size() == 1 && tapeSlots.size() == 1;
   if (removeTapeStruct) {
     tapeType = MallocTypes[0];
 
@@ -2903,6 +3126,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         entry.second = -1;
     }
   }
+
+  if (!MallocTypes.empty())
+    AugmentedCachedFunctions.find(tup)->second.tapeTrueType =
+        combineTapeTrueTypes(tapeTrueTypes, tapeType, removeTapeStruct,
+                             nf->getParent()->getDataLayout());
 
   // A large tape is kept in heap memory like the tape of a recursive function,
   // so that the augmented function returns only a pointer to it.
@@ -3129,12 +3357,14 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         IRBuilder<> ib(inst->getNextNode());
         if (isa<PHINode>(inst))
           ib.SetInsertPoint(getFirstNonPHI(inst->getParent()));
-        Value *Idxs[] = {ib.getInt32(0), ib.getInt32(i)};
+        Value *Idxs[] = {ib.getInt32(0), ib.getInt32(tapeSlots[i])};
         Value *gep = tapeMemory;
         if (!removeTapeStruct) {
           gep = ib.CreateInBoundsGEP(tapeType, tapeMemory, Idxs, "");
         }
         auto storeinst = ib.CreateStore(VMap[v], gep);
+        if (MDNode *MD = tapeTrueTypes[tapeSlots[i]])
+          storeinst->setMetadata("enzyme_truetype", MD);
         PostCacheStore(storeinst, ib);
       }
       ++i;
@@ -4001,6 +4231,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         auto truetape = bb.CreateLoad(aug.tapeType, tapep, "tapeld");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (aug.tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", aug.tapeTrueType);
 
         if (key.freeMemory) {
           auto size = NewF->getParent()->getDataLayout().getTypeAllocSizeInBits(
@@ -4614,6 +4846,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
             BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (augmenteddata->tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", augmenteddata->tapeTrueType);
 
         if (!omp && gutils->FreeMemory) {
           CreateDealloc(BuilderZ, additionalValue);
@@ -5320,6 +5554,9 @@ Function *EnzymeLogic::CreateForwardDiff(
               BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
           truetape->setMetadata("enzyme_mustcache",
                                 MDNode::get(truetape->getContext(), {}));
+          if (augmenteddata->tapeTrueType)
+            truetape->setMetadata("enzyme_truetype",
+                                  augmenteddata->tapeTrueType);
 
           if (!omp && gutils->FreeMemory) {
             CreateDealloc(BuilderZ, additionalValue);

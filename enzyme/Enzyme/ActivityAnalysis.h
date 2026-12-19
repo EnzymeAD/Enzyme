@@ -107,6 +107,11 @@ private:
   /// Values that may contain derivative information
   ScopedPtrSet<llvm::Value *, 2> ActiveValues;
 
+  /// Values currently assumed active by this or an enclosing hypothesis.
+  /// They must not be erased from ActiveValues and re-evaluated until the
+  /// hypothesis finishes and merges back into its parent.
+  ScopedPtrSet<llvm::Value *, 2> AssumedActiveValues;
+
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
   /// activity.
@@ -162,6 +167,7 @@ private:
         ConstantInstructions(Other.ConstantInstructions),
         ActiveInstructions(Other.ActiveInstructions),
         ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        AssumedActiveValues(Other.AssumedActiveValues),
         DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);
@@ -188,7 +194,11 @@ private:
   /// Import known data from an existing analyzer
   void insertAllFrom(TypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      llvm::Value *Orig, llvm::Value *Orig2 = nullptr) {
-    insertConstantsFrom(TR, Hypothesis);
+    // Record what the hypothesis found active before importing its constants.
+    // Importing a constant re-evaluates whatever was waiting on it, but only
+    // if that is already recorded as active. In the other order, a value the
+    // hypothesis found active is recorded as active after the constant it was
+    // waiting on has been imported, and is never re-evaluated.
     llvm::SmallPtrSet<llvm::Instruction *, 8> NewActiveInsts;
     ActiveInstructions.collectDiffFrom(Hypothesis.ActiveInstructions,
                                        NewActiveInsts);
@@ -210,10 +220,11 @@ private:
           ReEvaluateValueIfInactiveValue[Orig2].insert(V);
       }
     }
+    insertConstantsFrom(TR, Hypothesis);
 
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveInst) {
-      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
-                                                        pair.second.end());
+      ReEvaluateValueIfInactiveInst[pair.first].insert(pair.second.begin(),
+                                                       pair.second.end());
       if (ConstantInstructions.count(pair.first)) {
         InsertConstantInstruction(TR, pair.first);
       }

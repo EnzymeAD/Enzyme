@@ -1203,10 +1203,21 @@ const TypeTree &TypeAnalyzer::getAnalysis(Value *Val) {
     return analysis[Val];
 
   // Unhandled/unknown Value
-  llvm::errs() << "Error Unknown Value: " << *Val << "\n";
-  assert(0 && "Error Unknown Value: ");
-  llvm_unreachable("Error Unknown Value: ");
-  // return TypeTree();
+  std::string str;
+  raw_string_ostream ss(str);
+  ss << "Error Unknown Value: " << *Val;
+  if (CustomErrorHandler) {
+    Value *ErrVal = (isa<Instruction>(Val) || isa<Argument>(Val) ||
+                     isa<Function>(Val) || isa<GlobalVariable>(Val))
+                        ? Val
+                        : static_cast<Value *>(fntypeinfo.Function);
+    CustomErrorHandler(str.c_str(), wrap(ErrVal), ErrorType::InternalError,
+                       nullptr, nullptr, nullptr);
+    return analysis[Val];
+  }
+  EmitFailure("UnknownValue", DiagnosticLocation(), fntypeinfo.Function,
+              ss.str());
+  return analysis[Val];
 }
 
 void TypeAnalyzer::addToWorkList(Value *Val) {
@@ -1882,9 +1893,17 @@ void TypeAnalyzer::considerTBAA() {
             TypeTree(BaseType::Integer).Only(flagOffset, compareExchange);
         updateAnalysis(compareExchange, resultType, compareExchange);
       } else {
-        llvm::errs() << " inst: " << I << " vdptr: " << vdptr.str() << "\n";
-        assert(0 && "unknown tbaa instruction user");
-        llvm_unreachable("unknown tbaa instruction user");
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "unknown tbaa instruction user: inst: " << I
+           << " vdptr: " << vdptr.str();
+        if (CustomErrorHandler) {
+          CustomErrorHandler(str.c_str(), wrap(&I), ErrorType::InternalError,
+                             nullptr, nullptr, nullptr);
+          continue;
+        }
+        EmitFailure("UnknownTBAAUser", I.getDebugLoc(), &I, ss.str());
+        continue;
       }
     }
   }
@@ -3431,16 +3450,25 @@ void TypeAnalyzer::visitAtomicRMWInst(llvm::AtomicRMWInst &I) {
     bool Legal = true;
     LHS.checkedOrIn(Ret, /*PointerIntSame*/ false, Legal);
     if (!Legal) {
-      dump();
-      llvm::errs() << I << "\n";
-      llvm::errs() << "Illegal orIn: " << LHS.str() << " right: " << Ret.str()
-                   << "\n";
-      llvm::errs() << *I.getOperand(0) << " "
-                   << getAnalysis(I.getOperand(0)).str() << "\n";
-      llvm::errs() << *I.getOperand(1) << " "
-                   << getAnalysis(I.getOperand(1)).str() << "\n";
-      assert(0 && "Performed illegal visitAtomicRMWInst::orIn");
-      llvm_unreachable("Performed illegal visitAtomicRMWInst::orIn");
+      std::string str;
+      raw_string_ostream ss(str);
+      if (!CustomErrorHandler) {
+        dump(ss);
+      }
+      ss << I << "\n";
+      ss << "Illegal visitAtomicRMWInst::orIn: " << LHS.str()
+         << " right: " << Ret.str() << "\n";
+      ss << *I.getOperand(0) << " " << getAnalysis(I.getOperand(0)).str()
+         << "\n";
+      ss << *I.getOperand(1) << " " << getAnalysis(I.getOperand(1)).str();
+      if (CustomErrorHandler) {
+        CustomErrorHandler(str.c_str(), wrap(&I),
+                           ErrorType::IllegalTypeAnalysis, (void *)this,
+                           wrap(&I), nullptr);
+        return;
+      }
+      EmitFailure("IllegalUpdateAnalysis", I.getDebugLoc(), &I, ss.str());
+      return;
     }
     Ret = tmp;
     break;
@@ -6877,8 +6905,17 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
             updateAnalysis(call.getArgOperand(i),
                            TypeTree(BaseType::Integer).Only(-1, &call), &call);
           } else {
-            llvm::errs() << *T << " - " << call << "\n";
-            llvm_unreachable("Unknown type for libm");
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Unknown type for libm: " << *T << " - " << call;
+            if (CustomErrorHandler) {
+              CustomErrorHandler(str.c_str(), wrap(&call),
+                                 ErrorType::InternalError, nullptr, nullptr,
+                                 nullptr);
+              return;
+            }
+            EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
+            return;
           }
         } else if (auto AT = dyn_cast<ArrayType>(T)) {
           assert(AT->getNumElements() >= 1);
@@ -6892,12 +6929,30 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
             updateAnalysis(call.getArgOperand(i),
                            TypeTree(BaseType::Integer).Only(-1, &call), &call);
           } else {
-            llvm::errs() << *T << " - " << call << "\n";
-            llvm_unreachable("Unknown type for libm");
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Unknown type for libm: " << *T << " - " << call;
+            if (CustomErrorHandler) {
+              CustomErrorHandler(str.c_str(), wrap(&call),
+                                 ErrorType::InternalError, nullptr, nullptr,
+                                 nullptr);
+              return;
+            }
+            EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
+            return;
           }
         } else {
-          llvm::errs() << *T << " - " << call << "\n";
-          llvm_unreachable("Unknown type for libm");
+          std::string str;
+          raw_string_ostream ss(str);
+          ss << "Unknown type for libm: " << *T << " - " << call;
+          if (CustomErrorHandler) {
+            CustomErrorHandler(str.c_str(), wrap(&call),
+                               ErrorType::InternalError, nullptr, nullptr,
+                               nullptr);
+            return;
+          }
+          EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
+          return;
         }
       }
       Type *T = call.getType();
@@ -6950,12 +7005,29 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
                   .Only(-1, &call),
               &call);
         else {
-          llvm::errs() << *T << " - " << call << "\n";
-          llvm_unreachable("Unknown type for libm");
+          std::string str;
+          raw_string_ostream ss(str);
+          ss << "Unknown type for libm: " << *T << " - " << call;
+          if (CustomErrorHandler) {
+            CustomErrorHandler(str.c_str(), wrap(&call),
+                               ErrorType::InternalError, nullptr, nullptr,
+                               nullptr);
+            return;
+          }
+          EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
+          return;
         }
       } else {
-        llvm::errs() << *T << " - " << call << "\n";
-        llvm_unreachable("Unknown type for libm");
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Unknown type for libm: " << *T << " - " << call;
+        if (CustomErrorHandler) {
+          CustomErrorHandler(str.c_str(), wrap(&call), ErrorType::InternalError,
+                             nullptr, nullptr, nullptr);
+          return;
+        }
+        EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
+        return;
       }
       return;
     }
@@ -7702,10 +7774,19 @@ TypeTree defaultTypeTreeForLLVM(llvm::Type *ET, llvm::Instruction *I,
     return Out;
   }
   // Unhandled/unknown Type
-  llvm::errs() << "Error Unknown Type: " << *ET << "\n";
-  assert(0 && "Error Unknown Type: ");
-  llvm_unreachable("Error Unknown Type: ");
-  // return TypeTree();
+  std::string str;
+  raw_string_ostream ss(str);
+  ss << "Error Unknown Type: " << *ET;
+  if (CustomErrorHandler) {
+    CustomErrorHandler(str.c_str(), wrap(I), ErrorType::InternalError, nullptr,
+                       nullptr, nullptr);
+    return TypeTree();
+  }
+  if (I) {
+    EmitFailure("UnknownType", I->getDebugLoc(), I, ss.str());
+    return TypeTree();
+  }
+  llvm::report_fatal_error(llvm::StringRef(str), /*gen_crash_diag=*/false);
 }
 
 Function *TypeResults::getFunction() const {

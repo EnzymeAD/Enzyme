@@ -39,6 +39,23 @@ static inline int is_unit_c(char c) { return c == 'U' || c == 'u'; }
 
 // --- Pure BLAS reference implementations (zero LAPACK) ---
 
+static int dtrsm_call_count = 0;
+static int dscal_call_count = 0;
+
+__attribute__((noinline)) void cblas_dscal(int n, double a, double *x, int ix) {
+  dscal_call_count++;
+  if (n <= 0)
+    return;
+  int ox = ix < 0 ? (-n + 1) * ix : 0;
+  for (int i = 0; i < n; i++)
+    x[ox + i * ix] *= a;
+}
+
+__attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
+                                      const int *ix) {
+  cblas_dscal(*n, *a, x, *ix);
+}
+
 __attribute__((noinline)) void cblas_dcopy(int n, const double *x, int ix,
                                            double *y, int iy) {
   if (n <= 0)
@@ -199,6 +216,7 @@ dtrsm_(const char *side, const char *uplo, const char *trans, const char *diag,
   (void)l2;
   (void)l3;
   (void)l4;
+  dtrsm_call_count++;
   ref_dtrsm_impl(1, is_left_c(*side), is_lower_c(*uplo), is_trans_c(*trans),
                  is_unit_c(*diag), *m, *n, *al, A, *lda, B, *ldb);
 }
@@ -210,6 +228,41 @@ __attribute__((noinline)) void cblas_dtrsm(int lay, int side, int uplo,
   ref_dtrsm_impl(lay == CblasColMajor, side == CblasLeft, uplo == CblasLower,
                  trans == CblasTrans, diag == CblasUnit, m, n, al, A, lda, B,
                  ldb);
+}
+
+__attribute__((noinline)) void
+dtrsv_(const char *uplo, const char *trans, const char *diag, const int *n,
+       const double *A, const int *lda, double *x, const int *incx, size_t l1,
+       size_t l2, size_t l3) {
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  if (*n <= 0)
+    return;
+  double *v = (double *)malloc((size_t)(*n) * sizeof(double));
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_dtrsm_impl(1, 1, is_lower_c(*uplo), is_trans_c(*trans), is_unit_c(*diag),
+                 *n, 1, 1.0, A, *lda, v, *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+  free(v);
+}
+
+__attribute__((noinline)) void cblas_dtrsv(int lay, int uplo, int trans,
+                                           int diag, int n, const double *A,
+                                           int lda, double *x, int incx) {
+  if (n <= 0)
+    return;
+  int cm = (lay == CblasColMajor);
+  double *v = (double *)malloc((size_t)n * sizeof(double));
+  for (int i = 0; i < n; i++)
+    v[i] = x[i * incx];
+  ref_dtrsm_impl(cm, 1, uplo == CblasLower, trans == CblasTrans,
+                 diag == CblasUnit, n, 1, 1.0, A, lda, v, cm ? n : 1);
+  for (int i = 0; i < n; i++)
+    x[i * incx] = v[i];
+  free(v);
 }
 
 // --- Exact mathematical reverse-mode reference ---
@@ -606,6 +659,57 @@ static void test_overwrite_and_edges_and_vec(void) {
                       enzyme_dup, B, dB, enzyme_const, ldb);
     check_mat(A, A0, a_tot, "rtact A unchanged");
     check_mat(dB, dB_exp, b_tot, "rtact dB");
+
+    // 5. Single reverse trsm call (1 primal + 1 reverse = 2 total), both for
+    // regular autodiff and runtime-active autodiff (and 0 dscal when alpha=1).
+    double a1 = 1.0, a0 = 0.0;
+    double dA[32];
+    memcpy(dA, dA_dummy, (size_t)a_tot * sizeof(double));
+    memcpy(B, B0, (size_t)b_tot * sizeof(double));
+    memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+    dtrsm_call_count = 0;
+    dscal_call_count = 0;
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_const, (int)'L', enzyme_const,
+                      (int)'U', enzyme_const, (int)'N', enzyme_const, (int)'N',
+                      enzyme_const, m, enzyme_const, n, enzyme_const, &a1,
+                      enzyme_dup, A0, dA, enzyme_const, lda, enzyme_dup, B, dB,
+                      enzyme_const, ldb);
+    if (dtrsm_call_count != 2 || dscal_call_count != 0)
+      abort();
+
+    memcpy(dA, dA_dummy, (size_t)a_tot * sizeof(double));
+    memcpy(B, B0, (size_t)b_tot * sizeof(double));
+    memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+    dtrsm_call_count = 0;
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_runtime_activity, enzyme_const,
+                      (int)'L', enzyme_const, (int)'U', enzyme_const, (int)'N',
+                      enzyme_const, (int)'N', enzyme_const, m, enzyme_const, n,
+                      enzyme_const, &a225, enzyme_dup, A, dA, enzyme_const, lda,
+                      enzyme_dup, B, dB, enzyme_const, ldb);
+    if (dtrsm_call_count != 2)
+      abort();
+    check_mat(dA, dA_exp, a_tot, "rtact both active dA");
+    check_mat(dB, dB_exp, b_tot, "rtact both active dB");
+
+    // alpha = 0 skips reverse trsm (even on singular A) and clears NaNs in dB.
+    double Asing[32];
+    memset(Asing, 0, sizeof(Asing));
+    memcpy(dA, dA_dummy, (size_t)a_tot * sizeof(double));
+    memcpy(B, B0, (size_t)b_tot * sizeof(double));
+    for (int i = 0; i < b_tot; i++)
+      dB[i] = NAN;
+    dtrsm_call_count = 0;
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_const, (int)'L', enzyme_const,
+                      (int)'U', enzyme_const, (int)'N', enzyme_const, (int)'N',
+                      enzyme_const, m, enzyme_const, n, enzyme_const, &a0,
+                      enzyme_dup, Asing, dA, enzyme_const, lda, enzyme_dup, B,
+                      dB, enzyme_const, ldb);
+    if (dtrsm_call_count != 1)
+      abort();
+    for (int j = 0; j < n; j++)
+      for (int i = 0; i < m; i++)
+        APPROX_EQ(dB[i + j * ldb], 0.0, 1e-12);
+    check_mat(dA, dA_dummy, a_tot, "alpha=0 dA unchanged");
   }
 }
 

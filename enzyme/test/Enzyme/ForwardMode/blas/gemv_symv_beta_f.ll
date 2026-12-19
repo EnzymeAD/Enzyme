@@ -79,16 +79,16 @@ entry:
 ; CHECK-NEXT: call void @dgemv_64_(ptr %trans, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %x, ptr %incx, ptr %beta, ptr %y, ptr %incy, i64 1)
 ; CHECK-NEXT: ret void
 
-; CBLAS gemv active beta + y only: cblas_dscal must precede cblas_daxpy.
+; CBLAS gemv active beta + y only: scaling dy by beta must precede cblas_daxpy.
 ; CHECK: define internal void @[[CBLAS_GEMV]](
-; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double %beta, ptr %"y'", i32 %incy)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double %beta, ptr %"y'", i32 %abs.inc.i)
 ; CHECK: call void @cblas_daxpy(i32 %{{[^,]+}}, double %"beta'", ptr %y, i32 %incy, ptr %"y'", i32 %incy)
 ; CHECK-NEXT: call void @cblas_dgemv(i32 %layout, i32 %trans, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %x, i32 %incx, double %beta, ptr %y, i32 %incy)
 ; CHECK-NEXT: ret void
 
-; symv active beta + y only: dscal_64_ must precede daxpy_64_.
+; symv active beta + y only: scaling dy by beta must precede daxpy_64_.
 ; CHECK: define internal void @[[SYMV_B]](
-; CHECK: call void @dscal_64_(ptr %n, ptr %beta, ptr %"y'", ptr %incy)
+; CHECK: call void @dscal_64_(ptr %n, ptr %beta, ptr %"y'", ptr %byref.abs.inc.i)
 ; CHECK: call void @daxpy_64_(ptr %n, ptr %"beta'", ptr %y, ptr %incy, ptr %"y'", ptr %incy)
 ; CHECK: call void @dsymv_64_(ptr %uplo, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %x, ptr %incx, ptr %beta, ptr %y, ptr %incy, i64 1)
 ; CHECK-NEXT: ret void
@@ -101,9 +101,9 @@ entry:
 ; CHECK: call void @dsymv_64_(ptr %uplo, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %x, ptr %incx, ptr %beta, ptr %y, ptr %incy, i64 1)
 ; CHECK-NEXT: ret void
 
-; CBLAS symv active beta + y only: cblas_dscal must precede cblas_daxpy.
+; CBLAS symv active beta + y only: scaling dy by beta must precede cblas_daxpy.
 ; CHECK: define internal void @[[CBLAS_SYMV]](
-; CHECK: call void @cblas_dscal(i32 %n, double %beta, ptr %"y'", i32 %incy)
+; CHECK: call void @cblas_dscal(i32 %n, double %beta, ptr %"y'", i32 %abs.inc.i)
 ; CHECK: call void @cblas_daxpy(i32 %n, double %"beta'", ptr %y, i32 %incy, ptr %"y'", i32 %incy)
 ; CHECK: call void @cblas_dsymv(i32 %layout, i32 %uplo, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %x, i32 %incx, double %beta, ptr %y, i32 %incy)
 ; CHECK-NEXT: ret void
