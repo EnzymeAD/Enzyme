@@ -1,7 +1,8 @@
-// RUN: %eopt %s --pass-pipeline='builtin.module(outline-enzyme-regions,enzyme{postpasses="canonicalize,remove-unnecessary-enzyme-ops,canonicalize"},inline,canonicalize,symbol-dce)' | FileCheck %s
-// RUN: %eopt %s --pass-pipeline='builtin.module(outline-enzyme-regions,inline-enzyme-regions,symbol-dce,outline-enzyme-regions,enzyme{postpasses="canonicalize,remove-unnecessary-enzyme-ops,canonicalize"},inline,canonicalize,symbol-dce)' | FileCheck %s
+// RUN: %eopt %s --split-input-file --outline-enzyme-regions | FileCheck %s --check-prefix=OUTLINE
+// RUN: %eopt %s --split-input-file --pass-pipeline='builtin.module(outline-enzyme-regions,enzyme{postpasses="canonicalize,remove-unnecessary-enzyme-ops,canonicalize"},inline,canonicalize,symbol-dce)' | FileCheck %s
+// RUN: %eopt %s --split-input-file --pass-pipeline='builtin.module(outline-enzyme-regions,inline-enzyme-regions,symbol-dce,outline-enzyme-regions,enzyme{postpasses="canonicalize,remove-unnecessary-enzyme-ops,canonicalize"},inline,canonicalize,symbol-dce)' | FileCheck %s
 
-// Captures are constant at the region's differentiation boundary, even when
+// Immutable captures are constant at the region's differentiation boundary, even when
 // they have the same incoming SSA value as an explicit active argument.
 // Check the generated derivatives in both AD modes, directly and after an
 // inline/outline round trip. Inlining exposes the derivative formulas
@@ -273,4 +274,147 @@ func.func @nested_reverse_over_forward(%x: f64, %seed: f64) -> f64 {
     enzyme.yield %inner : f64
   } <{activity = [#enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]}> : (f64, f64) -> f64
   return %outer : f64
+}
+
+// -----
+
+// Read-only buffers can alias each other or a constant primal.
+// OUTLINE-LABEL: func.func @read_only(
+// OUTLINE-NOT: memref.alloc
+// OUTLINE: enzyme.fwddiff @read_only_to_fwddiff0(%arg0, %arg1, %arg2, %arg3, %arg4)
+// OUTLINE-SAME: activity = [#enzyme.activity<enzyme_dup>, #enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_const>]
+// CHECK-LABEL: func.func @read_only(
+// CHECK-NOT: memref.alloc
+// CHECK: arith.mulf %arg1,
+func.func @read_only(%x: f64, %dx: f64, %a: memref<f64>, %b: memref<f64>, %c: memref<f64>) -> f64 {
+  %d = enzyme.fwddiff_region(%x, %dx, %a) {
+  ^bb0(%p: f64, %q: memref<f64>):
+    %u = memref.load %q[] : memref<f64>
+    %v = memref.load %b[] : memref<f64>
+    %w = memref.load %c[] : memref<f64>
+    %s = arith.addf %u, %v : f64
+    %t = arith.addf %s, %w : f64
+    %r = arith.mulf %p, %t : f64
+    enzyme.yield %r : f64
+  } <{activity = [#enzyme.activity<enzyme_dup>, #enzyme.activity<enzyme_const>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]}> : (f64, f64, memref<f64>) -> f64
+  return %d : f64
+}
+
+// -----
+
+// The shadow has the runtime extent of the capture. The write is through
+// a view inside the differentiated region.
+// OUTLINE-LABEL: func.func @write(
+// OUTLINE: %[[N:.*]] = memref.dim %arg2,
+// OUTLINE-NEXT: %[[DV:.*]] = memref.alloc(%[[N]]) : memref<?xf64>
+// OUTLINE-NEXT: enzyme.fill_zero %[[DV]]
+// OUTLINE-NEXT: enzyme.fwddiff @write_to_fwddiff0(%arg0, %arg1, %arg2, %[[DV]])
+// OUTLINE-SAME: activity = [#enzyme.activity<enzyme_dup>, #enzyme.activity<enzyme_dup>]
+// OUTLINE-NEXT: memref.dealloc %[[DV]]
+// CHECK-LABEL: func.func @write(
+// CHECK: %[[DV:.*]] = memref.alloc(
+// CHECK: %[[VIEW:.*]] = memref.subview %[[DV]]
+// CHECK: memref.store %arg1, %[[VIEW]]
+// CHECK: %[[DR:.*]] = memref.load %[[DV]]
+// CHECK-NEXT: memref.dealloc %[[DV]]
+// CHECK-NEXT: return %[[DR]]
+func.func @write(%x: f64, %dx: f64, %v: memref<?xf64>) -> f64 {
+  %d = enzyme.fwddiff_region(%x, %dx) {
+  ^bb0(%p: f64):
+    %zero = arith.constant 0 : index
+    %view = memref.subview %v[0] [1] [1] : memref<?xf64> to memref<1xf64>
+    memref.store %p, %view[%zero] : memref<1xf64>
+    %r = memref.load %v[%zero] : memref<?xf64>
+    enzyme.yield %r : f64
+  } <{activity = [#enzyme.activity<enzyme_dup>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]}> : (f64, f64) -> f64
+  return %d : f64
+}
+
+// -----
+
+// Two captured names for one view need one shadow. The reverse seed follows
+// the new primal-shadow pair.
+// OUTLINE-LABEL: func.func @shared_capture(
+// OUTLINE: %[[DV:.*]] = memref.alloc() : memref<1xf64>
+// OUTLINE-NEXT: enzyme.fill_zero %[[DV]]
+// OUTLINE-NEXT: enzyme.autodiff @shared_capture_to_diff0(%arg0, %arg2, %[[DV]], %arg1)
+// OUTLINE-SAME: activity = [#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_dup>]
+// OUTLINE-NEXT: memref.dealloc %[[DV]]
+// OUTLINE-LABEL: func.func private @shared_capture_to_diff0(%arg0: f64, %arg1: memref<1xf64>)
+// OUTLINE: %[[ALIAS:.*]] = memref.cast %arg1
+// OUTLINE: memref.store %arg0, %arg1
+// OUTLINE: memref.load %[[ALIAS]]
+// CHECK-LABEL: func.func @shared_capture(
+// CHECK: %[[DV:.*]] = memref.alloc()
+// CHECK: %[[OLD:.*]] = memref.load %[[DV]]
+// CHECK: %[[SUM:.*]] = arith.addf %[[OLD]], %arg1
+// CHECK: memref.store %[[SUM]], %[[DV]]
+// CHECK: %[[DX:.*]] = memref.load %[[DV]]
+// CHECK: memref.dealloc %[[DV]]
+// CHECK-NEXT: return %[[DX]]
+func.func @shared_capture(%x: f64, %seed: f64, %v: memref<1xf64>) -> f64 {
+  %alias = memref.cast %v : memref<1xf64> to memref<?xf64>
+  %d = enzyme.autodiff_region(%x, %seed) {
+  ^bb0(%p: f64):
+    %zero = arith.constant 0 : index
+    memref.store %p, %v[%zero] : memref<1xf64>
+    %r = memref.load %alias[%zero] : memref<?xf64>
+    enzyme.yield %r : f64
+  } <{activity = [#enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]}> : (f64, f64) -> f64
+  return %d : f64
+}
+
+// -----
+
+// Reuse the incoming shadow so writes through the capture are visible on
+// the subsequent load through the block argument.
+// OUTLINE-LABEL: func.func @reuse(
+// OUTLINE-NOT: memref.alloc
+// OUTLINE: enzyme.fwddiff @reuse_to_fwddiff0(%arg0, %arg1) <activity = [#enzyme.activity<enzyme_dup>]
+// OUTLINE-NOT: memref.dealloc
+// OUTLINE-LABEL: func.func private @reuse_to_fwddiff0(%arg0: memref<f64>)
+// OUTLINE: memref.store %{{.*}}, %arg0[]
+// OUTLINE-NEXT: %{{.*}} = memref.load %arg0[]
+// CHECK-LABEL: func.func @reuse(
+// CHECK: %[[DSQ:.*]] = arith.addf
+// CHECK: memref.store %[[DSQ]], %arg1[]
+// CHECK: %[[DR:.*]] = memref.load %arg1[]
+// CHECK-NEXT: return %[[DR]]
+func.func @reuse(%v: memref<f64>, %dv: memref<f64>) -> f64 {
+  %d = enzyme.fwddiff_region(%v, %dv) {
+  ^bb0(%p: memref<f64>):
+    %x = memref.load %p[] : memref<f64>
+    %sq = arith.mulf %x, %x : f64
+    memref.store %sq, %v[] : memref<f64>
+    %r = memref.load %p[] : memref<f64>
+    enzyme.yield %r : f64
+  } <{activity = [#enzyme.activity<enzyme_dup>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]}> : (memref<f64>, memref<f64>) -> f64
+  return %d : f64
+}
+
+// -----
+
+// A read through a capture of a duplicated input sees the input tangent.
+// A separate allocation written in the same region gets its own shadow.
+// OUTLINE-LABEL: func.func @independent(
+// OUTLINE: %[[V:.*]] = memref.alloc()
+// OUTLINE-NEXT: %[[DV:.*]] = memref.alloc()
+// OUTLINE-NEXT: enzyme.fill_zero %[[DV]]
+// OUTLINE-NEXT: enzyme.fwddiff @independent_to_fwddiff0(%arg0, %arg1, %[[V]], %[[DV]])
+// OUTLINE-NEXT: memref.dealloc %[[DV]]
+// OUTLINE-NEXT: memref.dealloc %[[V]]
+// CHECK-LABEL: func.func @independent(
+// CHECK: %[[DX:.*]] = memref.load %arg1[]
+// CHECK: memref.store %[[DX]],
+func.func @independent(%x: memref<f64>, %dx: memref<f64>) -> f64 {
+  %v = memref.alloc() : memref<f64>
+  %d = enzyme.fwddiff_region(%x, %dx) {
+  ^bb0(%p: memref<f64>):
+    %a = memref.load %x[] : memref<f64>
+    memref.store %a, %v[] : memref<f64>
+    %r = memref.load %v[] : memref<f64>
+    enzyme.yield %r : f64
+  } <{activity = [#enzyme.activity<enzyme_dup>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]}> : (memref<f64>, memref<f64>) -> f64
+  memref.dealloc %v : memref<f64>
+  return %d : f64
 }
