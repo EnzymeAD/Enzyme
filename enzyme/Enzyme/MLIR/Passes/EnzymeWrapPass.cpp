@@ -108,6 +108,24 @@ struct DifferentiateWrapperPass
       return;
     }
 
+    std::vector<bool> deadShadows;
+    if (!deadShadowArgs.empty()) {
+      if (mode != DerivativeMode::ReverseModeCombined) {
+        fn.emitError("dead-shadow-args requires combined reverse mode");
+        return signalPassFailure();
+      }
+      deadShadows.resize(ArgActivity.size());
+      for (int64_t i : deadShadowArgs) {
+        if (i < 0 || static_cast<size_t>(i) >= ArgActivity.size() ||
+            (ArgActivity[i] != DIFFE_TYPE::DUP_ARG &&
+             ArgActivity[i] != DIFFE_TYPE::DUP_NONEED)) {
+          fn.emitError("expected a duplicated argument at index ") << i;
+          return signalPassFailure();
+        }
+        deadShadows[i] = true;
+      }
+    }
+
     std::vector<DIFFE_TYPE> RetActivity =
         parseActivityString(retTys.getValue());
     if (RetActivity.size() != fn.getNumResults()) {
@@ -151,7 +169,7 @@ struct DifferentiateWrapperPass
           freeMemory, atomicAdd, width,
           /*addedType*/ nullptr, type_args, overwritten_args,
           /*augmented*/ nullptr, omp, postpasses, verifyPostPasses, strongZero,
-          markReadonly);
+          markReadonly, std::move(deadShadows));
     }
     if (!newFunc) {
       signalPassFailure();
