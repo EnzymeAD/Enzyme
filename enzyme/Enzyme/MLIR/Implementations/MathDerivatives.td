@@ -46,7 +46,7 @@ def : MLIRDerivative<"math", "SincosOp", (Op $x),
                   >;
 def : MLIRDerivative<"math", "SqrtOp", (Op $x),
                     [
-                      (Arith_Select (CmpF (Arith_OEQ), $x, (ConstantFP<"0","arith","ConstantOp"> $x):$zero), $zero, (DivF (DiffeRet), (MulF (ConstantFP<"2.0","arith","ConstantOp"> $x), (SqrtF $x))))
+                      (Arith_Select (CmpF (Arith_OEQ), $x, (ConstantFP<"0","arith","ConstantOp"> $x):$zero), $zero, (CheckedDivF (DiffeRet), (MulF (ConstantFP<"2.0","arith","ConstantOp"> $x), (SqrtF $x))))
                     ]
                   >;
 def : MLIRDerivative<"math", "PowFOp", (Op $x, $y),
