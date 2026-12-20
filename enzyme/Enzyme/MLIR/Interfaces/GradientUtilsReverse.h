@@ -39,6 +39,16 @@ public:
                         unsigned width, bool omp, llvm::StringRef postpasses,
                         bool verifyPostPasses, bool strongZero);
 
+  /// Per original argument, the caller guarantees disjoint shadow storage
+  /// whose final contents are unobserved. The incoming seed is still live.
+  std::vector<bool> deadShadowArgs;
+
+  /// Can this store's pullback omit the shadow clear? Dialects may identify
+  /// pure address operations with a single result and a base in operand 0.
+  bool shadowClearElidable(
+      Operation *store, Value ptr,
+      llvm::function_ref<bool(Operation *)> isAddressOp = nullptr);
+
   IRMapping mapReverseModeBlocks;
 
   void addToDiffe(mlir::Value oldGradient, mlir::Value addedGradient,
