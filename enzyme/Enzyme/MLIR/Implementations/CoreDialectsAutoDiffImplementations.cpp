@@ -25,6 +25,7 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/Support/Casting.h"
@@ -426,8 +427,9 @@ void mlir::enzyme::detail::returnReverseHandler(Operation *op,
   }
 }
 
-void mlir::enzyme::detail::regionTerminatorForwardHandler(
-    Operation *origTerminator, OpBuilder &builder, MGradientUtils *gutils) {
+static llvm::SmallDenseSet<unsigned>
+getTerminatorOperandsToShadow(Operation *origTerminator,
+                              MGradientUtils *gutils) {
   auto parentOp = origTerminator->getParentOp();
 
   llvm::SmallDenseSet<unsigned> operandsToShadow;
@@ -474,6 +476,23 @@ void mlir::enzyme::detail::regionTerminatorForwardHandler(
     }
   }
 
+  // A single-trip loop has no backedge in the successor list, but its
+  // yield must still match the iter_args, including unused exit slots.
+  if (auto loop = dyn_cast<LoopLikeOpInterface>(parentOp)) {
+    if (auto yields = loop.getYieldedValuesMutable()) {
+      for (auto [operand, arg] :
+           llvm::zip_equal(*yields, loop.getRegionIterArgs()))
+        if (operand.getOwner() == origTerminator &&
+            !gutils->isConstantValue(arg))
+          operandsToShadow.insert(operand.getOperandNumber());
+    }
+  }
+  return operandsToShadow;
+}
+
+void mlir::enzyme::detail::regionTerminatorForwardHandler(
+    Operation *origTerminator, OpBuilder &builder, MGradientUtils *gutils) {
+  auto operandsToShadow = getTerminatorOperandsToShadow(origTerminator, gutils);
   SmallVector<Value> newOperands;
   newOperands.reserve(origTerminator->getNumOperands() +
                       operandsToShadow.size());
@@ -562,9 +581,28 @@ LogicalResult mlir::enzyme::detail::controlFlowForwardHandler(
         // if there's any possible active predecessor, we create a shadow for it
       }
       operandPositionsToShadow.insert(operandRange.getBeginOperandIndex() + i);
-      if (successor.isOperation())
-        resultPositionsToShadow.insert(i);
     }
+  }
+
+  // An operand may feed both an active region argument and an unused result.
+  // Preserve its shadow in the result layout even if the operation is not an
+  // entry successor (e.g. an scf.for with a positive static trip count).
+  RegionSuccessor exit(op);
+  SmallVector<RegionBranchPoint> predecessors;
+  regionBranchOp.getPredecessors(exit, predecessors);
+  for (RegionBranchPoint pred : predecessors) {
+    auto term = pred.getTerminatorPredecessorOrNull();
+    OperandRange operands =
+        term ? term.getSuccessorOperands(exit)
+             : iface.getSuccessorOperands(regionBranchOp, exit);
+    if (operands.empty())
+      continue;
+    auto shadowed = term ? getTerminatorOperandsToShadow(term, gutils)
+                         : operandPositionsToShadow;
+    size_t numPaired = std::min<size_t>(operands.size(), op->getNumResults());
+    for (unsigned i = 0; i < numPaired; ++i)
+      if (shadowed.contains(operands.getBeginOperandIndex() + i))
+        resultPositionsToShadow.insert(i);
   }
 
   for (auto res : op->getResults())
