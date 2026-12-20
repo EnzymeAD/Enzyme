@@ -43,6 +43,38 @@ mlir::enzyme::MGradientUtilsReverse::MGradientUtilsReverse(
                           ArgDiffeTypes_, originalToNewFn_, mode_, width, omp,
                           postpasses, verifyPostPasses, strongZero) {}
 
+bool MGradientUtilsReverse::shadowClearElidable(
+    Operation *store, Value ptr,
+    llvm::function_ref<bool(Operation *)> isAddressOp) {
+  if (deadShadowArgs.empty() || mode != DerivativeMode::ReverseModeCombined)
+    return false;
+
+  // Restrict the proof to one straight-line execution. A second store to
+  // the same cell (including another loop iteration) may need the zero.
+  Region &body = oldFunc.getFunctionBody();
+  if (!body.hasOneBlock() || store->getBlock() != &body.front())
+    return false;
+
+  // Trace a single use chain from the original argument to this store.
+  // A branch in the chain could observe the clear through another alias.
+  Operation *user = store;
+  while (ptr.hasOneUse() && *ptr.getUsers().begin() == user) {
+    if (auto arg = dyn_cast<BlockArgument>(ptr)) {
+      unsigned i = arg.getArgNumber();
+      return arg.getOwner() == &body.front() && i < deadShadowArgs.size() &&
+             deadShadowArgs[i] && i < ArgDiffeTypes.size() &&
+             (ArgDiffeTypes[i] == DIFFE_TYPE::DUP_ARG ||
+              ArgDiffeTypes[i] == DIFFE_TYPE::DUP_NONEED);
+    }
+    user = ptr.getDefiningOp();
+    if (!isAddressOp || !isAddressOp(user) || user->getNumResults() != 1 ||
+        user->getNumOperands() == 0)
+      return false;
+    ptr = user->getOperand(0);
+  }
+  return false;
+}
+
 Type mlir::enzyme::MGradientUtilsReverse::getIndexCacheType() {
   Type indexType = getIndexType();
   return getCacheType(indexType);
