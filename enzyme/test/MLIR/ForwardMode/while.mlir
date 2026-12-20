@@ -1,4 +1,4 @@
-// RUN: %eopt --enzyme %s | FileCheck %s
+// RUN: %eopt --enzyme --split-input-file %s | FileCheck %s
 
 module {
   func.func @while(%x : f64) -> f64 {
@@ -42,3 +42,38 @@ module {
   // CHECK:   return %[[r0]]#2 : f64
   // CHECK: }
 }
+
+// -----
+
+// scf.condition forwards %x to both an active body argument and an unused
+// exit result. Its tangent must occupy the same slot on both edges.
+module {
+  func.func @unused_exit(%x : f64) -> f64 {
+    %zero = arith.constant 0.0 : f64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %r:3 = scf.while (%sum = %zero, %i = %c0) : (f64, index) -> (f64, f64, index) {
+      %more = arith.cmpi slt, %i, %c3 : index
+      scf.condition(%more) %x, %sum, %i : f64, f64, index
+    } do {
+    ^bb0(%p: f64, %acc: f64, %j: index):
+      %next = arith.addf %acc, %p : f64
+      %inc = arith.addi %j, %c1 : index
+      scf.yield %next, %inc : f64, index
+    }
+    return %r#1 : f64
+  }
+
+  func.func @dunused_exit(%x : f64, %dx : f64) -> f64 {
+    %r = enzyme.fwddiff @unused_exit(%x, %dx) <{activity=[#enzyme.activity<enzyme_dup>], ret_activity=[#enzyme.activity<enzyme_dupnoneed>]}> : (f64, f64) -> (f64)
+    return %r : f64
+  }
+}
+
+// CHECK-LABEL: func.func private @fwddiffeunused_exit(
+// CHECK-SAME: %[[X:.+]]: f64, %[[DX:.+]]: f64)
+// CHECK: %[[LOOP:.+]]:5 = scf.while
+// CHECK-SAME: -> (f64, f64, f64, f64, index)
+// CHECK: scf.condition(%{{.+}}) %[[X]], %[[DX]],
+// CHECK: return %[[LOOP]]#3 : f64
