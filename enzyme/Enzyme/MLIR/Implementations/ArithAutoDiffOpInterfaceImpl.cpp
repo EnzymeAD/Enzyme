@@ -234,6 +234,10 @@ struct SelectActivityInterface
 };
 
 #include "Implementations/ArithDerivatives.inc"
+
+namespace tensor_derivatives {
+#include "Implementations/TensorDerivatives.inc"
+} // namespace tensor_derivatives
 } // namespace
 
 void mlir::enzyme::registerArithDialectAutoDiffInterface(
@@ -253,5 +257,6 @@ void mlir::enzyme::registerTensorDialectAutoDiffInterface(
     DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *context, tensor::TensorDialect *) {
     registerInterfaces(context);
+    tensor_derivatives::registerInterfaces(context);
   });
 }

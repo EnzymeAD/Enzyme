@@ -263,7 +263,9 @@ LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
         if (allStored || contains(storedVals, operand.getOperandNumber())) {
           if (isa<AutoDiffTypeInterface>(operand.get().getType())) {
             // Zero for an immutable value; for a mutable value -- an
-            // inactive pointer -- the primal is its own shadow.
+            // inactive pointer -- the primal is its own shadow. Either way
+            // it is a shadow, holding one value per direction in vector mode.
+            inverted[newOperands.size()] = true;
             newOperands.push_back(oputils::inactiveStoredValueShadow(
                 orig, *gutils, operand.get(), builder));
             continue;
