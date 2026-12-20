@@ -26,9 +26,11 @@ func.func @reduce(%x: f32, %ub_outer: index, %ub_inner: index) -> (f32) {
 // CHECK-NEXT:    %c1 = arith.constant 1 : index
 // CHECK-NEXT:    %c0 = arith.constant 0 : index
 // CHECK-NEXT:    %cst_0 = arith.constant 0.000000e+00 : f32
-// CHECK-NEXT:    %alloc = memref.alloc(%[[varg1]], %[[varg2]]) : memref<?x?xf32>
+// CHECK-NEXT:    %[[innerCount:.+]] = arith.maxsi %[[varg2]], %c0 : index
+// CHECK-NEXT:    %[[outerCount:.+]] = arith.maxsi %[[varg1]], %c0 : index
+// CHECK-NEXT:    %alloc = memref.alloc(%[[outerCount]], %[[innerCount]]) : memref<?x?xf32>
 // CHECK-NEXT:    %[[v0:.+]] = scf.for %[[varg4:.+]] = %c0 to %[[varg1]] step %c1 iter_args(%[[varg5:.+]] = %cst) -> (f32) {
-// CHECK-NEXT:      %subview = memref.subview %alloc[%[[varg4]], 0] [1, %[[varg2]]] [1, 1] : memref<?x?xf32> to memref<?xf32, strided<[1], offset: ?>>
+// CHECK-NEXT:      %subview = memref.subview %alloc[%[[varg4]], 0] [1, %[[innerCount]]] [1, 1] : memref<?x?xf32> to memref<?xf32, strided<[1], offset: ?>>
 // CHECK-NEXT:      %[[v2:.+]] = scf.for %[[varg6:.+]] = %c0 to %[[varg2]] step %c1 iter_args(%[[varg7:.+]] = %[[varg5]]) -> (f32) {
 // CHECK-NEXT:        memref.store %[[varg7]], %subview[%[[varg6]]] : memref<?xf32, strided<[1], offset: ?>>
 // CHECK-NEXT:        %[[v3:.+]] = arith.mulf %[[varg7]], %[[varg0]] : f32
@@ -36,12 +38,14 @@ func.func @reduce(%x: f32, %ub_outer: index, %ub_inner: index) -> (f32) {
 // CHECK-NEXT:      }
 // CHECK-NEXT:      scf.yield %[[v2]] : f32
 // CHECK-NEXT:    }
+// CHECK-NEXT:    %[[revOuterCount:.+]] = arith.maxsi %[[varg1]], %c0 : index
 // CHECK-NEXT:    %[[v1:.+]]:2 = scf.for %[[varg4:.+]] = %c0 to %[[varg1]] step %c1 iter_args(%[[varg5:.+]] = %[[varg3:.+]], %[[varg6:.+]] = %cst_0) -> (f32, f32) {
-// CHECK-NEXT:      %[[v2:.+]] = arith.subi %[[varg1]], %c1 : index
+// CHECK-NEXT:      %[[v2:.+]] = arith.subi %[[revOuterCount]], %c1 : index
 // CHECK-NEXT:      %[[v3:.+]] = arith.subi %[[v2]], %[[varg4]] : index
-// CHECK-NEXT:      %subview = memref.subview %alloc[%[[v3]], 0] [1, %[[varg2]]] [1, 1] : memref<?x?xf32> to memref<?xf32, strided<[1], offset: ?>>
+// CHECK-NEXT:      %subview = memref.subview %alloc[%[[v3]], 0] [1, %[[innerCount]]] [1, 1] : memref<?x?xf32> to memref<?xf32, strided<[1], offset: ?>>
+// CHECK-NEXT:      %[[revInnerCount:.+]] = arith.maxsi %[[varg2]], %c0 : index
 // CHECK-NEXT:      %[[v4:.+]]:2 = scf.for %[[varg7:.+]] = %c0 to %[[varg2]] step %c1 iter_args(%[[varg8:.+]] = %[[varg5]], %[[varg9:.+]] = %[[varg6]]) -> (f32, f32) {
-// CHECK-NEXT:        %[[v5:.+]] = arith.subi %[[varg2]], %c1 : index
+// CHECK-NEXT:        %[[v5:.+]] = arith.subi %[[revInnerCount]], %c1 : index
 // CHECK-NEXT:        %[[v6:.+]] = arith.subi %[[v5]], %[[varg7]] : index
 // CHECK-NEXT:        %[[v7:.+]] = memref.load %subview[%[[v6]]] : memref<?xf32, strided<[1], offset: ?>>
 // CHECK-NEXT:        %[[v8:.+]] = arith.mulf %[[varg8]], %[[varg0]] fastmath<fast> : f32

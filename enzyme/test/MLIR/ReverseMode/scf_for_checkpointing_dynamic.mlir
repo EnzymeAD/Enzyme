@@ -56,17 +56,19 @@ module {
 // CHECK-NEXT:      %[[rbaseC:.+]] = arith.minui %[[rbase]], %arg1 : index
 // CHECK-NEXT:      %[[rleft:.+]] = arith.subi %arg1, %[[rbaseC]] : index
 // CHECK-NEXT:      %[[rlen:.+]] = arith.minui %[[revInner]], %[[rleft]] : index
-// CHECK-NEXT:      %[[tape:.+]] = memref.alloc(%[[rlen]]) : memref<?xf32>
+// CHECK-NEXT:      %[[replayCount:.+]] = arith.maxsi %[[rlen]], %c0 : index
+// CHECK-NEXT:      %[[tape:.+]] = memref.alloc(%[[replayCount]]) : memref<?xf32>
 // CHECK-NEXT:      %[[replay:.+]] = scf.for %[[l:.+]] = %c0 to %[[rlen]] step %c1 iter_args(%[[rs:.+]] = %[[ckpt]]) -> (f32) {
-// CHECK-NEXT:        enzyme.store %[[rs]], %[[tape]][%[[l]]] ([%[[rlen]]]) : memref<?xf32>
+// CHECK-NEXT:        enzyme.store %[[rs]], %[[tape]][%[[l]]] ([%[[replayCount]]]) : memref<?xf32>
 // CHECK-NEXT:        %[[rsq:.+]] = arith.mulf %[[rs]], %[[rs]] : f32
 // CHECK-NEXT:        %[[rcos:.+]] = math.cos %[[rsq]] : f32
 // CHECK-NEXT:        scf.yield %[[rcos]] : f32
 // CHECK-NEXT:      }
+// CHECK-NEXT:      %[[adjCount:.+]] = arith.maxsi %[[rlen]], %c0 : index
 // CHECK-NEXT:      %[[adj:.+]] = scf.for %[[m:.+]] = %c0 to %[[rlen]] step %c1 iter_args(%[[ad:.+]] = %[[d]]) -> (f32) {
-// CHECK-NEXT:        %[[last:.+]] = arith.subi %[[rlen]], %c1 : index
+// CHECK-NEXT:        %[[last:.+]] = arith.subi %[[adjCount]], %c1 : index
 // CHECK-NEXT:        %[[ridx:.+]] = arith.subi %[[last]], %[[m]] : index
-// CHECK-NEXT:        %[[v:.+]] = enzyme.load %[[tape]][%[[ridx]]] ([%[[rlen]]]) : memref<?xf32>
+// CHECK-NEXT:        %[[v:.+]] = enzyme.load %[[tape]][%[[ridx]]] ([%[[adjCount]]]) : memref<?xf32>
 // CHECK-NEXT:        %[[vsq:.+]] = arith.mulf %[[v]], %[[v]] : f32
 // CHECK-NEXT:        %[[sin:.+]] = math.sin %[[vsq]] fastmath<fast> : f32
 // CHECK-NEXT:        %[[neg:.+]] = arith.negf %[[sin]] fastmath<fast> : f32
