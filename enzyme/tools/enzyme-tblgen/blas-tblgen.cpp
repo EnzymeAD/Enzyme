@@ -1637,6 +1637,8 @@ void if_rule_condition_inner(const TGPattern &pattern, const DagInit *ruleDag,
                              llvm::StringSet<> &seen) {
   auto opName = ruleDag->getOperator()->getAsString();
   auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq"))
+    return;
   if (opName == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (ruleDag->getNumArgs() != 1)
       PrintFatalError(pattern.getLoc(), "only single op shadow supported");
@@ -2020,24 +2022,52 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   }
 
   if (Def->isSubClassOf("GuardedSeq")) {
-    assert(forward && "only implemented for forward mode");
+    const auto req = Def->getValueAsListOfStrings("req");
+    if (!forward) {
+      // Every Shadow inside a reverse-mode GuardedSeq must be checked by req
+      // or by the enclosing rule itself.
+      llvm::StringSet<> shadows;
+      std::string unused;
+      llvm::raw_string_ostream sink(unused);
+      for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+        if_rule_condition_inner(pattern, cast<DagInit>(ruleDag->getArg(i)), "",
+                                "", sink, shadows);
+      for (const auto &entry : shadows) {
+        StringRef shadow = entry.getKey();
+        if (shadow != argName && !llvm::is_contained(req, shadow))
+          PrintFatalError(pattern.getLoc(),
+                          "reverse-mode GuardedSeq uses Shadow of '" + shadow +
+                              "' which is not in req");
+      }
+    }
     std::string gCond = (condVar + "_g").str();
     os << "        {\n";
     os << "      // GuardedSeq\n";
     os << "      if (";
-    const auto req = Def->getValueAsListOfStrings("req");
     for (size_t i = 0; i < req.size(); i++)
       os << (i ? " && " : "") << "d_" << req[i];
     os << ") {\n";
-    emit_fwd_cond(gCond, condVar, req, os);
-    os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    // Its operands are skipped in the lanes in which one of the arguments is
+    // inactive at runtime.
+    if (forward) {
+      emit_fwd_cond(gCond, condVar, req, os);
+      os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    } else {
+      for (StringRef name : req)
+        emit_runtime_condition(ruleDag, name, "        ", "Builder2", os);
+    }
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
       emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                cast<DagInit>(ruleDag->getArg(i)),
                argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               runtimeChecked, vars, gCond);
-    os << "        }\n";
+               runtimeChecked, vars, forward ? StringRef(gCond) : condVar);
+    if (forward) {
+      os << "        }\n";
+    } else {
+      for (StringRef name : llvm::reverse(req))
+        emit_runtime_continue(ruleDag, name, "        ", "Builder2", os);
+    }
     os << "      }\n";
     os << "        }\n";
     return;

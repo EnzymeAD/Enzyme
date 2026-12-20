@@ -1,5 +1,5 @@
 // Unoptimized reference implementations of the BLAS and LAPACK routines that
-// the LU routines getrf and getrs and their derivatives call, for tests.
+// the LU routines getrf, getrs and gesv and their derivatives call, for tests.
 //
 // Including this file defines them for the scalar type LU_T, which is real
 // unless LU_COMPLEX is defined, with the routine prefix LU_P (e.g. d or z):
@@ -62,6 +62,30 @@ static LU_T LU_R(tri)(int cm, int lower, int trans, int unit, const LU_T *A,
     return 0;
   return LU_R(op)(cm, trans, A, lda, i, j);
 }
+
+// y = alpha op(A) x + beta y
+static void LU_R(gemv)(int cm, int trans, int m, int n, LU_T alpha,
+                       const LU_T *A, int lda, const LU_T *x, int incx,
+                       LU_T beta, LU_T *y, int incy) {
+  int rows = trans ? n : m, cols = trans ? m : n;
+  for (int i = 0; i < rows; i++) {
+    LU_T s = 0;
+    for (int j = 0; j < cols; j++)
+      s += LU_R(op)(cm, trans, A, lda, i, j) * x[j * incx];
+    LU_T *yi = &y[i * incy];
+    *yi = alpha * s + (beta == 0 ? 0 : beta * *yi);
+  }
+}
+
+#ifndef LU_COMPLEX
+// A += alpha x y^T
+static void LU_R(ger)(int cm, int m, int n, LU_T alpha, const LU_T *x, int incx,
+                      const LU_T *y, int incy, LU_T *A, int lda) {
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < m; i++)
+      A[lu_idx(cm, i, j, lda)] += alpha * x[i * incx] * y[j * incy];
+}
+#endif
 
 // C = alpha op(A) op(B) + beta C
 static void LU_R(gemm)(int cm, int ta, int tb, int m, int n, int k, LU_T alpha,
@@ -185,6 +209,32 @@ static void LU_R(getrs)(int cm, int trans, int n, int nrhs, const LU_T *A,
   }
 }
 
+// Factors A as P A = L U and, if info == 0, solves A X = B.
+static void LU_R(gesv)(int cm, int n, int nrhs, LU_T *A, int lda, int *ipiv,
+                       LU_T *B, int ldb, int *info) {
+  LU_R(getrf)(cm, n, n, A, lda, ipiv, info);
+  if (*info == 0)
+    LU_R(getrs)(cm, 0, n, nrhs, A, lda, ipiv, B, ldb, info);
+}
+
+__attribute__((noinline)) void LU_F(gemv)(const char *trans, const int *m,
+                                          const int *n, const LU_T *alpha,
+                                          const LU_T *A, const int *lda,
+                                          const LU_T *x, const int *incx,
+                                          const LU_T *beta, LU_T *y,
+                                          const int *incy) {
+  LU_R(gemv)(1, lu_trans(*trans), *m, *n, *alpha, A, *lda, x, *incx, *beta, y,
+             *incy);
+}
+#ifndef LU_COMPLEX
+__attribute__((noinline)) void LU_F(ger)(const int *m, const int *n,
+                                         const LU_T *alpha, const LU_T *x,
+                                         const int *incx, const LU_T *y,
+                                         const int *incy, LU_T *A,
+                                         const int *lda) {
+  LU_R(ger)(1, *m, *n, *alpha, x, *incx, y, *incy, A, *lda);
+}
+#endif
 __attribute__((noinline)) void LU_F(gemm)(const char *ta, const char *tb,
                                           const int *m, const int *n,
                                           const int *k, const LU_T *alpha,
@@ -267,8 +317,27 @@ __attribute__((noinline)) void LU_F(getrs)(const char *trans, const int *n,
                                            LU_T *B, const int *ldb, int *info) {
   LU_R(getrs)(1, lu_trans(*trans), *n, *nrhs, A, *lda, ipiv, B, *ldb, info);
 }
+__attribute__((noinline)) void LU_F(gesv)(const int *n, const int *nrhs,
+                                          LU_T *A, const int *lda, int *ipiv,
+                                          LU_T *B, const int *ldb, int *info) {
+  LU_R(gesv)(1, *n, *nrhs, A, *lda, ipiv, B, *ldb, info);
+}
 
 #ifdef LU_CBLAS
+__attribute__((noinline)) void LU_C(gemv)(int lay, int trans, int m, int n,
+                                          LU_T alpha, const LU_T *A, int lda,
+                                          const LU_T *x, int incx, LU_T beta,
+                                          LU_T *y, int incy) {
+  LU_R(gemv)(lay == 102, trans - 111, m, n, alpha, A, lda, x, incx, beta, y,
+             incy);
+}
+#ifndef LU_COMPLEX
+__attribute__((noinline)) void LU_C(ger)(int lay, int m, int n, LU_T alpha,
+                                         const LU_T *x, int incx, const LU_T *y,
+                                         int incy, LU_T *A, int lda) {
+  LU_R(ger)(lay == 102, m, n, alpha, x, incx, y, incy, A, lda);
+}
+#endif
 __attribute__((noinline)) void LU_C(gemm)(int lay, int ta, int tb, int m, int n,
                                           int k, LU_T alpha, const LU_T *A,
                                           int lda, const LU_T *B, int ldb,
@@ -298,6 +367,17 @@ __attribute__((noinline)) void LU_C(laswp)(int lay, int n, LU_T *A, int lda,
 __attribute__((noinline)) void LU_C(getrf)(int lay, int m, int n, LU_T *A,
                                            int lda, int *ipiv, int *info) {
   LU_R(getrf)(lay == 102, m, n, A, lda, ipiv, info);
+}
+__attribute__((noinline)) void LU_C(getrs)(int lay, int trans, int n, int nrhs,
+                                           const LU_T *A, int lda,
+                                           const int *ipiv, LU_T *B, int ldb,
+                                           int *info) {
+  LU_R(getrs)(lay == 102, trans - 111, n, nrhs, A, lda, ipiv, B, ldb, info);
+}
+__attribute__((noinline)) void LU_C(gesv)(int lay, int n, int nrhs, LU_T *A,
+                                          int lda, int *ipiv, LU_T *B, int ldb,
+                                          int *info) {
+  LU_R(gesv)(lay == 102, n, nrhs, A, lda, ipiv, B, ldb, info);
 }
 #endif
 

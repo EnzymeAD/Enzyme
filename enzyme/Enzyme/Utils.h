@@ -2846,6 +2846,28 @@ void callGetrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
+/// Emits a call to a helper that subtracts dA X from dB, in the forward mode of
+/// gesv, given the n x nrhs solution X, with gemv if nrhs is one and gemm
+/// otherwise.
+/// \p args are [layout,] n, nrhs, dA, ldda, X, ldx, dB, lddb.
+void callGesvFwdSubB(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
+
+/// Emits a call to a helper that subtracts dB X^T from dA, in the reverse mode
+/// of gesv for real matrices, given the n x nrhs solution X, with ger if nrhs
+/// is one and gemm otherwise.
+/// \p args are [layout,] n, nrhs, dB, lddb, X, ldx, dA, ldda.
+void callGesvRevSubA(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     llvm::Value *cond = nullptr);
+
 /// Redirects the calls of \p F to the LAPACK routine getrs, which solves a
 /// linear system given the LU factorization of its matrix, to a function that
 /// calls the routines it consists of: the row interchanges of laswp, and two

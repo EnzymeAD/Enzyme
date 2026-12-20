@@ -153,8 +153,9 @@ class FirstUse<string var_> {
 // Forward mode only: emits its operands after the call being differentiated.
 def AfterPrimal;
 
-// Forward mode only: emits its operands if all of the arguments named in req
-// are active.
+// Emits its operands if all of the arguments named in req are active (both
+// statically and, when enabled, at runtime). In reverse mode, every Shadow
+// inside it must be of an argument in req or of the rule's own argument.
 class GuardedSeq<list<string> _req> {
   list<string> req = _req;
 }
@@ -331,6 +332,20 @@ class GetrfFwd<string _tmp> : BlasHelper<"callGetrfFwd"> {
 // adjoints of L and U, in place, into that of A, with the transposes of the
 // operations of GetrfFwd in the opposite order.
 class GetrfRev<string _tmp> : BlasHelper<"callGetrfRev"> {
+  string unused = _tmp;
+}
+
+// (GesvFwdSubB $layout, $n, $nrhs, (Shadow $A), $B, ldb, (Shadow $B)):
+// dB -= dA * X for the n x nrhs solution X of gesv, with gemv if nrhs is one
+// and gemm otherwise.
+class GesvFwdSubB<string _tmp> : BlasHelper<"callGesvFwdSubB"> {
+  string unused = _tmp;
+}
+
+// (GesvRevSubA $layout, $n, $nrhs, (Shadow $B), $B, ldb, (Shadow $A)):
+// dA -= dB * X^T for real matrices, with ger if nrhs is one and gemm
+// otherwise.
+class GesvRevSubA<string _tmp> : BlasHelper<"callGesvRevSubA"> {
   string unused = _tmp;
 }
 
@@ -951,7 +966,43 @@ def getrf: CallBlasPattern<(Op $layout, $m, $n, $A, $lda, $ipiv, $info),
                   )
                   >;
 
-// getrs, which solves op(A) X = B given the LU factorization of A, has no rule
-// here: lowerGetrs redirects its calls, in the function that is differentiated,
-// to a function that calls the laswp, and the trsv or trsm, that it consists
-// of.
+// op(A) X = B, given the factors and the pivots that getrf returns for A.
+// lowerGetrs redirects its calls, in the function that is differentiated, to a
+// function that calls the laswp, and the trsv or trsm, that it consists of:
+// this only declares it for the rules that call it.
+def getrs: CallBlasPattern<
+                  (Op $layout, $trans, $n, $nrhs, $A, $lda, $ipiv, $B, $ldb, $info),
+                  ["B"],
+                  [cblas_layout, trans, len, len, mld<["n", "n"]>, ivec<["n"]>,
+                   mld<["n", "nrhs"]>, info],
+                  [
+                    /* A */ (AssertingInactiveArg),
+                    /* B */ (AssertingInactiveArg)
+                  ]
+                  >;
+
+// A X = B: A is overwritten with L, below its diagonal, and U (P A = L U),
+// ipiv with the row interchanges, and B with X.
+// REV: dB := A^-T dB, then dA := (the adjoint of A given that of its factors,
+// as for getrf) - dB X^T.
+// FWD, after the primal: dB := A^-1 (dB - dA X), then dA is turned into the
+// tangents of L and U, as for getrf.
+let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
+def gesv: CallBlasPattern<
+                  (Op $layout, $n, $nrhs, $A, $lda, $ipiv, $B, $ldb, $info),
+                  ["A", "ipiv", "B"],
+                  [cblas_layout, len, len, mld<["n", "n"]>, ivec<["n"]>,
+                   mld<["n", "nrhs"]>, info],
+                  [
+                    /* A */ (Seq<[], []>
+                              (GetrfRev<""> $layout, $n, $n, $A, (ld $A, $lda, $n), $ipiv, (Shadow $A)),
+                              (GuardedSeq<["B"]>
+                                (GesvRevSubA<""> $layout, $n, $nrhs, (Shadow $B), $B, (ld $B, $ldb, $n), (Shadow $A)))),
+                    /* B */ (BlasCall<"getrs"> $layout, Char<"T">, $n, $nrhs, $A, (ld $A, $lda, $n), $ipiv, (Shadow $B), Alloca<1>)
+                  ],
+                  (AfterPrimal
+                    (GesvFwdSubB<""> $layout, $n, $nrhs, (Shadow $A), $B, (ld $B, $ldb, $n), (Shadow $B)),
+                    (BlasCall<"getrs"> $layout, Char<"N">, $n, $nrhs, $A, (ld $A, $lda, $n), $ipiv, (Shadow $B), Alloca<1>),
+                    (GetrfFwd<""> $layout, $n, $n, $A, (ld $A, $lda, $n), $ipiv, (Shadow $A))
+                  )
+                  >;

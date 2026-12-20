@@ -6116,6 +6116,124 @@ void callGetrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                 bundles, cond, /*forward=*/false);
 }
 
+/// Emits a call to the helper that subtracts dA X from dB, in the forward mode
+/// of gesv, or dB X^T from dA, in its reverse mode, given the n x nrhs
+/// solution X: U X or U X^T is subtracted from V.
+/// \p args are [layout,] n, nrhs, U, ldu, X, ldx, V, ldv.
+///
+/// This is a gemm, or the gemv or ger that is several times faster than it if
+/// there is a single right-hand side.
+static void callGesvSub(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                        Type *blasFPType, Type *blasIntType, Type *vecType,
+                        ArrayRef<Value *> args,
+                        ArrayRef<OperandBundleDef> bundles, Value *cond,
+                        bool forward) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 8 &&
+         "expected [layout,] n, nrhs, U, ldu, X, ldx, V, ldv");
+  assert(!abi.onDevice() && "gesv is not a cuBLAS routine");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 9> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadWrite, S});
+  Function *F = getOrInsertBlasHelper(
+      B, abi, forward ? "__enzyme_gesv_sub_b" : "__enzyme_gesv_sub_a", args,
+      bundles, cond, acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  LLVMContext &Ctx = F->getContext();
+  const char *names[] = {"n", "nrhs", "U", "ldu", "X", "ldx", "V", "ldv"};
+  for (unsigned i = 0; i < 8; i++)
+    F->getArg(off + i)->setName(names[i]);
+  Value *lead = off ? F->getArg(0) : nullptr;
+  if (lead)
+    lead->setName("layout");
+  Value *n = F->getArg(off);
+  Value *nrhs = F->getArg(off + 1);
+  Value *U = F->getArg(off + 2);
+  Value *ldu = F->getArg(off + 3);
+  Value *X = F->getArg(off + 4);
+  Value *ldx = F->getArg(off + 5);
+  Value *V = F->getArg(off + 6);
+  Value *ldv = F->getArg(off + 7);
+
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *vector = BasicBlock::Create(Ctx, "vector", F);
+  BasicBlock *matrix = BasicBlock::Create(Ctx, "matrix", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  IRBuilder<> WB(BasicBlock::Create(Ctx, "entry", F, work));
+  Value *zero = ConstantInt::get(abi.intType, 0);
+  Value *one = ConstantInt::get(abi.intType, 1);
+  Value *nVal = load_if_ref(WB, abi.intType, n, byRef);
+  Value *nrhsVal = load_if_ref(WB, abi.intType, nrhs, byRef);
+  // The leading dimension of the copy of an empty matrix is not valid.
+  Value *noRows = WB.CreateICmpSLE(nVal, zero);
+  Value *noCols = WB.CreateICmpSLE(nrhsVal, zero);
+  WB.CreateCondBr(WB.CreateOr(noRows, noCols), exit, work);
+
+  WB.SetInsertPoint(work);
+  Type *flagTy = byRef ? static_cast<Type *>(getInt8PtrTy(Ctx))
+                       : static_cast<Type *>(Type::getInt32Ty(Ctx));
+  Value *noTrans = abi.transArg(WB, flagTy, /*isTrans=*/false);
+  Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
+  Value *fpMinusOne = abi.fpArg(WB, -1.0, "fp.minus.one");
+  // The entries of a column are only contiguous if the matrix is not
+  // row-major.
+  Value *single = WB.CreateICmpEQ(nrhsVal, one, "single.rhs");
+  if (abi.cblas()) {
+    Value *colMajor =
+        WB.CreateICmpNE(lead, ConstantInt::get(lead->getType(), 101));
+    single = WB.CreateAnd(single, colMajor);
+  }
+  WB.CreateCondBr(single, vector, matrix);
+
+  WB.SetInsertPoint(vector);
+  Value *inc = abi.intArg(WB, one, "one");
+  if (forward) {
+    abi.call(WB, "gemv", 1, lead,
+             {noTrans, n, n, fpMinusOne, U, ldu, X, inc, fpOne, V, inc});
+  } else {
+    SmallVector<Value *, 10> gerArgs;
+    if (abi.cblas())
+      gerArgs.push_back(lead);
+    gerArgs.append({n, n, fpMinusOne, U, inc, X, inc, V, ldv});
+    abi.call(WB, "ger", 0, nullptr, gerArgs);
+  }
+  WB.CreateBr(exit);
+
+  WB.SetInsertPoint(matrix);
+  Value *opX = forward ? noTrans : abi.transArg(WB, flagTy, /*isTrans=*/true);
+  abi.call(WB, "gemm", 2, lead,
+           {noTrans, opX, n, forward ? nrhs : n, forward ? n : nrhs, fpMinusOne,
+            U, ldu, X, ldx, fpOne, V, ldv});
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callGesvFwdSubB(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                     Type *blasFPType, Type *blasIntType, Type *vecType,
+                     ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                     Value *cond) {
+  callGesvSub(B, blas, calledName, blasFPType, blasIntType, vecType, args,
+              bundles, cond, /*forward=*/true);
+}
+
+void callGesvRevSubA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                     Type *blasFPType, Type *blasIntType, Type *vecType,
+                     ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                     Value *cond) {
+  callGesvSub(B, blas, calledName, blasFPType, blasIntType, vecType, args,
+              bundles, cond, /*forward=*/false);
+}
+
 /// Returns a constant that holds \p C, to pass by reference. Unlike a stack
 /// slot, it leaves nothing to differentiate or to keep for the reverse pass.
 static Constant *getrsConstant(Module &M, Constant *C, const Twine &name) {
@@ -8600,7 +8718,7 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
       "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",
       "syrk",  "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf",
       "potrs", "copy",  "syr2k", "getrf", "getrs", "trtrs", "getri",
-      "symv",  "lacpy", "trsv",  "laswp",
+      "symv",  "lacpy", "trsv",  "laswp", "gesv",
   };
   static const char *floatType[] = {"s", "d", "c", "z"};
   static const char *prefixes[] = {"" /*Fortran*/, "cblas_"};

@@ -23,7 +23,7 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   bool lv23 = pattern.isBLASLevel2or3();
   os << "llvm::Constant* attribute_" << name
      << "(BlasInfo blas, llvm::Function *F) {\n";
-  os << "  if (!F->empty())\n";
+  os << "  if (!F->empty() || hasCustomRuleMetadata(F))\n";
   os << "    return F;\n";
   os << "  llvm::Type *fpType = blas.fpType(F->getContext());\n";
   os << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
@@ -241,7 +241,7 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
   os << "  auto name = getFuncName(&F);\n";
   os << "  auto changed = false;\n";
   os << "  auto blasMetaData = extractBLAS(name);\n";
-  os << "  if (F.empty() && blasMetaData) {\n";
+  os << "  if (F.empty() && blasMetaData && !hasCustomRuleMetadata(&F)) {\n";
   os << "    attributeBLAS(*blasMetaData, &F);\n";
   os << "    changed = true;\n";
   os << "  }\n";
