@@ -58,7 +58,9 @@ func.func @dchain(%x: memref<?xf32>, %dx: memref<?xf32>, %ub: index, %dseed: f32
 
 // Still exactly one cache, of the same f32 element type -- the slide is free.
 // CHECK-LABEL:   func.func private @diffechain(
-// CHECK:           %[[ALLOC:.*]] = memref.alloc(%arg2) : memref<?xf32>
+// CHECK-SAME:      %[[X:.*]]: memref<?xf32>, %[[DX:.*]]: memref<?xf32>, %[[UB:.*]]: index,
+// CHECK:           %[[N:.*]] = arith.maxsi %[[UB]], %c0 : index
+// CHECK:           %[[ALLOC:.*]] = memref.alloc(%[[N]]) : memref<?xf32>
 // CHECK-NOT:       memref.alloc
 // CHECK:           scf.for
 // The forward pass computes the whole chain and caches its LAST value, %c3 --
