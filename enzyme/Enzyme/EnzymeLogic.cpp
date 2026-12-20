@@ -6959,6 +6959,11 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   if (isAllocationFunction(funcName, TLI))
     return F;
 
+  // Julia may declare write barriers after the frontend marked the existing
+  // declarations nofree, so do not rely on the attribute.
+  if (isJuliaWriteBarrier(funcName))
+    return F;
+
   // clang-format off
   static const StringSet<> NoFreeDemangles = {
       "std::__u::basic_istream<char, std::__u::char_traits<char>>::~basic_istream()",
