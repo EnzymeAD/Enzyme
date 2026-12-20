@@ -261,20 +261,11 @@ LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
       if (gutils->isConstantValue(operand.get())) {
 
         if (allStored || contains(storedVals, operand.getOperandNumber())) {
-          if (auto ty =
-                  dyn_cast<AutoDiffTypeInterface>(operand.get().getType())) {
+          if (isa<AutoDiffTypeInterface>(operand.get().getType())) {
             // Zero for an immutable value; for a mutable value -- an
-            // inactive pointer -- the primal is its own shadow.
-            if (gutils->width != 1 && !ty.isMutable()) {
-              // In vector mode the op is cloned once per direction, each of
-              // which takes a zero of the operand's own type, not of its
-              // batched shadow type.
-              newOperands.push_back(
-                  ty.createNullValue(builder, orig->getLoc()));
-              continue;
-            }
-            // The shadow of a mutable value holds one value per direction.
-            inverted[newOperands.size()] = gutils->width != 1;
+            // inactive pointer -- the primal is its own shadow. Either way
+            // it is a shadow, holding one value per direction in vector mode.
+            inverted[newOperands.size()] = true;
             newOperands.push_back(oputils::inactiveStoredValueShadow(
                 orig, *gutils, operand.get(), builder));
             continue;
