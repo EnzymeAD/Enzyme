@@ -355,6 +355,11 @@ public:
 
     SmallVector<bool> operandsActive(forOp.getNumOperands() - 3, false);
     for (int i = 0, e = operandsActive.size(); i < e; ++i) {
+      // Mutable values carry shadow handles in the primal loop. Only
+      // immutable values carry additive adjoints through the reverse loop.
+      auto type = dyn_cast<AutoDiffTypeInterface>(forOp.getResult(i).getType());
+      if (type && type.isMutable())
+        continue;
       operandsActive[i] = !gutils->isConstantValue(op->getOperand(i + 3)) ||
                           !gutils->isConstantValue(op->getResult(i)) ||
                           !gutils->isConstantValue(yieldOp.getOperand(i));
@@ -495,7 +500,72 @@ public:
 
   LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
                                    MGradientUtilsReverse *gutils) const {
-    // auto forOp = cast<scf::ForOp>(op);
+    auto forOp = cast<scf::ForOp>(op);
+    auto oldYield = forOp.getBody()->getTerminator();
+    SmallVector<bool> shadowed;
+    for (auto [i, arg] : llvm::enumerate(forOp.getRegionIterArgs())) {
+      auto type = dyn_cast<AutoDiffTypeInterface>(arg.getType());
+      bool shadow = type && type.isMutable() &&
+                    (!gutils->isConstantValue(arg) ||
+                     !gutils->isConstantValue(forOp.getResult(i)));
+      shadowed.push_back(shadow);
+      if (!shadow)
+        continue;
+
+      // The reverse loop writes through these handles. Reusing an inactive
+      // primal as its own shadow would overwrite the original storage.
+      if (gutils->isConstantValue(forOp.getInitArgs()[i]) ||
+          gutils->isConstantValue(oldYield->getOperand(i)))
+        return forOp.emitOpError()
+               << "cannot differentiate mutable iter_arg #" << i
+               << " with mixed activity between its initial and yielded values";
+
+      // Cloning inserts shadow block arguments for active iter_args. A dead
+      // argument can still feed an active result when the trip count is zero.
+      if (gutils->isConstantValue(arg)) {
+        auto cloned = cast<BlockArgument>(gutils->getNewFromOriginal(arg));
+        cloned.getOwner()->insertArgument(cloned.getArgNumber() + 1,
+                                          gutils->getShadowType(arg.getType()),
+                                          arg.getLoc());
+      }
+    }
+    if (!llvm::is_contained(shadowed, true))
+      return success();
+
+    // Match the cloned body's argument order at entry and on the backedge.
+    auto withShadows = [&](ValueRange values) {
+      SmallVector<Value> result;
+      for (auto [arg, shadow] : llvm::zip_equal(values, shadowed)) {
+        result.push_back(gutils->getNewFromOriginal(arg));
+        if (shadow)
+          result.push_back(gutils->invertPointerM(arg, builder));
+      }
+      return result;
+    };
+    auto newOp = cast<scf::ForOp>(gutils->getNewFromOriginal(op));
+    auto replacement = scf::ForOp::create(
+        builder, op->getLoc(), newOp.getLowerBound(), newOp.getUpperBound(),
+        newOp.getStep(), withShadows(forOp.getInitArgs()),
+        /*bodyBuilder=*/nullptr, newOp.getUnsignedCmp());
+    preserveAttributesButCheckpointing(replacement, forOp);
+    replacement.getRegion().takeBody(newOp.getRegion());
+    replacement.getBody()->getTerminator()->setOperands(
+        withShadows(oldYield->getOperands()));
+
+    SmallVector<Value> results;
+    unsigned index = 0;
+    for (auto [result, shadow] :
+         llvm::zip_equal(forOp.getResults(), shadowed)) {
+      results.push_back(replacement.getResult(index++));
+      if (shadow) {
+        if (!gutils->isConstantValue(result))
+          gutils->setInvertedPointer(result, replacement.getResult(index));
+        ++index;
+      }
+    }
+    gutils->replaceOrigOpWith(op, results);
+    gutils->erase(newOp);
+    gutils->originalToNewFn.map(op, replacement.getOperation());
     return success();
   }
 };
