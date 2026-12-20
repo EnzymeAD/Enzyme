@@ -1227,62 +1227,32 @@ static SmallVector<Value> getPotentialIncomingValues(OpResult res) {
   Operation *owner = res.getOwner();
   SmallVector<Value> potentialSources;
 
-  auto resultNo = res.getResultNumber();
-
   if (auto iface = dyn_cast<ADDataFlowOpInterface>(owner)) {
     for (auto val : iface.getPotentialIncomingValuesRes(res))
       potentialSources.push_back(val);
     return potentialSources;
   } else if (auto iface = dyn_cast<RegionBranchOpInterface>(owner)) {
-    SmallVector<RegionSuccessor> successors;
-    iface.getSuccessorRegions(RegionBranchPoint::parent(), successors);
-    for (auto &succ : successors) {
-      if (!succ.isOperation())
-        continue;
-      auto successorOperands =
-          llvm::to_vector(iface.getEntrySuccessorOperands(succ));
-
-      if (successorOperands.size() != owner->getNumResults()) {
-        llvm::errs() << *owner << "\n";
-      }
-      assert(successorOperands.size() == owner->getNumResults() &&
-             "expected all results to be populated with incoming operands");
-
-      potentialSources.push_back(successorOperands[resultNo]);
-    }
-  } else {
-    // assume all inputs potentially flow into all op results
-    for (auto operand : owner->getOperands()) {
-      potentialSources.push_back(operand);
-    }
-  }
-
-  for (Region &region : owner->getRegions()) {
-    for (Block &block : region) {
-      // TODO: MLIR blocks without terminator?
-      if (auto iface = dyn_cast<RegionBranchTerminatorOpInterface>(
-              block.getTerminator())) {
-        // TODO: the interface may also tell us which regions are allowed to
-        // yield parent op results, and which only branch to other regions.
-        auto successorOperands =
-            llvm::to_vector(iface.getSuccessorOperands(RegionSuccessor(owner)));
-        // TODO: understand/document the assumption of how operands flow.
-
-        if (successorOperands.size() != owner->getNumResults()) {
-          llvm::errs() << *owner << "\n";
-        }
-        assert(successorOperands.size() == owner->getNumResults() &&
-               "expected all results to be populated with yielded "
-               "terminator operands");
-        potentialSources.push_back(successorOperands[resultNo]);
-      } else {
-        // assume all terminator operands  potentially flow into op results
-        for (Value v : block.getTerminator()->getOperands())
-          potentialSources.push_back(v);
+    // Only predecessors of the exit can supply a result. For instance,
+    // scf.condition forwards the results of scf.while, whereas scf.yield
+    // feeds the next iteration and may have a different arity.
+    RegionSuccessor exit(owner);
+    for (auto [index, input] :
+         llvm::enumerate(iface.getSuccessorInputs(exit))) {
+      if (input == res) {
+        iface.getPredecessorValues(exit, index, potentialSources);
+        return potentialSources;
       }
     }
   }
 
+  // Without a modeled result edge, conservatively consider all operands.
+  // There is no positional correspondence with a particular terminator.
+  llvm::append_range(potentialSources, owner->getOperands());
+  for (Region &region : owner->getRegions())
+    for (Block &block : region)
+      if (block.mightHaveTerminator())
+        llvm::append_range(potentialSources,
+                           block.getTerminator()->getOperands());
   return potentialSources;
 }
 
