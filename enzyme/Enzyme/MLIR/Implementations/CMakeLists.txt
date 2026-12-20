@@ -34,6 +34,10 @@ set(LLVM_TARGET_DEFINITIONS MemRefDerivatives.td)
 enzyme_tablegen(MemRefDerivatives.inc -gen-mlir-derivatives)
 add_public_tablegen_target(MemRefDerivativesIncGen)
 
+set(LLVM_TARGET_DEFINITIONS TensorDerivatives.td)
+enzyme_tablegen(TensorDerivatives.inc -gen-mlir-derivatives)
+add_public_tablegen_target(TensorDerivativesIncGen)
+
 set(LLVM_TARGET_DEFINITIONS ComplexDerivatives.td)
 enzyme_tablegen(ComplexDerivatives.inc -gen-mlir-derivatives)
 add_public_tablegen_target(ComplexDerivativesIncGen)
@@ -82,6 +86,7 @@ add_mlir_library(
   SCFDerivativesIncGen
   CFDerivativesIncGen
   MemRefDerivativesIncGen
+  TensorDerivativesIncGen
   MathDerivativesIncGen
   EnzymeDerivativesIncGen
   MLIREnzymeEnumsIncGen
