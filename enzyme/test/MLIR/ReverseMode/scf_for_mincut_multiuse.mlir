@@ -62,7 +62,9 @@ func.func @dreduce(%x: memref<?xf32>, %dx: memref<?xf32>, %ub: index, %dseed: f3
 
 // Exactly one cache is allocated (for `a`); there is no second alloc.
 // CHECK-LABEL:   func.func private @differeduce(
-// CHECK:           %[[ALLOC:.*]] = memref.alloc(%arg2) : memref<?xf32>
+// CHECK-SAME:      %[[X:.*]]: memref<?xf32>, %[[DX:.*]]: memref<?xf32>, %[[UB:.*]]: index,
+// CHECK:           %[[N:.*]] = arith.maxsi %[[UB]], %c0 : index
+// CHECK:           %[[ALLOC:.*]] = memref.alloc(%[[N]]) : memref<?xf32>
 // CHECK-NOT:       memref.alloc
 // CHECK:           scf.for
 // The single cached value is `a` itself (the load), stored once per iteration.
