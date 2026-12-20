@@ -148,6 +148,11 @@ def DifferentiateWrapperPass : Pass<"enzyme-wrap"> {
       /*default=*/"",
       /*description=*/"Output function to differentiate"
     >,
+    ListOption<
+      "deadShadowArgs", "dead-shadow-args", "int64_t",
+      "Original zero-based argument indices whose shadow storage is disjoint "
+      "from all other accesses and unobserved on return (combined reverse only)"
+    >,
     Option<
       /*C++ variable name=*/"mode",
       /*CLI argument=*/"mode",

@@ -217,6 +217,7 @@ public:
     bool omp;
     bool strongZero;
     bool MarkReadonly;
+    const std::vector<bool> deadShadowArgs;
 
     inline bool operator<(const MReverseCacheKey &rhs) const {
       if (todiff < rhs.todiff)
@@ -301,9 +302,7 @@ public:
         return true;
       if (rhs.MarkReadonly < MarkReadonly)
         return false;
-
-      // equal
-      return false;
+      return deadShadowArgs < rhs.deadShadowArgs;
     }
   };
 
@@ -324,16 +323,15 @@ public:
                     void *augmented, bool omp, llvm::StringRef postpasses,
                     bool verifyPostPasses, bool strongZero);
 
-  FunctionOpInterface
-  CreateReverseDiff(FunctionOpInterface fn, std::vector<DIFFE_TYPE> retType,
-                    std::vector<DIFFE_TYPE> constants, MTypeAnalysis &TA,
-                    std::vector<bool> returnPrimals,
-                    std::vector<bool> returnShadows, DerivativeMode mode,
-                    bool freeMemory, bool atomicAdd, size_t width,
-                    mlir::Type addedType, MFnTypeInfo type_args,
-                    std::vector<bool> overwritten_args, void *augmented,
-                    bool omp, llvm::StringRef postpasses, bool verifyPostPasses,
-                    bool strongZero, bool markReadonly);
+  FunctionOpInterface CreateReverseDiff(
+      FunctionOpInterface fn, std::vector<DIFFE_TYPE> retType,
+      std::vector<DIFFE_TYPE> constants, MTypeAnalysis &TA,
+      std::vector<bool> returnPrimals, std::vector<bool> returnShadows,
+      DerivativeMode mode, bool freeMemory, bool atomicAdd, size_t width,
+      mlir::Type addedType, MFnTypeInfo type_args,
+      std::vector<bool> overwritten_args, void *augmented, bool omp,
+      llvm::StringRef postpasses, bool verifyPostPasses, bool strongZero,
+      bool markReadonly, std::vector<bool> deadShadowArgs = {});
 
   void
   initializeShadowValues(SmallVector<mlir::Block *> &dominatorToposortBlocks,
