@@ -18,13 +18,12 @@
 
 #include "mlir/Analysis/AliasAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 
@@ -36,7 +35,6 @@ namespace enzyme {
 } // namespace enzyme
 } // namespace mlir
 
-namespace {
 constexpr static llvm::StringLiteral kFnAttrsName = "fn_attrs";
 
 static StringRef getFunctionTypeAttrName(Operation *operation) {
@@ -94,6 +92,7 @@ static void deserializeFunctionAttributes(DiffRegionOp op,
   outlinedFunc->setAttrs(fnAttrs);
 }
 
+namespace {
 struct InlineEnzymeAutoDiff : public OpRewritePattern<enzyme::AutoDiffOp> {
   using OpRewritePattern<enzyme::AutoDiffOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(enzyme::AutoDiffOp op,
@@ -150,6 +149,7 @@ struct InlineEnzymeForwardDiff
     return success();
   }
 };
+} // namespace
 
 // Based on
 // https://github.com/llvm/llvm-project/blob/665da0a1649814471739c41a702e0e9447316b20/mlir/lib/Dialect/GPU/Transforms/KernelOutlining.cpp
@@ -242,8 +242,8 @@ static bool isMutableBuffer(Type type) {
   return isa<BaseMemRefType, LLVM::LLVMPointerType>(type);
 }
 
-// LocalAliasAnalysis can report MustAlias for different subviews of the same
-// allocation. Substitution also requires identical offsets, sizes and strides.
+/// Check that two buffers have the same offsets, sizes and strides.
+/// LocalAliasAnalysis can report MustAlias for different subviews.
 static bool sameView(Value lhs, Value rhs) {
   while (auto cast = lhs.getDefiningOp<memref::CastOp>())
     lhs = cast.getSource();
@@ -257,6 +257,7 @@ static bool sameView(Value lhs, Value rhs) {
              a, b, OperationEquivalence::Flags::IgnoreLocations);
 }
 
+namespace {
 struct RegionBuffer {
   Value view;
   SmallVector<Value> captures;
@@ -265,8 +266,8 @@ struct RegionBuffer {
   bool written = false;
   bool escapes = false;
 
-  // Follow views made inside the region. Effects on a view of a block
-  // argument belong to its incoming buffer, just like direct captured uses.
+  /// Collect effects on the buffer through both direct uses and views
+  /// created inside the region.
   LogicalResult collectEffects(Operation *regionOp, Value root) {
     SmallVector<Value> worklist{root};
     while (!worklist.empty()) {
@@ -315,9 +316,10 @@ struct RegionBuffer {
     return success();
   }
 };
+} // namespace
 
-// Plan all substitutions before allocating shadows. Each distinct mutable
-// view has one activity, even when reached through multiple SSA values.
+/// Plan substitutions before allocating shadows. All captures of the same
+/// mutable view share one activity.
 static LogicalResult planBufferCaptures(Operation *op, Region &body,
                                         ValueRange inputs,
                                         ArrayRef<enzyme::Activity> activities,
@@ -536,9 +538,9 @@ static FailureOr<func::FuncOp> outlineAutoDiffFunc(
   return outlinedFunc;
 }
 
-LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
-                                          StringRef funcName,
-                                          OpBuilder &builder) {
+static LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
+                                                 StringRef funcName,
+                                                 OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
   builder.setInsertionPointAfter(op->getParentOfType<SymbolOpInterface>());
 
@@ -591,9 +593,9 @@ LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
   return success();
 }
 
-LogicalResult outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
-                                             StringRef funcName,
-                                             OpBuilder &builder) {
+static LogicalResult
+outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
+                               StringRef funcName, OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
   builder.setInsertionPointAfter(op->getParentOfType<SymbolOpInterface>());
 
@@ -625,6 +627,7 @@ LogicalResult outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
   return success();
 }
 
+namespace {
 struct InlineEnzymeIntoRegion
     : public enzyme::impl::InlineEnzymeIntoRegionPassBase<
           InlineEnzymeIntoRegion> {

@@ -177,17 +177,17 @@ func.func @dsquare(%arg0: f64, %arg1: f64) -> f64 {
   return %0 : f64
 }
 
+// CHECK-LABEL: func.func @dsquare(
+// CHECK-SAME: %[[X:.*]]: f64, %[[SEED:.*]]: f64) -> f64
+// CHECK-NEXT: %[[D:.*]] = enzyme.autodiff @dsquare_to_diff0(%[[X]], %[[X]], %[[SEED]])
+// CHECK-SAME: <activity = [#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]> : (f64, f64, f64) -> f64
+// CHECK-NEXT: return %[[D]] : f64
+// CHECK-LABEL: func.func private @dsquare_to_diff0(
+// CHECK-SAME: %[[PRIMAL:.*]]: f64, %[[CAPTURE:.*]]: f64) -> f64
+// CHECK-NEXT: %[[PRODUCT:.*]] = arith.mulf %[[CAPTURE]], %[[PRIMAL]] : f64
+// CHECK-NEXT: return %[[PRODUCT]] : f64
 
-// CHECK:  func.func @dsquare(%arg0: f64, %arg1: f64) -> f64 {
-// CHECK-NEXT:    %0 = enzyme.autodiff @dsquare_to_diff0(%arg0, %arg0, %arg1) <activity = [#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]> : (f64, f64, f64) -> f64
-// CHECK-NEXT:    return %0 : f64
-// CHECK-NEXT:  }
-// CHECK:  func.func private @dsquare_to_diff0(%arg0: f64, %arg1: f64) -> f64 {
-// CHECK-NEXT:    %0 = arith.mulf %arg1, %arg0 : f64
-// CHECK-NEXT:    return %0 : f64
-// CHECK-NEXT:  }
-
-// ----- 
+// -----
 
 func.func @dsquare_fwd(%arg0: f64, %arg1: f64) -> f64 {
   %0 = enzyme.fwddiff_region(%arg0, %arg1) {
@@ -198,15 +198,15 @@ func.func @dsquare_fwd(%arg0: f64, %arg1: f64) -> f64 {
   return %0 : f64
 }
 
-
-// CHECK: func.func @dsquare_fwd(%arg0: f64, %arg1: f64) -> f64 {
-// CHECK-NEXT:   %0 = enzyme.fwddiff @dsquare_fwd_to_fwddiff0(%arg0, %arg1, %arg0) <activity = [#enzyme.activity<enzyme_dup>, #enzyme.activity<enzyme_const>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]> : (f64, f64, f64) -> f64
-// CHECK-NEXT:   return %0 : f64
-// CHECK-NEXT: }
-// CHECK: func.func private @dsquare_fwd_to_fwddiff0(%arg0: f64, %arg1: f64) -> f64 {
-// CHECK-NEXT:   %0 = arith.mulf %arg1, %arg0 : f64
-// CHECK-NEXT:   return %0 : f64
-// CHECK-NEXT: }
+// CHECK-LABEL: func.func @dsquare_fwd(
+// CHECK-SAME: %[[X:.*]]: f64, %[[SEED:.*]]: f64) -> f64
+// CHECK-NEXT: %[[D:.*]] = enzyme.fwddiff @dsquare_fwd_to_fwddiff0(%[[X]], %[[SEED]], %[[X]])
+// CHECK-SAME: <activity = [#enzyme.activity<enzyme_dup>, #enzyme.activity<enzyme_const>], ret_activity = [#enzyme.activity<enzyme_dupnoneed>]> : (f64, f64, f64) -> f64
+// CHECK-NEXT: return %[[D]] : f64
+// CHECK-LABEL: func.func private @dsquare_fwd_to_fwddiff0(
+// CHECK-SAME: %[[PRIMAL:.*]]: f64, %[[CAPTURE:.*]]: f64) -> f64
+// CHECK-NEXT: %[[PRODUCT:.*]] = arith.mulf %[[CAPTURE]], %[[PRIMAL]] : f64
+// CHECK-NEXT: return %[[PRODUCT]] : f64
 
 // -----
 
