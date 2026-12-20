@@ -23,72 +23,73 @@ func.func @reduce_sum(%buf: memref<10xf64>) -> f64 {
   return %sum : f64
 }
 
-// CHECK:  func.func @reduce_sum(%arg0: memref<10xf64>, %arg1: memref<10xf64>, %arg2: f64) {
-// CHECK-NEXT:    %c9 = arith.constant 9 : index
-// CHECK-NEXT:    %c4 = arith.constant 4 : index
-// CHECK-NEXT:    %c3 = arith.constant 3 : index
-// CHECK-NEXT:    %c1 = arith.constant 1 : index
-// CHECK-NEXT:    %c0 = arith.constant 0 : index
-// CHECK-NEXT:    %cst = arith.constant 0.000000e+00 : f64
-// CHECK-NEXT:    %alloc = memref.alloc() : memref<4x10xf64>
-// CHECK-NEXT:    %alloc_0 = memref.alloc() : memref<4xf64>
-// CHECK-NEXT:    %0 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %cst) -> (f64) {
-// CHECK-NEXT:      %2 = arith.muli %arg3, %c3 : index
-// CHECK-NEXT:      %3 = arith.cmpi eq, %2, %c9 : index
-// CHECK-NEXT:      %4 = arith.select %3, %c1, %c3 : index
-// CHECK-NEXT:      %subview = memref.subview %alloc[%arg3, 0] [1, 10] [1, 1] : memref<4x10xf64> to memref<10xf64, strided<[1], offset: ?>>
-// CHECK-NEXT:      memref.copy %arg0, %subview : memref<10xf64> to memref<10xf64, strided<[1], offset: ?>>
-// CHECK-NEXT:      %5 = scf.for %arg5 = %c0 to %4 step %c1 iter_args(%arg6 = %arg4) -> (f64) {
-// CHECK-NEXT:        %6 = arith.addi %2, %arg5 : index
-// CHECK-NEXT:        %7 = memref.load %arg0[%6] : memref<10xf64>
-// CHECK-NEXT:        %8 = arith.addf %arg6, %7 : f64
-// CHECK-NEXT:        memref.store %8, %arg0[%c0] : memref<10xf64>
-// CHECK-NEXT:        scf.yield %8 : f64
+// CHECK:  func.func @reduce_sum(%[[buf:.+]]: memref<10xf64>, %[[shadow:.+]]: memref<10xf64>, %[[dres:.+]]: f64) {
+// CHECK-NEXT:    %[[c9:.+]] = arith.constant 9 : index
+// CHECK-NEXT:    %[[c4:.+]] = arith.constant 4 : index
+// CHECK-NEXT:    %[[c3:.+]] = arith.constant 3 : index
+// CHECK-NEXT:    %[[c1:.+]] = arith.constant 1 : index
+// CHECK-NEXT:    %[[c0:.+]] = arith.constant 0 : index
+// CHECK-NEXT:    %[[zero:.+]] = arith.constant 0.000000e+00 : f64
+// CHECK-NEXT:    %[[clones:.+]] = memref.alloc() : memref<4x10xf64>
+// CHECK-NEXT:    %[[states:.+]] = memref.alloc() : memref<4xf64>
+// CHECK-NEXT:    %[[forward:.+]] = scf.for %[[segment:.+]] = %[[c0]] to %[[c4]] step %[[c1]] iter_args(%[[state:.+]] = %[[zero]]) -> (f64) {
+// CHECK-NEXT:      %[[base:.+]] = arith.muli %[[segment]], %[[c3]] : index
+// CHECK-NEXT:      %[[isFinal:.+]] = arith.cmpi eq, %[[base]], %[[c9]] : index
+// CHECK-NEXT:      %[[length:.+]] = arith.select %[[isFinal]], %[[c1]], %[[c3]] : index
+// CHECK-NEXT:      %[[clone:.+]] = memref.subview %[[clones]][%[[segment]], 0] [1, 10] [1, 1] : memref<4x10xf64> to memref<10xf64, strided<[1], offset: ?>>
+// CHECK-NEXT:      memref.copy %[[buf]], %[[clone]] : memref<10xf64> to memref<10xf64, strided<[1], offset: ?>>
+// CHECK-NEXT:      %[[inner:.+]] = scf.for %[[iv:.+]] = %[[c0]] to %[[length]] step %[[c1]] iter_args(%[[carry:.+]] = %[[state]]) -> (f64) {
+// CHECK-NEXT:        %[[offset:.+]] = arith.addi %[[base]], %[[iv]] : index
+// CHECK-NEXT:        %[[value:.+]] = memref.load %[[buf]][%[[offset]]] : memref<10xf64>
+// CHECK-NEXT:        %[[next:.+]] = arith.addf %[[carry]], %[[value]] : f64
+// CHECK-NEXT:        memref.store %[[next]], %[[buf]][%[[c0]]] : memref<10xf64>
+// CHECK-NEXT:        scf.yield %[[next]] : f64
 // CHECK-NEXT:      } {enzyme.disable_mincut = true}
-// CHECK-NEXT:      memref.store %arg4, %alloc_0[%arg3] : memref<4xf64>
-// CHECK-NEXT:      scf.yield %5 : f64
+// CHECK-NEXT:      memref.store %[[state]], %[[states]][%[[segment]]] : memref<4xf64>
+// CHECK-NEXT:      scf.yield %[[inner]] : f64
 // CHECK-NEXT:    } {enzyme.disable_mincut = true}
-// CHECK-NEXT:    %1 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %arg2) -> (f64) {
-// CHECK-NEXT:      %2 = arith.subi %c3, %arg3 : index
-// CHECK-NEXT:      %subview = memref.subview %alloc[%2, 0] [1, 10] [1, 1] : memref<4x10xf64> to memref<10xf64, strided<[1], offset: ?>>
-// CHECK-NEXT:      %3 = arith.subi %c3, %arg3 : index
-// CHECK-NEXT:      %4 = arith.muli %3, %c3 : index
-// CHECK-NEXT:      %5 = arith.cmpi eq, %4, %c9 : index
-// CHECK-NEXT:      %6 = arith.select %5, %c1, %c3 : index
-// CHECK-NEXT:      %7 = memref.load %alloc_0[%2] : memref<4xf64>
-// CHECK-NEXT:      %alloc_1 = memref.alloc(%6) : memref<?xmemref<10xf64>>
-// CHECK-NEXT:      %alloc_2 = memref.alloc(%6) : memref<?xindex>
-// CHECK-NEXT:      %alloc_3 = memref.alloc(%6) : memref<?xindex>
-// CHECK-NEXT:      %8 = scf.for %arg5 = %c0 to %6 step %c1 iter_args(%arg6 = %7) -> (f64) {
-// CHECK-NEXT:        %10 = arith.addi %4, %arg5 : index
-// CHECK-NEXT:        enzyme.store %10, %alloc_2[%arg5] ([%6]) : memref<?xindex>
-// CHECK-NEXT:        %11 = memref.load %subview[%10] : memref<10xf64, strided<[1], offset: ?>>
-// CHECK-NEXT:        %12 = arith.addf %arg6, %11 : f64
-// CHECK-NEXT:        enzyme.store %arg1, %alloc_1[%arg5] ([%6]) : memref<?xmemref<10xf64>>
-// CHECK-NEXT:        enzyme.store %c0, %alloc_3[%arg5] ([%6]) : memref<?xindex>
-// CHECK-NEXT:        memref.store %12, %subview[%c0] : memref<10xf64, strided<[1], offset: ?>>
-// CHECK-NEXT:        scf.yield %12 : f64
+// CHECK-NEXT:    %[[reverse:.+]] = scf.for %[[revIv:.+]] = %[[c0]] to %[[c4]] step %[[c1]] iter_args(%[[dstate:.+]] = %[[dres]]) -> (f64) {
+// CHECK-NEXT:      %[[checkpoint:.+]] = arith.subi %[[c3]], %[[revIv]] : index
+// CHECK-NEXT:      %[[restoredBuf:.+]] = memref.subview %[[clones]][%[[checkpoint]], 0] [1, 10] [1, 1] : memref<4x10xf64> to memref<10xf64, strided<[1], offset: ?>>
+// CHECK-NEXT:      %[[revSegment:.+]] = arith.subi %[[c3]], %[[revIv]] : index
+// CHECK-NEXT:      %[[revBase:.+]] = arith.muli %[[revSegment]], %[[c3]] : index
+// CHECK-NEXT:      %[[revFinal:.+]] = arith.cmpi eq, %[[revBase]], %[[c9]] : index
+// CHECK-NEXT:      %[[revLength:.+]] = arith.select %[[revFinal]], %[[c1]], %[[c3]] : index
+// CHECK-NEXT:      %[[restored:.+]] = memref.load %[[states]][%[[checkpoint]]] : memref<4xf64>
+// CHECK-NEXT:      %[[replayCount:.+]] = arith.maxsi %[[revLength]], %[[c0]] : index
+// CHECK-NEXT:      %[[buffers:.+]] = memref.alloc(%[[replayCount]]) : memref<?xmemref<10xf64>>
+// CHECK-NEXT:      %[[sources:.+]] = memref.alloc(%[[replayCount]]) : memref<?xindex>
+// CHECK-NEXT:      %[[destinations:.+]] = memref.alloc(%[[replayCount]]) : memref<?xindex>
+// CHECK-NEXT:      %[[replay:.+]] = scf.for %[[replayIv:.+]] = %[[c0]] to %[[revLength]] step %[[c1]] iter_args(%[[replayState:.+]] = %[[restored]]) -> (f64) {
+// CHECK-NEXT:        %[[idx:.+]] = arith.addi %[[revBase]], %[[replayIv]] : index
+// CHECK-NEXT:        enzyme.store %[[idx]], %[[sources]][%[[replayIv]]] ([%[[replayCount]]]) : memref<?xindex>
+// CHECK-NEXT:        %[[val:.+]] = memref.load %[[restoredBuf]][%[[idx]]] : memref<10xf64, strided<[1], offset: ?>>
+// CHECK-NEXT:        %[[sum:.+]] = arith.addf %[[replayState]], %[[val]] : f64
+// CHECK-NEXT:        enzyme.store %[[shadow]], %[[buffers]][%[[replayIv]]] ([%[[replayCount]]]) : memref<?xmemref<10xf64>>
+// CHECK-NEXT:        enzyme.store %[[c0]], %[[destinations]][%[[replayIv]]] ([%[[replayCount]]]) : memref<?xindex>
+// CHECK-NEXT:        memref.store %[[sum]], %[[restoredBuf]][%[[c0]]] : memref<10xf64, strided<[1], offset: ?>>
+// CHECK-NEXT:        scf.yield %[[sum]] : f64
 // CHECK-NEXT:      } {enzyme.disable_mincut = true}
-// CHECK-NEXT:      %9 = scf.for %arg5 = %c0 to %6 step %c1 iter_args(%arg6 = %arg4) -> (f64) {
-// CHECK-NEXT:        %10 = arith.subi %6, %c1 : index
-// CHECK-NEXT:        %11 = arith.subi %10, %arg5 : index
-// CHECK-NEXT:        %12 = enzyme.load %alloc_1[%11] ([%6]) : memref<?xmemref<10xf64>>
-// CHECK-NEXT:        %13 = enzyme.load %alloc_3[%11] ([%6]) : memref<?xindex>
-// CHECK-NEXT:        %14 = memref.load %12[%13] : memref<10xf64>
-// CHECK-NEXT:        %15 = arith.addf %arg6, %14 fastmath<fast> : f64
-// CHECK-NEXT:        memref.store %cst, %12[%13] : memref<10xf64>
-// CHECK-NEXT:        %16 = enzyme.load %alloc_2[%11] ([%6]) : memref<?xindex>
-// CHECK-NEXT:        %17 = memref.load %12[%16] : memref<10xf64>
-// CHECK-NEXT:        %18 = arith.addf %17, %15 fastmath<fast> : f64
-// CHECK-NEXT:        memref.store %18, %12[%16] : memref<10xf64>
-// CHECK-NEXT:        scf.yield %15 : f64
+// CHECK-NEXT:      %[[adjCount:.+]] = arith.maxsi %[[revLength]], %[[c0]] : index
+// CHECK-NEXT:      %[[adj:.+]] = scf.for %[[adjIv:.+]] = %[[c0]] to %[[revLength]] step %[[c1]] iter_args(%[[dcarry:.+]] = %[[dstate]]) -> (f64) {
+// CHECK-NEXT:        %[[last:.+]] = arith.subi %[[adjCount]], %[[c1]] : index
+// CHECK-NEXT:        %[[slot:.+]] = arith.subi %[[last]], %[[adjIv]] : index
+// CHECK-NEXT:        %[[dbuf:.+]] = enzyme.load %[[buffers]][%[[slot]]] ([%[[adjCount]]]) : memref<?xmemref<10xf64>>
+// CHECK-NEXT:        %[[dst:.+]] = enzyme.load %[[destinations]][%[[slot]]] ([%[[adjCount]]]) : memref<?xindex>
+// CHECK-NEXT:        %[[seed:.+]] = memref.load %[[dbuf]][%[[dst]]] : memref<10xf64>
+// CHECK-NEXT:        %[[dsum:.+]] = arith.addf %[[dcarry]], %[[seed]] fastmath<fast> : f64
+// CHECK-NEXT:        memref.store %[[zero]], %[[dbuf]][%[[dst]]] : memref<10xf64>
+// CHECK-NEXT:        %[[src:.+]] = enzyme.load %[[sources]][%[[slot]]] ([%[[adjCount]]]) : memref<?xindex>
+// CHECK-NEXT:        %[[dval:.+]] = memref.load %[[dbuf]][%[[src]]] : memref<10xf64>
+// CHECK-NEXT:        %[[acc:.+]] = arith.addf %[[dval]], %[[dsum]] fastmath<fast> : f64
+// CHECK-NEXT:        memref.store %[[acc]], %[[dbuf]][%[[src]]] : memref<10xf64>
+// CHECK-NEXT:        scf.yield %[[dsum]] : f64
 // CHECK-NEXT:      } {enzyme.disable_mincut = true}
-// CHECK-NEXT:      memref.dealloc %alloc_3 : memref<?xindex>
-// CHECK-NEXT:      memref.dealloc %alloc_2 : memref<?xindex>
-// CHECK-NEXT:      memref.dealloc %alloc_1 : memref<?xmemref<10xf64>>
-// CHECK-NEXT:      scf.yield %9 : f64
+// CHECK-NEXT:      memref.dealloc %[[destinations]] : memref<?xindex>
+// CHECK-NEXT:      memref.dealloc %[[sources]] : memref<?xindex>
+// CHECK-NEXT:      memref.dealloc %[[buffers]] : memref<?xmemref<10xf64>>
+// CHECK-NEXT:      scf.yield %[[adj]] : f64
 // CHECK-NEXT:    } {enzyme.disable_mincut = true}
-// CHECK-NEXT:    memref.dealloc %alloc_0 : memref<4xf64>
-// CHECK-NEXT:    memref.dealloc %alloc : memref<4x10xf64>
+// CHECK-NEXT:    memref.dealloc %[[states]] : memref<4xf64>
+// CHECK-NEXT:    memref.dealloc %[[clones]] : memref<4x10xf64>
 // CHECK-NEXT:    return
-// CHECK-NEXT:  }
