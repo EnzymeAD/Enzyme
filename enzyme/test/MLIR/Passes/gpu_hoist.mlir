@@ -25,13 +25,15 @@ func.func @test_gpu_hoist(%ub_outer: index, %ub_inner: index, %val: f32) {
 // CHECK: func.func @test_gpu_hoist(%[[ARG0:.+]]: index, %[[ARG1:.+]]: index, %[[VAL:.+]]: f32) {
 // CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
 // CHECK-DAG:   %[[C1:.+]] = arith.constant 1 : index
-// CHECK-DAG:   %[[ALLOC:.+]] = gpu.alloc{{ *}}(%[[ARG0]], %[[ARG1]]) : memref<?x?xf32, 1>
+// CHECK:       %[[SIZE:.+]] = arith.maxsi %[[ARG0]], %[[C0]] : index
+// CHECK-NEXT:  %[[ALLOC:.+]] = gpu.alloc{{ *}}(%[[SIZE]], %[[ARG1]]) : memref<?x?xf32, 1>
 // CHECK-NEXT:  scf.for %[[IV2:.+]] = %[[C0]] to %[[ARG0]] step %[[C1]] {
 // CHECK-NEXT:    %[[SUBVIEW1:.+]] = memref.subview %[[ALLOC]][%[[IV2]], 0] [1, %[[ARG1]]] [1, 1] : memref<?x?xf32, 1> to memref<?xf32, strided<[1], offset: ?>, 1>
 // CHECK-NEXT:    memref.store %[[VAL]], %[[SUBVIEW1]][%[[C0]]] : memref<?xf32, strided<[1], offset: ?>, 1>
 // CHECK-NEXT:  }
+// CHECK-NEXT:  %[[REV_SIZE:.+]] = arith.maxsi %[[ARG0]], %[[C0]] : index
 // CHECK-NEXT:  scf.for %[[IV_REV:.+]] = %[[C0]] to %[[ARG0]] step %[[C1]] {
-// CHECK-NEXT:    %[[REV_IV:.+]] = arith.subi %[[ARG0]], %[[C1]] : index
+// CHECK-NEXT:    %[[REV_IV:.+]] = arith.subi %[[REV_SIZE]], %[[C1]] : index
 // CHECK-NEXT:    %[[IDX:.+]] = arith.subi %[[REV_IV]], %[[IV_REV]] : index
 // CHECK-NEXT:    %[[DIM:.+]] = memref.dim %[[ALLOC]], %[[C1]] : memref<?x?xf32, 1>
 // CHECK-NEXT:    %[[SUBVIEW2:.+]] = memref.subview %[[ALLOC]][%[[IDX]], 0] [1, %[[DIM]]] [1, 1] : memref<?x?xf32, 1> to memref<?xf32, strided<[1], offset: ?>, 1>

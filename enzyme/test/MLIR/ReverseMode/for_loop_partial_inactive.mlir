@@ -30,15 +30,17 @@ func.func @dsome_res_inactive(%x: f32, %ub: index, %dr: f32) -> (f32) {
 // CHECK:           %[[CONSTANT_1:.*]] = arith.constant 1 : index
 // CHECK:           %[[CONSTANT_2:.*]] = arith.constant 0 : index
 // CHECK:           %[[CONSTANT_3:.*]] = arith.constant 0.000000e+00 : f32
-// CHECK:           %[[ALLOC_0:.*]] = memref.alloc(%[[ARG1]]) : memref<?xf32>
+// CHECK:           %[[N:.*]] = arith.maxsi %[[ARG1]], %[[CONSTANT_2]] : index
+// CHECK:           %[[ALLOC_0:.*]] = memref.alloc(%[[N]]) : memref<?xf32>
 // CHECK:           %[[FOR_0:.*]]:2 = scf.for %[[VAL_0:.*]] = %[[CONSTANT_2]] to %[[ARG1]] step %[[CONSTANT_1]] iter_args(%[[VAL_1:.*]] = %[[CONSTANT_0]], %[[VAL_2:.*]] = %[[CONSTANT_0]]) -> (f32, f32) {
 // CHECK:             memref.store %[[VAL_1]], %[[ALLOC_0]]{{\[}}%[[VAL_0]]] : memref<?xf32>
 // CHECK:             %[[MULF_0:.*]] = arith.mulf %[[VAL_1]], %[[ARG0]] : f32
 // CHECK:             %[[ADDF_0:.*]] = arith.addf %[[MULF_0]], %[[VAL_2]] : f32
 // CHECK:             scf.yield %[[MULF_0]], %[[ADDF_0]] : f32, f32
 // CHECK:           }
+// CHECK:           %[[RN:.*]] = arith.maxsi %[[ARG1]], %[[CONSTANT_2]] : index
 // CHECK:           %[[FOR_1:.*]]:2 = scf.for %[[VAL_3:.*]] = %[[CONSTANT_2]] to %[[ARG1]] step %[[CONSTANT_1]] iter_args(%[[VAL_4:.*]] = %[[ARG2]], %[[VAL_5:.*]] = %[[CONSTANT_3]]) -> (f32, f32) {
-// CHECK:             %[[SUBI_0:.*]] = arith.subi %[[ARG1]], %[[CONSTANT_1]] : index
+// CHECK:             %[[SUBI_0:.*]] = arith.subi %[[RN]], %[[CONSTANT_1]] : index
 // CHECK:             %[[SUBI_1:.*]] = arith.subi %[[SUBI_0]], %[[VAL_3]] : index
 // CHECK:             %[[LOAD_0:.*]] = memref.load %[[ALLOC_0]]{{\[}}%[[SUBI_1]]] : memref<?xf32>
 // CHECK:             %[[MULF_1:.*]] = arith.mulf %[[VAL_4]], %[[ARG0]] fastmath<fast> : f32
