@@ -147,7 +147,11 @@ public:
     return batchType(self, width);
   }
 
-  bool isMutable(Type self) const { return false; }
+  bool isMutable(Type self) const {
+    auto element = dyn_cast<AutoDiffTypeInterface>(
+        cast<TensorType>(self).getElementType());
+    return element && element.isMutable();
+  }
   LogicalResult zeroInPlace(Type self, OpBuilder &builder, Location loc,
                             Value val) const {
     return failure();
