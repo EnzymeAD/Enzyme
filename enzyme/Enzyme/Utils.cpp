@@ -42,6 +42,7 @@
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
@@ -54,6 +55,7 @@
 
 #include "llvm-c/Core.h"
 #include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 #include "BlasAttributor.inc"
 #include "LibraryFuncs.h"
@@ -2273,6 +2275,19 @@ static void emitBlasFor(IRBuilder<> &B, Value *start, Value *end, int64_t step,
   B.CreateBr(header);
 
   B.SetInsertPoint(doneBB);
+}
+
+/// Emits `if (cond) body()` at \p B, which is left positioned after it.
+static void emitBlasIf(IRBuilder<> &B, Value *cond, const Twine &name,
+                       function_ref<void()> body) {
+  Function *F = B.GetInsertBlock()->getParent();
+  BasicBlock *then = BasicBlock::Create(B.getContext(), name, F);
+  BasicBlock *end = BasicBlock::Create(B.getContext(), name + ".end", F);
+  B.CreateCondBr(cond, then, end);
+  B.SetInsertPoint(then);
+  body();
+  B.CreateBr(end);
+  B.SetInsertPoint(end);
 }
 
 llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
@@ -5641,6 +5656,183 @@ void callPotrfRev(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
+/// Returns a constant that holds \p C, to pass by reference. Unlike a stack
+/// slot, it leaves nothing to differentiate or to keep for the reverse pass.
+static Constant *getrsConstant(Module &M, Constant *C, const Twine &name) {
+  auto *GV =
+      new GlobalVariable(M, C->getType(), /*isConstant=*/true,
+                         GlobalValue::PrivateLinkage, C, "getrs." + name);
+  GV->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
+  return GV;
+}
+
+/// Returns the function that lowerGetrs redirects the calls to the getrs
+/// routine \p callee to. It takes trans, n, nrhs, A, lda, ipiv, B, ldb and
+/// info by reference. As for getrs, B and info must not overlap the other
+/// arguments: this is how the reverse pass knows that the solves do not
+/// overwrite A or ipiv, which it would otherwise copy. Unlike getrs, which
+/// returns early with a negative info if an argument is invalid, the function
+/// does not check its arguments and always sets info to zero.
+static Function *getOrInsertLoweredGetrs(Function &callee,
+                                         const BlasInfo &blas) {
+  Module &M = *callee.getParent();
+  LLVMContext &Ctx = M.getContext();
+  Type *fpType = blas.fpType(Ctx);
+  IntegerType *intType = blas.intType(Ctx);
+  Type *charTy = Type::getInt8Ty(Ctx);
+  Type *charPtrTy = getUnqual(charTy);
+  Type *intPtrTy = getUnqual(intType);
+  Type *fpPtrTy = getUnqual(fpType);
+  FunctionCallee fn = M.getOrInsertFunction(
+      ("__enzyme_lowered_" + callee.getName()).str(),
+      FunctionType::get(Type::getVoidTy(Ctx),
+                        {charPtrTy, intPtrTy, intPtrTy, fpPtrTy, intPtrTy,
+                         intPtrTy, fpPtrTy, intPtrTy, intPtrTy},
+                        false));
+  Function *F = cast<Function>(fn.getCallee());
+  if (!F->empty())
+    return F;
+
+  F->setLinkage(GlobalValue::InternalLinkage);
+  const BlasHelperABI abi(Ctx, blas, callee.getName(), fpPtrTy, intPtrTy,
+                          fpPtrTy);
+  const BlasArgAccess RO = BlasArgAccess::ReadOnly;
+  setBlasHelperAttrs(F, abi,
+                     {RO, RO, RO, RO, RO, RO, BlasArgAccess::ReadWrite, RO,
+                      BlasArgAccess::WriteOnly},
+                     /*mayAllocTmp=*/false);
+  const char *names[] = {"trans", "n", "nrhs", "A",   "lda",
+                         "ipiv",  "B", "ldb",  "info"};
+  for (Argument &arg : F->args())
+    arg.setName(names[arg.getArgNo()]);
+  Argument *trans = F->getArg(0);
+  Argument *n = F->getArg(1);
+  Argument *nrhs = F->getArg(2);
+  Argument *A = F->getArg(3);
+  Argument *lda = F->getArg(4);
+  Argument *ipiv = F->getArg(5);
+  Argument *X = F->getArg(6);
+  Argument *ldx = F->getArg(7);
+  Argument *info = F->getArg(8);
+  // Only the factors and the right-hand sides can be active.
+  for (Argument *arg : {trans, n, nrhs, lda, ipiv, ldx, info})
+    arg->addAttr(Attribute::get(Ctx, "enzyme_inactive"));
+  // Nothing else tells what info, which is only written, points to.
+  info->addAttr(
+      Attribute::get(Ctx, "enzyme_type", "{[-1]:Pointer, [-1,-1]:Integer}"));
+
+  // The flags for lower or left, upper or unit, and non-unit.
+  Value *flagL = getrsConstant(M, ConstantInt::get(charTy, 'L'), "L");
+  Value *flagU = getrsConstant(M, ConstantInt::get(charTy, 'U'), "U");
+  Value *flagN = getrsConstant(M, ConstantInt::get(charTy, 'N'), "N");
+  Value *one = getrsConstant(M, ConstantInt::get(intType, 1), "one");
+  Value *minusOne =
+      getrsConstant(M, ConstantInt::getSigned(intType, -1), "minus.one");
+  Value *fpOne = getrsConstant(M, getBlasFPConstant(fpType, 1.0), "fp.one");
+
+  // The solve with L, which is lower triangular with a unit diagonal, comes
+  // before that with U, which is upper triangular, unless the system is
+  // transposed.
+  IRBuilder<> B(BasicBlock::Create(Ctx, "entry", F));
+  Value *normal = is_normal(B, trans, /*byRef=*/true, /*cublas=*/false);
+  Value *uplo[2] = {B.CreateSelect(normal, flagL, flagU),
+                    B.CreateSelect(normal, flagU, flagL)};
+  Value *diag[2] = {B.CreateSelect(normal, flagU, flagN),
+                    B.CreateSelect(normal, flagN, flagU)};
+  Value *single = B.CreateICmpEQ(load_if_ref(B, intType, nrhs, /*byRef=*/true),
+                                 ConstantInt::get(intType, 1), "single.rhs");
+
+  // The rows of X are interchanged before the solves.
+  emitBlasIf(B, normal, "interchange", [&] {
+    abi.call(B, "laswp", 0, nullptr, {nrhs, X, ldx, one, n, ipiv, one});
+  });
+  // A single right-hand side is solved for with trsv, which is what the
+  // optimized implementations of getrs do, as it is faster than trsm.
+  BasicBlock *vector = BasicBlock::Create(Ctx, "vector", F);
+  BasicBlock *matrix = BasicBlock::Create(Ctx, "matrix", F);
+  BasicBlock *solved = BasicBlock::Create(Ctx, "solved", F);
+  B.CreateCondBr(single, vector, matrix);
+  B.SetInsertPoint(vector);
+  for (int i = 0; i < 2; i++)
+    abi.call(B, "trsv", 3, nullptr,
+             {uplo[i], trans, diag[i], n, A, lda, X, one});
+  B.CreateBr(solved);
+  B.SetInsertPoint(matrix);
+  for (int i = 0; i < 2; i++)
+    abi.call(B, "trsm", 4, nullptr,
+             {flagL, uplo[i], trans, diag[i], n, nrhs, fpOne, A, lda, X, ldx});
+  B.CreateBr(solved);
+  B.SetInsertPoint(solved);
+  // The rows are interchanged back after the solves of the transposed system.
+  emitBlasIf(B, B.CreateNot(normal), "interchange.back", [&] {
+    abi.call(B, "laswp", 0, nullptr, {nrhs, X, ldx, one, n, ipiv, minusOne});
+  });
+
+  B.CreateStore(ConstantInt::get(intType, 0), info);
+  B.CreateRetVoid();
+  return F;
+}
+
+/// Whether \p CB is a call to getrs that lowerGetrs redirects.
+static bool isLowerableGetrs(const CallBase &CB) {
+  if (isa<CallBrInst>(CB))
+    return false;
+  const Function *callee = getFunctionFromCall(&CB);
+  auto blas = extractBLAS(getFuncNameFromCall(&CB));
+  // LAPACK only has a Fortran interface.
+  if (!callee || !blas || blas->function != "getrs" || !blas->prefix.empty() ||
+      CB.arg_size() < 9)
+    return false;
+  // What the user says about the routine takes precedence.
+  if (CB.hasFnAttr("enzyme_inactive") ||
+      callee->hasFnAttribute("enzyme_inactive") ||
+      hasCustomRuleMetadata(callee))
+    return false;
+  // The routine returns nothing or, as f2c declares it, a status that is
+  // always zero.
+  if (!CB.getType()->isVoidTy() && !CB.getType()->isIntegerTy())
+    return false;
+  // The arguments are passed by reference: as pointers or, by Julia, as
+  // integers of their size.
+  const DataLayout &DL = CB.getModule()->getDataLayout();
+  for (unsigned i = 0; i < 9; i++) {
+    Type *ty = CB.getArgOperand(i)->getType();
+    if (!ty->isPointerTy() && !ty->isIntegerTy(DL.getPointerSizeInBits()))
+      return false;
+  }
+  return true;
+}
+
+bool lowerGetrs(Function &F) {
+  SmallVector<CallBase *, 1> calls;
+  for (Instruction &I : instructions(F))
+    if (auto *CB = dyn_cast<CallBase>(&I))
+      if (isLowerableGetrs(*CB))
+        calls.push_back(CB);
+
+  for (CallBase *CB : calls) {
+    Function *lowered = getOrInsertLoweredGetrs(
+        *getFunctionFromCall(CB), *extractBLAS(getFuncNameFromCall(CB)));
+    // getrs does not unwind.
+    if (auto *II = dyn_cast<InvokeInst>(CB))
+      CB = changeToCall(II);
+    // Julia passes some of the pointers as integers.
+    IRBuilder<> B(CB);
+    SmallVector<Value *, 9> args;
+    for (Argument &arg : lowered->args())
+      args.push_back(
+          castToBlasType(B, CB->getArgOperand(arg.getArgNo()), arg.getType()));
+    SmallVector<OperandBundleDef, 1> bundles;
+    CB->getOperandBundlesAsDefs(bundles);
+    CallInst *call = B.CreateCall(lowered, args, bundles);
+    call->setDebugLoc(CB->getDebugLoc());
+    if (!CB->getType()->isVoidTy())
+      CB->replaceAllUsesWith(ConstantInt::get(CB->getType(), 0));
+    CB->eraseFromParent();
+  }
+  return !calls.empty();
+}
+
 void callMemcpyStridedBlas(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                            llvm::ArrayRef<llvm::Value *> args,
                            llvm::Type *copy_retty,
@@ -7945,9 +8137,10 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
 #endif
 {
   static const char *extractable[] = {
-      "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",  "syrk",
-      "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf", "potrs", "copy",
-      "syr2k", "getrf", "getrs", "trtrs", "getri", "symv",  "lacpy", "trsv",
+      "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",
+      "syrk",  "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf",
+      "potrs", "copy",  "syr2k", "getrf", "getrs", "trtrs", "getri",
+      "symv",  "lacpy", "trsv",  "laswp",
   };
   static const char *floatType[] = {"s", "d", "c", "z"};
   static const char *prefixes[] = {"" /*Fortran*/, "cblas_"};

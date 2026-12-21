@@ -24,6 +24,14 @@ class mld<list<string> _args> : BLASType<2, 1> {
   list<string> args = _args;
 }
 
+// Vector of integers followed by an increment inc, of which the elements
+// first, first + abs(inc), ..., first + (last - first) * abs(inc) are used
+// unless inc is zero, with first and last named by args. These are the pivot
+// indices of laswp.
+class ivinc<list<string> _args> : BLASType<2, 0> {
+  list<string> args = _args;
+}
+
 class blas_modes<list<string> _modes> : BLASType<1, 0> {
   list<string> modes = _modes;
 }
@@ -63,6 +71,7 @@ class Binop<string _s, list<string> _tys> {
   list<string> tys = _tys;
 }
 def Add : Binop<"Add", ["intType", "intType"]>;
+def Sub : Binop<"Sub", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
@@ -338,6 +347,20 @@ def lascl : CallBlasPattern<(Op $layout, $type, $kl, $ku, $cfrom, $cto, $m, $n, 
                   (AssertingInactiveArg), // cto
                   (AssertingInactiveArg)  // A
                   ]
+                  >;
+
+// Interchanges row k of A with row ipiv[k1 + (k - k1) * abs(incx)], for k from
+// k1 to k2, and in the opposite order if incx is negative. A has n columns. Its
+// number of rows is not an argument: k2 stands in for it, which is immaterial
+// as no rule reads A.
+// FWD: the same interchanges are applied to dA.
+// In reverse mode they are undone, in the opposite order.
+def laswp : CallBlasPattern<(Op $layout, $n, $A, $lda, $k1, $k2, $ipiv, $incx),
+                  ["A"],[cblas_layout, len, mld<["k2", "n"]>, len, len, ivinc<["k1", "k2"]>],
+                  [
+                  (BlasCall<"laswp"> $layout, $n, (Shadow $A), $k1, $k2, $ipiv, (Sub ConstantInt<0>, $incx))
+                  ],
+                  (BlasCall<"laswp"> $layout, $n, (Shadow $A), $k1, $k2, $ipiv, $incx)
                   >;
 
 // y = alpha * x + y
@@ -888,3 +911,8 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                     )
                   )
                   >;
+
+// getrs, which solves op(A) X = B given the LU factorization of A, has no rule
+// here: lowerGetrs redirects its calls, in the function that is differentiated,
+// to a function that calls the laswp, and the trsv or trsm, that it consists
+// of.
