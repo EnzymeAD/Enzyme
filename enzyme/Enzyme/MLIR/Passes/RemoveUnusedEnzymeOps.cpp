@@ -28,6 +28,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "mlir/IR/Dominance.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace mlir {
@@ -159,7 +160,6 @@ bool mayExecuteBetween(Operation *start, Operation *check, Operation *end) {
 template <class T, class T2 = T>
 T findNearestDominatingOpByUse(Operation *op, Value v) {
   DominanceInfo dInfo;
-  PostDominanceInfo pdInfo;
 
   SmallVector<T, 1> options;
   SmallVector<Operation *, 1> conflicts;
@@ -175,29 +175,107 @@ T findNearestDominatingOpByUse(Operation *op, Value v) {
     }
   }
 
+  // Among dominating options, only the nearest one (dominated by every other
+  // dominating option) can be free of conflicts from other dominating options.
+  T nearest = nullptr;
   for (auto opt : options) {
     if (!dInfo.dominates(opt, op))
       continue;
-    bool conflict = false;
-    for (auto opt2 : conflicts) {
-      if (opt == opt2)
-        continue;
-      if (opt2 == op)
-        continue;
+    if (!nearest || dInfo.dominates(nearest, opt))
+      nearest = opt;
+  }
+  if (!nearest)
+    return nullptr;
 
-      if (!mayExecuteBetween(opt, opt2, op)) {
-        continue;
-      }
-
-      conflict = true;
-    }
-    if (!conflict) {
-      return opt;
-    }
+  for (auto opt2 : conflicts) {
+    if (nearest == opt2 || opt2 == op)
+      continue;
+    if (mayExecuteBetween(nearest, opt2, op))
+      return nullptr;
   }
 
-  return nullptr;
+  return nearest;
 }
+
+// Per-applyPatterns cache accelerating same-block set->get forwarding in O(N)
+// time instead of scanning all users of an enzyme.init for every enzyme.get.
+struct SameBlockGradCache {
+  DenseSet<Operation *> knownPureGradInits;
+  DenseSet<Block *> scannedBlocks;
+  DenseMap<Operation *, enzyme::SetOp> sameBlockMatch;
+  DenseSet<Operation *> blockedInSameBlock;
+
+  bool isPureGradInit(enzyme::InitOp init) {
+    if (knownPureGradInits.contains(init))
+      return true;
+    for (Operation *user : init.getResult().getUsers()) {
+      if (!isa<enzyme::GetOp, enzyme::SetOp>(user))
+        return false;
+    }
+    knownPureGradInits.insert(init);
+    return true;
+  }
+
+  void ensureBlockScanned(Block *block) {
+    if (!scannedBlocks.insert(block).second)
+      return;
+
+    DenseSet<Value> targetInits;
+    SmallVector<enzyme::InitOp> initOps;
+    for (Operation &op : *block) {
+      auto get = dyn_cast<enzyme::GetOp>(&op);
+      if (!get)
+        continue;
+      if (auto init = get.getGradient().getDefiningOp<enzyme::InitOp>()) {
+        if (targetInits.insert(init.getResult()).second)
+          initOps.push_back(init);
+      }
+    }
+    if (initOps.empty())
+      return;
+
+    DenseMap<Operation *, SmallVector<Value, 2>> nestedSetsByRegionOp;
+    for (enzyme::InitOp init : initOps) {
+      Value val = init.getResult();
+      for (Operation *user : val.getUsers()) {
+        if (!isa<enzyme::SetOp>(user))
+          continue;
+        Operation *anc = block->findAncestorOpInBlock(*user);
+        if (anc && anc != user) {
+          auto &vec = nestedSetsByRegionOp[anc];
+          if (vec.empty() || vec.back() != val)
+            vec.push_back(val);
+        }
+      }
+    }
+
+    // Absent entry means no same-block set or nested-set region op has been
+    // seen yet; a null SetOp means a nested region op containing a set blocked
+    // forwarding from any earlier set.
+    DenseMap<Value, enzyme::SetOp> latestSet;
+    for (Operation &op : *block) {
+      if (auto set = dyn_cast<enzyme::SetOp>(&op)) {
+        Value grad = set.getGradient();
+        if (targetInits.contains(grad))
+          latestSet[grad] = set;
+      } else if (auto get = dyn_cast<enzyme::GetOp>(&op)) {
+        auto it = latestSet.find(get.getGradient());
+        if (it != latestSet.end()) {
+          if (it->second)
+            sameBlockMatch[get] = it->second;
+          else
+            blockedInSameBlock.insert(get);
+        }
+      } else if (op.getNumRegions() > 0) {
+        auto it = nestedSetsByRegionOp.find(&op);
+        if (it != nestedSetsByRegionOp.end()) {
+          for (Value val : it->second)
+            latestSet[val] = nullptr;
+        }
+      }
+    }
+  }
+};
 
 struct PopSimplify : public OpRewritePattern<enzyme::PopOp> {
   using OpRewritePattern<enzyme::PopOp>::OpRewritePattern;
@@ -209,17 +287,9 @@ struct PopSimplify : public OpRewritePattern<enzyme::PopOp> {
     if (!init)
       return failure();
 
-    SmallVector<enzyme::PopOp, 1> pops;
-    SmallVector<enzyme::PushOp, 1> pushes;
     for (Operation *userSet : init.getResult().getUsers()) {
-      if (auto push = dyn_cast<enzyme::PushOp>(userSet)) {
-        pushes.push_back(push);
+      if (isa<enzyme::PushOp, enzyme::PopOp>(userSet))
         continue;
-      }
-      if (auto pop = dyn_cast<enzyme::PopOp>(userSet)) {
-        pops.push_back(pop);
-        continue;
-      }
       return failure();
     }
 
@@ -280,7 +350,10 @@ struct DeadPopSimplify : public OpRewritePattern<enzyme::PopOp> {
 };
 
 struct GetSimplify : public OpRewritePattern<enzyme::GetOp> {
-  using OpRewritePattern<enzyme::GetOp>::OpRewritePattern;
+  SameBlockGradCache &cache;
+
+  GetSimplify(MLIRContext *ctx, SameBlockGradCache &cache)
+      : OpRewritePattern<enzyme::GetOp>(ctx), cache(cache) {}
 
   LogicalResult matchAndRewrite(enzyme::GetOp get,
                                 PatternRewriter &rewriter) const final {
@@ -289,13 +362,17 @@ struct GetSimplify : public OpRewritePattern<enzyme::GetOp> {
     if (!init)
       return failure();
 
-    for (Operation *userSet : init.getResult().getUsers()) {
-      if (isa<enzyme::GetOp>(userSet))
-        continue;
-      if (isa<enzyme::SetOp>(userSet))
-        continue;
+    if (!cache.isPureGradInit(init))
       return failure();
+
+    cache.ensureBlockScanned(get->getBlock());
+    if (auto it = cache.sameBlockMatch.find(get);
+        it != cache.sameBlockMatch.end()) {
+      rewriter.replaceOp(get, it->second.getValue());
+      return success();
     }
+    if (cache.blockedInSameBlock.contains(get))
+      return failure();
 
     if (auto set = findNearestDominatingOpByUse<enzyme::SetOp>(get, init)) {
       rewriter.replaceOp(get, set.getValue());
@@ -315,13 +392,18 @@ struct SetSimplify : public OpRewritePattern<enzyme::SetOp> {
     if (!init)
       return failure();
 
+    llvm::SmallSetVector<enzyme::SetOp, 4> sets;
     for (Operation *userSet : init.getResult().getUsers()) {
-      if (isa<enzyme::SetOp>(userSet))
+      if (auto setOp = dyn_cast<enzyme::SetOp>(userSet);
+          setOp && setOp.getGradient() == init) {
+        sets.insert(setOp);
         continue;
+      }
       return failure();
     }
 
-    rewriter.eraseOp(get);
+    for (enzyme::SetOp setOp : sets)
+      rewriter.eraseOp(setOp);
     return success();
   }
 };
@@ -336,13 +418,18 @@ struct PushSimplify : public OpRewritePattern<enzyme::PushOp> {
     if (!init)
       return failure();
 
+    llvm::SmallSetVector<enzyme::PushOp, 4> pushes;
     for (Operation *userSet : init.getResult().getUsers()) {
-      if (isa<enzyme::PushOp>(userSet))
+      if (auto pushOp = dyn_cast<enzyme::PushOp>(userSet);
+          pushOp && pushOp.getCache() == init) {
+        pushes.insert(pushOp);
         continue;
+      }
       return failure();
     }
 
-    rewriter.eraseOp(get);
+    for (enzyme::PushOp pushOp : pushes)
+      rewriter.eraseOp(pushOp);
     return success();
   }
 };
@@ -372,9 +459,11 @@ struct IgnoreDerivativesSimplifyPattern
 };
 
 static void applyPatterns(Operation *op) {
+  SameBlockGradCache gradCache;
   RewritePatternSet patterns(op->getContext());
-  patterns.insert<PopSimplify, DeadPopSimplify, GetSimplify, PushSimplify,
-                  SetSimplify, InitSimplify, IgnoreDerivativesSimplifyPattern>(
+  patterns.insert<GetSimplify>(op->getContext(), gradCache);
+  patterns.insert<PopSimplify, DeadPopSimplify, PushSimplify, SetSimplify,
+                  InitSimplify, IgnoreDerivativesSimplifyPattern>(
       op->getContext());
 
   GreedyRewriteConfig config;
@@ -396,9 +485,11 @@ static void applyPatternsToEnzymeOps(Operation *op,
   if (ops.empty())
     return;
 
+  SameBlockGradCache gradCache;
   RewritePatternSet patterns(op->getContext());
-  patterns.insert<PopSimplify, DeadPopSimplify, GetSimplify, PushSimplify,
-                  SetSimplify, InitSimplify>(op->getContext());
+  patterns.insert<GetSimplify>(op->getContext(), gradCache);
+  patterns.insert<PopSimplify, DeadPopSimplify, PushSimplify, SetSimplify,
+                  InitSimplify>(op->getContext());
 
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
