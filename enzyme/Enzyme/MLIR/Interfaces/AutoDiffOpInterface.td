@@ -197,6 +197,19 @@ def ActivityOpInterface
     /*retTy=*/"bool",
     /*methodName=*/"isArgInactive",
     /*args=*/(ins "size_t":$opidx)
+    >,
+    InterfaceMethod<
+    /*desc=*/[{
+      Returns true if the result at `resultNumber` is active regardless of the
+      activity of the operands and of the users of the operation. This models
+      operations whose results carry differentiable data that does not come
+      from their operands, such as a receive from another process.
+    }],
+    /*retTy=*/"bool",
+    /*methodName=*/"isResultForcedActive",
+    /*args=*/(ins "unsigned":$resultNumber),
+    /*methodBody=*/"",
+    /*defaultImplementation=*/"return false;"
     >
   ];
 }
