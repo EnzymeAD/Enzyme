@@ -40,6 +40,7 @@
 #include "SCEV/ScalarEvolutionExpander.h"
 #endif
 
+#include "PassUtils.h"
 #include "Utils.h"
 
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -381,6 +382,28 @@ void RecursivelyReplaceAddressSpace(llvm::Value *AI, llvm::Value *rep,
                                     bool legal);
 
 void ReplaceFunctionImplementation(llvm::Module &M);
+
+/// Deduplicate math calls (e.g. @llvm.<op> / libm <op> dominated by an
+/// "enzyme_math"="<op>" call or a 2-return sincos call, and fuse dominating
+/// sin/cos pairs when a matching 2-return sincos implementation is present in
+/// the module).
+bool DeduplicateEnzymeMath(llvm::Function &F, llvm::DominatorTree &DT);
+bool DeduplicateEnzymeMath(llvm::Module &M);
+
+class EnzymeMathCSENewPM final : public PassParent<EnzymeMathCSENewPM> {
+  friend PassParent<EnzymeMathCSENewPM>;
+
+private:
+  static llvm::AnalysisKey Key;
+
+public:
+  using Result = llvm::PreservedAnalyses;
+  EnzymeMathCSENewPM() {}
+
+  Result run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM);
+
+  static bool isRequired() { return true; }
+};
 
 /// Is the use of value val as an argument of call CI potentially captured
 bool couldFunctionArgumentCapture(llvm::CallInst *CI, llvm::Value *val);

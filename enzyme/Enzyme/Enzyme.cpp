@@ -3711,6 +3711,10 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
           FPM.addPass(SimpleGVNNewPM());
           return true;
         }
+        if (Name == "enzyme-math-cse") {
+          FPM.addPass(EnzymeMathCSENewPM());
+          return true;
+        }
         return false;
       });
 }
