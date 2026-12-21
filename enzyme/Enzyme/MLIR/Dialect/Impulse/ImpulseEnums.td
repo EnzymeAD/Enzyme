@@ -48,4 +48,39 @@ def SupportKind : I32EnumAttr<"SupportKind",
   let cppNamespace = "::mlir::impulse";
 }
 
+def XformKind : I32EnumAttr<"XformKind",
+    "Bijection of a distribution transform chain",
+    [
+      I32EnumAttrCase<"IDENTITY", 0>,
+      I32EnumAttrCase<"EXP", 1>,
+      I32EnumAttrCase<"AFFINE", 2>,
+      I32EnumAttrCase<"SIGMOID", 3>,
+      I32EnumAttrCase<"SOFTPLUS", 4>,
+    ]> {
+  let genSpecializedAttr = 0;
+  let cppNamespace = "::mlir::impulse";
+}
+
+def DistBaseKind : I32EnumAttr<"DistBaseKind",
+    "Primitive base distribution of a DistAttr",
+    [
+      I32EnumAttrCase<"STD_NORMAL", 0>,
+      I32EnumAttrCase<"STD_UNIFORM", 1>,
+      I32EnumAttrCase<"EXPONENTIAL", 2>,
+      I32EnumAttrCase<"GAMMA", 3>,
+      I32EnumAttrCase<"STUDENT_T", 4>,
+      I32EnumAttrCase<"BERNOULLI", 5>,
+      I32EnumAttrCase<"POISSON", 6>,
+      I32EnumAttrCase<"DISCRETE_UNIFORM", 7>,
+      I32EnumAttrCase<"HALF_NORMAL", 8>,
+      I32EnumAttrCase<"HALF_CAUCHY", 9>,
+      I32EnumAttrCase<"DIRICHLET", 10>,
+      I32EnumAttrCase<"MULTIVARIATE_NORMAL", 11>,
+      I32EnumAttrCase<"GUMBEL", 12>,
+      I32EnumAttrCase<"HALF_STUDENT_T", 13>,
+    ]> {
+  let genSpecializedAttr = 0;
+  let cppNamespace = "::mlir::impulse";
+}
+
 #endif // IMPULSE_ENUMS

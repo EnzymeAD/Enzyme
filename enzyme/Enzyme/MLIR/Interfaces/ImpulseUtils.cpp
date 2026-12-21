@@ -145,6 +145,19 @@ Value impulse::emitLogAddExp(OpBuilder &builder, Location loc, Value lhs,
   return arith::SelectOp::create(builder, loc, isNaN, nanResult, normalResult);
 }
 
+Value impulse::emitSoftplus(OpBuilder &builder, Location loc, Value x) {
+  Value expX = math::ExpOp::create(builder, loc, x);
+  return math::Log1pOp::create(builder, loc, expX);
+}
+
+Value impulse::emitSoftplusInv(OpBuilder &builder, Location loc, Value x) {
+  Value expX = math::ExpOp::create(builder, loc, x);
+  Value one =
+      emitSplatConstant(builder, loc, cast<RankedTensorType>(x.getType()), 1.0);
+  Value expXMinus1 = arith::SubFOp::create(builder, loc, expX, one);
+  return math::LogOp::create(builder, loc, expXMinus1);
+}
+
 Value impulse::emitRandomDraw(OpBuilder &builder, Location loc, Value &rng,
                               RankedTensorType sampleType,
                               RngDistribution distribution) {

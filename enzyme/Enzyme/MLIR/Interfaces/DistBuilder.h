@@ -1,4 +1,4 @@
-//===- DistBuilder.h - Emit the bijections of supports ----------*- C++ -*-===//
+//===- DistBuilder.h - Emit distribution sampler/logpdf IR ------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,9 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Builds, out of impulse, arith and math ops, the map of unconstrained values
-// onto a support, its inverse and the log absolute determinant of its
-// Jacobian.
+// Builds, out of impulse, enzyme.broadcast, arith and math ops, the sampler
+// and the log density of an `#impulse.dist` attribute and the map of
+// unconstrained values onto a support.
 //
 //===----------------------------------------------------------------------===//
 
@@ -34,6 +34,17 @@ Value emitUnconstrain(OpBuilder &builder, Location loc, SupportAttr support,
 /// tensor.
 Value emitConstrainLogAbsDetJacobian(OpBuilder &builder, Location loc,
                                      SupportAttr support, Value unconstrained);
+
+/// Draws a `sampleType` sample of `dist` with parameters `distArgs` and
+/// advances `rng`. `dist` must have a loop-free sampler.
+Value emitDistSampler(OpBuilder &builder, Location loc, DistAttr dist,
+                      Value &rng, ValueRange distArgs,
+                      RankedTensorType sampleType);
+
+/// Returns the log density of `observed` under `dist` with parameters
+/// `distArgs`, summed to a rank-0 tensor.
+Value emitDistLogpdf(OpBuilder &builder, Location loc, DistAttr dist,
+                     Value observed, ValueRange distArgs);
 
 } // namespace impulse
 } // namespace mlir

@@ -61,6 +61,12 @@ Value emitSumAll(OpBuilder &builder, Location loc, Value tensor);
 /// log(exp(lhs) + exp(rhs)), or lhs + rhs where lhs - rhs is NaN.
 Value emitLogAddExp(OpBuilder &builder, Location loc, Value lhs, Value rhs);
 
+/// Elementwise log1p(exp(x)).
+Value emitSoftplus(OpBuilder &builder, Location loc, Value x);
+
+/// Elementwise log(exp(x) - 1), the inverse of emitSoftplus.
+Value emitSoftplusInv(OpBuilder &builder, Location loc, Value x);
+
 /// Draws `sampleType` values from `distribution` with parameters 0 and 1,
 /// that is uniform on [0, 1) or standard normal, and advances `rng`.
 Value emitRandomDraw(OpBuilder &builder, Location loc, Value &rng,

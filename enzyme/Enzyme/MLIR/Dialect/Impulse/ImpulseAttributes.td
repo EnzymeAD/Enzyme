@@ -24,6 +24,66 @@ def RngDistributionAttr : EnumAttr<Impulse_Dialect, RngDistribution, "rng_distri
 
 def TransposeAttr : EnumAttr<Impulse_Dialect, Transpose, "transpose">;
 
+def XformAttr : Impulse_Attr<"Xform", "xform"> {
+  let summary = "A bijection of a distribution transform chain";
+  let description = [{
+    One bijection y = f(x) of the `transforms` of a `#impulse.dist`:
+    IDENTITY x; EXP exp(x); AFFINE loc + scale * x, with loc and scale the
+    first two parameters of the site and scale > 0; SIGMOID 1 / (1 + exp(-x));
+    SOFTPLUS log(1 + exp(x)).
+  }];
+  let parameters = (ins "XformKind":$kind);
+  let assemblyFormat = "`<` $kind `>`";
+}
+
+def DistAttr : Impulse_Attr<"Dist", "dist"> {
+  let summary = "Distribution as a primitive base plus a transform chain";
+  let description = [{
+    The distribution of a draw from `base` mapped through the bijections of
+    `transforms`, applied in order. For example, `Normal(mu, sigma)` is
+    `#impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>]>` and
+    `LogNormal(mu, sigma)` is
+    `#impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>, #impulse.xform<EXP>]>`.
+
+    The parameters are the non-RNG inputs of the sample site. Only the
+    parameterless bases STD_NORMAL and STD_UNIFORM take a non-empty
+    `transforms`, whose bijections read the parameters (AFFINE reads loc and
+    scale, the first two). The other bases read them in this order:
+    EXPONENTIAL (rate), GAMMA (concentration, rate), STUDENT_T (df, loc,
+    scale), BERNOULLI (logits), POISSON (rate), DISCRETE_UNIFORM (low, high),
+    HALF_NORMAL (scale), HALF_CAUCHY (scale), DIRICHLET (concentration),
+    MULTIVARIATE_NORMAL (mean, covariance), GUMBEL (loc, scale) and
+    HALF_STUDENT_T (df, scale). The value of a MULTIVARIATE_NORMAL site has
+    the type of its mean.
+
+    The support of the distribution has the kind of the support of `base`
+    mapped through each bijection, and no bounds: EXP and SOFTPLUS give
+    POSITIVE, SIGMOID gives UNIT_INTERVAL, AFFINE turns UNIT_INTERVAL into
+    INTERVAL and keeps every other kind, and IDENTITY keeps it. The support of
+    the discrete bases BERNOULLI, POISSON and DISCRETE_UNIFORM has the kind
+    REAL.
+  }];
+  let parameters = (ins
+    "DistBaseKind":$base,
+    OptionalParameter<"ArrayAttr">:$transforms
+  );
+  let assemblyFormat = "`<` $base (`,` $transforms^)? `>`";
+  let extraClassDeclaration = [{
+    /// The support of `base` mapped through each transform, without bounds
+    /// or an event size.
+    SupportAttr getSupport() const;
+    /// Whether a sample is a fixed function of one uniform or normal draw, so
+    /// that its sampler needs no loop. The other bases are sampled by
+    /// rejection, with a number of draws that depends on the values drawn.
+    bool hasLoopFreeSampler() const;
+    /// The type of a sample when the parameter types `paramTypes` fix it,
+    /// else null.
+    RankedTensorType getSampleType(TypeRange paramTypes) const;
+    /// The number of parameters that `base` and `transforms` read.
+    unsigned getNumParameters() const;
+  }];
+}
+
 def SupportAttr : Impulse_Attr<"Support", "support"> {
   let summary = "Support of a distribution";
   let description = [{

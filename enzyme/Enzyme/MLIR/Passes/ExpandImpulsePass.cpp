@@ -18,6 +18,7 @@
 
 #include "Dialect/Impulse/Impulse.h"
 #include "Dialect/Ops.h"
+#include "Interfaces/DistBuilder.h"
 #include "Interfaces/ImpulseUtils.h"
 #include "PassDetails.h"
 #include "Passes/Passes.h"
@@ -450,12 +451,21 @@ static ValueRange siteParams(impulse::SampleOp site) {
   return inputs.empty() ? inputs : inputs.drop_front();
 }
 
-/// Draws fresh values for `site` by calling its `fn`. Returns replacements for
-/// all results of `site`, the rng first.
+/// Draws fresh values for `site`: inline from its distribution when that has a
+/// loop-free sampler, else by calling its `fn`. Returns replacements for all
+/// results of `site`, the rng first.
 static SmallVector<Value> emitSiteDraw(OpBuilder &builder,
                                        SymbolTableCollection &symbolTable,
                                        impulse::SampleOp site) {
   Location loc = site.getLoc();
+  if (impulse::DistAttr dist = site.getDistAttr();
+      dist && dist.hasLoopFreeSampler()) {
+    Value rng = site.getInputs().front();
+    Value sample = impulse::emitDistSampler(
+        builder, loc, dist, rng, siteParams(site),
+        cast<RankedTensorType>(site.getResult(1).getType()));
+    return {rng, sample};
+  }
   auto fn = symbolTable.lookupNearestSymbolFrom<FunctionOpInterface>(
       site, site.getFnAttr());
   auto call = func::CallOp::create(builder, loc, fn.getName(),
@@ -463,12 +473,14 @@ static SmallVector<Value> emitSiteDraw(OpBuilder &builder,
   return SmallVector<Value>(call.getResults());
 }
 
-/// Returns the `logpdf_fn` function of `site` after checking that it takes
-/// the `numValues` values of the site followed by its parameters. `call`
-/// names the call in the diagnostic.
+/// Returns the `logpdf_fn` function of `site`, or null for a site without
+/// one, after checking that it takes the `numValues` values of the site
+/// followed by its parameters. `call` names the call in the diagnostic.
 static FailureOr<FunctionOpInterface>
 verifySiteLogpdf(SymbolTableCollection &symbolTable, impulse::SampleOp site,
                  size_t numValues, StringRef call = "logpdf call") {
+  if (!site.getLogpdfFnAttr())
+    return FunctionOpInterface();
   auto logpdfFn = symbolTable.lookupNearestSymbolFrom<FunctionOpInterface>(
       site, site.getLogpdfFnAttr());
   if (numValues + siteParams(site).size() == logpdfFn.getNumArguments())
@@ -478,11 +490,15 @@ verifySiteLogpdf(SymbolTableCollection &symbolTable, impulse::SampleOp site,
 }
 
 /// Emits the log density of `values` (the site's results after the rng) under
-/// `site` by calling `logpdfFn`, the function `verifySiteLogpdf` returned, on
-/// the values followed by the site's parameters.
+/// `site`: from its distribution, or by calling `logpdfFn`, the function
+/// `verifySiteLogpdf` returned, on the values followed by the site's
+/// parameters.
 static Value emitSiteLogpdf(OpBuilder &builder, impulse::SampleOp site,
                             FunctionOpInterface logpdfFn, ValueRange values) {
   Location loc = site.getLoc();
+  if (impulse::DistAttr dist = site.getDistAttr())
+    return impulse::emitDistLogpdf(builder, loc, dist, values.front(),
+                                   siteParams(site));
   SmallVector<Value> operands(values);
   llvm::append_range(operands, siteParams(site));
   return func::CallOp::create(builder, loc, logpdfFn.getName(),
@@ -661,7 +677,8 @@ static bool supportsScoreTail(FunctionOpInterface fn) {
     if (isa<impulse::IfOp>(op))
       feasible = false;
     if (auto s = dyn_cast<impulse::SampleOp>(op))
-      if (!s.getLogpdfFnAttr() || s->getParentOp() != fn.getOperation())
+      if ((!s.getDistAttr() && !s.getLogpdfFnAttr()) ||
+          s->getParentOp() != fn.getOperation())
         feasible = false;
   });
   return feasible;
@@ -743,7 +760,8 @@ static ColumnWindows mhChangedColumnsFlat(const FlatTraceLayout &layout,
         llvm::is_contained(regenerateAddresses.getValue(), entry.address);
     // Constrained sites outside branches read the old trace (readsConstraint).
     if (!changed && width == layout.positionSize)
-      changed = !site.getLogpdfFnAttr() || entry.address.size() > 1 ||
+      changed = (!site.getDistAttr() && !site.getLogpdfFnAttr()) ||
+                entry.address.size() > 1 ||
                 site->getParentOfType<impulse::IfOp>();
     if (changed)
       windows.push_back({entry.column, entry.column + entry.size});
@@ -1197,7 +1215,7 @@ void RegenerateLowering::emitOldSiteScores() {
   hastingsTaint = computeRegenerateTaint(clone.newFn, selection);
   SmallVector<Attribute> oldScoreAddrs;
   clone.newFn.getFunctionBody().walk([&](impulse::SampleOp s) {
-    if (!s.getLogpdfFnAttr())
+    if (!s.getDistAttr() && !s.getLogpdfFnAttr())
       return;
     bool needsOld;
     if (addressInList(s, selection))
@@ -1236,7 +1254,7 @@ void RegenerateLowering::emitOldSiteScores() {
 
 FailureOr<SmallVector<Value>>
 RegenerateLowering::lowerSite(impulse::SampleOp site, SiteCarry &carry) {
-  if (site.getLogpdfFnAttr())
+  if (site.getDistAttr() || site.getLogpdfFnAttr())
     return lowerDistSite(site, carry);
   return lowerCallSite(site, carry);
 }
@@ -1591,7 +1609,7 @@ struct LowerSimulatePattern
     auto lowerSite = [&](impulse::SampleOp sampleOp,
                          SiteCarry &carry) -> FailureOr<SmallVector<Value>> {
       Location loc = sampleOp.getLoc();
-      if (sampleOp.getLogpdfFnAttr()) {
+      if (sampleOp.getDistAttr() || sampleOp.getLogpdfFnAttr()) {
         SmallVector<Value> sampledValues =
             emitSiteDraw(rewriter, symbolTable, sampleOp);
         if (failed(scoreAndTraceSite(
@@ -1699,7 +1717,7 @@ struct LowerGeneratePattern
     auto lowerSite = [&](impulse::SampleOp sampleOp,
                          SiteCarry &carry) -> FailureOr<SmallVector<Value>> {
       Location loc = sampleOp.getLoc();
-      if (sampleOp.getLogpdfFnAttr()) {
+      if (sampleOp.getDistAttr() || sampleOp.getLogpdfFnAttr()) {
         if (failed(verifyTopLevelAddress(sampleOp, constrainedAddresses,
                                          "constrained")))
           return failure();
@@ -1715,6 +1733,11 @@ struct LowerGeneratePattern
             return failure();
           sampledValues = std::move(*read);
         } else {
+          if (impulse::DistAttr dist = sampleOp.getDistAttr();
+              dist && !dist.hasLoopFreeSampler())
+            return sampleOp.emitError(
+                "Impulse: distribution sampler is not "
+                "emittable; the site must be constrained");
           sampledValues = emitSiteDraw(rewriter, symbolTable, sampleOp);
         }
         if (failed(scoreAndTraceSite(

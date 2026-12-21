@@ -41,6 +41,23 @@ module {
 // Without `fn` the pretty form starts with `(`, which the callee parser skips.
 
 module {
+  // CHECK-LABEL: func.func @emitted_site
+  // CHECK-SAME: (%[[RNG:.+]]: tensor<2xui64>, %[[SCALE:.+]]: tensor<f64>)
+  // CHECK-NEXT: %[[X:.+]]:2 = impulse.sample(%[[RNG]], %[[SCALE]]) <symbol = <1>, dist = <HALF_NORMAL>, name = "x"> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+  // CHECK-NEXT: return %[[X]]#0, %[[X]]#1 : tensor<2xui64>, tensor<f64>
+  func.func @emitted_site(%rng : tensor<2xui64>, %scale : tensor<f64>) -> (tensor<2xui64>, tensor<f64>) {
+    %x:2 = impulse.sample(%rng, %scale) <{dist = #impulse.dist<HALF_NORMAL>, symbol = #impulse.symbol<1>, name = "x"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+    return %x#0, %x#1 : tensor<2xui64>, tensor<f64>
+  }
+
+  // CHECK-LABEL: func.func @traced_site
+  // CHECK-SAME: (%[[RNG:.+]]: tensor<2xui64>, %[[SCALE:.+]]: tensor<f64>)
+  // CHECK-NEXT: %[[X:.+]]:2 = impulse.sample @emitted_site(%[[RNG]], %[[SCALE]]) <symbol = <1>, name = "x"> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+  func.func @traced_site(%rng : tensor<2xui64>, %scale : tensor<f64>) -> (tensor<2xui64>, tensor<f64>) {
+    %x:2 = impulse.sample @emitted_site(%rng, %scale) <{symbol = #impulse.symbol<1>, name = "x"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+    return %x#0, %x#1 : tensor<2xui64>, tensor<f64>
+  }
+
   func.func @logpdf(%x : tensor<2xf64>) -> tensor<f64> {
     %c = arith.constant dense<0.0> : tensor<f64>
     return %c : tensor<f64>
@@ -68,13 +85,19 @@ module {
 
 module {
   // CHECK-LABEL: func.func @configs
+  // CHECK-SAME: dist_event = #impulse.dist<STD_NORMAL>
+  // CHECK-SAME: dist_full = #impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>, #impulse.xform<EXP>]>
+  // CHECK-SAME: dist_xform = #impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>]>
   // CHECK-SAME: hmc = #impulse.hmc_config<trajectory_length = 1.000000e+00 : f64, adapt_mass_matrix = false>
   // CHECK-SAME: nuts_default_depth = #impulse.nuts_config<max_delta_energy = 1.000000e+03 : f64, adapt_step_size = false>
   // CHECK-SAME: nuts_depth_only = #impulse.nuts_config<max_tree_depth = 5, adapt_mass_matrix = false>
   func.func @configs() attributes {
     hmc = #impulse.hmc_config<trajectory_length = 1.0 : f64, adapt_mass_matrix = false>,
     nuts_default_depth = #impulse.nuts_config<max_delta_energy = 1000.0 : f64, adapt_step_size = false>,
-    nuts_depth_only = #impulse.nuts_config<max_tree_depth = 5, adapt_mass_matrix = false>
+    nuts_depth_only = #impulse.nuts_config<max_tree_depth = 5, adapt_mass_matrix = false>,
+    dist_event = #impulse.dist<STD_NORMAL>,
+    dist_full = #impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>, #impulse.xform<EXP>]>,
+    dist_xform = #impulse.dist<STD_NORMAL, [#impulse.xform<AFFINE>]>
   } {
     return
   }

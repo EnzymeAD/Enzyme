@@ -33,29 +33,38 @@ def SampleOp : Impulse_Op<"sample",
     model the site runs, and `outputs` are the advanced RNG state followed by
     the sampled values.
 
-    If `logpdf_fn` is present, `fn` is the sampler and `logpdf_fn` its log
-    density: a function of the sampled values followed by the parameters that
-    returns a scalar. If not, `fn` is a model that this site runs, and the
-    sites of `fn` are nested under the address of this site.
+    With `dist`, the site draws from `dist` and its log density is that of
+    `dist`; `logpdf_fn` is not used. `fn`, when present, is a sampler for
+    `dist` with the signature of this op, and draws the value when the base of
+    `dist` has no built-in sampler: GAMMA, STUDENT_T, HALF_STUDENT_T, POISSON
+    and DIRICHLET. Without `dist`, `fn` is required. If `logpdf_fn` is
+    present, `fn` is the sampler and `logpdf_fn` its log density: a function
+    of the sampled values followed by the parameters that returns a scalar.
+    If not, `fn` is a model that this site runs, and the sites of `fn` are
+    nested under the address of this site.
 
     `symbol` names the site within its model. `support`, when present, is the
-    support of the sampled values.
+    support of the sampled values; with `dist`, it must be of the same kind as
+    the support of `dist`.
   }];
 
   let arguments = (ins
-    FlatSymbolRefAttr:$fn,
+    OptionalAttr<FlatSymbolRefAttr>:$fn,
     Variadic<AnyType>:$inputs,
     OptionalAttr<FlatSymbolRefAttr>:$logpdf_fn,
     OptionalAttr<SymbolAttr>:$symbol,
     OptionalAttr<SupportAttr>:$support,
+    OptionalAttr<DistAttr>:$dist,
     DefaultValuedStrAttr<StrAttr, "">:$name
   );
 
   let results = (outs Variadic<AnyType>:$outputs);
 
   let assemblyFormat = [{
-    $fn `(` $inputs `)` prop-dict attr-dict `:` functional-type($inputs, results)
+    `` custom<OptionalCallee>($fn) `(` $inputs `)` prop-dict attr-dict `:` functional-type($inputs, results)
   }];
+
+  let hasVerifier = 1;
 }
 
 def UntracedCallOp : Impulse_Op<"untraced_call"> {
@@ -657,6 +666,21 @@ def LogisticOp : Impulse_Op<"logistic", [Pure, SameOperandsAndResultElementType,
   let description = [{
     Elementwise logistic function `1 / (1 + exp(-x))` of `operand`. Result
     and operand share shape and element type.
+  }];
+
+  let arguments = (ins AnyRankedTensor:$operand);
+  let results = (outs AnyRankedTensor:$result);
+
+  let assemblyFormat = [{
+    $operand attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def LgammaOp : Impulse_Op<"lgamma", [Pure, SameOperandsAndResultElementType, SameOperandsAndResultShape]> {
+  let summary = "Elementwise log of the absolute value of the Gamma function";
+  let description = [{
+    Elementwise `log|Gamma(x)|` of `operand`. Result and operand share shape
+    and element type.
   }];
 
   let arguments = (ins AnyRankedTensor:$operand);
