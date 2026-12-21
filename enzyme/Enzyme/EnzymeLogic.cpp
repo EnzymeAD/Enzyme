@@ -468,16 +468,8 @@ struct CacheAnalysis {
           return false;
         }
 
-        if (auto II = dyn_cast<IntrinsicInst>(inst2)) {
-#if LLVM_VERSION_MAJOR > 20
-          if (II->getIntrinsicID() ==
-                  Intrinsic::nvvm_barrier_cta_sync_aligned_all ||
-              II->getIntrinsicID() == Intrinsic::amdgcn_s_barrier) {
-#else
-
-          if (II->getIntrinsicID() == Intrinsic::nvvm_barrier0 ||
-              II->getIntrinsicID() == Intrinsic::amdgcn_s_barrier) {
-#endif
+        if (auto II = dyn_cast<CallBase>(inst2)) {
+          if (isGPUBarrierCall(*II)) {
             allUnsyncdPredecessorsOf(
                 II,
                 [&](Instruction *mid) {

@@ -3544,11 +3544,11 @@ BasicBlock *GradientUtils::prepRematerializedLoopEntry(LoopContext &lc) {
         // Only handle store, memset, and Julia write barriers
         if (loopRematerializations.count(&I)) {
           if (auto SI = dyn_cast<StoreInst>(&I)) {
-            auto ts = NB.CreateStore(
-                lookupM(getNewFromOriginal(SI->getValueOperand()), NB,
-                        available),
-                lookupM(getNewFromOriginal(SI->getPointerOperand()), NB,
-                        available));
+            auto tval = lookupM(getNewFromOriginal(SI->getValueOperand()), NB,
+                                available);
+            auto tptr = lookupM(getNewFromOriginal(SI->getPointerOperand()), NB,
+                                available);
+            auto ts = NB.CreateStore(tval, tptr);
             llvm::SmallVector<unsigned int, 9> ToCopy2(MD_ToCopy);
             ToCopy2.push_back(LLVMContext::MD_noalias);
             ToCopy2.push_back(LLVMContext::MD_alias_scope);
@@ -7823,15 +7823,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                               potentialAlias))
                       return false;
 
-                    if (auto II = dyn_cast<IntrinsicInst>(potentialAlias)) {
-#if LLVM_VERSION_MAJOR > 20
-                      if (II->getIntrinsicID() ==
-                              Intrinsic::nvvm_barrier_cta_sync_aligned_all ||
-                          II->getIntrinsicID() == Intrinsic::amdgcn_s_barrier) {
-#else
-                      if (II->getIntrinsicID() == Intrinsic::nvvm_barrier0 ||
-                          II->getIntrinsicID() == Intrinsic::amdgcn_s_barrier) {
-#endif
+                    if (auto II = dyn_cast<CallBase>(potentialAlias)) {
+                      if (isGPUBarrierCall(*II)) {
                         interveningSync = OrigDT->dominates(SI, II) &&
                                           OrigDT->dominates(II, origInst);
                         allUnsyncdPredecessorsOf(

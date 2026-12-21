@@ -1196,6 +1196,15 @@ allDomPredecessorsOf(llvm::Instruction *inst, llvm::DominatorTree &DT,
   }
 }
 
+/// Whether name is a SPIR-V or OpenCL built-in work-group barrier:
+/// __spirv_ControlBarrier, barrier or work_group_barrier (Itanium-mangled).
+bool isSPIRVBarrierName(llvm::StringRef name);
+
+/// Whether CB is a barrier which synchronizes all threads of a GPU block or
+/// work-group: the NVVM and AMDGPU barrier intrinsics, or a call to a SPIR-V
+/// or OpenCL work-group barrier. Its adjoint is the same barrier.
+bool isGPUBarrierCall(const llvm::CallBase &CB);
+
 /// Call the function f for all instructions that happen before inst
 /// If the function returns true, the iteration will early exit
 static inline void
@@ -1205,20 +1214,10 @@ allUnsyncdPredecessorsOf(llvm::Instruction *inst,
 
   for (auto uinst = inst->getPrevNode(); uinst != nullptr;
        uinst = uinst->getPrevNode()) {
-    if (auto II = llvm::dyn_cast<llvm::IntrinsicInst>(uinst)) {
-      if (II->getIntrinsicID() == llvm::Intrinsic::amdgcn_s_barrier) {
+    if (auto CB = llvm::dyn_cast<llvm::CallBase>(uinst)) {
+      if (isGPUBarrierCall(*CB)) {
         return;
       }
-#if LLVM_VERSION_MAJOR > 20
-      if (II->getIntrinsicID() ==
-          llvm::Intrinsic::nvvm_barrier_cta_sync_aligned_all) {
-        return;
-      }
-#else
-      if (II->getIntrinsicID() == llvm::Intrinsic::nvvm_barrier0) {
-        return;
-      }
-#endif
     }
     if (f(uinst))
       return;
@@ -1239,17 +1238,8 @@ allUnsyncdPredecessorsOf(llvm::Instruction *inst,
     bool syncd = false;
     llvm::BasicBlock::reverse_iterator I = BB->rbegin(), E = BB->rend();
     for (; I != E; ++I) {
-      if (auto II = llvm::dyn_cast<llvm::IntrinsicInst>(&*I)) {
-        if (II->getIntrinsicID() == llvm::Intrinsic::amdgcn_s_barrier) {
-          syncd = true;
-          break;
-        }
-#if LLVM_VERSION_MAJOR > 20
-        if (II->getIntrinsicID() ==
-            llvm::Intrinsic::nvvm_barrier_cta_sync_aligned_all) {
-#else
-        if (II->getIntrinsicID() == llvm::Intrinsic::nvvm_barrier0) {
-#endif
+      if (auto CB = llvm::dyn_cast<llvm::CallBase>(&*I)) {
+        if (isGPUBarrierCall(*CB)) {
           syncd = true;
           break;
         }
@@ -2958,52 +2948,51 @@ get_blas_row(llvm::IRBuilder<> &B, llvm::ArrayRef<llvm::Value *> trans,
 // Parameter attributes from the original function/call that
 // we should preserve on the primal of the derivative code.
 static inline llvm::Attribute::AttrKind PrimalParamAttrsToPreserve[] = {
-  llvm::Attribute::AttrKind::ReadOnly,
-  llvm::Attribute::AttrKind::WriteOnly,
-  llvm::Attribute::AttrKind::ZExt,
-  llvm::Attribute::AttrKind::SExt,
-  llvm::Attribute::AttrKind::InReg,
-  llvm::Attribute::AttrKind::ByVal,
+    llvm::Attribute::AttrKind::ReadOnly,
+    llvm::Attribute::AttrKind::WriteOnly,
+    llvm::Attribute::AttrKind::ZExt,
+    llvm::Attribute::AttrKind::SExt,
+    llvm::Attribute::AttrKind::InReg,
+    llvm::Attribute::AttrKind::ByVal,
 #if LLVM_VERSION_MAJOR >= 12
-  llvm::Attribute::AttrKind::ByRef,
+    llvm::Attribute::AttrKind::ByRef,
 #endif
-  llvm::Attribute::AttrKind::Preallocated,
-  llvm::Attribute::AttrKind::InAlloca,
+    llvm::Attribute::AttrKind::Preallocated,
+    llvm::Attribute::AttrKind::InAlloca,
 #if LLVM_VERSION_MAJOR >= 13
-  llvm::Attribute::AttrKind::ElementType,
+    llvm::Attribute::AttrKind::ElementType,
 #endif
 #if LLVM_VERSION_MAJOR >= 15
-  llvm::Attribute::AttrKind::AllocAlign,
+    llvm::Attribute::AttrKind::AllocAlign,
 #endif
-  llvm::Attribute::AttrKind::NoFree,
-  llvm::Attribute::AttrKind::Alignment,
-  llvm::Attribute::AttrKind::StackAlignment,
+    llvm::Attribute::AttrKind::NoFree,
+    llvm::Attribute::AttrKind::Alignment,
+    llvm::Attribute::AttrKind::StackAlignment,
 #if LLVM_VERSION_MAJOR >= 20
-  llvm::Attribute::AttrKind::Captures,
+    llvm::Attribute::AttrKind::Captures,
 #else
-  llvm::Attribute::AttrKind::NoCapture,
+    llvm::Attribute::AttrKind::NoCapture,
 #endif
-  llvm::Attribute::AttrKind::ReadNone
-};
+    llvm::Attribute::AttrKind::ReadNone};
 
 // Parameter attributes from the original function/call that
 // we should preserve on the shadow of the derivative code.
 // Note that this will not occur on vectore > 1.
 static inline llvm::Attribute::AttrKind ShadowParamAttrsToPreserve[] = {
-  llvm::Attribute::AttrKind::ZExt,
-  llvm::Attribute::AttrKind::SExt,
+    llvm::Attribute::AttrKind::ZExt,
+    llvm::Attribute::AttrKind::SExt,
 #if LLVM_VERSION_MAJOR >= 13
-  llvm::Attribute::AttrKind::ElementType,
+    llvm::Attribute::AttrKind::ElementType,
 #endif
-  llvm::Attribute::AttrKind::NoFree,
-  llvm::Attribute::AttrKind::Alignment,
-  llvm::Attribute::AttrKind::StackAlignment,
+    llvm::Attribute::AttrKind::NoFree,
+    llvm::Attribute::AttrKind::Alignment,
+    llvm::Attribute::AttrKind::StackAlignment,
 #if LLVM_VERSION_MAJOR >= 20
-  llvm::Attribute::AttrKind::Captures,
+    llvm::Attribute::AttrKind::Captures,
 #else
-  llvm::Attribute::AttrKind::NoCapture,
+    llvm::Attribute::AttrKind::NoCapture,
 #endif
-  llvm::Attribute::AttrKind::ReadNone,
+    llvm::Attribute::AttrKind::ReadNone,
 };
 #ifdef __clang__
 #pragma clang diagnostic pop
