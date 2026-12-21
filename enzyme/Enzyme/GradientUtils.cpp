@@ -3336,8 +3336,8 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
     assert(found2 != scopeMap.end());
     assert(found2->second.first);
 
-    Value *toadd;
-    toadd = scopeAllocs[found2->second.first][0];
+    const auto &allocs = scopeAllocs[found2->second.first];
+    Instruction *toadd = allocs[0];
     for (auto u : toadd->users()) {
       if (auto ci = dyn_cast<CastInst>(u)) {
         toadd = ci;
@@ -3380,6 +3380,22 @@ Value *GradientUtils::cacheForReverse(IRBuilder<> &BuilderQ, Value *malloc,
     }
 #endif
 #endif
+    // The cache of a float or of an integer is a pointer to it through each
+    // of its levels. Omit the metadata when the pointer chain plus leaf would
+    // exceed EnzymeMaxTypeDepth, which would warn and truncate the leaf type.
+    size_t levels = allocs.size();
+    Value *orig = isOriginal(malloc);
+    if (orig && levels < EnzymeMaxTypeDepth) {
+      ConcreteType CT = TR.query(orig)[{-1}];
+      if (CT.isFloat() || CT == BaseType::Integer) {
+        TypeTree TT = TypeTree(CT).Only(-1, nullptr);
+        for (size_t i = 0; i < levels; ++i) {
+          TT = TT.Only(-1, nullptr);
+          TT |= TypeTree(BaseType::Pointer).Only(-1, nullptr);
+        }
+        toadd->setMetadata("enzyme_type", TT.toMD(toadd->getContext()));
+      }
+    }
     addedTapeVals.push_back(toadd);
     return malloc;
   }
