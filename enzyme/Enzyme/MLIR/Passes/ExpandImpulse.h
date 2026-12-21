@@ -72,6 +72,23 @@ int64_t computeOffsetForSampleInSelection(Operation *op, FunctionOpInterface fn,
                                           Attribute targetSymbol,
                                           SymbolTableCollection &symbolTable);
 
+/// Returns the number of trace columns the values of `site` take.
+int64_t sampleRegionSize(SampleRegionOp site);
+
+/// Where the sites of a region-form infer op sit on its trace.
+struct RegionTraceLayout {
+  DenseMap<Attribute, SampleRegionOp> siteByAddress;
+  /// First trace column of each address in `all_addresses`.
+  DenseMap<Attribute, int64_t> columnOf;
+  /// Columns taken by the values of all addresses, before any score tail.
+  int64_t positionSize = 0;
+};
+
+/// Lays out the `all_addresses` of `regionOp` on its trace, in that order.
+/// Sites are looked up in the whole sampling region. Fails when an address has
+/// no site.
+FailureOr<RegionTraceLayout> getRegionTraceLayout(InferRegionOp regionOp);
+
 /// Returns the element of `tensor` at `index` as a rank-0 tensor.
 Value scalarAt(OpBuilder &b, Location loc, Value tensor,
                ArrayRef<int64_t> index);
@@ -110,8 +127,9 @@ inline constexpr llvm::StringLiteral kMHHastingsAttr = "impulse.mh_hastings";
 std::pair<Value, Value> unpackHastingsWeight(OpBuilder &b, Location loc,
                                              Value packed);
 
-/// Adds the patterns that lower `impulse.infer` with an HMC or NUTS config.
-/// With `debugDump` the lowerings dump intermediate values.
+/// Adds the patterns that lower `impulse.infer` and `impulse.infer_region`
+/// with an HMC or NUTS config. With `debugDump` the lowerings dump
+/// intermediate values.
 void populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
                                         bool debugDump);
 

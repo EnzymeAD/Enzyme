@@ -353,6 +353,15 @@ static GenerateOp emitGenerateAt(OpBuilder &builder, Location loc,
 Value impulse::emitModelLogDensity(OpBuilder &builder, Location loc,
                                    Value qConstrained, Value &rng,
                                    const ModelContext &ctx) {
+  if (ctx.hasLogpdfRegion()) {
+    Block &lpBlock = ctx.logpdfRegion->front();
+    SmallVector<Value> args;
+    for (auto [arg, column] :
+         llvm::zip(lpBlock.getArguments(), ctx.logpdfArgOffsets))
+      args.push_back(emitRowSlice(builder, loc, qConstrained, column,
+                                  cast<RankedTensorType>(arg.getType())));
+    return cloneBlockBody(builder, lpBlock, args).front();
+  }
   GenerateOp generateOp = emitGenerateAt(builder, loc, qConstrained, rng, ctx);
   if (!generateOp.getOutputs().empty())
     rng = generateOp.getOutputs().front();
@@ -389,6 +398,12 @@ static Value emitPotential(OpBuilder &builder, Location loc, Value q,
   return arith::SubFOp::create(builder, loc, negLogDensity, logAbsDetJacobian);
 }
 
+/// Whether the potential calls the logpdf symbol, which takes the position
+/// flattened to `tensor<N>`.
+static bool usesLogpdfSymbol(const HMCContext &ctx) {
+  return ctx.hasCustomLogpdf() && !ctx.hasLogpdfRegion();
+}
+
 /// Reshapes a `1xN` position to the `tensor<N>` argument of the logpdf symbol.
 static Value flattenPosition(OpBuilder &builder, Location loc, Value position,
                              const HMCContext &ctx) {
@@ -397,13 +412,13 @@ static Value flattenPosition(OpBuilder &builder, Location loc, Value position,
 }
 
 /// Emits the gradient region of the potential at `autodiffPosition`, which is
-/// flat with a custom log density, seeded with `gradSeed`.
+/// flat when the potential calls the logpdf symbol, seeded with `gradSeed`.
 /// The returned gradient has the position type.
 static GradientResult emitPotentialGradient(OpBuilder &builder, Location loc,
                                             Value autodiffPosition,
                                             Value gradSeed, Value rng,
                                             const HMCContext &ctx) {
-  bool useSymbol = ctx.hasCustomLogpdf();
+  bool useSymbol = usesLogpdfSymbol(ctx);
   ValueAndGradient potential = emitGradientRegion(
       builder, loc, autodiffPosition, gradSeed, rng, ctx.autodiffAttrs,
       [&](ValueRange args, Value &bodyRng) -> Value {
@@ -413,6 +428,8 @@ static GradientResult emitPotentialGradient(OpBuilder &builder, Location loc,
           // TODO(#2695): handle hybrid case
           return arith::NegFOp::create(builder, loc, logDensity);
         }
+        // `supports` is empty in logpdf mode; that logpdf has its own
+        // Jacobians.
         Value qConstrained =
             constrainPosition(builder, loc, qArg, ctx.supports);
         return emitPotential(builder, loc, qArg, qConstrained, bodyRng, ctx);
@@ -431,7 +448,7 @@ static GradientResult computePotentialAndGradient(OpBuilder &builder,
                                                   Value rng,
                                                   const HMCContext &ctx) {
   Value gradSeed = emitSplatConstant(builder, loc, ctx.getScalarType(), 1.0);
-  Value autodiffPosition = ctx.hasCustomLogpdf()
+  Value autodiffPosition = usesLogpdfSymbol(ctx)
                                ? flattenPosition(builder, loc, position, ctx)
                                : position;
   return emitPotentialGradient(builder, loc, autodiffPosition, gradSeed, rng,
@@ -768,7 +785,7 @@ ChainPoint impulse::InitHMC(OpBuilder &builder, Location loc, Value rng,
 
   Value q0;
   Value U0;
-  bool useSymbol = ctx.hasCustomLogpdf();
+  bool useSymbol = usesLogpdfSymbol(ctx);
   if (useSymbol) {
     q0 = initialPosition;
     SmallVector<Value> callArgs{flattenPosition(builder, loc, q0, ctx)};
@@ -777,9 +794,15 @@ ChainPoint impulse::InitHMC(OpBuilder &builder, Location loc, Value rng,
                                        TypeRange{scalarType}, callArgs);
     U0 = arith::NegFOp::create(builder, loc, callOp.getResult(0));
   } else {
-    Value q0Constrained =
-        gatherPositionFromTrace(builder, loc, ctx.originalTrace, ctx);
-    q0 = unconstrainPosition(builder, loc, q0Constrained, ctx.supports);
+    Value q0Constrained;
+    if (ctx.hasCustomLogpdf()) {
+      q0 = initialPosition;
+      q0Constrained = constrainPosition(builder, loc, q0, ctx.supports);
+    } else {
+      q0Constrained =
+          gatherPositionFromTrace(builder, loc, ctx.originalTrace, ctx);
+      q0 = unconstrainPosition(builder, loc, q0Constrained, ctx.supports);
+    }
     Value rngForPotential = rngForAutodiff;
     U0 = emitPotential(builder, loc, q0, q0Constrained, rngForPotential, ctx);
   }

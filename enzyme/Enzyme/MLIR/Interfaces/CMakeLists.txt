@@ -16,6 +16,7 @@ add_mlir_library(
   GradientUtilsReverse.cpp
   HMCUtils.cpp
   ImpulseUtils.cpp
+  LogpdfRegion.cpp
   DistBuilder.cpp
   EnzymeLogic.cpp
   EnzymeLogicReverse.cpp

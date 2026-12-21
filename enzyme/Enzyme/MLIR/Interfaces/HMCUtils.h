@@ -92,10 +92,17 @@ struct DualAveragingState {
 
 /// The density an MCMC lowering targets: the model `fn` evaluated on
 /// `originalTrace` with the position written into the columns of `supports`,
-/// or the log density `logpdfFn` of the position.
+/// or the log density `logpdfFn` of the position, or the `logpdfRegion` of an
+/// `impulse.infer_region`.
 struct ModelContext {
   FlatSymbolRefAttr fn;
   FlatSymbolRefAttr logpdfFn;
+  /// When set, the log density is cloned from this region instead of
+  /// evaluated through `fn`.
+  Region *logpdfRegion = nullptr;
+  /// Block argument k of `logpdfRegion` reads its value from the constrained
+  /// position starting at column `logpdfArgOffsets[k]`.
+  SmallVector<int64_t> logpdfArgOffsets;
   /// The operands of `fn` or `logpdfFn` after the RNG state or the position.
   SmallVector<Value> fnInputs;
   SmallVector<Type> fnResultTypes;
@@ -111,6 +118,8 @@ struct ModelContext {
   bool debugDump = false;
 
   bool hasCustomLogpdf() const { return logpdfFn != nullptr; }
+
+  bool hasLogpdfRegion() const { return logpdfRegion != nullptr; }
 
   int64_t getFullTraceSize() const {
     auto traceType = cast<RankedTensorType>(originalTrace.getType());
@@ -172,10 +181,11 @@ Value computeMassMatrixSqrt(OpBuilder &builder, Location loc, Value invMass,
                             RankedTensorType positionType);
 
 /// Returns the log density of the model at the constrained `1xN` position
-/// `qConstrained`: the weight of a generate op of `ctx.fn` that draws from
-/// `rng`. `rng` advances to the first output of the generate op, by
-/// convention the model's RNG state; a model without outputs leaves it as it
-/// is.
+/// `qConstrained`: the logpdf region of `ctx` cloned at the insertion point
+/// when there is one, else the weight of a generate op of `ctx.fn` that draws
+/// from `rng`. `rng` advances to the first output of the generate op, by
+/// convention the model's RNG state; the region and a model without outputs
+/// leave it as it is.
 Value emitModelLogDensity(OpBuilder &builder, Location loc, Value qConstrained,
                           Value &rng, const ModelContext &ctx);
 

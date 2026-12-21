@@ -81,11 +81,23 @@ LogicalResult MHOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return verifyCallee(*this, symbolTable, getFnAttr(), getFnAttrName());
 }
 
-LogicalResult InferOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
-  if (failed(verifyCallee(*this, symbolTable, getFnAttr(), getFnAttrName())))
+/// Checks the callees of `impulse.infer` or `impulse.infer_region`.
+template <typename OpTy>
+static LogicalResult verifyInferCallees(OpTy op,
+                                        SymbolTableCollection &symbolTable) {
+  if (failed(verifyCallee(op, symbolTable, op.getFnAttr(), op.getFnAttrName())))
     return failure();
-  return verifyCallee(*this, symbolTable, getLogpdfFnAttr(),
-                      getLogpdfFnAttrName());
+  return verifyCallee(op, symbolTable, op.getLogpdfFnAttr(),
+                      op.getLogpdfFnAttrName());
+}
+
+LogicalResult InferOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyInferCallees(*this, symbolTable);
+}
+
+LogicalResult
+InferRegionOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyInferCallees(*this, symbolTable);
 }
 
 //===----------------------------------------------------------------------===//
@@ -110,6 +122,10 @@ LogicalResult SampleOp::verify() {
   return verifyDistSupport(*this, getDistAttr(), getSupportAttr(), getInputs());
 }
 
+LogicalResult SampleRegionOp::verify() {
+  return verifyDistSupport(*this, getDistAttr(), getSupportAttr(), getInputs());
+}
+
 //===----------------------------------------------------------------------===//
 // InferOp
 //===----------------------------------------------------------------------===//
@@ -125,7 +141,8 @@ struct CanonicalStateLayout {
 /// The canonical `state_schema` of `op`, which has a non-empty `state_out`
 /// and a `state_schema` of the same size. Fails after emitting when the slots
 /// the layout depends on are missing or ill-typed.
-static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(InferOp op) {
+template <typename OpTy>
+static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
   ArrayAttr schema = op.getStateSchemaAttr();
   std::optional<unsigned> posIdx = slotIndex(schema, state_slot::kPosition);
   std::optional<unsigned> immIdx =
@@ -160,8 +177,9 @@ static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(InferOp op) {
       adaptive ? "adaptive" : "plain"};
 }
 
-/// Verifies the operands, attributes and state slots of `op`.
-static LogicalResult verifyInferSignature(InferOp op) {
+/// Verifies the signature that `impulse.infer` and `impulse.infer_region`
+/// share.
+template <typename OpTy> static LogicalResult verifyInferSignature(OpTy op) {
   bool hasHMC = op.getHmcConfig().has_value();
   bool hasNUTS = op.getNutsConfig().has_value();
 
@@ -239,6 +257,8 @@ static LogicalResult verifyInferSignature(InferOp op) {
 }
 
 LogicalResult InferOp::verify() { return verifyInferSignature(*this); }
+
+LogicalResult InferRegionOp::verify() { return verifyInferSignature(*this); }
 
 //===----------------------------------------------------------------------===//
 // IfOp

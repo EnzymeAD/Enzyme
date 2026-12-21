@@ -58,6 +58,13 @@ Value emitMatrixConstant(OpBuilder &builder, Location loc,
 /// ones.
 Value emitSumAll(OpBuilder &builder, Location loc, Value tensor);
 
+/// Adds `term` to `sum`, or makes `term` the sum while `sum` is null.
+void accumulate(OpBuilder &builder, Location loc, Value &sum, Value term);
+
+/// Returns `sum`, or a zero of `type` when nothing was accumulated into it.
+Value sumOrZero(OpBuilder &builder, Location loc, Value sum,
+                RankedTensorType type);
+
 /// log(exp(lhs) + exp(rhs)), or lhs + rhs where lhs - rhs is NaN.
 Value emitLogAddExp(OpBuilder &builder, Location loc, Value lhs, Value rhs);
 

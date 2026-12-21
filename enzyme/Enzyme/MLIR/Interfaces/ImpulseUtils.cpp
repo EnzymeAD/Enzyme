@@ -130,6 +130,16 @@ Value impulse::emitSumAll(OpBuilder &builder, Location loc, Value tensor) {
                                 allDims);
 }
 
+void impulse::accumulate(OpBuilder &builder, Location loc, Value &sum,
+                         Value term) {
+  sum = sum ? arith::AddFOp::create(builder, loc, sum, term).getResult() : term;
+}
+
+Value impulse::sumOrZero(OpBuilder &builder, Location loc, Value sum,
+                         RankedTensorType type) {
+  return sum ? sum : emitSplatConstant(builder, loc, type, 0.0);
+}
+
 Value impulse::emitLogAddExp(OpBuilder &builder, Location loc, Value lhs,
                              Value rhs) {
   auto amax = arith::MaximumFOp::create(builder, loc, lhs, rhs);

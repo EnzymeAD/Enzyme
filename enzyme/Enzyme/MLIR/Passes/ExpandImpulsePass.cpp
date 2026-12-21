@@ -9,8 +9,8 @@
 // This file implements the expand-impulse pass, which lowers the Impulse
 // inference ops into calls, arith and math ops and lower-level Impulse ops. It
 // lowers untraced_call, simulate, generate, regenerate and mh to calls of
-// clones of the model; the patterns for infer are in ExpandImpulseHMCVI.cpp
-// next to it.
+// clones of the model; the patterns for infer and infer_region are in
+// ExpandImpulseHMCVI.cpp next to it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -249,6 +249,31 @@ impulse::getFlatTraceLayout(Operation *op, FunctionOpInterface fn,
     if (address.size() > 1)
       layout.nestedSizeOf[address[0]] += *size;
     layout.positionSize += *size;
+  }
+  return layout;
+}
+
+int64_t impulse::sampleRegionSize(impulse::SampleRegionOp site) {
+  int64_t size = 0;
+  for (Value result : llvm::drop_begin(site->getResults()))
+    size += cast<RankedTensorType>(result.getType()).getNumElements();
+  return size;
+}
+
+FailureOr<RegionTraceLayout>
+impulse::getRegionTraceLayout(impulse::InferRegionOp regionOp) {
+  RegionTraceLayout layout;
+  auto addSite = [&](impulse::SampleRegionOp site) {
+    if (Attribute address = site.getAddressAttr())
+      layout.siteByAddress[address] = site;
+  };
+  regionOp.getSampling().walk(addSite);
+  for (Attribute address : regionOp.getAllAddressesAttr()) {
+    impulse::SampleRegionOp site = layout.siteByAddress.lookup(address);
+    if (!site)
+      return failure();
+    layout.columnOf[address] = layout.positionSize;
+    layout.positionSize += sampleRegionSize(site);
   }
   return layout;
 }
@@ -1859,7 +1884,8 @@ static LogicalResult lowerInferenceOps(Operation *root,
     return failure();
   root->walk([](Operation *op) {
     if (isa<impulse::UntracedCallOp, impulse::SimulateOp, impulse::GenerateOp,
-            impulse::RegenerateOp, impulse::MHOp, impulse::InferOp>(op))
+            impulse::RegenerateOp, impulse::MHOp, impulse::InferOp,
+            impulse::InferRegionOp>(op))
       op->emitError("Impulse: expand-impulse could not lower this op");
   });
   return failure(hadError);

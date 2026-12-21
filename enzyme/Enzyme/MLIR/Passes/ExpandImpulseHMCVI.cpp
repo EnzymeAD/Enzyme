@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Lowers `impulse.infer` with an HMC or NUTS config to warmup and sampling
-// loops per chain.
+// Lowers `impulse.infer` and `impulse.infer_region` with an HMC or NUTS config
+// to warmup and sampling loops per chain.
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,6 +23,8 @@
 #include "mlir/IR/PatternMatch.h"
 
 #include "llvm/ADT/APFloat.h"
+
+#include <type_traits>
 
 using namespace mlir;
 using namespace mlir::enzyme;
@@ -65,6 +67,23 @@ static LogicalResult verifySelectedSupports(Operation *op,
       return failure();
   }
   return success();
+}
+
+/// Checks the supports of the sites of `regionOp` at the addresses in its
+/// `selection`.
+static LogicalResult verifySelectedSupports(impulse::InferRegionOp regionOp) {
+  ArrayAttr selection = regionOp.getSelectionAttr();
+  DenseSet<Attribute> selected(selection.begin(), selection.end());
+  WalkResult result =
+      regionOp.getSampling().walk([&](impulse::SampleRegionOp site) {
+        Attribute address = site.getAddressAttr();
+        if (address && selected.contains(address) &&
+            failed(verifyUnconstrainable(regionOp, address,
+                                         site.getSupportAttr())))
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      });
+  return failure(result.wasInterrupted());
 }
 
 /// Appends to `supports` a site of `size` constrained values on `support` at
@@ -114,6 +133,31 @@ static SmallVector<impulse::SupportInfo> collectSupportInfoForSelection(
     }
     appendSupport(supports, traceOffset, sizeOf.lookup(symbol),
                   selected.siteBySymbol.lookup(symbol).getSupportAttr());
+  }
+  return supports;
+}
+
+/// Lays out the selected sites of `regionOp` in `selection` order; trace
+/// offsets follow `all_addresses`. Fails when an address has no site in the
+/// sampler.
+static FailureOr<SmallVector<impulse::SupportInfo>>
+collectRegionLayout(impulse::InferRegionOp regionOp) {
+  ArrayAttr selection = regionOp.getSelectionAttr();
+  ArrayAttr allAddresses = regionOp.getAllAddressesAttr();
+  if (!selection || !allAddresses || regionOp.getSampling().empty())
+    return failure();
+  // Branch-local sites also hold trace columns, so walk the whole sampler.
+  FailureOr<RegionTraceLayout> trace = getRegionTraceLayout(regionOp);
+  if (failed(trace))
+    return failure();
+
+  SmallVector<impulse::SupportInfo> supports;
+  for (Attribute address : selection) {
+    impulse::SampleRegionOp site = trace->siteByAddress.lookup(address);
+    if (!site || !trace->columnOf.count(address))
+      return failure();
+    appendSupport(supports, trace->columnOf.lookup(address),
+                  sampleRegionSize(site), site.getSupportAttr());
   }
   return supports;
 }
@@ -213,12 +257,13 @@ struct ChainResult {
   }
 };
 
-/// Emits the HMC/NUTS chains of one `impulse.infer`.
+/// Emits the HMC/NUTS chains of one `impulse.infer` or `impulse.infer_region`.
 /// The constructor reads what all chains share and creates the kernel's
 /// constant operands; `emitChains` then emits the chains one after another.
 class MCMCChainEmitter {
 public:
-  MCMCChainEmitter(OpBuilder &builder, impulse::InferOp op, ModelContext model);
+  template <typename OpT>
+  MCMCChainEmitter(OpBuilder &builder, OpT op, ModelContext model);
 
   /// Emits every chain. Several chains each start from their own key: the
   /// input key split once per chain, or on resume the keys saved in the `rng`
@@ -390,7 +435,8 @@ static SmallVector<Value> stackChainResults(OpBuilder &builder, Location loc,
 
 /// Reads the operands that the HMC and NUTS lowerings share; the caller lays
 /// out the position.
-static ModelContext readInferModel(impulse::InferOp op, bool debugDump) {
+template <typename OpT>
+static ModelContext readInferModel(OpT op, bool debugDump) {
   ModelContext model;
   model.logpdfFn = op.getLogpdfFnAttr();
   if (!model.logpdfFn) {
@@ -401,6 +447,8 @@ static ModelContext readInferModel(impulse::InferOp op, bool debugDump) {
   model.allAddresses = op.getAllAddressesAttr();
   model.autodiffAttrs = op.getAutodiffAttrsAttr();
   model.debugDump = debugDump;
+  if constexpr (std::is_same_v<OpT, impulse::InferRegionOp>)
+    model.logpdfRegion = &op.getLogpdf();
   return model;
 }
 
@@ -408,7 +456,8 @@ static ModelContext readInferModel(impulse::InferOp op, bool debugDump) {
 /// `model.supports`, in `selection` order, and reads the result types of the
 /// model `fn` of `op`. Fails when the selected sites hold no value or a site
 /// cannot be laid out.
-static LogicalResult resolveFlatModel(impulse::InferOp op,
+template <typename OpT>
+static LogicalResult resolveFlatModel(OpT op,
                                       SymbolTableCollection &symbolTable,
                                       ModelContext &model) {
   auto fn = cast<FunctionOpInterface>(
@@ -428,7 +477,8 @@ static LogicalResult resolveFlatModel(impulse::InferOp op,
   return success();
 }
 
-MCMCChainEmitter::MCMCChainEmitter(OpBuilder &builder, impulse::InferOp op,
+template <typename OpT>
+MCMCChainEmitter::MCMCChainEmitter(OpBuilder &builder, OpT op,
                                    ModelContext model)
     : builder(builder), loc(op.getLoc()), model(std::move(model)),
       numWarmup(op.getNumWarmup()), totalWarmup(op.getNumWarmup()),
@@ -1005,24 +1055,40 @@ SmallVector<Value> MCMCChainEmitter::packStateOut(
 
 namespace {
 
-/// Lowers an `impulse.infer` with an HMC or NUTS config to its chains.
-struct LowerMCMCPattern : public mlir::OpRewritePattern<impulse::InferOp> {
+/// Lowers an `impulse.infer` or `impulse.infer_region` with an HMC or NUTS
+/// config to its chains.
+template <typename MCMCOpT>
+struct LowerMCMCPattern : public mlir::OpRewritePattern<MCMCOpT> {
+  static constexpr bool isRegionForm =
+      std::is_same_v<MCMCOpT, impulse::InferRegionOp>;
+
   bool debugDump;
 
   LowerMCMCPattern(MLIRContext *context, bool debugDump,
                    PatternBenefit benefit = 1)
-      : mlir::OpRewritePattern<impulse::InferOp>(context, benefit),
+      : mlir::OpRewritePattern<MCMCOpT>(context, benefit),
         debugDump(debugDump) {}
 
   /// Reads the model of an HMC/NUTS op. Reports a match failure for other
   /// inference configs and emits an error for a malformed op.
-  FailureOr<ModelContext> resolveModel(impulse::InferOp mcmcOp,
+  FailureOr<ModelContext> resolveModel(MCMCOpT mcmcOp,
                                        PatternRewriter &rewriter) const {
     SymbolTableCollection symbolTable;
 
     bool hasLogpdfFn = static_cast<bool>(mcmcOp.getLogpdfFnAttr());
 
-    if (!hasLogpdfFn) {
+    if constexpr (isRegionForm) {
+      if (mcmcOp.getLogpdf().empty()) {
+        mcmcOp.emitError("Impulse: infer_region requires a constructed "
+                         "logpdf region (run sicm first)");
+        return failure();
+      }
+      if (!hasLogpdfFn && mcmcOp.getSampling().empty()) {
+        mcmcOp.emitError("Impulse: model-mode infer_region requires a "
+                         "sampler region");
+        return failure();
+      }
+    } else if (!hasLogpdfFn) {
       auto fnAttr = mcmcOp.getFnAttr();
       if (!fnAttr) {
         mcmcOp.emitError("Impulse: either fn or logpdf_fn must be provided");
@@ -1052,6 +1118,14 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<impulse::InferOp> {
     }
 
     ModelContext model = readInferModel(mcmcOp, debugDump);
+    if constexpr (isRegionForm) {
+      // The logpdf region takes the position values in their order.
+      int64_t column = 0;
+      for (BlockArgument arg : mcmcOp.getLogpdf().front().getArguments()) {
+        model.logpdfArgOffsets.push_back(column);
+        column += cast<RankedTensorType>(arg.getType()).getNumElements();
+      }
+    }
     auto unconstrainedSizeOf = [](ArrayRef<impulse::SupportInfo> supports) {
       int64_t size = 0;
       for (const impulse::SupportInfo &info : supports)
@@ -1064,6 +1138,21 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<impulse::InferOp> {
           cast<RankedTensorType>(mcmcOp.getInitPosition().getType());
       // `init_position` is `1xN` or chain-major `Cx1xN`; N is per chain.
       model.positionSize = initPosType.getNumElements() / mcmcOp.getNumChains();
+    } else if constexpr (isRegionForm) {
+      if (failed(verifySelectedSupports(mcmcOp)))
+        return failure();
+      FailureOr<SmallVector<impulse::SupportInfo>> supports =
+          collectRegionLayout(mcmcOp);
+      if (succeeded(supports))
+        model.supports = std::move(*supports);
+      if (model.supports.empty()) {
+        mcmcOp.emitError("Impulse: failed to collect per-site support info "
+                         "from the infer_region sampler");
+        return failure();
+      }
+      model.positionSize = unconstrainedSizeOf(model.supports);
+      if (model.positionSize <= 0)
+        return failure();
     } else {
       for (Attribute address : mcmcOp.getSelectionAttr()) {
         if (cast<ArrayAttr>(address).size() > 1) {
@@ -1080,7 +1169,7 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<impulse::InferOp> {
     return model;
   }
 
-  LogicalResult matchAndRewrite(impulse::InferOp mcmcOp,
+  LogicalResult matchAndRewrite(MCMCOpT mcmcOp,
                                 PatternRewriter &rewriter) const override {
     FailureOr<ModelContext> model = resolveModel(mcmcOp, rewriter);
     if (failed(model))
@@ -1106,5 +1195,6 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<impulse::InferOp> {
 void impulse::populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
                                                  bool debugDump) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<LowerMCMCPattern>(context, debugDump);
+  patterns.add<LowerMCMCPattern<impulse::InferOp>,
+               LowerMCMCPattern<impulse::InferRegionOp>>(context, debugDump);
 }

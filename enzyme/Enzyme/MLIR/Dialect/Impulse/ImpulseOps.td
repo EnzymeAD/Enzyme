@@ -222,8 +222,51 @@ def MHOp : Impulse_Op<"mh",
   }];
 }
 
+class Impulse_InferSignatureArgs {
+  dag args = (ins
+    OptionalAttr<FlatSymbolRefAttr>:$fn,
+    Variadic<AnyType>:$inputs,
+    Variadic<AnyRankedTensor>:$state_in,
+    Optional<AnyRankedTensor>:$original_trace,
+
+    Optional<AnyRankedTensor>:$init_inverse_mass_matrix,
+    Optional<AnyRankedTensor>:$init_step_size,
+    Optional<AnyRankedTensor>:$init_position,
+
+    AddressArrayAttr:$selection,
+    AddressArrayAttr:$all_addresses,
+
+    DefaultValuedAttr<I64Attr, "0">:$num_warmup,
+    DefaultValuedAttr<I64Attr, "1">:$num_samples,
+    DefaultValuedAttr<I64Attr, "1">:$thinning,
+    DefaultValuedAttr<I64Attr, "1">:$num_chains,
+
+    OptionalAttr<I64Attr>:$total_warmup,
+
+    OptionalAttr<HMCConfigAttr>:$hmc_config,
+    OptionalAttr<NUTSConfigAttr>:$nuts_config,
+
+    OptionalAttr<FlatSymbolRefAttr>:$logpdf_fn,
+
+    OptionalAttr<StrArrayAttr>:$state_schema,
+
+    OptionalAttr<DictionaryAttr>:$autodiff_attrs
+  );
+}
+
+class Impulse_InferSignatureResults {
+  dag outputs = (outs
+    AnyRankedTensor:$trace,
+    AnyRankedTensor:$diagnostics,
+    AnyRankedTensor:$log_densities,
+    AnyType:$output_rng_state,
+    Variadic<AnyRankedTensor>:$state_out
+  );
+}
+
 def InferOp : Impulse_Op<"infer",
-    [DeclareOpInterfaceMethods<SymbolUserOpInterface>, AttrSizedOperandSegments]> {
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>, AttrSizedOperandSegments]>,
+    Impulse_InferSignatureArgs, Impulse_InferSignatureResults {
   let summary = "Run an inference algorithm on a model or a log density";
   let description = [{
     Runs the inference algorithm selected by exactly one of `hmc_config` and
@@ -269,44 +312,8 @@ def InferOp : Impulse_Op<"infer",
     differentiation of the log density.
   }];
 
-  let arguments = (ins
-    OptionalAttr<FlatSymbolRefAttr>:$fn,
-    Variadic<AnyType>:$inputs,
-    Variadic<AnyRankedTensor>:$state_in,
-    Optional<AnyRankedTensor>:$original_trace,
-
-    Optional<AnyRankedTensor>:$init_inverse_mass_matrix,
-    Optional<AnyRankedTensor>:$init_step_size,
-    Optional<AnyRankedTensor>:$init_position,
-
-    AddressArrayAttr:$selection,
-    AddressArrayAttr:$all_addresses,
-
-    DefaultValuedAttr<I64Attr, "0">:$num_warmup,
-    DefaultValuedAttr<I64Attr, "1">:$num_samples,
-    DefaultValuedAttr<I64Attr, "1">:$thinning,
-    DefaultValuedAttr<I64Attr, "1">:$num_chains,
-
-    OptionalAttr<I64Attr>:$total_warmup,
-
-    OptionalAttr<HMCConfigAttr>:$hmc_config,
-    OptionalAttr<NUTSConfigAttr>:$nuts_config,
-
-    OptionalAttr<FlatSymbolRefAttr>:$logpdf_fn,
-
-    OptionalAttr<StrArrayAttr>:$state_schema,
-
-    OptionalAttr<DictionaryAttr>:$autodiff_attrs,
-    DefaultValuedStrAttr<StrAttr, "">:$name
-  );
-
-  let results = (outs
-    AnyRankedTensor:$trace,
-    AnyRankedTensor:$diagnostics,
-    AnyRankedTensor:$log_densities,
-    AnyType:$output_rng_state,
-    Variadic<AnyRankedTensor>:$state_out
-  );
+  let arguments = !con(args, (ins DefaultValuedStrAttr<StrAttr, "">:$name));
+  let results = outputs;
 
   let assemblyFormat = [{
     `` custom<OptionalCallee>($fn)
@@ -317,6 +324,98 @@ def InferOp : Impulse_Op<"infer",
     (`logpdf_fn` `=` $logpdf_fn^)?
     (`init_position` `=` $init_position^)?
     (`state` `=` `[` $state_in^ `]`)?
+    prop-dict attr-dict `:` functional-type(operands, results)
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Region-form ops
+//===----------------------------------------------------------------------===//
+
+def SampleRegionOp : Impulse_Op<"sample_region", [AutomaticAllocationScope]> {
+  let summary = "Region form of impulse.sample";
+  let description = [{
+    `impulse.sample` with its sampler and its log density in regions.
+    `sampling` takes `inputs` as block arguments and yields `outputs`; it is
+    empty when the site has no sampler, a `dist` whose base has no built-in
+    sampler and no `fn`.
+    `logpdf` takes the non-RNG results followed by the non-RNG inputs as block
+    arguments and yields their log density as a scalar. `logpdf` is empty when
+    the site runs a model, whose sites are then nested in `sampling`, and in
+    an `impulse.infer_region` whose own `logpdf` region is not empty, since
+    that region then holds the density of every site.
+
+    `address` is the full address of the site, as listed in the `selection`
+    and `all_addresses` of the enclosing `impulse.infer_region`. `logpdf_fn`,
+    `support` and `dist` mean what they mean on `impulse.sample`.
+  }];
+
+  let arguments = (ins
+    Variadic<AnyType>:$inputs,
+    OptionalAttr<FlatSymbolRefAttr>:$logpdf_fn,
+    OptionalAttr<AddressAttr>:$address,
+    OptionalAttr<SupportAttr>:$support,
+    OptionalAttr<DistAttr>:$dist
+  );
+
+  let results = (outs Variadic<AnyType>:$outputs);
+
+  let regions = (region MaxSizedRegion<1>:$sampling,
+                        MaxSizedRegion<1>:$logpdf);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    `(` $inputs `)` `sampling` $sampling `logpdf` $logpdf prop-dict attr-dict
+    `:` functional-type($inputs, $outputs)
+  }];
+}
+
+def InferRegionOp : Impulse_Op<"infer_region",
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>, AutomaticAllocationScope,
+     AttrSizedOperandSegments]>,
+    Impulse_InferSignatureArgs, Impulse_InferSignatureResults {
+  let summary = "Region form of impulse.infer";
+  let description = [{
+    `impulse.infer` with the model or the log density in regions. The
+    operands, the results and the attributes shared with `impulse.infer` mean
+    what they mean there.
+
+    `sampling` holds the body of `fn`: its block arguments are `inputs`, and
+    its sample sites are `impulse.sample_region` ops, each with its full
+    address. It is empty with `logpdf_fn`.
+
+    `logpdf` computes the log density of the position given by its block
+    arguments. With `fn`, these are the values of the sites in `selection`,
+    one argument per non-RNG result of each site, in that order; the other
+    sites keep their values from `original_trace`. It then
+    yields the joint log density followed by the log density of each site of
+    `sampling`, in the order the sites appear, with zero for a site in an
+    `impulse.if` arm that does not run. With `logpdf_fn`, its one argument is
+    the position and it yields the value of `logpdf_fn`. Every other value
+    that `logpdf` uses is defined outside the op. An empty `logpdf` stands for
+    the density that `sampling` defines.
+  }];
+
+  let arguments = args;
+
+  let results = outputs;
+
+  let regions = (region MaxSizedRegion<1>:$sampling,
+                        MaxSizedRegion<1>:$logpdf);
+
+  let assemblyFormat = [{
+    `` custom<OptionalCallee>($fn)
+    `(` $inputs `)`
+    (`given` $original_trace^)?
+    (`init_inverse_mass_matrix` `=` $init_inverse_mass_matrix^)?
+    (`init_step_size` `=` $init_step_size^)?
+    (`logpdf_fn` `=` $logpdf_fn^)?
+    (`init_position` `=` $init_position^)?
+    (`state` `=` `[` $state_in^ `]`)?
+    `sampling` $sampling `logpdf` $logpdf
     prop-dict attr-dict `:` functional-type(operands, results)
   }];
 
@@ -453,12 +552,12 @@ def IfOp : Impulse_Op<"if", [AutomaticAllocationScope, RecursiveMemoryEffects]> 
 }
 
 def YieldOp : Impulse_Op<"yield", [Pure, ReturnLike, Terminator,
-    ParentOneOf<["ForOp", "WhileOp", "IfOp"]>]> {
+    ParentOneOf<["ForOp", "WhileOp", "IfOp", "InferRegionOp", "SampleRegionOp"]>]> {
   let summary = "Terminator of the regions of impulse ops";
   let description = [{
-    Ends a region of `impulse.for`, `impulse.while` or `impulse.if` and passes
-    `operands` to the parent op, whose description states what each region
-    yields.
+    Ends a region of `impulse.for`, `impulse.while`, `impulse.if`,
+    `impulse.sample_region` or `impulse.infer_region` and passes `operands` to
+    the parent op, whose description states what each region yields.
   }];
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = [{
