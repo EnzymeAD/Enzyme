@@ -23,7 +23,7 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   bool lv23 = pattern.isBLASLevel2or3();
   os << "llvm::Constant* attribute_" << name
      << "(BlasInfo blas, llvm::Function *F) {\n";
-  os << "  if (!F->empty())\n";
+  os << "  if (!F->empty() || hasCustomRuleMetadata(F))\n";
   os << "    return F;\n";
   os << "  llvm::Type *fpType = blas.fpType(F->getContext());\n";
   os << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
@@ -97,12 +97,15 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
       continue;
     auto typeOfArg = argTypeMap.lookup(argPos);
     if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
-        typeOfArg == ArgType::ap) {
+        typeOfArg == ArgType::ap || typeOfArg == ArgType::ivec) {
       os << "  "
             "argTys.push_back(llvm::isa<llvm::PointerType>(prevFT->"
             "getParamType(argTys.size())) ? "
             "prevFT->getParamType(argTys.size()) : "
-            "getUnqual(fpType));\n";
+            "getUnqual("
+         << (typeOfArg == ArgType::ivec ? "blas.intType(F->getContext())"
+                                        : "fpType")
+         << "));\n";
     } else {
       os << "  argTys.push_back(prevFT->getParamType(argTys.size()));\n";
       if (typeOfArg == ArgType::uplo || typeOfArg == ArgType::trans ||
@@ -151,7 +154,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     size_t i = (lv23 ? argPos - 1 : argPos);
 
     if (is_char_arg(typeOfArg) || typeOfArg == ArgType::len ||
-        typeOfArg == ArgType::vincInc || typeOfArg == ArgType::mldLD) {
+        typeOfArg == ArgType::vincInc || typeOfArg == ArgType::mldLD ||
+        typeOfArg == ArgType::ivec) {
       os << "  F->addParamAttr(" << i << " + offset"
          << ", llvm::Attribute::get(F->getContext(), \"enzyme_inactive\"));\n";
     }
@@ -182,7 +186,7 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     auto typeOfArg = argTypeMap.lookup(argPos);
     size_t i = (lv23 ? argPos - 1 : argPos);
     if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
-        typeOfArg == ArgType::ap) {
+        typeOfArg == ArgType::ap || typeOfArg == ArgType::ivec) {
       os << "  addFunctionNoCapture(F, " << i << " + offset);\n";
       if (mutableArgs.count(argPos) == 0) {
         // Only emit ReadOnly if the arg isn't mutable
@@ -237,7 +241,7 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
   os << "  auto name = getFuncName(&F);\n";
   os << "  auto changed = false;\n";
   os << "  auto blasMetaData = extractBLAS(name);\n";
-  os << "  if (F.empty() && blasMetaData) {\n";
+  os << "  if (F.empty() && blasMetaData && !hasCustomRuleMetadata(&F)) {\n";
   os << "    attributeBLAS(*blasMetaData, &F);\n";
   os << "    changed = true;\n";
   os << "  }\n";

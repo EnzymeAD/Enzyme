@@ -193,7 +193,7 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
   auto typeMap = pattern.getArgTypeMap();
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
-    if (isVecLikeArg(ty)) {
+    if (isVecLikeArg(ty) || ty == ArgType::ivec) {
       auto name = nameVec[i];
       os << "      if (cache_" << name << ") {\n"
          << "        {\n"
@@ -468,20 +468,26 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
       break;
     }
   }
+  // A routine without flags may still pass some to those its rules call:
+  // by reference to a character, or else as an enumeration.
   if (!hasChar)
     os << "  Type* blasCharType = byRef ? "
           "(Type*) getInt8PtrTy(call.getContext()) : "
-          "(Type*) Type::getInt8Ty(call.getContext());\n";
+          "(Type*) Type::getInt32Ty(call.getContext());\n";
 
+  bool hasEnum = false;
   for (auto name : enumerate(nameVec)) {
     assert(argTypeMap.count(name.index()) == 1);
     auto ty = argTypeMap.lookup(name.index());
     if (ty == ArgType::trans || ty == ArgType::side || ty == ArgType::uplo) {
       os << "  Type *cublasEnumType = nullptr;\n";
       os << "  if (cublas) cublasEnumType = type_" << name.value() << ";\n";
+      hasEnum = true;
       break;
     }
   }
+  if (!hasEnum)
+    os << "  Type *cublasEnumType = blasCharType;\n";
 
   bool hasInt = false;
   for (auto name : enumerate(nameVec)) {
@@ -543,57 +549,46 @@ void emit_scalar_types(const TGPattern &pattern, raw_ostream &os) {
      << "  if (julia_decl)\n"
      << "    julia_decl_type = intType;\n";
 
-  auto argTypeMap = pattern.getArgTypeMap();
-  bool hasTrans = false;
-  for (auto name : enumerate(nameVec)) {
-    assert(argTypeMap.count(name.index()) == 1);
-    auto ty = argTypeMap.lookup(name.index());
-    if (ty == ArgType::trans || ty == ArgType::side || ty == ArgType::uplo) {
-      hasTrans = true;
-      break;
-    }
-  }
-  if (hasTrans) {
-    os << "  Value *valueN = nullptr;\n"
-       << "  Value *valueT = nullptr;\n"
-       << "  Value *valueC = nullptr;\n"
-       << "  Value *valueG = nullptr;\n"
-       << "  Value *valuer = nullptr;\n"
-       << "  Value *valuel = nullptr;\n"
-       << "  Value *valueR = nullptr;\n"
-       << "  Value *valueL = nullptr;\n"
-       << "  Value *valueU = nullptr;\n"
-       << "  if (cublas && !byRef) {\n"
-       << "    valueN = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_N);\n"
-       << "    valueT = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_T);\n"
-       << "    valueC = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_C);\n"
-       << "    valuel = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
-       << "    valuer = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
-       << "    valueL = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
-       << "    valueR = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
-       << "    valueU = ConstantInt::get(cublasEnumType, "
-          "cublasFillMode_t::CUBLAS_FILL_MODE_UPPER);\n"
-       << "    valueG = ConstantInt::get(cublasEnumType, "
-          "cublasFillMode_t::CUBLAS_FILL_MODE_FULL);\n"
-       << "  } else {\n"
-       << "    valueN = ConstantInt::get(charType, 'N');\n"
-       << "    valueT = ConstantInt::get(charType, 'T');\n"
-       << "    valueC = ConstantInt::get(charType, 'C');\n"
-       << "    valueG = ConstantInt::get(charType, 'G');\n"
-       << "    valuer = ConstantInt::get(charType, 'r');\n"
-       << "    valuel = ConstantInt::get(charType, 'l');\n"
-       << "    valueR = ConstantInt::get(charType, 'R');\n"
-       << "    valueL = ConstantInt::get(charType, 'L');\n"
-       << "    valueU = ConstantInt::get(charType, 'U');\n"
-       << "  }\n\n";
-  }
+  // The flags that the rules pass to the routines they call.
+  os << "  Value *valueN = nullptr;\n"
+     << "  Value *valueT = nullptr;\n"
+     << "  Value *valueC = nullptr;\n"
+     << "  Value *valueG = nullptr;\n"
+     << "  Value *valuer = nullptr;\n"
+     << "  Value *valuel = nullptr;\n"
+     << "  Value *valueR = nullptr;\n"
+     << "  Value *valueL = nullptr;\n"
+     << "  Value *valueU = nullptr;\n"
+     << "  if (cublas && !byRef) {\n"
+     << "    valueN = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_N);\n"
+     << "    valueT = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_T);\n"
+     << "    valueC = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_C);\n"
+     << "    valuel = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
+     << "    valuer = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
+     << "    valueL = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
+     << "    valueR = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
+     << "    valueU = ConstantInt::get(cublasEnumType, "
+        "cublasFillMode_t::CUBLAS_FILL_MODE_UPPER);\n"
+     << "    valueG = ConstantInt::get(cublasEnumType, "
+        "cublasFillMode_t::CUBLAS_FILL_MODE_FULL);\n"
+     << "  } else {\n"
+     << "    valueN = ConstantInt::get(charType, 'N');\n"
+     << "    valueT = ConstantInt::get(charType, 'T');\n"
+     << "    valueC = ConstantInt::get(charType, 'C');\n"
+     << "    valueG = ConstantInt::get(charType, 'G');\n"
+     << "    valuer = ConstantInt::get(charType, 'r');\n"
+     << "    valuel = ConstantInt::get(charType, 'l');\n"
+     << "    valueR = ConstantInt::get(charType, 'R');\n"
+     << "    valueL = ConstantInt::get(charType, 'L');\n"
+     << "    valueU = ConstantInt::get(charType, 'U');\n"
+     << "  }\n\n";
 }
 
 void extract_scalar(StringRef name, StringRef elemTy, raw_ostream &os) {
@@ -704,12 +699,11 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
     }
   }
 
-  // Extract vector, packed-matrix, and matrix caches in the same activeArgs
+  // Extract vector, packed-matrix, and matrix caches in the same argument
   // order that emit_vec_like_copy pushed them into cacheValues.
-  for (size_t j = 0; j < activeArgs.size(); j++) {
-    size_t i = activeArgs[j];
+  for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
-    if (ty != ArgType::mldData && ty != ArgType::ap && ty != ArgType::vincData)
+    if (!isVecLikeArg(ty) && ty != ArgType::ivec)
       continue;
     auto name = nameVec[i];
     {
@@ -938,8 +932,16 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         return;
       }
       if (Def->getName() == "ld") {
+        if (Dag->getNumArgs() == 3) {
+          //(ld $A, $lda, $m)
+          os << "{cache_" << Dag->getArgNameStr(0) << " ? arg_"
+             << Dag->getArgNameStr(2) << " : arg_" << Dag->getArgNameStr(1)
+             << '}';
+          return;
+        }
         if (Dag->getNumArgs() != 5)
-          PrintFatalError(pattern.getLoc(), "only 5-arg ld operands supported");
+          PrintFatalError(pattern.getLoc(),
+                          "only 3-arg and 5-arg ld operands supported");
         //(ld $A, $transa, $lda, $m, $k)
         const auto ldName = Dag->getArgNameStr(2);
         const auto dim1Name = Dag->getArgNameStr(3);
@@ -1400,6 +1402,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
     case ArgType::uplo:
     case ArgType::side:
     case ArgType::info:
+    case ArgType::ivec:
     case ArgType::vincInc:
     case ArgType::vincData:
     case ArgType::mldLD:
@@ -1634,6 +1637,8 @@ void if_rule_condition_inner(const TGPattern &pattern, const DagInit *ruleDag,
                              llvm::StringSet<> &seen) {
   auto opName = ruleDag->getOperator()->getAsString();
   auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq"))
+    return;
   if (opName == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (ruleDag->getNumArgs() != 1)
       PrintFatalError(pattern.getLoc(), "only single op shadow supported");
@@ -2017,24 +2022,52 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   }
 
   if (Def->isSubClassOf("GuardedSeq")) {
-    assert(forward && "only implemented for forward mode");
+    const auto req = Def->getValueAsListOfStrings("req");
+    if (!forward) {
+      // Every Shadow inside a reverse-mode GuardedSeq must be checked by req
+      // or by the enclosing rule itself.
+      llvm::StringSet<> shadows;
+      std::string unused;
+      llvm::raw_string_ostream sink(unused);
+      for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+        if_rule_condition_inner(pattern, cast<DagInit>(ruleDag->getArg(i)), "",
+                                "", sink, shadows);
+      for (const auto &entry : shadows) {
+        StringRef shadow = entry.getKey();
+        if (shadow != argName && !llvm::is_contained(req, shadow))
+          PrintFatalError(pattern.getLoc(),
+                          "reverse-mode GuardedSeq uses Shadow of '" + shadow +
+                              "' which is not in req");
+      }
+    }
     std::string gCond = (condVar + "_g").str();
     os << "        {\n";
     os << "      // GuardedSeq\n";
     os << "      if (";
-    const auto req = Def->getValueAsListOfStrings("req");
     for (size_t i = 0; i < req.size(); i++)
       os << (i ? " && " : "") << "d_" << req[i];
     os << ") {\n";
-    emit_fwd_cond(gCond, condVar, req, os);
-    os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    // Its operands are skipped in the lanes in which one of the arguments is
+    // inactive at runtime.
+    if (forward) {
+      emit_fwd_cond(gCond, condVar, req, os);
+      os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    } else {
+      for (StringRef name : req)
+        emit_runtime_condition(ruleDag, name, "        ", "Builder2", os);
+    }
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
       emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                cast<DagInit>(ruleDag->getArg(i)),
                argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               runtimeChecked, vars, gCond);
-    os << "        }\n";
+               runtimeChecked, vars, forward ? StringRef(gCond) : condVar);
+    if (forward) {
+      os << "        }\n";
+    } else {
+      for (StringRef name : llvm::reverse(req))
+        emit_runtime_continue(ruleDag, name, "        ", "Builder2", os);
+    }
     os << "      }\n";
     os << "        }\n";
     return;

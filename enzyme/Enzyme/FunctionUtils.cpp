@@ -3925,6 +3925,8 @@ Function *PreProcessCache::preprocessForClone(Function *F,
 
   SimplifyMPIQueries(*NewF, FAM);
   LowerDesulAtomicFetchOper(*NewF);
+  if (lowerGetrs(*NewF))
+    FAM.invalidate(*NewF, PreservedAnalyses::none());
   {
     auto PA = PromotePass().run(*NewF, FAM);
     FAM.invalidate(*NewF, PA);

@@ -20,6 +20,8 @@ enum class ArgType {
   vincData,
   vincInc,
   cblas_layout, // is special (no non-blas equivalent)
+  // integer vector (e.g. pivot indices)
+  ivec,
   // following for lv2 only
   mldData,
   mldLD,
