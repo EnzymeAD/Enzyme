@@ -177,6 +177,21 @@ def MHConfigAttr : Impulse_Attr<"MHConfig", "mh_config"> {
   let assemblyFormat = "";
 }
 
+def GibbsConfigAttr : Impulse_Attr<"GibbsConfig", "gibbs_config"> {
+  let summary = "Configuration for enumerative Gibbs sampling";
+  let description = [{
+    Selects enumerative Gibbs sampling: each of `num_samples` sweeps redraws
+    the sites in `selection`, in that order, from their exact full
+    conditionals, each computed by scoring both values of the site. Every
+    site in `selection` is a scalar BERNOULLI site at the top level of the
+    model. A site in `constrained_addresses` that runs in a branch of an
+    `impulse.if` takes its value from `constraint` whenever it runs, and the
+    trace holds that value. The config has no parameters.
+  }];
+  let parameters = (ins);
+  let assemblyFormat = "";
+}
+
 def SymbolAttr : Impulse_Attr<"Symbol", "symbol"> {
   let summary = "Name of a sample site within its model";
   let description = [{

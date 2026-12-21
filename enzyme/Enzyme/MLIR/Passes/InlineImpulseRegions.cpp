@@ -360,14 +360,16 @@ struct InlineInferOp : public OpRewritePattern<impulse::InferOp> {
       return failure();
     if (!inferOp.getHmcConfig().has_value() &&
         !inferOp.getNutsConfig().has_value() &&
-        !inferOp.getMhConfig().has_value())
+        !inferOp.getMhConfig().has_value() &&
+        !inferOp.getGibbsConfig().has_value())
       return failure();
     // Constrained MH needs regenerate's observation refresh; keep it flat.
     if (inferOp.getMhConfig().has_value() && inferOp.getConstraint())
       return failure();
     // Only these region lowerings score sites inside `impulse.if` arms.
     bool allowBranchSites = inferOp.getHmcConfig().has_value() ||
-                            inferOp.getNutsConfig().has_value();
+                            inferOp.getNutsConfig().has_value() ||
+                            inferOp.getGibbsConfig().has_value();
     auto fnAttr = inferOp.getFnAttr();
     if (!fnAttr)
       return failure();

@@ -65,9 +65,9 @@ def ExpandImpulsePass : Pass<"expand-impulse"> {
     of these ops runs is cloned into a function in which every sample site is
     replaced by the code that draws or reads its value and scores it, and an
     inference op becomes the code of its algorithm, with gradients computed
-    by `enzyme.autodiff_region`. `impulse.infer_region` needs a non-empty
-    `logpdf` region. With `postpasses`, that pass pipeline then runs on the
-    result.
+    by `enzyme.autodiff_region`. `impulse.infer` with `gibbs_config` must be
+    in region form, and `impulse.infer_region` needs a non-empty `logpdf`
+    region. With `postpasses`, that pass pipeline then runs on the result.
   }];
   let dependentDialects = [
     "arith::ArithDialect",

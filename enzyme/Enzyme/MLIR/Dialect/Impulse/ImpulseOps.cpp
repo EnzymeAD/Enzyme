@@ -144,7 +144,7 @@ struct CanonicalStateLayout {
 template <typename OpTy>
 static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
   ArrayAttr schema = op.getStateSchemaAttr();
-  if (op.getMhConfig()) {
+  if (op.getMhConfig() || op.getGibbsConfig()) {
     auto weightType = dyn_cast<RankedTensorType>(op.getStateOut()[0].getType());
     if (!weightType || weightType.getRank() != 0)
       return op.emitOpError("MH `weight` state slot must be a scalar tensor");
@@ -190,15 +190,17 @@ template <typename OpTy> static LogicalResult verifyInferSignature(OpTy op) {
   bool hasHMC = op.getHmcConfig().has_value();
   bool hasNUTS = op.getNutsConfig().has_value();
   bool hasMH = op.getMhConfig().has_value();
+  bool hasGibbs = op.getGibbsConfig().has_value();
 
-  if (hasHMC + hasNUTS + hasMH != 1) {
-    return op.emitOpError("exactly one of hmc_config, nuts_config, or "
-                          "mh_config must be specified");
+  if (hasHMC + hasNUTS + hasMH + hasGibbs != 1) {
+    return op.emitOpError("exactly one of hmc_config, nuts_config, mh_config, "
+                          "or gibbs_config must be specified");
   }
 
-  if ((op.getConstraint() || op.getConstrainedAddressesAttr()) && !hasMH)
+  if ((op.getConstraint() || op.getConstrainedAddressesAttr()) && !hasMH &&
+      !hasGibbs)
     return op.emitOpError("`constraint`/`constrained_addresses` are only valid "
-                          "with mh_config");
+                          "with mh_config or gibbs_config");
 
   int64_t numChains = op.getNumChains();
   if (numChains < 1)

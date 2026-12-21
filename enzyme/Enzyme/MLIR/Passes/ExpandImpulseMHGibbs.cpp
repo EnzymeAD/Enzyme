@@ -1,4 +1,4 @@
-//===- ExpandImpulseMHGibbs.cpp - Lower MH inference ----------------------===//
+//===- ExpandImpulseMHGibbs.cpp - Lower MH and Gibbs inference ------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -7,7 +7,8 @@
 //===----------------------------------------------------------------------===//
 //
 // Lowers `impulse.infer` and `impulse.infer_region` with an MH config to
-// repeated MH steps, batching runs of chained single-site moves.
+// repeated MH steps, batching runs of chained single-site moves, and
+// `impulse.infer_region` with a Gibbs config to enumerative Gibbs sweeps.
 //
 //===----------------------------------------------------------------------===//
 
@@ -520,7 +521,7 @@ impulse::proposeFlatMove<impulse::InferOp>(OpBuilder &, Location,
 /// Emits `step` `count` times, each time on the values the previous step
 /// returned, and returns the values of the last step. A single step runs in
 /// place on `start`. More steps run in an `impulse.for` that carries the values
-/// `loopInit` creates after the loop bounds.
+/// `loopInit` creates after the loop bounds, or `start` without `loopInit`.
 static SmallVector<Value>
 emitRepeated(OpBuilder &builder, Location loc, int64_t count, ValueRange start,
              function_ref<SmallVector<Value>()> loopInit,
@@ -530,7 +531,7 @@ emitRepeated(OpBuilder &builder, Location loc, int64_t count, ValueRange start,
   Value lowerBound = emitI64ScalarConstant(builder, loc, 0);
   Value upperBound = emitI64ScalarConstant(builder, loc, count);
   Value one = emitI64ScalarConstant(builder, loc, 1);
-  SmallVector<Value> init = loopInit();
+  SmallVector<Value> init = loopInit ? loopInit() : SmallVector<Value>(start);
   auto forOp = impulse::ForOp::create(builder, loc, ValueRange(init).getTypes(),
                                       lowerBound, upperBound, one, init);
   Block *body = createForBody(builder, forOp);
@@ -1257,6 +1258,327 @@ void impulse::batchMHRuns(Operation *root) {
     emitBatchedRun(batch);
 }
 
+//===----------------------------------------------------------------------===//
+// Enumerative Gibbs over scalar BERNOULLI sites
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// The values a Gibbs sweep carries.
+struct GibbsState {
+  Value trace;
+  Value weight;
+  Value rng;
+};
+
+/// A constrained site in a branch: its trace columns and where its observed
+/// values start in the constraint.
+struct ObservedColumns {
+  int64_t traceColumn;
+  int64_t constraintOffset;
+  int64_t size;
+};
+
+/// Emits the sweeps of an enumerative Gibbs `impulse.infer_region` over scalar
+/// BERNOULLI sites: a selected site becomes 1 when a uniform draw falls below
+/// logistic(s1 - s0), with s_v the log density of the terms the site affects
+/// at value v. The batched sweep updates all selected sites at once; it is
+/// sound only when each per-site yield depends on at most one selected site
+/// and no site's parameters depend on another.
+class GibbsSweepEmitter {
+public:
+  /// Checks the regions, trace and sites of `op` and analyses its logpdf
+  /// region. Fails after emitting on `op`.
+  static FailureOr<GibbsSweepEmitter> analyze(impulse::InferRegionOp op);
+  /// Emits one sweep over the selected sites from `state`.
+  GibbsState emitSweep(OpBuilder &b, GibbsState state) {
+    return batched ? emitBatched(b, state) : emitSequential(b, state);
+  }
+
+private:
+  explicit GibbsSweepEmitter(impulse::InferRegionOp op)
+      : op(op), loc(op.getLoc()) {}
+
+  /// Finds the selected site each per-site yield depends on and decides
+  /// whether the sweep can be batched.
+  void analyzeBatching(const RegionTraceLayout &layout);
+  GibbsState emitBatched(OpBuilder &b, GibbsState state);
+  GibbsState emitSequential(OpBuilder &b, GibbsState state);
+  /// Writes `value`, flattened, into row 0 of `trace` from `column` on.
+  Value writeValue(OpBuilder &b, Value trace, int64_t column, Value value);
+  /// Writes the observed values of the constrained sites in branches into
+  /// `trace`, whose readers take those sites from it.
+  Value writeObserved(OpBuilder &b, Value trace);
+
+  impulse::InferRegionOp op;
+  Location loc;
+  RankedTensorType traceType;
+  RankedTensorType weightType;
+  int64_t positionSize = 0;
+  bool hasScoreTail = false;
+  unsigned numYields = 0;
+  /// The trace column of each selected site.
+  SmallVector<int64_t> selectedCols;
+  SmallVector<ObservedColumns> observed;
+  /// For each selected site, whether each per-site yield depends on it.
+  SmallVector<SmallVector<bool>> dirtyOf;
+  /// The selected site each per-site yield depends on, or -1 for none.
+  SmallVector<int> siteOfYield;
+  bool batched = false;
+};
+} // namespace
+
+FailureOr<GibbsSweepEmitter>
+GibbsSweepEmitter::analyze(impulse::InferRegionOp op) {
+  if (op.getSampling().empty() || op.getLogpdf().empty())
+    return op.emitError("Impulse Gibbs: infer_region requires sampler and "
+                        "constructed logpdf regions (run sicm first)");
+  if (op.getStateIn().size() != 1 || op.getInputs().empty() ||
+      !op.getOriginalTrace())
+    return op.emitError("Impulse Gibbs: expects the rng input, a trace and a "
+                        "single `weight` state_in slot");
+  GibbsSweepEmitter emitter(op);
+  Block &samplerEntry = op.getSampling().front();
+  Block &lpBlock = op.getLogpdf().front();
+  emitter.numYields = lpBlock.getTerminator()->getNumOperands() - 1;
+  ArrayAttr selection = op.getSelectionAttr();
+
+  FailureOr<RegionTraceLayout> layout =
+      getRegionTraceLayout(op, /*topLevelOnly=*/false);
+  if (failed(layout))
+    return op.emitError("Impulse Gibbs: all_addresses entry without a site");
+  emitter.positionSize = layout->positionSize;
+  emitter.traceType = cast<RankedTensorType>(op.getOriginalTrace().getType());
+  emitter.weightType = cast<RankedTensorType>(op.getStateIn()[0].getType());
+  int64_t width = emitter.traceType.getShape()[1];
+  emitter.hasScoreTail = width > emitter.positionSize;
+  if (emitter.hasScoreTail &&
+      width != emitter.positionSize + (int64_t)emitter.numYields)
+    return op.emitError("Impulse Gibbs: score-tail width does not match the "
+                        "logpdf region's per-site yields");
+  if (lpBlock.getNumArguments() != selection.size())
+    return op.emitError("Impulse Gibbs: one position argument per selected "
+                        "site expected");
+  for (auto [k, addr] : llvm::enumerate(selection)) {
+    impulse::SampleRegionOp site = layout->siteByAddress.lookup(addr);
+    impulse::DistAttr dist = site ? site.getDistAttr() : nullptr;
+    if (!site || site->getBlock() != &samplerEntry || !dist ||
+        dist.getBase() != impulse::DistBaseKind::BERNOULLI ||
+        (dist.getTransforms() && !dist.getTransforms().empty()) ||
+        site.getNumResults() != 2 ||
+        cast<RankedTensorType>(lpBlock.getArgument(k).getType())
+                .getNumElements() != 1)
+      return op.emitError("Impulse Gibbs: every selected site must be a "
+                          "top-level scalar BERNOULLI site");
+    emitter.selectedCols.push_back(layout->columnOf.lookup(addr));
+  }
+  if (op.getConstraint()) {
+    int64_t offset = 0;
+    for (Attribute addr : op.getConstrainedAddressesAttr()) {
+      impulse::SampleRegionOp site = layout->siteByAddress.lookup(addr);
+      if (!site)
+        return op.emitError(
+            "Impulse Gibbs: constrained address without a site");
+      if (site->getBlock() != &samplerEntry)
+        emitter.observed.push_back(
+            {layout->columnOf.lookup(addr), offset, sampleRegionSize(site)});
+      offset += sampleRegionSize(site);
+    }
+  }
+  for (unsigned k = 0; k < selection.size(); ++k)
+    emitter.dirtyOf.push_back(
+        taintedSiteYields(lpBlock, ValueRange{lpBlock.getArgument(k)}));
+  emitter.analyzeBatching(*layout);
+  return emitter;
+}
+
+void GibbsSweepEmitter::analyzeBatching(const RegionTraceLayout &layout) {
+  Block &lpBlock = op.getLogpdf().front();
+  Operation *lpTerm = lpBlock.getTerminator();
+  ArrayAttr selection = op.getSelectionAttr();
+  unsigned numSites = selection.size();
+  siteOfYield.assign(numYields, -1);
+  batched = numSites >= 2;
+  if (!batched)
+    return;
+  SiteDependence lpDep(numSites);
+  for (unsigned k = 0; k < numSites; ++k)
+    lpDep.seed(lpBlock.getArgument(k), k);
+  lpDep.run(lpBlock);
+  for (unsigned j = 0; j < numYields; ++j) {
+    llvm::BitVector s = lpDep.get(lpTerm->getOperand(1 + j));
+    if (s.count() > 1) {
+      batched = false;
+      return;
+    }
+    if (s.any())
+      siteOfYield[j] = s.find_first();
+  }
+  SiteDependence samplerDep(numSites);
+  SmallVector<impulse::SampleRegionOp> selectedSites;
+  for (auto [k, addr] : llvm::enumerate(selection)) {
+    impulse::SampleRegionOp site = layout.siteByAddress.lookup(addr);
+    selectedSites.push_back(site);
+    samplerDep.seed(site.getResult(1), k);
+  }
+  samplerDep.run(op.getSampling().front());
+  for (impulse::SampleRegionOp site : selectedSites)
+    for (Value param : llvm::drop_begin(site->getOperands()))
+      if (samplerDep.get(param).any())
+        batched = false;
+}
+
+GibbsState GibbsSweepEmitter::emitBatched(OpBuilder &b, GibbsState state) {
+  Block &lpBlock = op.getLogpdf().front();
+  int64_t n = selectedCols.size();
+  Type elemType = traceType.getElementType();
+  auto scalarType = RankedTensorType::get({}, elemType);
+  auto vecType = RankedTensorType::get({n}, elemType);
+  auto rowType = RankedTensorType::get({1, n}, elemType);
+  std::optional<int64_t> stride = getEvenStride(selectedCols);
+  Value curVec;
+  if (stride) {
+    curVec = gatherColumns(b, loc, state.trace, selectedCols, vecType);
+  } else {
+    SmallVector<Value> cur;
+    for (int64_t col : selectedCols)
+      cur.push_back(scalarAt(b, loc, state.trace, {0, col}));
+    curVec = packScalars(b, loc, vecType, cur);
+  }
+
+  // All sites at v at once: each yield sees at most one selected site.
+  SmallVector<Value> yieldsAt[2];
+  for (int v = 0; v < 2; ++v) {
+    SmallVector<Value> positions;
+    for (BlockArgument arg : lpBlock.getArguments())
+      positions.push_back(emitSplatConstant(
+          b, loc, cast<RankedTensorType>(arg.getType()), (double)v));
+    llvm::append_range(yieldsAt[v],
+                       llvm::drop_begin(cloneBlockBody(b, lpBlock, positions)));
+  }
+  SmallVector<Value> logOdds(n);
+  for (unsigned j = 0; j < numYields; ++j) {
+    int k = siteOfYield[j];
+    if (k < 0)
+      continue;
+    accumulate(b, loc, logOdds[k],
+               arith::SubFOp::create(b, loc, yieldsAt[1][j], yieldsAt[0][j]));
+  }
+  for (Value &l : logOdds)
+    l = sumOrZero(b, loc, l, scalarType);
+  Value lVec = packScalars(b, loc, vecType, logOdds);
+
+  Value p1 = impulse::LogisticOp::create(b, loc, vecType, lVec);
+  Value uniform = emitUniformDraw(b, loc, state.rng, vecType);
+  Value take1 =
+      arith::CmpFOp::create(b, loc, arith::CmpFPredicate::OLT, uniform, p1);
+  Value curIs1 =
+      arith::CmpFOp::create(b, loc, arith::CmpFPredicate::OGT, curVec,
+                            emitSplatConstant(b, loc, vecType, 0.5));
+  Value zeros = emitSplatConstant(b, loc, vecType, 0.0);
+  Value newVals = arith::SelectOp::create(
+      b, loc, take1, emitSplatConstant(b, loc, vecType, 1.0), zeros);
+
+  // +L_k on a 0 -> 1 flip, -L_k on 1 -> 0, else 0.
+  Value negL = arith::NegFOp::create(b, loc, lVec);
+  Value toOne = arith::SelectOp::create(b, loc, curIs1, zeros, lVec);
+  Value toZero = arith::SelectOp::create(b, loc, curIs1, negL, zeros);
+  Value delta = arith::SelectOp::create(b, loc, take1, toOne, toZero);
+  for (int64_t k = 0; k < n; ++k)
+    state.weight = arith::AddFOp::create(b, loc, state.weight,
+                                         emitLeadingEntry(b, loc, delta, k));
+
+  Value newRow = impulse::ReshapeOp::create(b, loc, rowType, newVals);
+  if (stride == 1)
+    state.trace = updateColumns(b, loc, state.trace, newRow, selectedCols[0]);
+  else
+    state.trace = scatterRow(b, loc, state.trace, newRow, selectedCols);
+  if (hasScoreTail)
+    for (unsigned j = 0; j < numYields; ++j)
+      if (siteOfYield[j] >= 0)
+        state.trace = writeValue(
+            b, state.trace, positionSize + j,
+            arith::SelectOp::create(
+                b, loc, emitLeadingEntry(b, loc, take1, siteOfYield[j]),
+                yieldsAt[1][j], yieldsAt[0][j]));
+  state.trace = writeObserved(b, state.trace);
+  return state;
+}
+
+GibbsState GibbsSweepEmitter::emitSequential(OpBuilder &b, GibbsState state) {
+  Block &lpBlock = op.getLogpdf().front();
+  SmallVector<Value> cur;
+  for (auto [k, col] : llvm::enumerate(selectedCols))
+    cur.push_back(
+        emitRowSlice(b, loc, state.trace, col,
+                     cast<RankedTensorType>(lpBlock.getArgument(k).getType())));
+  auto scalarType = RankedTensorType::get({}, traceType.getElementType());
+  for (unsigned k = 0; k < selectedCols.size(); ++k) {
+    auto argType = cast<RankedTensorType>(lpBlock.getArgument(k).getType());
+    SmallVector<Value> yieldsAt[2];
+    Value scoreAt[2];
+    for (int v = 0; v < 2; ++v) {
+      SmallVector<Value> positions(cur);
+      positions[k] = emitSplatConstant(b, loc, argType, (double)v);
+      SmallVector<Value> yields = cloneBlockBody(b, lpBlock, positions);
+      for (unsigned j = 0; j < numYields; ++j) {
+        Value y = yields[1 + j];
+        yieldsAt[v].push_back(y);
+        if (dirtyOf[k][j])
+          accumulate(b, loc, scoreAt[v], y);
+      }
+      scoreAt[v] = sumOrZero(b, loc, scoreAt[v], scalarType);
+    }
+    Value diff = arith::SubFOp::create(b, loc, scoreAt[1], scoreAt[0]);
+    Value p1 = impulse::LogisticOp::create(b, loc, diff.getType(), diff);
+    Value uniform = emitUniformDraw(b, loc, state.rng, weightType);
+    Value take1 =
+        arith::CmpFOp::create(b, loc, arith::CmpFPredicate::OLT, uniform, p1);
+    Value curScalar = impulse::ReshapeOp::create(b, loc, scalarType, cur[k]);
+    Value curIs1 =
+        arith::CmpFOp::create(b, loc, arith::CmpFPredicate::OGT, curScalar,
+                              emitSplatConstant(b, loc, scalarType, 0.5));
+    Value sNew = arith::SelectOp::create(b, loc, take1, scoreAt[1], scoreAt[0]);
+    Value sCur =
+        arith::SelectOp::create(b, loc, curIs1, scoreAt[1], scoreAt[0]);
+    state.weight = arith::AddFOp::create(
+        b, loc, state.weight, arith::SubFOp::create(b, loc, sNew, sCur));
+    Value oneArg = emitSplatConstant(b, loc, argType, 1.0);
+    Value zeroArg = emitSplatConstant(b, loc, argType, 0.0);
+    Value newVal = arith::SelectOp::create(b, loc, take1, oneArg, zeroArg);
+    cur[k] = newVal;
+    state.trace = writeValue(b, state.trace, selectedCols[k], newVal);
+    if (hasScoreTail)
+      for (unsigned j = 0; j < numYields; ++j)
+        if (dirtyOf[k][j])
+          state.trace =
+              writeValue(b, state.trace, positionSize + j,
+                         arith::SelectOp::create(b, loc, take1, yieldsAt[1][j],
+                                                 yieldsAt[0][j]));
+  }
+  state.trace = writeObserved(b, state.trace);
+  return state;
+}
+
+Value GibbsSweepEmitter::writeValue(OpBuilder &b, Value trace, int64_t column,
+                                    Value value) {
+  auto valueType = cast<RankedTensorType>(value.getType());
+  auto flatType = RankedTensorType::get({1, valueType.getNumElements()},
+                                        traceType.getElementType());
+  Value flat = impulse::ReshapeOp::create(b, loc, flatType, value);
+  return updateColumns(b, loc, trace, flat, column);
+}
+
+Value GibbsSweepEmitter::writeObserved(OpBuilder &b, Value trace) {
+  for (const ObservedColumns &columns : observed) {
+    Value observedValues = emitColumnSlice(
+        b, loc,
+        RankedTensorType::get({1, columns.size}, traceType.getElementType()),
+        op.getConstraint(), columns.constraintOffset);
+    trace = writeValue(b, trace, columns.traceColumn, observedValues);
+  }
+  return trace;
+}
+
 namespace {
 
 /// Lowers an MH `impulse.infer` or `impulse.infer_region` to `num_samples`
@@ -1379,6 +1701,56 @@ struct LowerMHInferPattern : public mlir::OpRewritePattern<OpT> {
   }
 };
 
+/// Lowers a Gibbs `impulse.infer_region` to `num_samples` sweeps of a
+/// `GibbsSweepEmitter`.
+struct LowerGibbsRegionPattern
+    : public mlir::OpRewritePattern<impulse::InferRegionOp> {
+  using mlir::OpRewritePattern<impulse::InferRegionOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(impulse::InferRegionOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.getGibbsConfig().has_value())
+      return rewriter.notifyMatchFailure(op, "no gibbs_config");
+    FailureOr<GibbsSweepEmitter> emitter = GibbsSweepEmitter::analyze(op);
+    if (failed(emitter))
+      return failure();
+    Location loc = op.getLoc();
+    SmallVector<Value> out = emitRepeated(
+        rewriter, loc, op.getNumSamples(),
+        {op.getOriginalTrace(), op.getStateIn()[0], op.getInputs()[0]},
+        /*loopInit=*/nullptr, [&](ValueRange carried) {
+          GibbsState state = emitter->emitSweep(
+              rewriter, {carried[0], carried[1], carried[2]});
+          return SmallVector<Value>{state.trace, state.weight, state.rng};
+        });
+
+    // Gibbs always accepts; `log_densities` is a zero placeholder.
+    auto diagType = cast<ShapedType>(op.getDiagnostics().getType());
+    Value diagnostics = arith::ConstantOp::create(
+        rewriter, loc, diagType,
+        DenseElementsAttr::get(diagType, rewriter.getBoolAttr(true)));
+    Value logDensities = arith::ConstantOp::create(
+        rewriter, loc, rewriter.getZeroAttr(op.getLogDensities().getType()));
+    rewriter.replaceOp(op, {out[0], diagnostics, logDensities, out[2], out[1]});
+    return success();
+  }
+};
+
+/// Rejects a Gibbs `impulse.infer`: only the region form has a lowering.
+struct RejectFlatGibbsPattern
+    : public mlir::OpRewritePattern<impulse::InferOp> {
+  using mlir::OpRewritePattern<impulse::InferOp>::OpRewritePattern;
+  LogicalResult matchAndRewrite(impulse::InferOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.getGibbsConfig().has_value())
+      return failure();
+    op.emitError("Impulse Gibbs: requires the region pipeline "
+                 "(inline-infer-regions, sicm); this model was not admitted "
+                 "to region form");
+    return failure();
+  }
+};
+
 } // namespace
 
 void impulse::populateExpandImpulseMHGibbsPatterns(
@@ -1386,4 +1758,5 @@ void impulse::populateExpandImpulseMHGibbsPatterns(
   MLIRContext *context = patterns.getContext();
   patterns.add<LowerMHInferPattern<impulse::InferOp>,
                LowerMHInferPattern<impulse::InferRegionOp>>(context);
+  patterns.add<LowerGibbsRegionPattern, RejectFlatGibbsPattern>(context);
 }

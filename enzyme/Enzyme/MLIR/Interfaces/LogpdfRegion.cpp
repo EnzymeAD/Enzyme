@@ -170,6 +170,9 @@ struct SiteTable {
   DenseMap<Attribute, SampleRegionOp> byAddress;
   /// The addresses of `selection`.
   DenseSet<Attribute> selected;
+  /// The first column of each site of `constrained_addresses` in
+  /// `constraint`.
+  DenseMap<Attribute, int64_t> constraintOffset;
   /// True if a site of `all_addresses` is not in `selection`.
   bool hasUnselected = false;
 };
@@ -212,6 +215,20 @@ static FailureOr<SiteTable> collectSites(InferRegionOp regionOp) {
     if (!site || site->getBlock() != &samplerEntry)
       return failure();
     sites.selected.insert(address);
+  }
+  if (regionOp.getConstraint()) {
+    ArrayAttr constrained = regionOp.getConstrainedAddressesAttr();
+    if (!constrained)
+      return failure();
+    int64_t offset = 0;
+    for (Attribute address : constrained) {
+      SampleRegionOp site = sites.byAddress.lookup(address);
+      if (!site)
+        return failure();
+      sites.constraintOffset[address] = offset;
+      for (Value value : llvm::drop_begin(site.getResults()))
+        offset += cast<RankedTensorType>(value.getType()).getNumElements();
+    }
   }
   DenseSet<Attribute> allSet;
   for (Attribute address : allAddresses) {
@@ -262,11 +279,13 @@ static Value findColumnOrigin(Value trace, Attribute address,
 }
 
 /// Maps each non-RNG result of a site that is not in `selection` to its value,
-/// read above `regionOp` from `original_trace`.
+/// read above `regionOp` from `original_trace`, or from `constraint` for a
+/// constrained site in a branch.
 static void bindUnselectedColumns(InferRegionOp regionOp,
                                   const SiteTable &sites, IRMapping &map) {
   OpBuilder above(regionOp);
   Location loc = regionOp.getLoc();
+  Block &samplerEntry = regionOp.getSampling().front();
   ArrayAttr allAddresses = regionOp.getAllAddressesAttr();
   Value trace = regionOp.getOriginalTrace();
   Type elemType = cast<RankedTensorType>(trace.getType()).getElementType();
@@ -274,18 +293,28 @@ static void bindUnselectedColumns(InferRegionOp regionOp,
   for (Attribute address : allAddresses) {
     SampleRegionOp site = sites.byAddress.lookup(address);
     bool selected = sites.selected.contains(address);
+    // A branch that did not run leaves a stale value in the trace.
+    auto constraintIt = sites.constraintOffset.find(address);
+    bool fromConstraint = !selected &&
+                          constraintIt != sites.constraintOffset.end() &&
+                          site->getBlock() != &samplerEntry;
     Value siteTrace;
-    if (!selected)
+    if (fromConstraint)
+      siteTrace = regionOp.getConstraint();
+    else if (!selected)
       siteTrace = findColumnOrigin(trace, address, allAddresses);
+    int64_t readOffset = fromConstraint ? constraintIt->second : offset;
     for (Value result : llvm::drop_begin(site.getResults())) {
       auto resultType = cast<RankedTensorType>(result.getType());
       int64_t numElements = resultType.getNumElements();
       if (!selected) {
         auto sliceType = RankedTensorType::get({1, numElements}, elemType);
-        Value slice = emitColumnSlice(above, loc, sliceType, siteTrace, offset);
+        Value slice =
+            emitColumnSlice(above, loc, sliceType, siteTrace, readOffset);
         map.map(result, ReshapeOp::create(above, loc, resultType, slice));
       }
       offset += numElements;
+      readOffset += numElements;
     }
   }
 }

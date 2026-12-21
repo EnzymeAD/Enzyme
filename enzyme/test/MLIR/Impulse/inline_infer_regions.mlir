@@ -70,6 +70,17 @@ module {
     return %if#0, %if#1 : tensor<2xui64>, tensor<f64>
   }
 
+  func.func @gibbs(%rng : tensor<2xui64>, %m : tensor<f64>, %logit : tensor<f64>, %trace : tensor<1x4xf64>, %obs : tensor<1x2xf64>, %w : tensor<f64>) -> tensor<1x4xf64> {
+    %res:5 = impulse.infer @model(%rng, %m, %logit) given %trace constrained_by %obs state = [%w]
+        <{ gibbs_config = #impulse.gibbs_config,
+          selection = [[#impulse.symbol<2>]],
+          all_addresses = [[#impulse.symbol<1>], [#impulse.symbol<2>], [#impulse.symbol<3>], [#impulse.symbol<4>]],
+          constrained_addresses = [[#impulse.symbol<3>], [#impulse.symbol<4>]],
+          state_schema = ["weight"], num_samples = 1 : i64 }>
+        : (tensor<2xui64>, tensor<f64>, tensor<f64>, tensor<f64>, tensor<1x4xf64>, tensor<1x2xf64>) -> (tensor<1x4xf64>, tensor<i1>, tensor<f64>, tensor<2xui64>, tensor<f64>)
+    return %res#0 : tensor<1x4xf64>
+  }
+
   func.func @mh(%rng : tensor<2xui64>, %m : tensor<f64>, %logit : tensor<f64>, %trace : tensor<1x4xf64>, %w : tensor<f64>) -> tensor<1x4xf64> {
     %res:5 = impulse.infer @model(%rng, %m, %logit) given %trace state = [%w]
         <{ mh_config = #impulse.mh_config,
@@ -80,6 +91,26 @@ module {
     return %res#0 : tensor<1x4xf64>
   }
 }
+
+// CHECK-LABEL: func.func @gibbs
+// CHECK: %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}} = impulse.infer_region @model(%{{.+}}) given %{{.+}} constrained_by %{{.+}} state = [%{{.+}}] sampling {
+// CHECK: %[[A:.+]]:2 = impulse.sample_region(%{{.+}}) sampling {
+// CHECK: } <logpdf_fn = @lp, address = [#impulse.symbol<1>]>
+// CHECK: %[[Z:.+]]:2 = impulse.sample_region(%[[A]]#0, %{{.+}}) sampling {
+// CHECK: } <address = [#impulse.symbol<2>], support = <REAL>, dist = <BERNOULLI>>
+// CHECK-NEXT: %[[P:.+]] = arith.cmpf ogt, %[[Z]]#1, %{{.+}} : tensor<f64>
+// CHECK-NEXT: %[[IF:.+]]:2 = impulse.if(%[[P]]) ({
+// CHECK-NEXT: %[[YO:.+]]:2 = impulse.sample_region(%[[Z]]#0, %{{.+}}) sampling {
+// CHECK: } <logpdf_fn = @lp, address = [#impulse.symbol<3>]>
+// CHECK-NEXT: impulse.yield %[[YO]]#0, %[[YO]]#1 : tensor<2xui64>, tensor<f64>
+// CHECK-NEXT: }, {
+// CHECK-NEXT: %[[YI:.+]]:2 = impulse.sample_region(%[[Z]]#0, %[[A]]#1) sampling {
+// CHECK: } <logpdf_fn = @lp, address = [#impulse.symbol<4>]>
+// CHECK-NEXT: impulse.yield %[[YI]]#0, %[[YI]]#1 : tensor<2xui64>, tensor<f64>
+// CHECK-NEXT: }) : (tensor<i1>) -> (tensor<2xui64>, tensor<f64>)
+// CHECK-NEXT: impulse.yield %[[IF]]#0, %[[IF]]#1 : tensor<2xui64>, tensor<f64>
+// CHECK-NEXT: } logpdf {
+// CHECK-NEXT: } {{.*}}gibbs_config = #impulse.gibbs_config
 
 // CHECK-LABEL: func.func @mh
 // CHECK-NOT: impulse.infer_region

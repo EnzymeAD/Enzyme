@@ -185,7 +185,7 @@ void populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
 void batchMHRuns(Operation *root);
 
 /// Adds the patterns that lower `impulse.infer` and `impulse.infer_region`
-/// with an MH config.
+/// with an MH or Gibbs config.
 void populateExpandImpulseMHGibbsPatterns(RewritePatternSet &patterns);
 
 } // namespace impulse
