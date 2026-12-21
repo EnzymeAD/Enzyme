@@ -24,6 +24,20 @@ class mld<list<string> _args> : BLASType<2, 1> {
   list<string> args = _args;
 }
 
+// Vector of integers followed by an increment inc, of which the elements
+// first, first + abs(inc), ..., first + (last - first) * abs(inc) are used
+// unless inc is zero, with first and last named by args. These are the pivot
+// indices of laswp.
+class ivinc<list<string> _args> : BLASType<2, 0> {
+  list<string> args = _args;
+}
+
+// Vector of integers of which as many elements are used as the smallest of the
+// lengths named by args. These are the pivot indices of getrf.
+class ivec<list<string> _args> : BLASType<1, 0> {
+  list<string> args = _args;
+}
+
 class blas_modes<list<string> _modes> : BLASType<1, 0> {
   list<string> modes = _modes;
 }
@@ -63,6 +77,7 @@ class Binop<string _s, list<string> _tys> {
   list<string> tys = _tys;
 }
 def Add : Binop<"Add", ["intType", "intType"]>;
+def Sub : Binop<"Sub", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
@@ -85,6 +100,7 @@ class FAdd<string _tmp=""> {
 // passed to the derivative. That is $lda, unless A was cached: the cache is
 // contiguous, so its leading dimension is the number of rows of A, which is
 // $rowsN if $transa is 'N' and $rowsT otherwise.
+// (ld $A, $lda, $rows): the same for a matrix A that always has $rows rows.
 def ld : MagicInst;
 
 // (MatLD $layout, $m, $n): the contiguous leading dimension of an m x n matrix
@@ -300,6 +316,24 @@ class PotrfRev<string _tmp> : BlasHelper<"callPotrfRev"> {
   string unused = _tmp;
 }
 
+// (GetrfFwd $layout, $m, $n, $A, $lda, $ipiv, (Shadow $A)):
+// Forward-mode tangent for the LU factorization P A = L U, called after the
+// primal overwrites A with L, below its diagonal, and U, and ipiv with the row
+// interchanges: turns dA, in place, into dL and dU, a block of columns at a
+// time, with loops over the block on the diagonal and calls to trsm and gemm
+// for the rest.
+class GetrfFwd<string _tmp> : BlasHelper<"callGetrfFwd"> {
+  string unused = _tmp;
+}
+
+// (GetrfRev $layout, $m, $n, $A, $lda, $ipiv, (Shadow $A)):
+// Reverse-mode adjoint for the real LU factorization P A = L U: turns the
+// adjoints of L and U, in place, into that of A, with the transposes of the
+// operations of GetrfFwd in the opposite order.
+class GetrfRev<string _tmp> : BlasHelper<"callGetrfRev"> {
+  string unused = _tmp;
+}
+
 // General note: If return is scalar, return it. If return is vec, update it.
 
 // x *= alpha
@@ -338,6 +372,20 @@ def lascl : CallBlasPattern<(Op $layout, $type, $kl, $ku, $cfrom, $cto, $m, $n, 
                   (AssertingInactiveArg), // cto
                   (AssertingInactiveArg)  // A
                   ]
+                  >;
+
+// Interchanges row k of A with row ipiv[k1 + (k - k1) * abs(incx)], for k from
+// k1 to k2, and in the opposite order if incx is negative. A has n columns. Its
+// number of rows is not an argument: k2 stands in for it, which is immaterial
+// as no rule reads A.
+// FWD: the same interchanges are applied to dA.
+// In reverse mode they are undone, in the opposite order.
+def laswp : CallBlasPattern<(Op $layout, $n, $A, $lda, $k1, $k2, $ipiv, $incx),
+                  ["A"],[cblas_layout, len, mld<["k2", "n"]>, len, len, ivinc<["k1", "k2"]>],
+                  [
+                  (BlasCall<"laswp"> $layout, $n, (Shadow $A), $k1, $k2, $ipiv, (Sub ConstantInt<0>, $incx))
+                  ],
+                  (BlasCall<"laswp"> $layout, $n, (Shadow $A), $k1, $k2, $ipiv, $incx)
                   >;
 
 // y = alpha * x + y
@@ -888,3 +936,22 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                     )
                   )
                   >;
+
+// P A = L U: A is overwritten with L, below its diagonal, and U, and ipiv with
+// the rows that those of A are interchanged with.
+let cacheAfterPrimal = 1 in
+def getrf: CallBlasPattern<(Op $layout, $m, $n, $A, $lda, $ipiv, $info),
+                  ["A", "ipiv"],
+                  [cblas_layout, len, len, mld<["m", "n"]>, ivec<["m", "n"]>, info],
+                  [
+                    /* A     */ (GetrfRev<""> $layout, $m, $n, $A, (ld $A, $lda, $m), $ipiv, (Shadow $A))
+                  ],
+                  (AfterPrimal
+                    (GetrfFwd<""> $layout, $m, $n, $A, (ld $A, $lda, $m), $ipiv, (Shadow $A))
+                  )
+                  >;
+
+// getrs, which solves op(A) X = B given the LU factorization of A, has no rule
+// here: lowerGetrs redirects its calls, in the function that is differentiated,
+// to a function that calls the laswp, and the trsv or trsm, that it consists
+// of.

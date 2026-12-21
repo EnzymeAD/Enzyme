@@ -193,7 +193,7 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
   auto typeMap = pattern.getArgTypeMap();
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
-    if (isVecLikeArg(ty)) {
+    if (isVecLikeArg(ty) || ty == ArgType::ivec) {
       auto name = nameVec[i];
       os << "      if (cache_" << name << ") {\n"
          << "        {\n"
@@ -704,12 +704,11 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
     }
   }
 
-  // Extract vector, packed-matrix, and matrix caches in the same activeArgs
+  // Extract vector, packed-matrix, and matrix caches in the same argument
   // order that emit_vec_like_copy pushed them into cacheValues.
-  for (size_t j = 0; j < activeArgs.size(); j++) {
-    size_t i = activeArgs[j];
+  for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
-    if (ty != ArgType::mldData && ty != ArgType::ap && ty != ArgType::vincData)
+    if (!isVecLikeArg(ty) && ty != ArgType::ivec)
       continue;
     auto name = nameVec[i];
     {
@@ -938,8 +937,16 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         return;
       }
       if (Def->getName() == "ld") {
+        if (Dag->getNumArgs() == 3) {
+          //(ld $A, $lda, $m)
+          os << "{cache_" << Dag->getArgNameStr(0) << " ? arg_"
+             << Dag->getArgNameStr(2) << " : arg_" << Dag->getArgNameStr(1)
+             << '}';
+          return;
+        }
         if (Dag->getNumArgs() != 5)
-          PrintFatalError(pattern.getLoc(), "only 5-arg ld operands supported");
+          PrintFatalError(pattern.getLoc(),
+                          "only 3-arg and 5-arg ld operands supported");
         //(ld $A, $transa, $lda, $m, $k)
         const auto ldName = Dag->getArgNameStr(2);
         const auto dim1Name = Dag->getArgNameStr(3);
@@ -1400,6 +1407,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
     case ArgType::uplo:
     case ArgType::side:
     case ArgType::info:
+    case ArgType::ivec:
     case ArgType::vincInc:
     case ArgType::vincData:
     case ArgType::mldLD:

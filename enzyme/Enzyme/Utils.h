@@ -2824,6 +2824,38 @@ void callPotrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
+/// Emits a call to a helper that turns, in place, the tangent of the matrix
+/// that getrf factors as P A = L U into those of its factors: that of L below
+/// the diagonal, and that of U.
+/// \p args are [layout,] m, n, F, ldf, ipiv, dA, ldda, where F holds the
+/// factors and ipiv the pivots that getrf returns.
+void callGetrfFwd(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Emits a call to a helper that turns, in place, the adjoints of the factors
+/// that getrf returns into that of the real matrix it factors.
+/// \p args are those of callGetrfFwd.
+void callGetrfRev(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Redirects the calls of \p F to the LAPACK routine getrs, which solves a
+/// linear system given the LU factorization of its matrix, to a function that
+/// calls the routines it consists of: the row interchanges of laswp, and two
+/// triangular solves (trsv for a single right-hand side, and trsm otherwise).
+/// These are then differentiated in its place. Calls that are marked inactive
+/// or have a custom derivative are left alone. All the others are redirected,
+/// as which of them are active is not known yet. Returns whether \p F was
+/// changed.
+bool lowerGetrs(llvm::Function &F);
+
 // julia_decl null means not julia decl, otherwise it is the integer type needed
 // to cast to
 llvm::Value *to_blas_callconv(llvm::IRBuilder<> &B, llvm::Value *V, bool byRef,
