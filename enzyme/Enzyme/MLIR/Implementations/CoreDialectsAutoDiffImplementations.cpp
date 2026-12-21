@@ -28,7 +28,6 @@
 #include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/APFloat.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 
@@ -38,6 +37,12 @@ using namespace mlir::enzyme;
 static llvm::cl::opt<bool> EnzymeMLIRFastMath(
     "enzyme-mlir-fast-math", llvm::cl::init(true), llvm::cl::Hidden,
     llvm::cl::desc("Build derivative expressions with fast-math enabled"));
+
+static llvm::cl::opt<bool> enzymeMLIRBatchMemoryIdentity(
+    "enzyme-mlir-batch-memory-identity", llvm::cl::init(true), llvm::cl::Hidden,
+    llvm::cl::desc("In vector forward mode, differentiate a memory identity "
+                   "operation that implements BatchOpInterface as one batched "
+                   "operation rather than once per direction"));
 
 void mlir::enzyme::setDerivativeFastMath(Operation *op) {
   if (!op || !EnzymeMLIRFastMath)
@@ -227,6 +232,9 @@ static bool contains(ArrayRef<int> ar, int v) {
   return false;
 }
 
+/// In vector forward mode, emits the shadow of a memory identity operation as
+/// one operation batched over the directions. Returns false, with no shadow
+/// set, if the operation cannot be batched.
 static bool tryBatchMemoryIdentityForward(Operation *orig, OpBuilder &builder,
                                           MGradientUtils *gutils,
                                           ArrayRef<Value> newOperands,
@@ -235,50 +243,39 @@ static bool tryBatchMemoryIdentityForward(Operation *orig, OpBuilder &builder,
   if (!batchIface)
     return false;
 
-  // IRMapping maps by SSA value rather than operand slot, so fall back to
-  // per-lane cloning if the same value is both inverted and broadcast.
-  llvm::SmallDenseMap<Value, bool> operandInverted;
-  for (auto [origOperand, val, isInv] :
-       llvm::zip_equal(orig->getOperands(), newOperands, inverted)) {
-    auto [it, inserted] = operandInverted.try_emplace(origOperand, isInv);
-    if (!inserted && it->second != isInv)
-      return false;
-    if (isInv)
-      continue;
-    Type ty = val.getType();
-    auto tyIface = dyn_cast<AutoDiffTypeInterface>(ty);
-    if (!tyIface || tyIface.isMutable() || isa<UnrankedTensorType>(ty) ||
-        !isa<RankedTensorType>(tyIface.getShadowType(gutils->width)))
-      return false;
-  }
-
+  // A shadow already holds one value per direction. Any other operand has the
+  // same value in every direction.
   IRMapping mapper;
-  SmallVector<Operation *> tempBroadcasts;
-  for (auto [origOperand, val, isInv] :
+  SmallVector<Operation *> broadcasts;
+  for (auto [operand, val, isShadow] :
        llvm::zip_equal(orig->getOperands(), newOperands, inverted)) {
-    if (mapper.contains(origOperand))
-      continue;
     Value mapped = val;
-    if (!isInv) {
-      mapped = gutils->broadcastToWidth(builder, orig->getLoc(), mapped);
-      tempBroadcasts.push_back(mapped.getDefiningOp());
+    if (!isShadow) {
+      mapped = gutils->broadcastToWidth(builder, orig->getLoc(), val);
+      broadcasts.push_back(mapped.getDefiningOp());
     }
-    mapper.map(origOperand, mapped);
+    mapper.map(operand, mapped);
   }
 
-  int64_t width = static_cast<int64_t>(gutils->width);
-  bool ok = succeeded(batchIface.createBatch(builder, mapper, {width}));
-  for (Operation *bcast : tempBroadcasts)
+  int64_t width = gutils->width;
+  bool batched = succeeded(batchIface.createBatch(builder, mapper, {width}));
+  // The interface builds the batched operation itself, and may give a result
+  // another type than its shadow has: one it infers, say, where the original
+  // operation declares a less precise one.
+  for (Value res : orig->getResults())
+    if (batched &&
+        mapper.lookup(res).getType() != gutils->getShadowType(res.getType()))
+      batched = false;
+  if (batched)
+    for (Value res : orig->getResults())
+      if (!gutils->isConstantValue(res))
+        gutils->setDiffe(res, mapper.lookup(res), builder);
+
+  // The interface may have looked through a broadcast rather than used it.
+  for (Operation *bcast : broadcasts)
     if (bcast->use_empty())
       bcast->erase();
-  if (!ok)
-    return false;
-
-  for (Value oval : orig->getResults()) {
-    if (!gutils->isConstantValue(oval))
-      gutils->setDiffe(oval, mapper.lookup(oval), builder);
-  }
-  return true;
+  return batched;
 }
 
 LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
@@ -338,46 +335,48 @@ LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
     }
   }
 
+  if (gutils->width > 1 && enzymeMLIRBatchMemoryIdentity &&
+      tryBatchMemoryIdentityForward(orig, builder, gutils, newOperands,
+                                    inverted))
+    return success();
+
   // Assuming shadows following the originals are fine.
   // TODO: consider extending to have a ShadowableTerminatorOpInterface
   Operation *primal = gutils->getNewFromOriginal(orig);
-  if (gutils->width == 1 || !tryBatchMemoryIdentityForward(
-                                orig, builder, gutils, newOperands, inverted)) {
-    SmallVector<Operation *, 1> shadows;
-    if (gutils->width == 1) {
+  SmallVector<Operation *, 1> shadows;
+  if (gutils->width == 1) {
+    Operation *shadow = builder.clone(*primal);
+    shadow->setOperands(newOperands);
+    shadows.push_back(shadow);
+  } else {
+    for (size_t w = 0; w < gutils->width; w++) {
+      SmallVector<Value> newOperands2(newOperands);
+      for (size_t i = 0; i < newOperands.size(); i++) {
+        if (!inverted[i])
+          continue;
+        newOperands2[i] = enzyme::getExtractValue(
+            builder, orig->getLoc(), orig->getOperands()[i].getType(),
+            newOperands2[i], w);
+      }
       Operation *shadow = builder.clone(*primal);
-      shadow->setOperands(newOperands);
+      shadow->setOperands(newOperands2);
       shadows.push_back(shadow);
+    }
+  }
+  for (auto &&[i, oval] : llvm::enumerate(orig->getResults())) {
+    if (gutils->isConstantValue(oval))
+      continue;
+    Value sval;
+    if (gutils->width == 1) {
+      sval = shadows[0]->getResult(i);
     } else {
-      for (size_t w = 0; w < gutils->width; w++) {
-        SmallVector<Value> newOperands2(newOperands);
-        for (size_t i = 0; i < newOperands.size(); i++) {
-          if (!inverted[i])
-            continue;
-          newOperands2[i] = enzyme::getExtractValue(
-              builder, orig->getLoc(), orig->getOperands()[i].getType(),
-              newOperands2[i], w);
-        }
-        Operation *shadow = builder.clone(*primal);
-        shadow->setOperands(newOperands2);
-        shadows.push_back(shadow);
+      SmallVector<Value> shadowRes;
+      for (auto s : shadows) {
+        shadowRes.push_back(s->getResult(i));
       }
+      sval = enzyme::getConcatValue(builder, orig->getLoc(), shadowRes);
     }
-    for (auto &&[i, oval] : llvm::enumerate(orig->getResults())) {
-      if (gutils->isConstantValue(oval))
-        continue;
-      Value sval;
-      if (gutils->width == 1) {
-        sval = shadows[0]->getResult(i);
-      } else {
-        SmallVector<Value> shadowRes;
-        for (auto s : shadows) {
-          shadowRes.push_back(s->getResult(i));
-        }
-        sval = enzyme::getConcatValue(builder, orig->getLoc(), shadowRes);
-      }
-      gutils->setDiffe(oval, sval, builder);
-    }
+    gutils->setDiffe(oval, sval, builder);
   }
 
   // A store into memory whose primal contents the caller declared unneeded
