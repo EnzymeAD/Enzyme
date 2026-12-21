@@ -1133,6 +1133,58 @@ cc_library(
     alwayslink = True,
 )
 
+td_library(
+    name = "EnzymeTestDialectTdFiles",
+    srcs = ["Enzyme/MLIR/Dialect/Test/TestOps.td"],
+    includes = ["."],
+    deps = ["@llvm-project//mlir:OpBaseTdFiles"],
+)
+
+gentbl_cc_library(
+    name = "EnzymeTestDialectIncGen",
+    strip_include_prefix = "Enzyme/MLIR",
+    tbl_outs = [
+        (
+            ["-gen-op-decls"],
+            "Enzyme/MLIR/Dialect/Test/TestOps.h.inc",
+        ),
+        (
+            ["-gen-op-defs"],
+            "Enzyme/MLIR/Dialect/Test/TestOps.cpp.inc",
+        ),
+        (
+            [
+                "-gen-dialect-decls",
+                "-dialect=test",
+            ],
+            "Enzyme/MLIR/Dialect/Test/TestOpsDialect.h.inc",
+        ),
+        (
+            [
+                "-gen-dialect-defs",
+                "-dialect=test",
+            ],
+            "Enzyme/MLIR/Dialect/Test/TestOpsDialect.cpp.inc",
+        ),
+    ],
+    tblgen = "@llvm-project//mlir:mlir-tblgen",
+    td_file = "Enzyme/MLIR/Dialect/Test/TestOps.td",
+    deps = [":EnzymeTestDialectTdFiles"],
+)
+
+cc_library(
+    name = "EnzymeTestDialect",
+    srcs = ["Enzyme/MLIR/Dialect/Test/TestDialect.cpp"],
+    hdrs = ["Enzyme/MLIR/Dialect/Test/TestDialect.h"],
+    strip_include_prefix = "Enzyme/MLIR",
+    deps = [
+        ":EnzymeMLIR",
+        ":EnzymeTestDialectIncGen",
+        "@llvm-project//mlir:BytecodeOpInterface",
+        "@llvm-project//mlir:IR",
+    ],
+)
+
 cc_binary(
     name = "enzymemlir-opt",
     srcs = ["Enzyme/MLIR/enzymemlir-opt.cpp"],
@@ -1140,6 +1192,7 @@ cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":EnzymeMLIR",
+        ":EnzymeTestDialect",
         ":LLVMExtDialect",
         "@llvm-project//mlir:AffineDialect",
         "@llvm-project//mlir:AffineTransforms",
