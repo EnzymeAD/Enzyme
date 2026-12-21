@@ -37,4 +37,16 @@ def Test_RecvOp : Test_Op<"recv"> {
   let assemblyFormat = "$tag attr-dict `:` functional-type($tag, $result)";
 }
 
+def Test_SendOp : Test_Op<"send"> {
+  let summary = "Sends a value to another process";
+  let description = [{
+    Sends `value` to another process with message tag `tag`. The receiving
+    process may use the value actively and send a derivative back, so the
+    operation is active even when `value` is inactive.
+  }];
+  let arguments = (ins AnyFloat:$value, I32:$tag);
+  let assemblyFormat =
+      "$value `,` $tag attr-dict `:` type($value) `,` type($tag)";
+}
+
 #endif // ENZYME_MLIR_DIALECT_TEST_TESTOPS_TD

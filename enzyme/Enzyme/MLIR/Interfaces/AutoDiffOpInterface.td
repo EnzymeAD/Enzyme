@@ -200,6 +200,20 @@ def ActivityOpInterface
     >,
     InterfaceMethod<
     /*desc=*/[{
+      Returns true if the operation is active regardless of the activity of
+      its operands and results, so that it is differentiated even when all of
+      them are inactive. This models operations whose derivative has effects
+      that another operation relies on, such as a send whose matching receive
+      expects a derivative in return.
+    }],
+    /*retTy=*/"bool",
+    /*methodName=*/"isForcedActive",
+    /*args=*/(ins),
+    /*methodBody=*/"",
+    /*defaultImplementation=*/"return false;"
+    >,
+    InterfaceMethod<
+    /*desc=*/[{
       Returns true if the result at `resultNumber` is active regardless of the
       activity of the operands and of the users of the operation. This models
       operations whose results carry differentiable data that does not come

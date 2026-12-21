@@ -742,7 +742,8 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantOperation(MTypeResults const &TR,
     if (ifaceOp.isInactive()) {
       return true;
     }
-    if (llvm::any_of(I->getResults(), [&](OpResult result) {
+    if (ifaceOp.isForcedActive() ||
+        llvm::any_of(I->getResults(), [&](OpResult result) {
           return ifaceOp.isResultForcedActive(result.getResultNumber());
         })) {
       if (EnzymePrintActivity)
