@@ -1,5 +1,5 @@
-; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-loose-types=1 -enzyme -mem2reg -simplifycfg -S | FileCheck %s; fi
-; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-loose-types=1 -passes="enzyme,function(mem2reg,%simplifycfg)" -S | FileCheck %s
+; RUN: if [ %llvmver -lt 16 ]; then %opt < %s %OPloadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -enzyme -mem2reg -simplifycfg -S | FileCheck %s; fi
+; RUN: %opt < %s %OPnewLoadEnzyme -enzyme-preopt=false -enzyme-no-type-error-level=1 -passes="enzyme,function(mem2reg,%simplifycfg)" -S | FileCheck %s
 
 @g = internal constant [10 x i8] zeroinitializer
 

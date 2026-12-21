@@ -110,10 +110,6 @@ llvm::cl::opt<bool>
                            cl::Hidden,
                            cl::desc("Print unnecessary values in function"));
 
-cl::opt<bool> looseTypeAnalysis("enzyme-loose-types", cl::init(false),
-                                cl::Hidden,
-                                cl::desc("Allow looser use of types"));
-
 cl::opt<bool> nonmarkedglobals_inactiveloads(
     "enzyme_nonmarkedglobals_inactiveloads", cl::init(true), cl::Hidden,
     cl::desc("Consider loads of nonmarked globals to be inactive"));
@@ -3805,12 +3801,25 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
       }
       if (legal) {
         PNfloatType = PNtype.isFloat();
-        if (!PNfloatType) {
-          if (looseTypeAnalysis) {
-            if (orig->getType()->isFPOrFPVectorTy())
-              PNfloatType = orig->getType()->getScalarType();
-            if (orig->getType()->isIntOrIntVectorTy())
-              continue;
+        if (!PNfloatType &&
+            !shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+          if (orig->getType()->isFPOrFPVectorTy()) {
+            PNfloatType = orig->getType()->getScalarType();
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of phi " << *orig << PNtypeT.str()
+               << " sz: " << size;
+            EnzymeNoType(str, *orig, gutils, Builder,
+                         NoTypeSeverity::LooseFallback,
+                         ConcreteType(PNfloatType).str());
+          } else if (orig->getType()->isIntOrIntVectorTy()) {
+            std::string str;
+            raw_string_ostream ss(str);
+            ss << "Cannot deduce type of phi " << *orig << PNtypeT.str()
+               << " sz: " << size;
+            EnzymeNoType(str, *orig, gutils, Builder,
+                         NoTypeSeverity::LooseFallback, "Integer");
+            continue;
           }
         }
       }
@@ -3820,7 +3829,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
       raw_string_ostream ss(str);
       ss << "Cannot deduce type of phi " << *orig << PNtypeT.str()
          << " sz: " << size << "\n";
-      EmitNoTypeError(ss.str(), *orig, gutils, Builder);
+      EnzymeNoType(ss.str(), *orig, gutils, Builder, NoTypeSeverity::Error);
       continue;
     }
 

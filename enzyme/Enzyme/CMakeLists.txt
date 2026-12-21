@@ -293,7 +293,7 @@ target_link_options(
 add_library(LLDEnzymeLooseTypeFlags INTERFACE)
 target_link_options(
   LLDEnzymeLooseTypeFlags
-  INTERFACE "SHELL: -Wl,-mllvm -Wl,-enzyme-loose-types=1")
+  INTERFACE "SHELL: -Wl,-mllvm -Wl,-enzyme-no-type-error-level=1")
 
 add_library(LLDEnzymePrintTypeFlags INTERFACE)
 target_link_options(

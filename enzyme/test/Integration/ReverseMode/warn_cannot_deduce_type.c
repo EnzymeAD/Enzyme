@@ -6,9 +6,18 @@
 
 // RUN: %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %loadClangEnzyme -mllvm -enzyme-strict-aliasing=0 2>&1 | FileCheck %s
 // RUN: if [ %llvmver -ge 12 ]; then %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %newLoadClangEnzyme -mllvm -enzyme-strict-aliasing=0 2>&1 | FileCheck %s; fi
+// RUN: %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %loadClangEnzyme -mllvm -enzyme-strict-aliasing=0 -mllvm -enzyme-no-type-error-level=2 2>&1 | FileCheck %s
+// RUN: %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %loadClangEnzyme -mllvm -enzyme-strict-aliasing=0 -mllvm -enzyme-no-type-error-level=1 2>&1 | FileCheck %s
+// RUN: %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %loadClangEnzyme -mllvm -enzyme-strict-aliasing=0 -mllvm -enzyme-no-type-error-level=0 2>&1 | FileCheck %s --allow-empty --check-prefix=SILENT
+// RUN: not %clang -std=c11 -g -O2 %s -S -emit-llvm -o /dev/null %loadClangEnzyme -mllvm -enzyme-strict-aliasing=0 -mllvm -enzyme-no-type-error-level=3 2>&1 | FileCheck %s --check-prefix=ERR
 
 // CHECK: warning: {{.*}}Enzyme: Cannot deduce type of store
 // CHECK: warning: {{.*}}Enzyme: Cannot deduce type of load
+
+// SILENT-NOT: Cannot deduce type
+
+// ERR: error: {{.*}}Enzyme: Cannot deduce type of store
+// ERR: error: {{.*}}Enzyme: Cannot deduce type of load
 
 extern void __enzyme_autodiff(void *, ...);
 extern int enzyme_dup;

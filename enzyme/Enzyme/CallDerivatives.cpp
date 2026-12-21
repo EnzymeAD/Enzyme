@@ -2491,8 +2491,17 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     // operands op derives it from; when the type of the data is unknown, an
     // active operand however suggests floating point data, which is left
     // to the rules for recognized ops below.
-    if (constval &&
-        (vd.isKnown() ? !vd.isFloat() : (looseTypeAnalysis && constargs))) {
+    bool looseNonFloatAtomic = false;
+    if (constval && !vd.isKnown() && constargs &&
+        !shouldEmitNoTypeError(NoTypeSeverity::LooseFallback)) {
+      std::string str;
+      raw_string_ostream ss(str);
+      ss << "Cannot deduce type of atomic " << call;
+      EnzymeNoType(str, call, gutils, BuilderZ, NoTypeSeverity::LooseFallback,
+                   "non-float");
+      looseNonFloatAtomic = true;
+    }
+    if (constval && (vd.isKnown() ? !vd.isFloat() : looseNonFloatAtomic)) {
       // Which pass emits the shadow modification is decided exactly as for
       // an inactive store into duplicated memory (visitCommonStore); in
       // particular the augmented primal and the split derivative pass must

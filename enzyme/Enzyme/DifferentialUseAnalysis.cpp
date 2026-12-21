@@ -134,7 +134,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
           // It verbatim needs to replicate the same behavior as
           // adjointgenerator. From reverse mode type analysis
           // (https://github.com/EnzymeAD/Enzyme/blob/194875cbccd73d63cacfefbfa85c1f583c2fa1fe/enzyme/Enzyme/AdjointGenerator.h#L556)
-          if (looseTypeAnalysis || true) {
+          if (!shouldEmitNoTypeError(NoTypeSeverity::Warning)) {
             vd = defaultTypeTreeForLLVM(ET, const_cast<StoreInst *>(SI));
           }
         }
@@ -224,7 +224,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
           // It verbatim needs to replicate the same behavior as
           // adjointgenerator. From reverse mode type analysis
           // (https://github.com/EnzymeAD/Enzyme/blob/194875cbccd73d63cacfefbfa85c1f583c2fa1fe/enzyme/Enzyme/AdjointGenerator.h#L556)
-          if (looseTypeAnalysis || true) {
+          if (!shouldEmitNoTypeError(NoTypeSeverity::Warning)) {
             vd = defaultTypeTreeForLLVM(ET, const_cast<LoadInst *>(LI));
           }
         }

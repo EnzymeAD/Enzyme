@@ -232,6 +232,7 @@ extern llvm::cl::opt<bool> EnzymeBlasCopy;
 extern llvm::cl::opt<bool> EnzymeLapackCopy;
 extern llvm::cl::opt<bool> EnzymeJuliaAddrLoad;
 extern llvm::cl::opt<bool> EnzymeRuntimeError;
+extern llvm::cl::opt<int> EnzymeNoTypeErrorLevel;
 extern LLVMValueRef (*CustomErrorHandler)(const char *, LLVMValueRef, ErrorType,
                                           const void *, LLVMValueRef,
                                           LLVMBuilderRef);
@@ -436,6 +437,34 @@ llvm::Value *EmitNoDerivativeError(const std::string &message,
 bool EmitNoDerivativeError(const std::string &message, llvm::Value *todiff,
                            RequestContext &ctx);
 
+/// Severity of a missing-type diagnostic, interpreted against
+/// EnzymeNoTypeErrorLevel:
+///   0 - Loose types, no warnings
+///   1 - Loose types, print warnings
+///   2 - Default: current behavior (strict sites error, load/store fallbacks
+///       warn)
+///   3 - Strict: all no-type warnings and errors emit NoType errors
+enum class NoTypeSeverity {
+  /// Errors at EnzymeNoTypeErrorLevel >= 3; warns at 1-2; silent at 0.
+  Warning = 1,
+  /// Errors at EnzymeNoTypeErrorLevel >= 2; warns at 1; silent at 0.
+  LooseFallback = 2,
+  /// Always emits a NoType error regardless of EnzymeNoTypeErrorLevel.
+  Error = 3,
+};
+
+static inline bool shouldEmitNoTypeError(NoTypeSeverity severity) {
+  switch (severity) {
+  case NoTypeSeverity::Warning:
+    return EnzymeNoTypeErrorLevel >= 3;
+  case NoTypeSeverity::LooseFallback:
+    return EnzymeNoTypeErrorLevel >= 2;
+  case NoTypeSeverity::Error:
+    return true;
+  }
+  llvm_unreachable("Unknown NoTypeSeverity");
+}
+
 /// Report that a type needed to differentiate could not be deduced. val is
 /// the value whose type is unknown, which need not be an instruction (e.g. an
 /// argument), and Loc is where to report the error, in the function of val if
@@ -447,6 +476,21 @@ void EmitNoTypeError(const std::string &, llvm::Value &val,
 /// As above, reported at the location of inst.
 void EmitNoTypeError(const std::string &, llvm::Instruction &inst,
                      GradientUtils *gutils, llvm::IRBuilder<> &B);
+
+/// Report that a type needed to differentiate could not be deduced, choosing
+/// between EmitNoTypeError, EmitWarningAlways, or silence based on \p severity
+/// and EnzymeNoTypeErrorLevel. Returns true if an error was emitted (no
+/// fallback should be taken), or false if differentiation may continue with a
+/// fallback (emitting a warning when EnzymeNoTypeErrorLevel >= 1).
+bool EnzymeNoType(const std::string &message, llvm::Value &val,
+                  const llvm::DebugLoc &Loc, GradientUtils *gutils,
+                  llvm::IRBuilder<> &B, NoTypeSeverity severity,
+                  llvm::StringRef assumed = "");
+
+/// As above, reported at the location of inst.
+bool EnzymeNoType(const std::string &message, llvm::Instruction &inst,
+                  GradientUtils *gutils, llvm::IRBuilder<> &B,
+                  NoTypeSeverity severity, llvm::StringRef assumed = "");
 
 /// Report that a shadow value could not be found for val. val need not be an
 /// instruction (e.g. it may be an argument, global variable, or constant), and
