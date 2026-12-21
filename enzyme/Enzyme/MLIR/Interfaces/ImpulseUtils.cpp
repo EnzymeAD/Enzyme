@@ -101,6 +101,13 @@ Value impulse::emitBroadcastScalar(OpBuilder &builder, Location loc,
       builder.getDenseI64ArrayAttr(type.getShape()));
 }
 
+Value impulse::emitBroadcastConstant(OpBuilder &builder, Location loc,
+                                     RankedTensorType type, double value) {
+  Value scalar = emitSplatConstant(
+      builder, loc, RankedTensorType::get({}, type.getElementType()), value);
+  return emitBroadcastScalar(builder, loc, scalar, type);
+}
+
 Value impulse::emitMatrixConstant(
     OpBuilder &builder, Location loc, RankedTensorType type,
     function_ref<double(int64_t row, int64_t col)> entry) {

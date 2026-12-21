@@ -90,7 +90,7 @@ struct DualAveragingState {
   }
 };
 
-/// The density an MCMC lowering targets: the model `fn` evaluated on
+/// The density an MCMC or VI lowering targets: the model `fn` evaluated on
 /// `originalTrace` with the position written into the columns of `supports`,
 /// or the log density `logpdfFn` of the position, or the `logpdfRegion` of an
 /// `impulse.infer_region`.

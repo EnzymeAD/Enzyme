@@ -83,4 +83,30 @@ def DistBaseKind : I32EnumAttr<"DistBaseKind",
   let cppNamespace = "::mlir::impulse";
 }
 
+def GuideKind : I32EnumAttr<"GuideKind",
+    "Variational family used by VI",
+    [
+      I32EnumAttrCase<"AUTO_NORMAL", 0>,
+      I32EnumAttrCase<"AUTO_MULTIVARIATE_NORMAL", 1>,
+      I32EnumAttrCase<"AUTO_DELTA", 2>,
+    ]> {
+  let genSpecializedAttr = 0;
+  let cppNamespace = "::mlir::impulse";
+}
+
+def OptimizerKind : I32EnumAttr<"OptimizerKind",
+    "Optimizer used for variational parameter updates",
+    [
+      I32EnumAttrCase<"ADAM", 0>,
+      I32EnumAttrCase<"SGD", 1>,
+      I32EnumAttrCase<"CLIPPED_ADAM", 2>,
+      I32EnumAttrCase<"MOMENTUM", 3>,
+      I32EnumAttrCase<"RMSPROP", 4>,
+      I32EnumAttrCase<"ADAGRAD", 5>,
+      I32EnumAttrCase<"RMSPROP_MOMENTUM", 6>,
+    ]> {
+  let genSpecializedAttr = 0;
+  let cppNamespace = "::mlir::impulse";
+}
+
 #endif // IMPULSE_ENUMS

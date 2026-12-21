@@ -175,7 +175,7 @@ ColumnWindows mhChangedColumnsFlat(const FlatTraceLayout &layout,
                                    int64_t width);
 
 /// Adds the patterns that lower `impulse.infer` and `impulse.infer_region`
-/// with an HMC or NUTS config. With `debugDump` the lowerings dump
+/// with an HMC, NUTS or VI config. With `debugDump` the lowerings dump
 /// intermediate values.
 void populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
                                         bool debugDump);

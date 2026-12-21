@@ -151,6 +151,21 @@ static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
     return CanonicalStateLayout{buildMHStateSchema(weightType.getElementType()),
                                 "MH"};
   }
+  if (op.getViConfig()) {
+    std::optional<unsigned> locIdx = slotIndex(schema, state_slot::kLoc);
+    if (!locIdx)
+      return op.emitOpError("VI `state_schema` must contain a `loc` slot");
+    auto locType =
+        dyn_cast<RankedTensorType>(op.getStateOut()[*locIdx].getType());
+    if (!locType || locType.getRank() != 2)
+      return op.emitOpError(
+          "VI `loc` state slot must be a rank-2 `1xd` tensor");
+    return CanonicalStateLayout{
+        buildVIStateSchema(op.getViConfig()->getGuideKind(),
+                           locType.getShape().back(), locType.getElementType()),
+        "VI"};
+  }
+
   std::optional<unsigned> posIdx = slotIndex(schema, state_slot::kPosition);
   std::optional<unsigned> immIdx =
       slotIndex(schema, state_slot::kInverseMassMatrix);
@@ -189,12 +204,13 @@ static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
 template <typename OpTy> static LogicalResult verifyInferSignature(OpTy op) {
   bool hasHMC = op.getHmcConfig().has_value();
   bool hasNUTS = op.getNutsConfig().has_value();
+  bool hasVI = op.getViConfig().has_value();
   bool hasMH = op.getMhConfig().has_value();
   bool hasGibbs = op.getGibbsConfig().has_value();
 
-  if (hasHMC + hasNUTS + hasMH + hasGibbs != 1) {
-    return op.emitOpError("exactly one of hmc_config, nuts_config, mh_config, "
-                          "or gibbs_config must be specified");
+  if (hasHMC + hasNUTS + hasVI + hasMH + hasGibbs != 1) {
+    return op.emitOpError("exactly one of hmc_config, nuts_config, vi_config, "
+                          "mh_config, or gibbs_config must be specified");
   }
 
   if ((op.getConstraint() || op.getConstrainedAddressesAttr()) && !hasMH &&
@@ -224,6 +240,9 @@ template <typename OpTy> static LogicalResult verifyInferSignature(OpTy op) {
   }
 
   unsigned numStateOut = op.getStateOut().size();
+  if (hasVI && numStateOut == 0)
+    return op.emitOpError("vi_config requires the VI state in `state_out` and "
+                          "`state_schema`");
   ArrayAttr schema = op.getStateSchemaAttr();
   if (numStateOut != 0) {
     if (!schema)

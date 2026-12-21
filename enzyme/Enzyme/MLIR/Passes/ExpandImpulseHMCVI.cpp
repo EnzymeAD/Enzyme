@@ -1,4 +1,4 @@
-//===- ExpandImpulseHMCVI.cpp - Lower HMC and NUTS inference --------------===//
+//===- ExpandImpulseHMCVI.cpp - Lower HMC, NUTS and VI inference ----------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Lowers `impulse.infer` and `impulse.infer_region` with an HMC or NUTS config
-// to warmup and sampling loops per chain.
+// to warmup and sampling loops per chain, and with a VI config to an SVI loop.
 //
 //===----------------------------------------------------------------------===//
 
@@ -18,6 +18,7 @@
 #include "Dialect/Ops.h"
 #include "Interfaces/HMCUtils.h"
 #include "Interfaces/ImpulseUtils.h"
+#include "Interfaces/VIUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/PatternMatch.h"
@@ -86,6 +87,32 @@ static LogicalResult verifySelectedSupports(impulse::InferRegionOp regionOp) {
   return failure(result.wasInterrupted());
 }
 
+/// The selected addresses in `all_addresses` order if
+/// `positionDeclarationOrder`, else in `selection` order, each mapped through
+/// `key`; an address that `key` maps to null is skipped.
+static SmallVector<Attribute>
+orderSelected(ArrayAttr selection, ArrayAttr allAddresses,
+              bool positionDeclarationOrder,
+              function_ref<Attribute(Attribute)> key) {
+  SmallVector<Attribute> ordered;
+  if (!positionDeclarationOrder) {
+    for (Attribute address : selection)
+      if (Attribute selected = key(address))
+        ordered.push_back(selected);
+    return ordered;
+  }
+  llvm::SmallDenseSet<Attribute, 4> selected;
+  for (Attribute address : selection)
+    if (Attribute keyed = key(address))
+      selected.insert(keyed);
+  for (Attribute address : allAddresses) {
+    Attribute keyed = key(address);
+    if (keyed && selected.contains(keyed))
+      ordered.push_back(keyed);
+  }
+  return ordered;
+}
+
 /// Appends to `supports` a site of `size` constrained values on `support` at
 /// trace column `traceOffset`, placed in the position after the sites already
 /// in `supports`.
@@ -106,22 +133,24 @@ static void appendSupport(SmallVectorImpl<impulse::SupportInfo> &supports,
 }
 
 /// Support info for the top-level addresses in `selection`, whose sites
-/// `selected` lays out. Positions follow `selection` order; trace offsets
+/// `selected` lays out. Positions follow `all_addresses` order when
+/// `positionDeclarationOrder` is set, else `selection` order; trace offsets
 /// follow `allAddresses`.
 static SmallVector<impulse::SupportInfo> collectSupportInfoForSelection(
     Operation *op, FunctionOpInterface fn, ArrayAttr selection,
     const FlatTraceLayout &selected, ArrayAttr allAddresses,
-    SymbolTableCollection &symbolTable) {
+    SymbolTableCollection &symbolTable, bool positionDeclarationOrder) {
   DenseMap<Attribute, int64_t> sizeOf;
   for (const FlatTraceLayout::Entry &entry : selected.entries)
     if (entry.address.size() == 1)
       sizeOf.try_emplace(entry.address[0], entry.size);
-  SmallVector<impulse::SupportInfo> supports;
-  for (Attribute address : selection) {
+  auto topLevelSymbol = [](Attribute address) -> Attribute {
     auto path = cast<ArrayAttr>(address);
-    if (path.size() != 1)
-      continue;
-    Attribute symbol = path[0];
+    return path.size() == 1 ? path[0] : Attribute();
+  };
+  SmallVector<impulse::SupportInfo> supports;
+  for (Attribute symbol : orderSelected(
+           selection, allAddresses, positionDeclarationOrder, topLevelSymbol)) {
     // Only the addresses before the site must resolve here; the others are
     // checked where the model is traced.
     int64_t traceOffset = computeOffsetForSampleInSelection(
@@ -137,11 +166,22 @@ static SmallVector<impulse::SupportInfo> collectSupportInfoForSelection(
   return supports;
 }
 
-/// Lays out the selected sites of `regionOp` in `selection` order; trace
-/// offsets follow `all_addresses`. Fails when an address has no site in the
-/// sampler.
-static FailureOr<SmallVector<impulse::SupportInfo>>
-collectRegionLayout(impulse::InferRegionOp regionOp) {
+namespace {
+/// The position layout of the selected sites of a region-form infer op.
+struct RegionPositionLayout {
+  SmallVector<impulse::SupportInfo> supports;
+  /// Position column of each value of the selected sites, in `selection`
+  /// order.
+  SmallVector<int64_t> argOffsets;
+};
+} // namespace
+
+/// Lays out the selected sites of `regionOp` in `all_addresses` order if
+/// `positionDeclarationOrder`, else in `selection` order; trace offsets follow
+/// `all_addresses`. Fails when an address has no site in the sampler.
+static FailureOr<RegionPositionLayout>
+collectRegionLayout(impulse::InferRegionOp regionOp,
+                    bool positionDeclarationOrder) {
   ArrayAttr selection = regionOp.getSelectionAttr();
   ArrayAttr allAddresses = regionOp.getAllAddressesAttr();
   if (!selection || !allAddresses || regionOp.getSampling().empty())
@@ -152,15 +192,30 @@ collectRegionLayout(impulse::InferRegionOp regionOp) {
   if (failed(trace))
     return failure();
 
-  SmallVector<impulse::SupportInfo> supports;
-  for (Attribute address : selection) {
+  RegionPositionLayout layout;
+  DenseMap<Attribute, int64_t> positionColumn;
+  for (Attribute address :
+       orderSelected(selection, allAddresses, positionDeclarationOrder,
+                     [](Attribute address) { return address; })) {
     impulse::SampleRegionOp site = trace->siteByAddress.lookup(address);
     if (!site || !trace->columnOf.count(address))
       return failure();
-    appendSupport(supports, trace->columnOf.lookup(address),
+    appendSupport(layout.supports, trace->columnOf.lookup(address),
                   sampleRegionSize(site), site.getSupportAttr());
+    positionColumn[address] = layout.supports.back().constrainedOffset;
   }
-  return supports;
+
+  for (Attribute address : selection) {
+    impulse::SampleRegionOp site = trace->siteByAddress.lookup(address);
+    if (!site)
+      return failure();
+    int64_t column = positionColumn.lookup(address);
+    for (Value result : llvm::drop_begin(site->getResults())) {
+      layout.argOffsets.push_back(column);
+      column += cast<RankedTensorType>(result.getType()).getNumElements();
+    }
+  }
+  return layout;
 }
 
 namespace {
@@ -434,8 +489,8 @@ static SmallVector<Value> stackChainResults(OpBuilder &builder, Location loc,
   return results;
 }
 
-/// Reads the operands that the HMC and NUTS lowerings share; the caller lays
-/// out the position.
+/// Reads the operands that the HMC, NUTS and VI lowerings share; the caller
+/// lays out the position.
 template <typename OpT>
 static ModelContext readInferModel(OpT op, bool debugDump) {
   ModelContext model;
@@ -454,13 +509,14 @@ static ModelContext readInferModel(OpT op, bool debugDump) {
 }
 
 /// Lays out the top-level sites in the `selection` of `op` in
-/// `model.supports`, in `selection` order, and reads the result types of the
-/// model `fn` of `op`. Fails when the selected sites hold no value or a site
-/// cannot be laid out.
+/// `model.supports`, in `all_addresses` order if `positionDeclarationOrder`,
+/// else in `selection` order, and reads the result types of the model `fn` of
+/// `op`. Returns the number of values the selected sites hold; fails when
+/// there is none or a site cannot be laid out.
 template <typename OpT>
-static LogicalResult resolveFlatModel(OpT op,
-                                      SymbolTableCollection &symbolTable,
-                                      ModelContext &model) {
+static FailureOr<int64_t>
+resolveFlatModel(OpT op, bool positionDeclarationOrder,
+                 SymbolTableCollection &symbolTable, ModelContext &model) {
   auto fn = cast<FunctionOpInterface>(
       symbolTable.lookupNearestSymbolFrom(op, op.getFnAttr()));
   ArrayAttr selection = op.getSelectionAttr();
@@ -471,11 +527,12 @@ static LogicalResult resolveFlatModel(OpT op,
   if (failed(verifySelectedSupports(op, *selected)))
     return failure();
   model.supports = collectSupportInfoForSelection(
-      op, fn, selection, *selected, model.allAddresses, symbolTable);
+      op, fn, selection, *selected, model.allAddresses, symbolTable,
+      positionDeclarationOrder);
   auto fnType = cast<FunctionType>(fn.getFunctionType());
   model.fnResultTypes.assign(fnType.getResults().begin(),
                              fnType.getResults().end());
-  return success();
+  return selected->positionSize;
 }
 
 template <typename OpT>
@@ -1142,10 +1199,10 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<MCMCOpT> {
     } else if constexpr (isRegionForm) {
       if (failed(verifySelectedSupports(mcmcOp)))
         return failure();
-      FailureOr<SmallVector<impulse::SupportInfo>> supports =
-          collectRegionLayout(mcmcOp);
-      if (succeeded(supports))
-        model.supports = std::move(*supports);
+      FailureOr<RegionPositionLayout> layout =
+          collectRegionLayout(mcmcOp, /*positionDeclarationOrder=*/false);
+      if (succeeded(layout))
+        model.supports = std::move(layout->supports);
       if (model.supports.empty()) {
         mcmcOp.emitError("Impulse: failed to collect per-site support info "
                          "from the infer_region sampler");
@@ -1163,7 +1220,8 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<MCMCOpT> {
           return failure();
         }
       }
-      if (failed(resolveFlatModel(mcmcOp, symbolTable, model)))
+      if (failed(resolveFlatModel(mcmcOp, /*positionDeclarationOrder=*/false,
+                                  symbolTable, model)))
         return failure();
       model.positionSize = unconstrainedSizeOf(model.supports);
     }
@@ -1191,6 +1249,81 @@ struct LowerMCMCPattern : public mlir::OpRewritePattern<MCMCOpT> {
   }
 };
 
+/// Lowers an `impulse.infer` or `impulse.infer_region` with a VI config to
+/// an SVI loop whose learning rate is the `init_step_size` operand.
+template <typename OpT>
+struct LowerVIPattern : public mlir::OpRewritePattern<OpT> {
+  static constexpr bool isRegionForm =
+      std::is_same_v<OpT, impulse::InferRegionOp>;
+
+  bool debugDump;
+
+  LowerVIPattern(MLIRContext *context, bool debugDump,
+                 PatternBenefit benefit = 1)
+      : mlir::OpRewritePattern<OpT>(context, benefit), debugDump(debugDump) {}
+
+  LogicalResult matchAndRewrite(OpT op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.getViConfig().has_value())
+      return rewriter.notifyMatchFailure(op, "no vi_config; not a VI op");
+
+    SymbolTableCollection symbolTable;
+    bool hasLogpdfFn = static_cast<bool>(op.getLogpdfFnAttr());
+
+    if (!op.getInitStepSize()) {
+      op.emitError("Impulse VI: requires init_step_size (learning rate)");
+      return failure();
+    }
+
+    if (op.getInputs().empty()) {
+      op.emitError("Impulse VI: requires at least rng_state input");
+      return failure();
+    }
+
+    ModelContext model = readInferModel(op, debugDump);
+    if constexpr (isRegionForm) {
+      if (hasLogpdfFn) {
+        op.emitError("Impulse VI: custom-logpdf mode is not supported in "
+                     "region form");
+        return failure();
+      }
+      if (op.getLogpdf().empty()) {
+        op.emitError("Impulse VI: infer_region requires a constructed logpdf "
+                     "region (run sicm first)");
+        return failure();
+      }
+      if (failed(verifySelectedSupports(op)))
+        return failure();
+      // Per-site draws consume the RNG in program order, so the position
+      // follows `all_addresses`.
+      FailureOr<RegionPositionLayout> layout =
+          collectRegionLayout(op, /*positionDeclarationOrder=*/true);
+      if (failed(layout)) {
+        op.emitError("Impulse VI: failed to derive position layout from the "
+                     "infer_region sampler");
+        return failure();
+      }
+      model.supports = std::move(layout->supports);
+      model.logpdfArgOffsets = std::move(layout->argOffsets);
+      model.positionSize = model.getConstrainedPositionSize();
+      if (model.positionSize <= 0)
+        return failure();
+    } else if (hasLogpdfFn) {
+      model.positionSize =
+          cast<RankedTensorType>(op.getInitPosition().getType())
+              .getNumElements();
+    } else {
+      FailureOr<int64_t> numValues = resolveFlatModel(
+          op, /*positionDeclarationOrder=*/true, symbolTable, model);
+      if (failed(numValues))
+        return failure();
+      model.positionSize = *numValues;
+    }
+
+    return lowerVI(rewriter, op, std::move(model));
+  }
+};
+
 } // namespace
 
 void impulse::populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
@@ -1198,4 +1331,6 @@ void impulse::populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
   MLIRContext *context = patterns.getContext();
   patterns.add<LowerMCMCPattern<impulse::InferOp>,
                LowerMCMCPattern<impulse::InferRegionOp>>(context, debugDump);
+  patterns.add<LowerVIPattern<impulse::InferOp>,
+               LowerVIPattern<impulse::InferRegionOp>>(context, debugDump);
 }

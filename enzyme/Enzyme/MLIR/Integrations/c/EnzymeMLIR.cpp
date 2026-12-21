@@ -168,6 +168,40 @@ static_assert(static_cast<int>(EnzymeSupportKind_Simplex) ==
                   static_cast<int>(mlir::impulse::SupportKind::SIMPLEX),
               "EnzymeSupportKind out of sync with ODS SupportKind");
 
+static_assert(static_cast<int>(EnzymeGuideKind_AutoNormal) ==
+                  static_cast<int>(mlir::impulse::GuideKind::AUTO_NORMAL),
+              "EnzymeGuideKind out of sync with ODS GuideKind");
+static_assert(
+    static_cast<int>(EnzymeGuideKind_AutoMultivariateNormal) ==
+        static_cast<int>(mlir::impulse::GuideKind::AUTO_MULTIVARIATE_NORMAL),
+    "EnzymeGuideKind out of sync with ODS GuideKind");
+static_assert(static_cast<int>(EnzymeGuideKind_AutoDelta) ==
+                  static_cast<int>(mlir::impulse::GuideKind::AUTO_DELTA),
+              "EnzymeGuideKind out of sync with ODS GuideKind");
+
+static_assert(static_cast<int>(EnzymeOptimizerKind_Adam) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::ADAM),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(static_cast<int>(EnzymeOptimizerKind_SGD) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::SGD),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(static_cast<int>(EnzymeOptimizerKind_ClippedAdam) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::CLIPPED_ADAM),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(static_cast<int>(EnzymeOptimizerKind_Momentum) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::MOMENTUM),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(static_cast<int>(EnzymeOptimizerKind_RMSProp) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::RMSPROP),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(static_cast<int>(EnzymeOptimizerKind_Adagrad) ==
+                  static_cast<int>(mlir::impulse::OptimizerKind::ADAGRAD),
+              "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+static_assert(
+    static_cast<int>(EnzymeOptimizerKind_RMSPropMomentum) ==
+        static_cast<int>(mlir::impulse::OptimizerKind::RMSPROP_MOMENTUM),
+    "EnzymeOptimizerKind out of sync with ODS OptimizerKind");
+
 MlirAttribute enzymeRngDistributionAttrGet(MlirContext ctx,
                                            EnzymeRngDistribution dist) {
   return wrap(mlir::impulse::RngDistributionAttr::get(
@@ -224,6 +258,35 @@ MlirAttribute enzymeNUTSConfigAttrGet(MlirContext ctx, int64_t maxTreeDepth,
   return wrap(mlir::impulse::NUTSConfigAttr::get(
       mlirCtx, maxTreeDepth, maxDeltaEnergyAttr, adaptStepSize,
       adaptMassMatrix));
+}
+
+MlirAttribute enzymeVIConfigAttrGet(
+    MlirContext ctx, EnzymeGuideKind guideKind,
+    EnzymeOptimizerKind optimizerKind, int64_t numParticles, bool hasInitScale,
+    double initScale, bool hasAdamB1, double adamB1, bool hasAdamB2,
+    double adamB2, bool hasAdamEps, double adamEps, bool hasClipNorm,
+    double clipNorm, bool hasInitRadius, double initRadius,
+    bool hasMomentumMass, double momentumMass, bool hasRmspropGamma,
+    double rmspropGamma, bool hasRmspropEps, double rmspropEps,
+    bool stableUpdate) {
+  auto *mlirCtx = unwrap(ctx);
+  auto f64Ty = mlir::Float64Type::get(mlirCtx);
+
+  auto maybeAttr = [&](bool has, double val) -> mlir::FloatAttr {
+    if (!has)
+      return {};
+    return mlir::FloatAttr::get(f64Ty, val);
+  };
+
+  return wrap(mlir::impulse::VIConfigAttr::get(
+      mlirCtx, static_cast<mlir::impulse::GuideKind>(guideKind),
+      static_cast<mlir::impulse::OptimizerKind>(optimizerKind), numParticles,
+      maybeAttr(hasInitScale, initScale), maybeAttr(hasAdamB1, adamB1),
+      maybeAttr(hasAdamB2, adamB2), maybeAttr(hasAdamEps, adamEps),
+      maybeAttr(hasClipNorm, clipNorm), maybeAttr(hasInitRadius, initRadius),
+      maybeAttr(hasMomentumMass, momentumMass),
+      maybeAttr(hasRmspropGamma, rmspropGamma),
+      maybeAttr(hasRmspropEps, rmspropEps), stableUpdate));
 }
 
 MlirAttribute enzymeMHConfigAttrGet(MlirContext ctx) {

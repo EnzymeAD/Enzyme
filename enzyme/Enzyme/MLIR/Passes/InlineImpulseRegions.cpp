@@ -360,6 +360,7 @@ struct InlineInferOp : public OpRewritePattern<impulse::InferOp> {
       return failure();
     if (!inferOp.getHmcConfig().has_value() &&
         !inferOp.getNutsConfig().has_value() &&
+        !inferOp.getViConfig().has_value() &&
         !inferOp.getMhConfig().has_value() &&
         !inferOp.getGibbsConfig().has_value())
       return failure();

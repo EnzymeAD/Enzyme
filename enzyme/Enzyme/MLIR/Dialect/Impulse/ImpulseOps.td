@@ -233,6 +233,7 @@ class Impulse_InferSignatureArgs {
     Optional<AnyRankedTensor>:$init_inverse_mass_matrix,
     Optional<AnyRankedTensor>:$init_step_size,
     Optional<AnyRankedTensor>:$init_position,
+    Optional<AnyRankedTensor>:$init_scale,
 
     AddressArrayAttr:$selection,
     AddressArrayAttr:$all_addresses,
@@ -246,6 +247,7 @@ class Impulse_InferSignatureArgs {
 
     OptionalAttr<HMCConfigAttr>:$hmc_config,
     OptionalAttr<NUTSConfigAttr>:$nuts_config,
+    OptionalAttr<VIConfigAttr>:$vi_config,
     OptionalAttr<MHConfigAttr>:$mh_config,
     OptionalAttr<GibbsConfigAttr>:$gibbs_config,
 
@@ -275,8 +277,8 @@ def InferOp : Impulse_Op<"infer",
   let summary = "Run an inference algorithm on a model or a log density";
   let description = [{
     Runs the inference algorithm selected by exactly one of `hmc_config`,
-    `nuts_config`, `mh_config` and `gibbs_config`. `inputs[0]` is the RNG
-    state and `output_rng_state` the advanced state.
+    `nuts_config`, `mh_config`, `gibbs_config` and `vi_config`. `inputs[0]` is
+    the RNG state and `output_rng_state` the advanced state.
 
     The target is either the model `fn` or the log density `logpdf_fn`. With
     `fn`, `original_trace` is a trace of `all_addresses`, the sites in
@@ -319,12 +321,23 @@ def InferOp : Impulse_Op<"infer",
     in `constrained_addresses` that runs in a branch of an `impulse.if` takes
     its value from `constraint`, a trace of `constrained_addresses`.
 
+    VI takes `fn` and runs `num_samples` optimizer steps with learning rate
+    `init_step_size`; its position lists the sites of `selection` in the
+    order of `all_addresses`. The location of the guide is in unconstrained
+    coordinates for AUTO_NORMAL and AUTO_DELTA, and in the coordinates of the
+    sites for AUTO_MULTIVARIATE_NORMAL. `trace` holds the location after each
+    step, mapped to the coordinates of the sites for AUTO_DELTA,
+    `diagnostics` the ELBO estimate of each step, and `log_densities` is
+    zero. `init_position` is the initial location of the guide, and
+    `init_scale` the initial scale of an AUTO_NORMAL guide.
+
     `state_out` is the state of the algorithm after the run, one tensor per
-    name in `state_schema`; passing it as `state_in` continues the run. The
-    names, order and types of the slots are fixed by the algorithm, its config
-    and the position. A non-empty `state_in` takes the place of the initial
-    values that `init_inverse_mass_matrix`, `init_step_size` and
-    `init_position` give. `autodiff_attrs` are added to the attributes of the
+    name in `state_schema`, which VI requires; passing it as `state_in`
+    continues the run. The names, order and types of the slots are fixed by
+    the algorithm, its config and the position. A non-empty `state_in` takes
+    the place of the initial values that `init_inverse_mass_matrix`,
+    `init_step_size` (except as the learning rate of VI), `init_position` and
+    `init_scale` give. `autodiff_attrs` are added to the attributes of the
     differentiation of the log density.
   }];
 
@@ -340,6 +353,7 @@ def InferOp : Impulse_Op<"infer",
     (`init_step_size` `=` $init_step_size^)?
     (`logpdf_fn` `=` $logpdf_fn^)?
     (`init_position` `=` $init_position^)?
+    (`init_scale` `=` $init_scale^)?
     (`state` `=` `[` $state_in^ `]`)?
     prop-dict attr-dict `:` functional-type(operands, results)
   }];
@@ -432,6 +446,7 @@ def InferRegionOp : Impulse_Op<"infer_region",
     (`init_step_size` `=` $init_step_size^)?
     (`logpdf_fn` `=` $logpdf_fn^)?
     (`init_position` `=` $init_position^)?
+    (`init_scale` `=` $init_scale^)?
     (`state` `=` `[` $state_in^ `]`)?
     `sampling` $sampling `logpdf` $logpdf
     prop-dict attr-dict `:` functional-type(operands, results)

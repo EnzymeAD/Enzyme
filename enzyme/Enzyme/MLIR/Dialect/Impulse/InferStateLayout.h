@@ -14,6 +14,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <optional>
 
@@ -44,6 +45,17 @@ inline constexpr StringLiteral kWelfordN = "welford_n";
 inline constexpr StringLiteral kWindowIdx = "window_idx";
 inline constexpr StringLiteral kWarmupOffset = "warmup_offset";
 inline constexpr StringLiteral kRng = "rng";
+inline constexpr StringLiteral kLoc = "loc";
+inline constexpr StringLiteral kScaleUnconstrained = "scale_unconstrained";
+inline constexpr StringLiteral kScaleTrilUnconstrained =
+    "scale_tril_unconstrained";
+inline constexpr StringLiteral kOptMLoc = "opt_m_loc";
+inline constexpr StringLiteral kOptVLoc = "opt_v_loc";
+inline constexpr StringLiteral kOptMScale = "opt_m_scale";
+inline constexpr StringLiteral kOptVScale = "opt_v_scale";
+inline constexpr StringLiteral kOptMScaleTril = "opt_m_scale_tril";
+inline constexpr StringLiteral kOptVScaleTril = "opt_v_scale_tril";
+inline constexpr StringLiteral kOptStepCount = "opt_step_count";
 inline constexpr StringLiteral kWeight = "weight";
 } // namespace state_slot
 
@@ -118,6 +130,47 @@ buildStateSchema(bool adaptive, int64_t positionSize, Type elemType,
          RankedTensorType::get(rngShape, perChainRng.getElementType())});
   }
   return slots;
+}
+
+/// The VI slots of the guide `guide`.
+inline SmallVector<StateSlot>
+buildVIStateSchema(GuideKind guide, int64_t positionSize, Type elemType) {
+  MLIRContext *ctx = elemType.getContext();
+  auto i64TensorType = RankedTensorType::get({}, IntegerType::get(ctx, 64));
+  auto vecType = RankedTensorType::get({1, positionSize}, elemType);
+  int64_t flat = positionSize * (positionSize + 1) / 2;
+  auto flatType = RankedTensorType::get({flat}, elemType);
+
+  switch (guide) {
+  case GuideKind::AUTO_NORMAL:
+    return {
+        {state_slot::kLoc, vecType},
+        {state_slot::kScaleUnconstrained, vecType},
+        {state_slot::kOptMLoc, vecType},
+        {state_slot::kOptVLoc, vecType},
+        {state_slot::kOptMScale, vecType},
+        {state_slot::kOptVScale, vecType},
+        {state_slot::kOptStepCount, i64TensorType},
+    };
+  case GuideKind::AUTO_DELTA:
+    return {
+        {state_slot::kLoc, vecType},
+        {state_slot::kOptMLoc, vecType},
+        {state_slot::kOptVLoc, vecType},
+        {state_slot::kOptStepCount, i64TensorType},
+    };
+  case GuideKind::AUTO_MULTIVARIATE_NORMAL:
+    return {
+        {state_slot::kLoc, vecType},
+        {state_slot::kScaleTrilUnconstrained, flatType},
+        {state_slot::kOptMLoc, vecType},
+        {state_slot::kOptVLoc, vecType},
+        {state_slot::kOptMScaleTril, flatType},
+        {state_slot::kOptVScaleTril, flatType},
+        {state_slot::kOptStepCount, i64TensorType},
+    };
+  }
+  llvm_unreachable("unknown GuideKind");
 }
 
 /// Only `weight`: trace and rng travel as the op's universal results.

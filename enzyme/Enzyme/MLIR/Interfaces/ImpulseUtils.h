@@ -48,6 +48,11 @@ Value emitI1ScalarConstant(OpBuilder &builder, Location loc, bool value);
 Value emitBroadcastScalar(OpBuilder &builder, Location loc, Value scalar,
                           RankedTensorType type);
 
+/// Creates a rank-0 constant `value` of the element type of `type` and
+/// broadcasts it to `type`.
+Value emitBroadcastConstant(OpBuilder &builder, Location loc,
+                            RankedTensorType type, double value);
+
 /// Creates a constant of the matrix type `type` whose (row, col) entry is
 /// `entry(row, col)`.
 Value emitMatrixConstant(OpBuilder &builder, Location loc,

@@ -166,6 +166,46 @@ def NUTSConfigAttr : Impulse_Attr<"NUTSConfig", "nuts_config"> {
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
+def VIConfigAttr : Impulse_Attr<"VIConfig", "vi_config"> {
+  let summary = "Configuration for variational inference";
+  let description = [{
+    Stochastic variational inference: fits the family `guide_kind` to the
+    target by maximizing a Monte Carlo estimate of the ELBO with the update
+    rule `optimizer_kind`.
+    - num_particles (default 1): draws per ELBO estimate.
+    - init_scale (default 0.1): the initial scale of the AUTO_NORMAL and
+      AUTO_MULTIVARIATE_NORMAL guides.
+    - adam_b1, adam_b2, adam_eps (defaults 0.9, 0.999, 1e-8): parameters of
+      ADAM and CLIPPED_ADAM.
+    - clip_norm (default 10): CLIPPED_ADAM clamps each gradient element to
+      [-clip_norm, clip_norm].
+    - momentum_mass (default 0.9): parameter of MOMENTUM, ADAGRAD and
+      RMSPROP_MOMENTUM.
+    - rmsprop_gamma, rmsprop_eps (defaults 0.9, 1e-8): parameters of RMSPROP
+      and RMSPROP_MOMENTUM.
+    - init_radius (default 2): without `init_position`, each element of the
+      initial location is drawn uniformly from [-init_radius, init_radius).
+    - stable_update (default false): skip an update whose ELBO estimate or
+      gradient is not finite.
+  }];
+  let parameters = (ins
+    "GuideKind":$guide_kind,
+    "OptimizerKind":$optimizer_kind,
+    DefaultValuedParameter<"int64_t", "1">:$num_particles,
+    OptionalParameter<"FloatAttr">:$init_scale,
+    OptionalParameter<"FloatAttr">:$adam_b1,
+    OptionalParameter<"FloatAttr">:$adam_b2,
+    OptionalParameter<"FloatAttr">:$adam_eps,
+    OptionalParameter<"FloatAttr">:$clip_norm,
+    OptionalParameter<"FloatAttr">:$init_radius,
+    OptionalParameter<"FloatAttr">:$momentum_mass,
+    OptionalParameter<"FloatAttr">:$rmsprop_gamma,
+    OptionalParameter<"FloatAttr">:$rmsprop_eps,
+    DefaultValuedParameter<"bool", "false">:$stable_update
+  );
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
 def MHConfigAttr : Impulse_Attr<"MHConfig", "mh_config"> {
   let summary = "Configuration for Metropolis-Hastings inference";
   let description = [{
