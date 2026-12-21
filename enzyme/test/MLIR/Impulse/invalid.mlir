@@ -59,7 +59,7 @@ func.func @sample_missing_logpdf(%seed : tensor<2xui64>) -> tensor<f64> {
 func.func private @model(tensor<2xui64>) -> (tensor<2xui64>, tensor<f64>)
 
 func.func @infer_region_without_config(%rng : tensor<2xui64>, %trace : tensor<1x1xf64>) {
-  // expected-error @below {{'impulse.infer_region' op exactly one of hmc_config or nuts_config must be specified}}
+  // expected-error @below {{'impulse.infer_region' op exactly one of hmc_config, nuts_config, or mh_config must be specified}}
   %res:4 = impulse.infer_region @model(%rng) given %trace sampling {
   } logpdf {
   } <{selection = [[#impulse.symbol<1>]], all_addresses = [[#impulse.symbol<1>]]}> : (tensor<2xui64>, tensor<1x1xf64>) -> (tensor<1x1xf64>, tensor<1x2xi1>, tensor<1xf64>, tensor<2xui64>)
@@ -192,7 +192,7 @@ func.func @model_b(%rng : tensor<2xui64>, %mean : tensor<f64>, %stddev : tensor<
 func.func @bad_no_mode(%rng : tensor<2xui64>, %mean : tensor<f64>, %stddev : tensor<f64>) {
   %init_trace = arith.constant dense<[[0.0]]> : tensor<1x1xf64>
   %lr = arith.constant dense<0.05> : tensor<f64>
-  // expected-error @below {{exactly one of hmc_config or nuts_config must be specified}}
+  // expected-error @below {{exactly one of hmc_config, nuts_config, or mh_config must be specified}}
   %res:4 = impulse.infer @model_b(%rng, %mean, %stddev) given %init_trace
     init_step_size = %lr
     <{ name = "bad", selection = [[#impulse.symbol<1>]], all_addresses = [[#impulse.symbol<1>]], num_warmup = 0, num_samples = 1 }>

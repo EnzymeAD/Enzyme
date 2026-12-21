@@ -44,6 +44,7 @@ inline constexpr StringLiteral kWelfordN = "welford_n";
 inline constexpr StringLiteral kWindowIdx = "window_idx";
 inline constexpr StringLiteral kWarmupOffset = "warmup_offset";
 inline constexpr StringLiteral kRng = "rng";
+inline constexpr StringLiteral kWeight = "weight";
 } // namespace state_slot
 
 /// Whether the state schema and the warmup adaptation treat an inverse mass
@@ -117,6 +118,12 @@ buildStateSchema(bool adaptive, int64_t positionSize, Type elemType,
          RankedTensorType::get(rngShape, perChainRng.getElementType())});
   }
   return slots;
+}
+
+/// Only `weight`: trace and rng travel as the op's universal results.
+inline SmallVector<StateSlot> buildMHStateSchema(Type elemType) {
+  auto scalarType = RankedTensorType::get({}, elemType);
+  return {{state_slot::kWeight, scalarType}};
 }
 
 /// The index of slot `name` in `schema`, if `schema` has one.

@@ -36,9 +36,53 @@ module {
       all_addresses = [],
       num_warmup = 0,
       num_samples = 1,
-      operandSegmentSizes = array<i32: 2, 0, 0, 1, 1, 1>
+      operandSegmentSizes = array<i32: 2, 0, 0, 0, 1, 1, 1>
     } : (tensor<2xui64>, tensor<8xf64>, tensor<8xf64>, tensor<f64>, tensor<1x8xf64>)
         -> (tensor<1x8xf64>, tensor<1x2xi1>, tensor<1xf64>, tensor<2xui64>)
     return %res#0, %res#1, %res#2, %res#3 : tensor<1x8xf64>, tensor<1x2xi1>, tensor<1xf64>, tensor<2xui64>
   }
 }
+
+// -----
+
+module {
+  func.func private @draw(%rng : tensor<2xui64>, %m : tensor<f64>) -> (tensor<2xui64>, tensor<f64>) {
+    return %rng, %m : tensor<2xui64>, tensor<f64>
+  }
+  func.func private @lp(%x : tensor<f64>, %m : tensor<f64>) -> tensor<f64> {
+    %d = arith.subf %x, %m : tensor<f64>
+    %n = arith.mulf %d, %d : tensor<f64>
+    return %n : tensor<f64>
+  }
+
+  func.func @model(%rng : tensor<2xui64>, %m : tensor<f64>, %logit : tensor<f64>) -> (tensor<2xui64>, tensor<f64>) {
+    %a:2 = impulse.sample @draw(%rng, %m) <{logpdf_fn = @lp, symbol = #impulse.symbol<1>, name = "a"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+    %z:2 = impulse.sample(%a#0, %logit) <{dist = #impulse.dist<BERNOULLI>, symbol = #impulse.symbol<2>, name = "z"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+    %half = arith.constant dense<5.000000e-01> : tensor<f64>
+    %p = arith.cmpf ogt, %z#1, %half : tensor<f64>
+    %if:2 = impulse.if (%p) ({
+      %yo:2 = impulse.sample @draw(%z#0, %m) <{logpdf_fn = @lp, symbol = #impulse.symbol<3>, name = "yo"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+      impulse.yield %yo#0, %yo#1 : tensor<2xui64>, tensor<f64>
+    }, {
+      %yi:2 = impulse.sample @draw(%z#0, %a#1) <{logpdf_fn = @lp, symbol = #impulse.symbol<4>, name = "yi"}> : (tensor<2xui64>, tensor<f64>) -> (tensor<2xui64>, tensor<f64>)
+      impulse.yield %yi#0, %yi#1 : tensor<2xui64>, tensor<f64>
+    }) : (tensor<i1>) -> (tensor<2xui64>, tensor<f64>)
+    return %if#0, %if#1 : tensor<2xui64>, tensor<f64>
+  }
+
+  func.func @mh(%rng : tensor<2xui64>, %m : tensor<f64>, %logit : tensor<f64>, %trace : tensor<1x4xf64>, %w : tensor<f64>) -> tensor<1x4xf64> {
+    %res:5 = impulse.infer @model(%rng, %m, %logit) given %trace state = [%w]
+        <{ mh_config = #impulse.mh_config,
+          selection = [[#impulse.symbol<2>]],
+          all_addresses = [[#impulse.symbol<1>], [#impulse.symbol<2>], [#impulse.symbol<3>], [#impulse.symbol<4>]],
+          state_schema = ["weight"], num_samples = 1 : i64 }>
+        : (tensor<2xui64>, tensor<f64>, tensor<f64>, tensor<f64>, tensor<1x4xf64>) -> (tensor<1x4xf64>, tensor<i1>, tensor<f64>, tensor<2xui64>, tensor<f64>)
+    return %res#0 : tensor<1x4xf64>
+  }
+}
+
+// CHECK-LABEL: func.func @mh
+// CHECK-NOT: impulse.infer_region
+// CHECK: impulse.infer @model(
+// CHECK-NOT: impulse.infer_region
+// CHECK: return

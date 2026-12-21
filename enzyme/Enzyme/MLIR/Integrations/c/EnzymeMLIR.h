@@ -136,6 +136,8 @@ MLIR_CAPI_EXPORTED MlirAttribute enzymeNUTSConfigAttrGet(
     MlirContext ctx, int64_t maxTreeDepth, bool hasMaxDeltaEnergy,
     double maxDeltaEnergy, bool adaptStepSize, bool adaptMassMatrix);
 
+MLIR_CAPI_EXPORTED MlirAttribute enzymeMHConfigAttrGet(MlirContext ctx);
+
 MLIR_CAPI_EXPORTED MlirAttribute enzymeSymbolAttrGet(MlirContext ctx,
                                                      uint64_t id);
 

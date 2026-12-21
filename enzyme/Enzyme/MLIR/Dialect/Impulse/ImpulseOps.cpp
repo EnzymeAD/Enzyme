@@ -144,6 +144,13 @@ struct CanonicalStateLayout {
 template <typename OpTy>
 static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
   ArrayAttr schema = op.getStateSchemaAttr();
+  if (op.getMhConfig()) {
+    auto weightType = dyn_cast<RankedTensorType>(op.getStateOut()[0].getType());
+    if (!weightType || weightType.getRank() != 0)
+      return op.emitOpError("MH `weight` state slot must be a scalar tensor");
+    return CanonicalStateLayout{buildMHStateSchema(weightType.getElementType()),
+                                "MH"};
+  }
   std::optional<unsigned> posIdx = slotIndex(schema, state_slot::kPosition);
   std::optional<unsigned> immIdx =
       slotIndex(schema, state_slot::kInverseMassMatrix);
@@ -182,15 +189,23 @@ static FailureOr<CanonicalStateLayout> getCanonicalStateLayout(OpTy op) {
 template <typename OpTy> static LogicalResult verifyInferSignature(OpTy op) {
   bool hasHMC = op.getHmcConfig().has_value();
   bool hasNUTS = op.getNutsConfig().has_value();
+  bool hasMH = op.getMhConfig().has_value();
 
-  if (hasHMC + hasNUTS != 1) {
-    return op.emitOpError(
-        "exactly one of hmc_config or nuts_config must be specified");
+  if (hasHMC + hasNUTS + hasMH != 1) {
+    return op.emitOpError("exactly one of hmc_config, nuts_config, or "
+                          "mh_config must be specified");
   }
+
+  if ((op.getConstraint() || op.getConstrainedAddressesAttr()) && !hasMH)
+    return op.emitOpError("`constraint`/`constrained_addresses` are only valid "
+                          "with mh_config");
 
   int64_t numChains = op.getNumChains();
   if (numChains < 1)
     return op.emitOpError("`num_chains` must be >= 1");
+  if (numChains > 1 && !hasHMC && !hasNUTS)
+    return op.emitOpError("`num_chains` > 1 requires a sampling config "
+                          "(hmc_config or nuts_config)");
 
   if (!op.getFnAttr() && !op.getLogpdfFnAttr()) {
     return op.emitOpError("one of `fn` or `logpdf_fn` must be specified");

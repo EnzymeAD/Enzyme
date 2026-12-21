@@ -147,7 +147,8 @@ collectRegionLayout(impulse::InferRegionOp regionOp) {
   if (!selection || !allAddresses || regionOp.getSampling().empty())
     return failure();
   // Branch-local sites also hold trace columns, so walk the whole sampler.
-  FailureOr<RegionTraceLayout> trace = getRegionTraceLayout(regionOp);
+  FailureOr<RegionTraceLayout> trace =
+      getRegionTraceLayout(regionOp, /*topLevelOnly=*/false);
   if (failed(trace))
     return failure();
 

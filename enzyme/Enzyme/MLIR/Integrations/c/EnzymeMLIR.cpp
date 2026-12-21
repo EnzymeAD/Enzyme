@@ -226,6 +226,10 @@ MlirAttribute enzymeNUTSConfigAttrGet(MlirContext ctx, int64_t maxTreeDepth,
       adaptMassMatrix));
 }
 
+MlirAttribute enzymeMHConfigAttrGet(MlirContext ctx) {
+  return wrap(mlir::impulse::MHConfigAttr::get(unwrap(ctx)));
+}
+
 MlirAttribute enzymeSymbolAttrGet(MlirContext ctx, uint64_t id) {
   return wrap(mlir::impulse::SymbolAttr::get(unwrap(ctx), id));
 }

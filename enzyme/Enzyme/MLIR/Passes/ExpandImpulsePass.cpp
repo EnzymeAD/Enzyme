@@ -9,8 +9,8 @@
 // This file implements the expand-impulse pass, which lowers the Impulse
 // inference ops into calls, arith and math ops and lower-level Impulse ops. It
 // lowers untraced_call, simulate, generate, regenerate and mh to calls of
-// clones of the model; the patterns for infer and infer_region are in
-// ExpandImpulseHMCVI.cpp next to it.
+// clones of the model; the patterns for infer and infer_region are in the
+// ExpandImpulse*.cpp files next to it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -261,13 +261,19 @@ int64_t impulse::sampleRegionSize(impulse::SampleRegionOp site) {
 }
 
 FailureOr<RegionTraceLayout>
-impulse::getRegionTraceLayout(impulse::InferRegionOp regionOp) {
+impulse::getRegionTraceLayout(impulse::InferRegionOp regionOp,
+                              bool topLevelOnly) {
   RegionTraceLayout layout;
   auto addSite = [&](impulse::SampleRegionOp site) {
     if (Attribute address = site.getAddressAttr())
       layout.siteByAddress[address] = site;
   };
-  regionOp.getSampling().walk(addSite);
+  if (topLevelOnly)
+    for (auto site :
+         regionOp.getSampling().front().getOps<impulse::SampleRegionOp>())
+      addSite(site);
+  else
+    regionOp.getSampling().walk(addSite);
   for (Attribute address : regionOp.getAllAddressesAttr()) {
     impulse::SampleRegionOp site = layout.siteByAddress.lookup(address);
     if (!site)
@@ -707,165 +713,6 @@ static bool supportsScoreTail(FunctionOpInterface fn) {
         feasible = false;
   });
   return feasible;
-}
-
-/// Half-open [start, end) column ranges of a trace.
-using ColumnWindows = SmallVector<std::pair<int64_t, int64_t>>;
-
-namespace {
-/// A proposed MH move. `weight` is the new joint density, or its change for a
-/// score-tail trace; `correction` is subtracted from the joint ratio to form
-/// log alpha. Only the `changed` columns of `trace` can differ from the
-/// current trace.
-struct MHProposal {
-  Value trace;
-  Value weight;
-  Value correction;
-  Value rng;
-  ColumnWindows changed;
-};
-
-/// The trace, weight and rng after one MH step, and whether it accepted.
-struct MHStep {
-  Value trace;
-  Value weight;
-  Value rng;
-  Value accepted;
-};
-} // namespace
-
-/// Merges half-open [start, end) windows.
-static ColumnWindows mergeColumnWindows(ColumnWindows windows) {
-  llvm::sort(windows);
-  ColumnWindows merged;
-  for (auto w : windows) {
-    if (w.first >= w.second)
-      continue;
-    if (!merged.empty() && w.first <= merged.back().second)
-      merged.back().second = std::max(merged.back().second, w.second);
-    else
-      merged.push_back(w);
-  }
-  return merged;
-}
-
-/// Selects `proposed` over `trace` where `accepted`, window by window, so the
-/// columns outside `windows` keep the values of `trace` and stay
-/// loop-invariant.
-static Value writeBackMHWindows(OpBuilder &b, Location loc, Value trace,
-                                Value proposed, Value accepted,
-                                ArrayRef<std::pair<int64_t, int64_t>> windows) {
-  auto traceType = cast<RankedTensorType>(trace.getType());
-  Value out = trace;
-  for (const auto &window : windows) {
-    int64_t start = window.first, end = window.second;
-    auto winType =
-        RankedTensorType::get({1, end - start}, traceType.getElementType());
-    Value propWin = emitColumnSlice(b, loc, winType, proposed, start);
-    Value curWin = emitColumnSlice(b, loc, winType, trace, start);
-    Value upd =
-        impulse::SelectOp::create(b, loc, winType, accepted, propWin, curWin);
-    out = updateColumns(b, loc, out, upd, start);
-  }
-  return out;
-}
-
-/// Returns the columns of a `width`-wide trace laid out by `layout` that an MH
-/// move regenerating `regenerateAddresses` can change: those of the
-/// regenerated sites and of the score tail, and on a trace without score tail
-/// also those of sites in branches (their liveness can flip) and sub-calls.
-static ColumnWindows mhChangedColumnsFlat(const FlatTraceLayout &layout,
-                                          ArrayAttr regenerateAddresses,
-                                          int64_t width) {
-  ColumnWindows windows;
-  for (const FlatTraceLayout::Entry &entry : layout.entries) {
-    impulse::SampleOp site = layout.siteBySymbol.lookup(entry.address[0]);
-    bool changed =
-        regenerateAddresses &&
-        llvm::is_contained(regenerateAddresses.getValue(), entry.address);
-    // Constrained sites outside branches read the old trace (readsConstraint).
-    if (!changed && width == layout.positionSize)
-      changed = (!site.getDistAttr() && !site.getLogpdfFnAttr()) ||
-                entry.address.size() > 1 ||
-                site->getParentOfType<impulse::IfOp>();
-    if (changed)
-      windows.push_back({entry.column, entry.column + entry.size});
-  }
-  if (width > layout.positionSize)
-    windows.push_back({layout.positionSize, width});
-  return mergeColumnWindows(windows);
-}
-
-namespace {
-/// The MH accept test of a proposal: whether it is accepted, the weight it
-/// carries when accepted, and the rng after the uniform draw.
-struct MHDecision {
-  Value accepted;
-  Value acceptWeight;
-  Value rng;
-};
-} // namespace
-
-/// Emits the MH accept test of `proposal` against the current `weight`: the
-/// proposal is accepted when the log of a uniform draw from its rng falls
-/// below log alpha. With `hasScoreTail`, `proposal.weight` is the change of
-/// the joint density rather than the new joint density.
-static MHDecision emitMHDecision(OpBuilder &builder, Location loc, Value weight,
-                                 const MHProposal &proposal,
-                                 bool hasScoreTail) {
-  Value jointRatio =
-      hasScoreTail
-          ? proposal.weight
-          : arith::SubFOp::create(builder, loc, proposal.weight, weight)
-                .getResult();
-  Value logAlpha =
-      arith::SubFOp::create(builder, loc, jointRatio, proposal.correction);
-  Value acceptWeight =
-      hasScoreTail
-          ? arith::AddFOp::create(builder, loc, weight, proposal.weight)
-                .getResult()
-          : proposal.weight;
-  Value rng = proposal.rng;
-  Value uniform = emitUniformDraw(builder, loc, rng,
-                                  cast<RankedTensorType>(weight.getType()));
-  Value logRand = math::LogOp::create(builder, loc, uniform);
-  Value accepted = arith::CmpFOp::create(
-      builder, loc, arith::CmpFPredicate::OLT, logRand, logAlpha);
-  return {accepted, acceptWeight, rng};
-}
-
-/// Emits the MH step of `proposal` from `trace` and `weight`: the accept test,
-/// and the trace and weight of the proposal where it is accepted.
-static MHStep emitMHStep(OpBuilder &builder, Location loc, Value trace,
-                         Value weight, const MHProposal &proposal,
-                         bool hasScoreTail) {
-  MHDecision decision =
-      emitMHDecision(builder, loc, weight, proposal, hasScoreTail);
-  Value newTrace = writeBackMHWindows(builder, loc, trace, proposal.trace,
-                                      decision.accepted, proposal.changed);
-  Value newWeight = arith::SelectOp::create(builder, loc, decision.accepted,
-                                            decision.acceptWeight, weight);
-  return {newTrace, newWeight, decision.rng, decision.accepted};
-}
-
-/// Proposes the move of `op` from `trace` with a Hastings
-/// `impulse.regenerate` named `name` that calls the model, whose results have
-/// `fnResultTypes`, on `inputs`. The weight is the change of the joint density
-/// on a score-tail trace, else the new joint density.
-static MHProposal proposeFlatMove(OpBuilder &b, Location loc, impulse::MHOp op,
-                                  ValueRange inputs, Value trace,
-                                  StringAttr name, TypeRange fnResultTypes) {
-  auto weightType = RankedTensorType::get({2}, b.getF64Type());
-  SmallVector<Type> regenResultTypes{trace.getType(), weightType};
-  llvm::append_range(regenResultTypes, fnResultTypes);
-  auto regen = impulse::RegenerateOp::create(
-      b, loc, regenResultTypes, op.getFnAttr(), inputs, trace,
-      op.getConstraint(), /*all_addresses=*/op.getAllAddressesAttr(),
-      /*selection=*/op.getSelectionAttr(), op.getConstrainedAddressesAttr(),
-      name);
-  regen->setAttr(kMHHastingsAttr, b.getUnitAttr());
-  auto [weight, correction] = unpackHastingsWeight(b, loc, regen.getWeight());
-  return {regen.getNewTrace(), weight, correction, regen.getOutputs()[0]};
 }
 
 //===----------------------------------------------------------------------===//
@@ -1548,7 +1395,8 @@ Value RegenerateLowering::recordSiteScore(Location loc, Value acc, int64_t k,
 
 namespace {
 
-/// Lowers the Impulse inference ops.
+/// Lowers the Impulse inference ops. Runs of chained single-site MH moves are
+/// batched before the patterns run.
 struct ExpandImpulsePass
     : public enzyme::impl::ExpandImpulsePassBase<ExpandImpulsePass> {
   using ExpandImpulsePassBase::ExpandImpulsePassBase;
@@ -1892,11 +1740,15 @@ static LogicalResult lowerInferenceOps(Operation *root,
 }
 
 void ExpandImpulsePass::runOnOperation() {
+  // Must run before the per-op MH patterns lower these moves.
+  batchMHRuns(getOperation());
+
   RewritePatternSet patterns(&getContext());
   patterns.add<LowerUntracedCallPattern, LowerSimulatePattern,
                LowerGeneratePattern, LowerMHPattern, LowerRegeneratePattern>(
       &getContext());
   populateExpandImpulseHMCVIPatterns(patterns, debugDump);
+  populateExpandImpulseMHGibbsPatterns(patterns);
 
   if (failed(lowerInferenceOps(getOperation(), std::move(patterns)))) {
     signalPassFailure();

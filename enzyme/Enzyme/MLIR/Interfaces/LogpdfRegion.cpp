@@ -241,6 +241,26 @@ static void addPositionArgs(Block &logpdfBlock, ArrayAttr selection,
   }
 }
 
+/// The trace that `trace` derives from through a chain of MH infer_region ops
+/// with the same `all_addresses` that do not select `address`, or `trace`. An
+/// MH step keeps the columns of the sites it does not select, so the value at
+/// `address` is the same in both.
+static Value findColumnOrigin(Value trace, Attribute address,
+                              ArrayAttr allAddresses) {
+  Type traceType = trace.getType();
+  Value origin = trace;
+  while (auto prev = origin.getDefiningOp<InferRegionOp>()) {
+    Value prevTrace = prev.getOriginalTrace();
+    if (prev.getTrace() != origin || !prev.getMhConfig() || !prevTrace ||
+        prevTrace.getType() != traceType ||
+        prev.getAllAddressesAttr() != allAddresses ||
+        llvm::is_contained(prev.getSelectionAttr().getValue(), address))
+      break;
+    origin = prevTrace;
+  }
+  return origin;
+}
+
 /// Maps each non-RNG result of a site that is not in `selection` to its value,
 /// read above `regionOp` from `original_trace`.
 static void bindUnselectedColumns(InferRegionOp regionOp,
@@ -254,12 +274,15 @@ static void bindUnselectedColumns(InferRegionOp regionOp,
   for (Attribute address : allAddresses) {
     SampleRegionOp site = sites.byAddress.lookup(address);
     bool selected = sites.selected.contains(address);
+    Value siteTrace;
+    if (!selected)
+      siteTrace = findColumnOrigin(trace, address, allAddresses);
     for (Value result : llvm::drop_begin(site.getResults())) {
       auto resultType = cast<RankedTensorType>(result.getType());
       int64_t numElements = resultType.getNumElements();
       if (!selected) {
         auto sliceType = RankedTensorType::get({1, numElements}, elemType);
-        Value slice = emitColumnSlice(above, loc, sliceType, trace, offset);
+        Value slice = emitColumnSlice(above, loc, sliceType, siteTrace, offset);
         map.map(result, ReshapeOp::create(above, loc, resultType, slice));
       }
       offset += numElements;

@@ -6,9 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The trace layouts and trace helpers that the translation units of the
-// expand-impulse pass share, and the function that adds the HMC and NUTS
-// patterns.
+// The trace layouts, trace helpers and MH step that the translation units of
+// the expand-impulse pass share, and the functions that add their patterns.
 //
 //===----------------------------------------------------------------------===//
 
@@ -85,9 +84,10 @@ struct RegionTraceLayout {
 };
 
 /// Lays out the `all_addresses` of `regionOp` on its trace, in that order.
-/// Sites are looked up in the whole sampling region. Fails when an address has
-/// no site.
-FailureOr<RegionTraceLayout> getRegionTraceLayout(InferRegionOp regionOp);
+/// Sites are looked up in the whole sampling region, or with `topLevelOnly`
+/// in its entry block only. Fails when an address has no site.
+FailureOr<RegionTraceLayout> getRegionTraceLayout(InferRegionOp regionOp,
+                                                  bool topLevelOnly);
 
 /// Returns the element of `tensor` at `index` as a rank-0 tensor.
 Value scalarAt(OpBuilder &b, Location loc, Value tensor,
@@ -127,11 +127,66 @@ inline constexpr llvm::StringLiteral kMHHastingsAttr = "impulse.mh_hastings";
 std::pair<Value, Value> unpackHastingsWeight(OpBuilder &b, Location loc,
                                              Value packed);
 
+/// Half-open [start, end) column ranges of a trace.
+using ColumnWindows = SmallVector<std::pair<int64_t, int64_t>>;
+
+/// A proposed MH move. `weight` is the new joint density, or its change for a
+/// score-tail trace; `correction` is subtracted from the joint ratio to form
+/// log alpha unless `logRatio` gives log alpha directly. Only the `changed`
+/// columns of `trace` can differ from the current trace.
+struct MHProposal {
+  Value trace;
+  Value weight;
+  Value correction;
+  Value rng;
+  Value logRatio;
+  ColumnWindows changed;
+};
+
+/// The trace, weight and rng after one MH step, and whether it accepted.
+struct MHStep {
+  Value trace;
+  Value weight;
+  Value rng;
+  Value accepted;
+};
+
+/// Emits the MH step of `proposal` from `trace` and `weight`: the accept test,
+/// and the trace and weight of the proposal where it is accepted.
+MHStep emitMHStep(OpBuilder &builder, Location loc, Value trace, Value weight,
+                  const MHProposal &proposal, bool hasScoreTail);
+
+/// Proposes the move of the flat-form MH op `op`, an `impulse.mh` or an MH
+/// `impulse.infer`, from `trace` with a Hastings `impulse.regenerate` named
+/// `name` that calls the model, whose results have `fnResultTypes`, on
+/// `inputs`. The weight is the change of the joint density on a score-tail
+/// trace, else the new joint density.
+template <typename OpT>
+MHProposal proposeFlatMove(OpBuilder &b, Location loc, OpT op,
+                           ValueRange inputs, Value trace, StringAttr name,
+                           TypeRange fnResultTypes);
+
+/// Returns the columns of a `width`-wide trace laid out by `layout` that an MH
+/// move regenerating `regenerateAddresses` can change: those of the
+/// regenerated sites and of the score tail, and on a trace without score tail
+/// also those of sites in branches (their liveness can flip) and sub-calls.
+ColumnWindows mhChangedColumnsFlat(const FlatTraceLayout &layout,
+                                   ArrayAttr regenerateAddresses,
+                                   int64_t width);
+
 /// Adds the patterns that lower `impulse.infer` and `impulse.infer_region`
 /// with an HMC or NUTS config. With `debugDump` the lowerings dump
 /// intermediate values.
 void populateExpandImpulseHMCVIPatterns(RewritePatternSet &patterns,
                                         bool debugDump);
+
+/// Replaces the runs of chained single-site MH moves under `root` with batched
+/// moves, each run split into the longest batchable pieces from its start.
+void batchMHRuns(Operation *root);
+
+/// Adds the patterns that lower `impulse.infer` and `impulse.infer_region`
+/// with an MH config.
+void populateExpandImpulseMHGibbsPatterns(RewritePatternSet &patterns);
 
 } // namespace impulse
 } // namespace mlir

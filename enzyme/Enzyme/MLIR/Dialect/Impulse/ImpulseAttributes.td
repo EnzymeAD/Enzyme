@@ -166,6 +166,17 @@ def NUTSConfigAttr : Impulse_Attr<"NUTSConfig", "nuts_config"> {
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
+def MHConfigAttr : Impulse_Attr<"MHConfig", "mh_config"> {
+  let summary = "Configuration for Metropolis-Hastings inference";
+  let description = [{
+    Selects Metropolis-Hastings: each of `num_samples` steps redraws the sites
+    in `selection` from their distributions and accepts the move with the
+    Metropolis-Hastings probability. The config has no parameters.
+  }];
+  let parameters = (ins);
+  let assemblyFormat = "";
+}
+
 def SymbolAttr : Impulse_Attr<"Symbol", "symbol"> {
   let summary = "Name of a sample site within its model";
   let description = [{

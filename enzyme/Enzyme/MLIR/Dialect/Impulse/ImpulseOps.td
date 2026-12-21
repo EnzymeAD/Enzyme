@@ -228,6 +228,7 @@ class Impulse_InferSignatureArgs {
     Variadic<AnyType>:$inputs,
     Variadic<AnyRankedTensor>:$state_in,
     Optional<AnyRankedTensor>:$original_trace,
+    Optional<AnyRankedTensor>:$constraint,
 
     Optional<AnyRankedTensor>:$init_inverse_mass_matrix,
     Optional<AnyRankedTensor>:$init_step_size,
@@ -245,6 +246,9 @@ class Impulse_InferSignatureArgs {
 
     OptionalAttr<HMCConfigAttr>:$hmc_config,
     OptionalAttr<NUTSConfigAttr>:$nuts_config,
+    OptionalAttr<MHConfigAttr>:$mh_config,
+
+    OptionalAttr<AddressArrayAttr>:$constrained_addresses,
 
     OptionalAttr<FlatSymbolRefAttr>:$logpdf_fn,
 
@@ -269,9 +273,9 @@ def InferOp : Impulse_Op<"infer",
     Impulse_InferSignatureArgs, Impulse_InferSignatureResults {
   let summary = "Run an inference algorithm on a model or a log density";
   let description = [{
-    Runs the inference algorithm selected by exactly one of `hmc_config` and
-    `nuts_config`. `inputs[0]` is the RNG state and `output_rng_state` the
-    advanced state.
+    Runs the inference algorithm selected by exactly one of `hmc_config`,
+    `nuts_config` and `mh_config`. `inputs[0]` is the RNG state and
+    `output_rng_state` the advanced state.
 
     The target is either the model `fn` or the log density `logpdf_fn`. With
     `fn`, `original_trace` is a trace of `all_addresses`, the sites in
@@ -298,10 +302,19 @@ def InferOp : Impulse_Op<"infer",
     (a vector for a diagonal matrix, the identity when absent).
     `total_warmup`, when set, is the length of the warmup schedule of which
     this op runs `num_warmup` iterations, starting at the iteration in the
-    `warmup_offset` state slot. `num_chains` > 1 runs independent chains:
-    `trace`, `diagnostics`, `log_densities` and `state_out` get a leading
-    chain dimension, and the `rng` state slot holds the RNG state of every
-    chain.
+    `warmup_offset` state slot. `num_chains` > 1, for HMC and NUTS only, runs
+    independent chains: `trace`, `diagnostics`, `log_densities` and
+    `state_out` get a leading chain dimension, and the `rng` state slot holds
+    the RNG state of every chain.
+
+    MH runs `num_samples` Metropolis-Hastings steps, each redrawing the sites
+    in `selection` from their distributions. `trace` is the resulting trace,
+    of the type of `original_trace`, `diagnostics` the acceptance flag of the
+    last step, and `log_densities` is zero. `state_in` and `state_out` hold
+    one slot, `weight`, the joint log density of the trace. Only MH takes
+    `constraint` and `constrained_addresses`: a site in
+    `constrained_addresses` that runs in a branch of an `impulse.if` takes its
+    value from `constraint`, a trace of `constrained_addresses`.
 
     `state_out` is the state of the algorithm after the run, one tensor per
     name in `state_schema`; passing it as `state_in` continues the run. The
@@ -319,6 +332,7 @@ def InferOp : Impulse_Op<"infer",
     `` custom<OptionalCallee>($fn)
     `(` $inputs `)`
     (`given` $original_trace^)?
+    (`constrained_by` $constraint^)?
     (`init_inverse_mass_matrix` `=` $init_inverse_mass_matrix^)?
     (`init_step_size` `=` $init_step_size^)?
     (`logpdf_fn` `=` $logpdf_fn^)?
@@ -410,6 +424,7 @@ def InferRegionOp : Impulse_Op<"infer_region",
     `` custom<OptionalCallee>($fn)
     `(` $inputs `)`
     (`given` $original_trace^)?
+    (`constrained_by` $constraint^)?
     (`init_inverse_mass_matrix` `=` $init_inverse_mass_matrix^)?
     (`init_step_size` `=` $init_step_size^)?
     (`logpdf_fn` `=` $logpdf_fn^)?

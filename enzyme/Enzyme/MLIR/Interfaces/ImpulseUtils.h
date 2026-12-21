@@ -84,9 +84,10 @@ Value emitUniformDraw(OpBuilder &builder, Location loc, Value &rng,
                       RankedTensorType sampleType);
 
 /// Returns the slice of row 0 of the rank-2 `tensor` of type `sliceType`, a
-/// `1 x n` tensor, that starts at column `start`.
+/// `1 x n` tensor, that takes every `stride`-th column from column `start` on.
 Value emitColumnSlice(OpBuilder &builder, Location loc,
-                      RankedTensorType sliceType, Value tensor, int64_t start);
+                      RankedTensorType sliceType, Value tensor, int64_t start,
+                      int64_t stride = 1);
 
 /// Reads a value of `type` from row 0 of the rank-2 `row`, starting at column
 /// `column`.

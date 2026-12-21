@@ -359,8 +359,15 @@ struct InlineInferOp : public OpRewritePattern<impulse::InferOp> {
     if (!inferOp.getOriginalTrace())
       return failure();
     if (!inferOp.getHmcConfig().has_value() &&
-        !inferOp.getNutsConfig().has_value())
+        !inferOp.getNutsConfig().has_value() &&
+        !inferOp.getMhConfig().has_value())
       return failure();
+    // Constrained MH needs regenerate's observation refresh; keep it flat.
+    if (inferOp.getMhConfig().has_value() && inferOp.getConstraint())
+      return failure();
+    // Only these region lowerings score sites inside `impulse.if` arms.
+    bool allowBranchSites = inferOp.getHmcConfig().has_value() ||
+                            inferOp.getNutsConfig().has_value();
     auto fnAttr = inferOp.getFnAttr();
     if (!fnAttr)
       return failure();
@@ -377,8 +384,7 @@ struct InlineInferOp : public OpRewritePattern<impulse::InferOp> {
 
     ReachableSites reachable;
     if (failed(collectReachableSites(inferOp, fn, /*prefix=*/{},
-                                     /*allowBranchSites=*/true, symbolTable,
-                                     reachable)))
+                                     allowBranchSites, symbolTable, reachable)))
       return failure();
     DenseSet<Attribute> selected(selection.begin(), selection.end());
     DenseSet<Attribute> declared(allAddresses.begin(), allAddresses.end());

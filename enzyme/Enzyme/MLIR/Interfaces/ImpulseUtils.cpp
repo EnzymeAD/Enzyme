@@ -189,12 +189,12 @@ Value impulse::emitUniformDraw(OpBuilder &builder, Location loc, Value &rng,
 
 Value impulse::emitColumnSlice(OpBuilder &builder, Location loc,
                                RankedTensorType sliceType, Value tensor,
-                               int64_t start) {
-  int64_t end = start + sliceType.getDimSize(1);
+                               int64_t start, int64_t stride) {
+  int64_t end = start + (sliceType.getDimSize(1) - 1) * stride + 1;
   return impulse::SliceOp::create(builder, loc, sliceType, tensor,
                                   builder.getDenseI64ArrayAttr({0, start}),
                                   builder.getDenseI64ArrayAttr({1, end}),
-                                  builder.getDenseI64ArrayAttr({1, 1}));
+                                  builder.getDenseI64ArrayAttr({1, stride}));
 }
 
 Value impulse::emitRowSlice(OpBuilder &builder, Location loc, Value row,
