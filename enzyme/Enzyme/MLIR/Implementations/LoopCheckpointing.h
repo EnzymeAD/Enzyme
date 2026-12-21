@@ -334,15 +334,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return false;
   }
 
-  // For dialects that keep the copied seeds private (publishesCopiedSeeds()
-  // is false): publishes them into gutils->originalToNewFn only while the
-  // body's reverse rules run, restoring the caller's values afterwards.
-  //
-  // The reverse rules of the replayed ops resolve what they read from above
-  // through getNewFromOriginal(). Without this they get the caller's value,
-  // which does not dominate the replay when the loop is nested in another
-  // loop and that value is defined in the enclosing body. Ops visited after
-  // the loop still see the caller's value, since the entries are restored.
   struct ScopedSeedPublication {
     MGradientUtilsReverse *gutils;
     Block *body;
