@@ -203,6 +203,228 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
   return isUncapturedLocalOrNoaliasArgMemory(getBaseObject(ptr), TLI);
 }
 
+/// Whether Root (a local allocation or fresh data pointer created in this
+/// function) and any local container it is stored into never reach callsite_op
+/// or escape to memory or calls that could expose them to callsite_op.
+static bool isUnreachableByCall(Value *Root, CallInst *callsite_op,
+                                TargetLibraryInfo &TLI) {
+  SmallVector<Value *, 8> todo;
+  SmallPtrSet<Value *, 8> visited;
+  todo.push_back(Root);
+  while (!todo.empty()) {
+    Value *V = todo.pop_back_val();
+    if (!visited.insert(V).second)
+      continue;
+    for (User *U : V->users()) {
+      auto *I = dyn_cast<Instruction>(U);
+      if (!I)
+        return false;
+      if (I == callsite_op)
+        return false;
+      if (isa<ReturnInst, ICmpInst, SwitchInst>(I))
+        continue;
+      if (auto *CI = dyn_cast<CastInst>(I)) {
+        if (!CI->getDestTy()->isPointerTy())
+          return false;
+        todo.push_back(CI);
+        continue;
+      }
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(I)) {
+        if (GEP->getPointerOperand() != V)
+          return false;
+        todo.push_back(GEP);
+        continue;
+      }
+      if (isa<PHINode>(I)) {
+        todo.push_back(I);
+        continue;
+      }
+      if (auto *SI = dyn_cast<SelectInst>(I)) {
+        if (SI->getCondition() == V)
+          return false;
+        todo.push_back(SI);
+        continue;
+      }
+      if (auto *LI = dyn_cast<LoadInst>(I)) {
+        if (!cannotHoldPointer(LI))
+          todo.push_back(LI);
+        continue;
+      }
+      if (auto *SI = dyn_cast<StoreInst>(I)) {
+        if (SI->getValueOperand() != V)
+          continue;
+        auto dstBases =
+            getBaseObjects(SI->getPointerOperand(), /*offsetAllowed*/ true);
+        if (dstBases.empty())
+          return false;
+        for (auto *dst : dstBases) {
+          if (isa<ConstantPointerNull, UndefValue, PoisonValue>(dst))
+            continue;
+          if (isa<AllocaInst>(dst) || isFreshHeapAllocation(dst, TLI)) {
+            todo.push_back(dst);
+            continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (auto *MSI = dyn_cast<MemSetInst>(I)) {
+        if (MSI->getRawDest() != V)
+          return false;
+        continue;
+      }
+      if (auto *MTI = dyn_cast<MemTransferInst>(I)) {
+        if (MTI->getRawSource() != V && MTI->getRawDest() != V)
+          return false;
+        if (MTI->getRawSource() != V)
+          continue;
+        auto dstBases =
+            getBaseObjects(MTI->getRawDest(), /*offsetAllowed*/ true);
+        if (dstBases.empty())
+          return false;
+        for (auto *dst : dstBases) {
+          if (isa<ConstantPointerNull, UndefValue, PoisonValue>(dst))
+            continue;
+          if (isa<AllocaInst>(dst) || isFreshHeapAllocation(dst, TLI)) {
+            todo.push_back(dst);
+            continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (auto *CB = dyn_cast<CallBase>(I)) {
+        if (CB->getCalledOperand() == V)
+          return false;
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
+          continue;
+        auto name = getFuncNameFromCall(CB);
+        if (isJuliaWriteBarrier(name))
+          continue;
+        if (name == "julia.gc_loaded") {
+          if (CB->getArgOperand(1) == V)
+            todo.push_back(CB);
+          continue;
+        }
+        if (name == "julia.pointer_from_objref") {
+          todo.push_back(CB);
+          continue;
+        }
+        if (isReadOnlyOrThrow(CB) && !mayHandBackPointer(CB))
+          continue;
+        return false;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether Ptr only points into fresh memory that either did not exist yet when
+/// callsite_op executed (allocated after callsite_op along every path) or is a
+/// local allocation / fresh data in this function that never reaches
+/// callsite_op.
+static bool isPointerUnreachableByCall(Value *Ptr, CallInst *callsite_op,
+                                       DominatorTree &OrigDT,
+                                       TargetLibraryInfo &TLI) {
+  // Proof 1: Post-callsite fresh heap allocation or fresh data.
+  // If every instruction on the backward walk (including PHIs, selects,
+  // pointer loads, owning heap allocations, and values stored into their
+  // fields) does not dominate callsite_op and is not callsite_op, then by SSA
+  // dominance every dynamic object Ptr may point to was allocated after
+  // callsite_op ran (or is null/undef/the empty Julia Memory singleton).
+  auto notLiveAtCallsite = [&](Instruction *I) {
+    return I != callsite_op && !OrigDT.dominates(I, callsite_op);
+  };
+  {
+    SetVector<Value *> bases;
+    if (collectBaseObjectsChecked(Ptr, /*offsetAllowed*/ true, bases,
+                                  notLiveAtCallsite) &&
+        !bases.empty()) {
+      bool allPostFresh = true;
+      for (auto *base : bases) {
+        if (isa<ConstantPointerNull, UndefValue, PoisonValue>(base))
+          continue;
+        if (isFreshHeapAllocation(base, TLI))
+          continue;
+        if (isFreshData(base, TLI, /*bases*/ nullptr, notLiveAtCallsite))
+          continue;
+        allPostFresh = false;
+        break;
+      }
+      if (allPostFresh)
+        return true;
+    }
+  }
+
+  // Proof 2: Pre-callsite local allocation or fresh data unreachable by
+  // callsite_op.
+  auto bases = getBaseObjects(Ptr, /*offsetAllowed*/ true);
+  if (bases.empty())
+    return false;
+  for (auto *base : bases) {
+    if (isa<ConstantPointerNull, UndefValue, PoisonValue>(base))
+      continue;
+    if (isa<AllocaInst>(base) || isFreshHeapAllocation(base, TLI)) {
+      if (!isUnreachableByCall(base, callsite_op, TLI))
+        return false;
+      continue;
+    }
+    SmallVector<std::pair<Value *, int64_t>, 2> fields;
+    if (isFreshData(base, TLI, &fields)) {
+      bool allEmptyMemory = true;
+      for (auto &[owner, off] : fields) {
+        if (isa<GlobalVariable>(owner))
+          continue;
+        allEmptyMemory = false;
+        if (!isUnreachableByCall(owner, callsite_op, TLI))
+          return false;
+      }
+      if (!allEmptyMemory && !isUnreachableByCall(base, callsite_op, TLI))
+        return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/// Whether I writes solely to memory unreachable by callsite_op (either newly
+/// allocated after callsite_op or local memory / fresh data that never reaches
+/// callsite_op), so I cannot overwrite anything callsite_op read.
+static bool writesOnlyMemoryUnreachableByCall(Instruction *I,
+                                              CallInst *callsite_op,
+                                              DominatorTree &OrigDT,
+                                              TargetLibraryInfo &TLI) {
+  if (auto *SI = dyn_cast<StoreInst>(I)) {
+    if (SI->isVolatile())
+      return false;
+    return isPointerUnreachableByCall(SI->getPointerOperand(), callsite_op,
+                                      OrigDT, TLI);
+  }
+  if (auto *MI = dyn_cast<MemIntrinsic>(I)) {
+    if (MI->isVolatile())
+      return false;
+    return isPointerUnreachableByCall(MI->getRawDest(), callsite_op, OrigDT,
+                                      TLI);
+  }
+  if (auto *CB = dyn_cast<CallBase>(I)) {
+    if (!isLocalReadOnlyOrThrow(CB))
+      return false;
+    for (unsigned i = 0; i < CB->arg_size(); ++i) {
+      auto *arg = CB->getArgOperand(i);
+      if (!arg->getType()->isPointerTy() || isReadOnly(CB, i))
+        continue;
+      if (!isPointerUnreachableByCall(arg, callsite_op, OrigDT, TLI))
+        return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 struct CacheAnalysis {
 
   const ValueMap<const CallInst *, SmallPtrSet<const CallInst *, 1>>
@@ -669,7 +891,11 @@ struct CacheAnalysis {
 
         if (isCertainPrint(sfuncName) || isAllocationFunction(sfuncName, TLI) ||
             isDeallocationFunction(sfuncName, TLI) ||
-            isRustNoAllocShimFunction(sfuncName)) {
+            isRustNoAllocShimFunction(sfuncName) ||
+            isJuliaMemoryAllocation(obj_op) || isJuliaArrayAllocation(obj_op) ||
+            sfuncName == "jl_array_copy" || sfuncName == "ijl_array_copy" ||
+            sfuncName == "jl_genericmemory_copy_slice" ||
+            sfuncName == "ijl_genericmemory_copy_slice") {
           return false;
         }
 
@@ -695,6 +921,12 @@ struct CacheAnalysis {
       if (auto CB = dyn_cast<CallBase>(inst2))
         if (isReadOnlyOrThrow(CB))
           return false;
+
+      // A write solely to fresh memory allocated after callsite_op, or to local
+      // memory / fresh data that never reaches callsite_op, cannot overwrite
+      // anything the callee read.
+      if (writesOnlyMemoryUnreachableByCall(inst2, callsite_op, OrigDT, TLI))
+        return false;
 
       // A write to uncaptured local or noalias argument memory is not an
       // unknown write: the callee can only reach that memory through an

@@ -67,18 +67,13 @@ attributes #1 = { readonly nofree nosync willreturn }
 !4 = !{!"jtbaa_arraybuf", !5, i64 0}
 !5 = !{!"jtbaa"}
 
-; CHECK-LABEL: define internal fastcc { { double, double }, double } @augmented_inner(
-; CHECK: %[[SUB:.+]] = call fastcc { double, double } @augmented_sub(double %x)
-; CHECK: %[[SUBTAPE:.+]] = extractvalue { double, double } %[[SUB]], 0
-; CHECK: %[[TAPESLOT0:.+]] = getelementptr inbounds {{(nuw )?}}{ double, double }, ptr %[[TAPEALLOC:.+]], i32 0, i32 0
-; CHECK: store double %[[SUBTAPE]], ptr %[[TAPESLOT0]], align 8
-; CHECK: %[[VAL:.+]] = extractvalue { double, double } %[[SUB]], 1
-; CHECK: %[[TAPESLOT1:.+]] = getelementptr inbounds {{(nuw )?}}{ double, double }, ptr %[[TAPEALLOC]], i32 0, i32 1
-; CHECK: store double %[[VAL]], ptr %[[TAPESLOT1]], align 8
+; CHECK-LABEL: define internal fastcc { double, double } @augmented_inner(
+; CHECK: %[[VAL:.+]] = call {{(fast )?}}fastcc double @augmented_sub(double %x)
+; CHECK: store double %[[VAL]], ptr %[[TAPESLOT0:.+]], align 8
 
-; CHECK-LABEL: define internal fastcc { double } @diffeinner{{.*}}({{.*}}{ double, double } %tapeArg)
+; CHECK-LABEL: define internal fastcc { double } @diffeinner.2
+; CHECK-SAME: double %differeturn, double %[[TAPEVAL:[^,)]+]])
 ; CHECK: %[[ALLOC:.+]] = call noalias nonnull {{.*}} ptr addrspace(10) @julia.gc_alloc_obj(ptr %ptls, i64 40, ptr addrspace(10) null){{.*}}, !enzyme_active
-; CHECK: %[[TAPEVAL:.+]] = extractvalue { double, double } %tapeArg, 1
 ; CHECK: %[[CAST:.+]] = addrspacecast ptr addrspace(10) %[[ALLOC]] to ptr addrspace(11)
 ; CHECK: %[[DATAPTR:.+]] = load ptr addrspace(13), ptr addrspace(11) %[[CAST]], align 8
 ; CHECK: store double %[[TAPEVAL]], ptr addrspace(13) %[[DATAPTR]], align 8

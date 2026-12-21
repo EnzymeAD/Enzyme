@@ -2046,18 +2046,22 @@ static inline const llvm::Value *getBaseObject(const llvm::Value *V) {
   return getBaseObject(const_cast<llvm::Value *>(V));
 }
 
-static inline llvm::SetVector<llvm::Value *>
-getBaseObjects(llvm::Value *V, bool offsetAllowed = true) {
-  llvm::SmallPtrSet<llvm::Value *, 1> seen;
-  llvm::SetVector<llvm::Value *> results;
-  llvm::SmallVector<llvm::Value *, 1> todo = {V};
+static inline bool collectBaseObjectsChecked(
+    llvm::Value *V, bool offsetAllowed, llvm::SetVector<llvm::Value *> &results,
+    llvm::function_ref<bool(llvm::Instruction *)> checkInst = nullptr) {
+  llvm::SmallPtrSet<llvm::Value *, 4> seen;
+  llvm::SmallVector<llvm::Value *, 4> todo = {V};
 
   while (todo.size()) {
     auto obj = todo.back();
     todo.pop_back();
-    if (seen.contains(obj))
+    if (!seen.insert(obj).second)
       continue;
-    seen.insert(obj);
+
+    if (auto *I = llvm::dyn_cast<llvm::Instruction>(obj)) {
+      if (checkInst && !checkInst(I))
+        return false;
+    }
 
     if (auto PN = llvm::dyn_cast<llvm::PHINode>(obj)) {
       for (auto &x : PN->incoming_values()) {
@@ -2080,6 +2084,13 @@ getBaseObjects(llvm::Value *V, bool offsetAllowed = true) {
 
     results.insert(obj);
   }
+  return true;
+}
+
+static inline llvm::SetVector<llvm::Value *>
+getBaseObjects(llvm::Value *V, bool offsetAllowed = true) {
+  llvm::SetVector<llvm::Value *> results;
+  collectBaseObjectsChecked(V, offsetAllowed, results);
   return results;
 }
 
