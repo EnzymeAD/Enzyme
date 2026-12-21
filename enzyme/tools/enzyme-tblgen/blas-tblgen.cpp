@@ -468,20 +468,26 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
       break;
     }
   }
+  // A routine without flags may still pass some to those its rules call:
+  // by reference to a character, or else as an enumeration.
   if (!hasChar)
     os << "  Type* blasCharType = byRef ? "
           "(Type*) getInt8PtrTy(call.getContext()) : "
-          "(Type*) Type::getInt8Ty(call.getContext());\n";
+          "(Type*) Type::getInt32Ty(call.getContext());\n";
 
+  bool hasEnum = false;
   for (auto name : enumerate(nameVec)) {
     assert(argTypeMap.count(name.index()) == 1);
     auto ty = argTypeMap.lookup(name.index());
     if (ty == ArgType::trans || ty == ArgType::side || ty == ArgType::uplo) {
       os << "  Type *cublasEnumType = nullptr;\n";
       os << "  if (cublas) cublasEnumType = type_" << name.value() << ";\n";
+      hasEnum = true;
       break;
     }
   }
+  if (!hasEnum)
+    os << "  Type *cublasEnumType = blasCharType;\n";
 
   bool hasInt = false;
   for (auto name : enumerate(nameVec)) {
@@ -543,57 +549,46 @@ void emit_scalar_types(const TGPattern &pattern, raw_ostream &os) {
      << "  if (julia_decl)\n"
      << "    julia_decl_type = intType;\n";
 
-  auto argTypeMap = pattern.getArgTypeMap();
-  bool hasTrans = false;
-  for (auto name : enumerate(nameVec)) {
-    assert(argTypeMap.count(name.index()) == 1);
-    auto ty = argTypeMap.lookup(name.index());
-    if (ty == ArgType::trans || ty == ArgType::side || ty == ArgType::uplo) {
-      hasTrans = true;
-      break;
-    }
-  }
-  if (hasTrans) {
-    os << "  Value *valueN = nullptr;\n"
-       << "  Value *valueT = nullptr;\n"
-       << "  Value *valueC = nullptr;\n"
-       << "  Value *valueG = nullptr;\n"
-       << "  Value *valuer = nullptr;\n"
-       << "  Value *valuel = nullptr;\n"
-       << "  Value *valueR = nullptr;\n"
-       << "  Value *valueL = nullptr;\n"
-       << "  Value *valueU = nullptr;\n"
-       << "  if (cublas && !byRef) {\n"
-       << "    valueN = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_N);\n"
-       << "    valueT = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_T);\n"
-       << "    valueC = ConstantInt::get(cublasEnumType, "
-          "cublasOperation_t::CUBLAS_OP_C);\n"
-       << "    valuel = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
-       << "    valuer = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
-       << "    valueL = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
-       << "    valueR = ConstantInt::get(cublasEnumType, "
-          "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
-       << "    valueU = ConstantInt::get(cublasEnumType, "
-          "cublasFillMode_t::CUBLAS_FILL_MODE_UPPER);\n"
-       << "    valueG = ConstantInt::get(cublasEnumType, "
-          "cublasFillMode_t::CUBLAS_FILL_MODE_FULL);\n"
-       << "  } else {\n"
-       << "    valueN = ConstantInt::get(charType, 'N');\n"
-       << "    valueT = ConstantInt::get(charType, 'T');\n"
-       << "    valueC = ConstantInt::get(charType, 'C');\n"
-       << "    valueG = ConstantInt::get(charType, 'G');\n"
-       << "    valuer = ConstantInt::get(charType, 'r');\n"
-       << "    valuel = ConstantInt::get(charType, 'l');\n"
-       << "    valueR = ConstantInt::get(charType, 'R');\n"
-       << "    valueL = ConstantInt::get(charType, 'L');\n"
-       << "    valueU = ConstantInt::get(charType, 'U');\n"
-       << "  }\n\n";
-  }
+  // The flags that the rules pass to the routines they call.
+  os << "  Value *valueN = nullptr;\n"
+     << "  Value *valueT = nullptr;\n"
+     << "  Value *valueC = nullptr;\n"
+     << "  Value *valueG = nullptr;\n"
+     << "  Value *valuer = nullptr;\n"
+     << "  Value *valuel = nullptr;\n"
+     << "  Value *valueR = nullptr;\n"
+     << "  Value *valueL = nullptr;\n"
+     << "  Value *valueU = nullptr;\n"
+     << "  if (cublas && !byRef) {\n"
+     << "    valueN = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_N);\n"
+     << "    valueT = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_T);\n"
+     << "    valueC = ConstantInt::get(cublasEnumType, "
+        "cublasOperation_t::CUBLAS_OP_C);\n"
+     << "    valuel = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
+     << "    valuer = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
+     << "    valueL = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_LEFT);\n"
+     << "    valueR = ConstantInt::get(cublasEnumType, "
+        "cublasSideMode_t::CUBLAS_SIDE_RIGHT);\n"
+     << "    valueU = ConstantInt::get(cublasEnumType, "
+        "cublasFillMode_t::CUBLAS_FILL_MODE_UPPER);\n"
+     << "    valueG = ConstantInt::get(cublasEnumType, "
+        "cublasFillMode_t::CUBLAS_FILL_MODE_FULL);\n"
+     << "  } else {\n"
+     << "    valueN = ConstantInt::get(charType, 'N');\n"
+     << "    valueT = ConstantInt::get(charType, 'T');\n"
+     << "    valueC = ConstantInt::get(charType, 'C');\n"
+     << "    valueG = ConstantInt::get(charType, 'G');\n"
+     << "    valuer = ConstantInt::get(charType, 'r');\n"
+     << "    valuel = ConstantInt::get(charType, 'l');\n"
+     << "    valueR = ConstantInt::get(charType, 'R');\n"
+     << "    valueL = ConstantInt::get(charType, 'L');\n"
+     << "    valueU = ConstantInt::get(charType, 'U');\n"
+     << "  }\n\n";
 }
 
 void extract_scalar(StringRef name, StringRef elemTy, raw_ostream &os) {
