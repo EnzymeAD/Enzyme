@@ -226,7 +226,7 @@ public:
   llvm::Value *getOrInsertConditionalIndex(llvm::Value *val, LoopContext &lc,
                                            bool pickTrue);
 
-  bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) const override;
+  bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) override;
 
   llvm::DebugLoc getNewFromOriginal(const llvm::DebugLoc L) const;
 
