@@ -334,6 +334,43 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return false;
   }
 
+  // For dialects that keep the copied seeds private (publishesCopiedSeeds()
+  // is false): publishes them into gutils->originalToNewFn only while the
+  // body's reverse rules run, restoring the caller's values afterwards.
+  //
+  // The reverse rules of the replayed ops resolve what they read from above
+  // through getNewFromOriginal(). Without this they get the caller's value,
+  // which does not dominate the replay when the loop is nested in another
+  // loop and that value is defined in the enclosing body. Ops visited after
+  // the loop still see the caller's value, since the entries are restored.
+  struct ScopedSeedPublication {
+    MGradientUtilsReverse *gutils;
+    Block *body;
+    SmallVector<std::pair<Value, Value>> saved; // (original, previous or null)
+
+    ScopedSeedPublication(MGradientUtilsReverse *gutils, Block *body,
+                          const IRMapping &mapping)
+        : gutils(gutils), body(body) {
+      if (FinalClass::publishesCopiedSeeds())
+        return;
+      for (auto [oldVal, newVal] : mapping.getValueMap()) {
+        if (isDefinedInBlock(body, oldVal))
+          continue;
+        saved.emplace_back(oldVal,
+                           gutils->originalToNewFn.lookupOrNull(oldVal));
+        gutils->originalToNewFn.map(oldVal, newVal);
+      }
+    }
+    ~ScopedSeedPublication() {
+      for (auto [oldVal, prev] : saved) {
+        if (prev)
+          gutils->originalToNewFn.map(oldVal, prev);
+        else
+          gutils->originalToNewFn.erase(oldVal);
+      }
+    }
+  };
+
   static void copyBlockWithoutTerminator(OpBuilder &builder, Block *b,
                                          MGradientUtilsReverse *gutils,
                                          IRMapping &mapping) {
@@ -1246,6 +1283,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
       // Same as in reversePeriodic: a cache a body op's reverse rule asks for
       // is per-step, so it is created outside the remat loop.
       SegmentCacheCreatorGuard cacheGuard(gutils, revWhile.op);
+      ScopedSeedPublication seeds(gutils, FinalClass::getBodyBlock(forOp),
+                                  mapping);
       for (auto it = first; it != last; ++it)
         valid &= gutils->Logic.visitChild(&*it, builder, gutils).succeeded();
     }
@@ -1783,6 +1822,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
       // be created outside the replayed segment -- `revInner` is the anchor the
       // dialect gets to place it before.
       SegmentCacheCreatorGuard cacheGuard(gutils, revInner);
+      ScopedSeedPublication seeds(gutils, origBodyBlock, mapping);
       for (auto it = first; it != last; ++it) {
         Operation *o = &*it;
         valid &= gutils->Logic.visitChild(o, builder, gutils).succeeded();
