@@ -7945,9 +7945,10 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
 #endif
 {
   static const char *extractable[] = {
-      "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",  "syrk",
-      "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf", "potrs", "copy",
-      "syr2k", "getrf", "getrs", "trtrs", "getri", "symv",  "lacpy", "trsv",
+      "dot",   "scal",  "axpy",  "axpby", "gemv",  "gemm",  "spmv",
+      "syrk",  "nrm2",  "trmm",  "trmv",  "trsm",  "symm",  "potrf",
+      "potrs", "copy",  "syr2k", "getrf", "getrs", "trtrs", "getri",
+      "symv",  "lacpy", "trsv",  "laswp",
   };
   static const char *floatType[] = {"s", "d", "c", "z"};
   static const char *prefixes[] = {"" /*Fortran*/, "cblas_"};
