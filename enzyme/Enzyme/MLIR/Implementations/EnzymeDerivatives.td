@@ -5,17 +5,6 @@ def : InactiveOp<"enzyme", "DumpOp">;
 
 def EnzymeTranspose : Inst<"TransposeOp", "enzyme">;
 
-def TransposePermutation : GlobalExpr</*needsprimal*/0, /*needsshadow*/0, [{
-  int64_t offset = gutils->width > 1 ? 1 : 0;
-  SmallVector<int64_t> perm;
-  perm.reserve(op.getPermutation().size() + offset);
-  if (offset)
-    perm.push_back(0);
-  for (int64_t d : op.getPermutation())
-    perm.push_back(d + offset);
-  perm;
-}]>;
-
 def TransposeInversePermutation : GlobalExpr</*needsprimal*/0, /*needsshadow*/0, [{
   int64_t offset = gutils->width > 1 ? 1 : 0;
   ArrayRef<int64_t> origPerm = op.getPermutation();
@@ -25,9 +14,7 @@ def TransposeInversePermutation : GlobalExpr</*needsprimal*/0, /*needsshadow*/0,
   invPerm;
 }]>;
 
-def : MLIRDerivative<"enzyme", "TransposeOp", (Op $x),
-                    [
-                      (EnzymeTranspose (DiffeRet), (TransposeInversePermutation))
-                    ],
-                    (EnzymeTranspose (Shadow $x), (TransposePermutation))
-                  >;
+def : MemoryIdentityOp<"enzyme", "TransposeOp", [], [0], (Op $x),
+                       [
+                         (EnzymeTranspose (DiffeRet), (TransposeInversePermutation))
+                       ]>;
