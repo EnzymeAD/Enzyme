@@ -11,16 +11,16 @@ module {
       %inner = scf.for %j = %lb to %ub step %step iter_args(%y = %x) -> (f32) {
         %m = arith.mulf %s, %y : f32
         scf.yield %m : f32
-      } {enzyme.enable_checkpointing = true, enzyme.checkpoint_period = 2 : i64, enzyme.cache_use_tensor}
+      } {enzyme.enable_checkpointing = true, enzyme.checkpoint_period = 2 : i64}
       scf.yield %inner : f32
-    } {enzyme.cache_use_tensor}
+    }
 
     return %res : f32
   }
 }
 
 // CHECK-LABEL: func.func @main
-// The forward pass computes the outer-body value once and the inner
+// The forward pass computes the outer-body value once, and the inner
 // checkpointed loop reads it.
 // CHECK:       %[[sin:.+]] = math.sin %[[x:.+]] : f32
 // CHECK:       scf.for
@@ -28,7 +28,7 @@ module {
 
 // In the reverse pass the outer-body value is recomputed from the cached
 // carry, and both the segment replay and the reverse loop use that value.
-// CHECK:       %[[rx:.+]] = tensor.extract %{{.+}}[%{{.+}}] : tensor<4xf32>
+// CHECK:       %[[rx:.+]] = memref.load %{{.+}}[%{{.+}}] : memref<4xf32>
 // CHECK-NEXT:  %[[rsin:.+]] = math.sin %[[rx]] : f32
 // CHECK:       arith.mulf %[[rsin]], %{{.+}} : f32
 // CHECK:       arith.mulf %{{.+}}, %[[rsin]] fastmath<fast> : f32
