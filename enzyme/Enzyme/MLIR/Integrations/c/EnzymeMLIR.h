@@ -117,23 +117,27 @@ typedef enum {
   EnzymeSupportKind_Interval = 3,
   EnzymeSupportKind_GreaterThan = 4,
   EnzymeSupportKind_LessThan = 5,
+  EnzymeSupportKind_Simplex = 6,
 } EnzymeSupportKind;
 
-MLIR_CAPI_EXPORTED MlirAttribute enzymeSupportAttrGet(
-    MlirContext ctx, EnzymeSupportKind kind, bool hasLowerBound,
-    double lowerBound, bool hasUpperBound, double upperBound);
+MLIR_CAPI_EXPORTED MlirAttribute
+enzymeSupportAttrGet(MlirContext ctx, EnzymeSupportKind kind,
+                     bool hasLowerBound, double lowerBound, bool hasUpperBound,
+                     double upperBound, int64_t eventSize);
 
+/// `numSteps` = 0 derives the leapfrog step count from `trajectoryLength`.
 MLIR_CAPI_EXPORTED MlirAttribute enzymeHMCConfigAttrGet(MlirContext ctx,
                                                         double trajectoryLength,
                                                         bool adaptStepSize,
-                                                        bool adaptMassMatrix);
+                                                        bool adaptMassMatrix,
+                                                        int64_t numSteps);
 
 MLIR_CAPI_EXPORTED MlirAttribute enzymeNUTSConfigAttrGet(
     MlirContext ctx, int64_t maxTreeDepth, bool hasMaxDeltaEnergy,
     double maxDeltaEnergy, bool adaptStepSize, bool adaptMassMatrix);
 
 MLIR_CAPI_EXPORTED MlirAttribute enzymeSymbolAttrGet(MlirContext ctx,
-                                                     uint64_t ptr);
+                                                     uint64_t id);
 
 #ifdef __cplusplus
 } // extern "C"

@@ -136,49 +136,49 @@ MlirOperation enzymeBatchOpCreate(MlirContext ctx, MlirStringRef fn,
   return wrap(op.getOperation());
 }
 
+static_assert(static_cast<int>(EnzymeRngDistribution_Uniform) ==
+                  static_cast<int>(mlir::impulse::RngDistribution::UNIFORM),
+              "EnzymeRngDistribution out of sync with ODS RngDistribution");
+static_assert(static_cast<int>(EnzymeRngDistribution_Normal) ==
+                  static_cast<int>(mlir::impulse::RngDistribution::NORMAL),
+              "EnzymeRngDistribution out of sync with ODS RngDistribution");
+static_assert(static_cast<int>(EnzymeRngDistribution_MultiNormal) ==
+                  static_cast<int>(mlir::impulse::RngDistribution::MULTINORMAL),
+              "EnzymeRngDistribution out of sync with ODS RngDistribution");
+
+static_assert(static_cast<int>(EnzymeSupportKind_Real) ==
+                  static_cast<int>(mlir::impulse::SupportKind::REAL),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_Positive) ==
+                  static_cast<int>(mlir::impulse::SupportKind::POSITIVE),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_UnitInterval) ==
+                  static_cast<int>(mlir::impulse::SupportKind::UNIT_INTERVAL),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_Interval) ==
+                  static_cast<int>(mlir::impulse::SupportKind::INTERVAL),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_GreaterThan) ==
+                  static_cast<int>(mlir::impulse::SupportKind::GREATER_THAN),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_LessThan) ==
+                  static_cast<int>(mlir::impulse::SupportKind::LESS_THAN),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+static_assert(static_cast<int>(EnzymeSupportKind_Simplex) ==
+                  static_cast<int>(mlir::impulse::SupportKind::SIMPLEX),
+              "EnzymeSupportKind out of sync with ODS SupportKind");
+
 MlirAttribute enzymeRngDistributionAttrGet(MlirContext ctx,
                                            EnzymeRngDistribution dist) {
-  mlir::impulse::RngDistribution rngDist;
-  switch (dist) {
-  case EnzymeRngDistribution_Uniform:
-    rngDist = mlir::impulse::RngDistribution::UNIFORM;
-    break;
-  case EnzymeRngDistribution_Normal:
-    rngDist = mlir::impulse::RngDistribution::NORMAL;
-    break;
-  case EnzymeRngDistribution_MultiNormal:
-    rngDist = mlir::impulse::RngDistribution::MULTINORMAL;
-    break;
-  }
-  return wrap(mlir::impulse::RngDistributionAttr::get(unwrap(ctx), rngDist));
+  return wrap(mlir::impulse::RngDistributionAttr::get(
+      unwrap(ctx), static_cast<mlir::impulse::RngDistribution>(dist)));
 }
 
 MlirAttribute enzymeSupportAttrGet(MlirContext ctx, EnzymeSupportKind kind,
                                    bool hasLowerBound, double lowerBound,
-                                   bool hasUpperBound, double upperBound) {
+                                   bool hasUpperBound, double upperBound,
+                                   int64_t eventSize) {
   auto *mlirCtx = unwrap(ctx);
-
-  mlir::impulse::SupportKind supportKind;
-  switch (kind) {
-  case EnzymeSupportKind_Real:
-    supportKind = mlir::impulse::SupportKind::REAL;
-    break;
-  case EnzymeSupportKind_Positive:
-    supportKind = mlir::impulse::SupportKind::POSITIVE;
-    break;
-  case EnzymeSupportKind_UnitInterval:
-    supportKind = mlir::impulse::SupportKind::UNIT_INTERVAL;
-    break;
-  case EnzymeSupportKind_Interval:
-    supportKind = mlir::impulse::SupportKind::INTERVAL;
-    break;
-  case EnzymeSupportKind_GreaterThan:
-    supportKind = mlir::impulse::SupportKind::GREATER_THAN;
-    break;
-  case EnzymeSupportKind_LessThan:
-    supportKind = mlir::impulse::SupportKind::LESS_THAN;
-    break;
-  }
 
   mlir::FloatAttr lowerAttr;
   if (hasLowerBound)
@@ -190,18 +190,24 @@ MlirAttribute enzymeSupportAttrGet(MlirContext ctx, EnzymeSupportKind kind,
     upperAttr =
         mlir::FloatAttr::get(mlir::Float64Type::get(mlirCtx), upperBound);
 
-  return wrap(mlir::impulse::SupportAttr::get(mlirCtx, supportKind, lowerAttr,
-                                              upperAttr));
+  mlir::IntegerAttr eventSizeAttr;
+  if (eventSize > 0)
+    eventSizeAttr =
+        mlir::IntegerAttr::get(mlir::IntegerType::get(mlirCtx, 64), eventSize);
+
+  return wrap(mlir::impulse::SupportAttr::get(
+      mlirCtx, static_cast<mlir::impulse::SupportKind>(kind), lowerAttr,
+      upperAttr, eventSizeAttr));
 }
 
 MlirAttribute enzymeHMCConfigAttrGet(MlirContext ctx, double trajectoryLength,
-                                     bool adaptStepSize, bool adaptMassMatrix) {
+                                     bool adaptStepSize, bool adaptMassMatrix,
+                                     int64_t numSteps) {
   auto *mlirCtx = unwrap(ctx);
   auto trajectoryLengthAttr =
       mlir::FloatAttr::get(mlir::Float64Type::get(mlirCtx), trajectoryLength);
-
   return wrap(mlir::impulse::HMCConfigAttr::get(
-      mlirCtx, trajectoryLengthAttr, adaptStepSize, adaptMassMatrix));
+      mlirCtx, trajectoryLengthAttr, adaptStepSize, adaptMassMatrix, numSteps));
 }
 
 MlirAttribute enzymeNUTSConfigAttrGet(MlirContext ctx, int64_t maxTreeDepth,
@@ -220,6 +226,6 @@ MlirAttribute enzymeNUTSConfigAttrGet(MlirContext ctx, int64_t maxTreeDepth,
       adaptMassMatrix));
 }
 
-MlirAttribute enzymeSymbolAttrGet(MlirContext ctx, uint64_t ptr) {
-  return wrap(mlir::impulse::SymbolAttr::get(unwrap(ctx), ptr));
+MlirAttribute enzymeSymbolAttrGet(MlirContext ctx, uint64_t id) {
+  return wrap(mlir::impulse::SymbolAttr::get(unwrap(ctx), id));
 }

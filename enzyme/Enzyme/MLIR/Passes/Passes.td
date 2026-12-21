@@ -58,6 +58,16 @@ def DifferentiatePass : Pass<"enzyme"> {
 
 def ExpandImpulsePass : Pass<"expand-impulse"> {
   let summary = "Materialize Impulse ops to probabilistic programming algorithms";
+  let description = [{
+    Replaces `impulse.untraced_call`, `impulse.simulate`, `impulse.generate`,
+    `impulse.regenerate`, `impulse.mh` and `impulse.infer` with the
+    computation they denote. A model that one of these ops runs is cloned
+    into a function in which every sample site is replaced by the code that
+    draws or reads its value and scores it, and an inference op becomes the
+    code of its algorithm, with gradients computed by
+    `enzyme.autodiff_region`. With `postpasses`, that pass pipeline then runs
+    on the result.
+  }];
   let dependentDialects = [
     "arith::ArithDialect",
     "complex::ComplexDialect",
@@ -77,7 +87,7 @@ def ExpandImpulsePass : Pass<"expand-impulse"> {
       /*CLI argument=*/"debug-dump",
       /*type=*/"bool",
       /*default=*/"false",
-      /*description=*/"Enable debug dump"
+      /*description=*/"Insert enzyme.dump ops that print intermediate values"
     >,
   ];
 }
