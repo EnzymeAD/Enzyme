@@ -10,6 +10,7 @@
 module assumedShapeNotPolymorphic
   use enzyme, only: enzyme_const, enzyme_dup, enzyme_autodiff
   implicit none
+  public
 
 contains
 

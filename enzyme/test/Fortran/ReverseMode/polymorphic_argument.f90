@@ -6,6 +6,7 @@ module polymorphicArgument
   use, intrinsic :: iso_c_binding, only: c_int
   use enzyme, only: enzyme_const, enzyme_dup, enzyme_autodiff
   implicit none
+  public
 
   type :: activation_t
     integer :: selection = 1
