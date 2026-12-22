@@ -1014,7 +1014,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     }
 
 #define getOpFullest(Builder, vtmp, frominst, lookupInst, check)               \
-  ({                                                                           \
+  [&]() {                                                                      \
     Value *v = vtmp;                                                           \
     Type *vty = v->getType();                                                  \
     BasicBlock *origParent = frominst;                                         \
@@ -1060,29 +1060,29 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
           assert(___res->getType() == vty && "lu");                            \
       }                                                                        \
     }                                                                          \
-    ___res;                                                                    \
-  })
+    return ___res;                                                             \
+  }()
 #define getOpFull(Builder, vtmp, frominst)                                     \
-  ({                                                                           \
+  [&]() {                                                                      \
     BasicBlock *parent = scope;                                                \
     if (parent == nullptr)                                                     \
       if (auto originst = dyn_cast<Instruction>(val))                          \
         parent = originst->getParent();                                        \
-    getOpFullest(Builder, vtmp, frominst, parent, true);                       \
-  })
+    return getOpFullest(Builder, vtmp, frominst, parent, true);                \
+  }()
 #define getOpUnchecked(vtmp)                                                   \
-  ({                                                                           \
+  [&]() {                                                                      \
     BasicBlock *parent = scope;                                                \
-    getOpFullest(BuilderM, vtmp, parent, parent, false);                       \
-  })
+    return getOpFullest(BuilderM, vtmp, parent, parent, false);                \
+  }()
 #define getOp(vtmp)                                                            \
-  ({                                                                           \
+  [&]() {                                                                      \
     BasicBlock *parent = scope;                                                \
     if (parent == nullptr)                                                     \
       if (auto originst = dyn_cast<Instruction>(val))                          \
         parent = originst->getParent();                                        \
-    getOpFullest(BuilderM, vtmp, parent, parent, true);                        \
-  })
+    return getOpFullest(BuilderM, vtmp, parent, parent, true);                 \
+  }()
 
   if (isa<Argument>(val) || isa<Constant>(val)) {
     return val;
@@ -5289,23 +5289,23 @@ Constant *GradientUtils::GetOrCreateShadowFunction(
         AtomicAdd);
     Constant *newf = Logic.CreatePrimalAndGradient(
         context,
-        (ReverseCacheKey){.todiff = fn,
-                          .retType = retType,
-                          .constant_args = types,
-                          .subsequent_calls_may_write =
-                              subsequent_calls_may_write,
-                          .overwritten_args = overwritten_args,
-                          .returnUsed = false,
-                          .shadowReturnUsed = false,
-                          .mode = DerivativeMode::ReverseModeGradient,
-                          .width = width,
-                          .freeMemory = true,
-                          .AtomicAdd = AtomicAdd,
-                          .additionalType = getInt8PtrTy(fn->getContext()),
-                          .forceAnonymousTape = true,
-                          .typeInfo = type_args,
-                          .runtimeActivity = runtimeActivity,
-                          .strongZero = strongZero},
+        ReverseCacheKey{
+            /*.todiff = */ fn,
+            /*.retType = */ retType,
+            /*.constant_args = */ types,
+            /*.subsequent_calls_may_write = */ subsequent_calls_may_write,
+            /*.overwritten_args = */ overwritten_args,
+            /*.returnUsed = */ false,
+            /*.shadowReturnUsed = */ false,
+            /*.mode = */ DerivativeMode::ReverseModeGradient,
+            /*.width = */ width,
+            /*.freeMemory = */ true,
+            /*.AtomicAdd = */ AtomicAdd,
+            /*.additionalType = */ getInt8PtrTy(fn->getContext()),
+            /*.forceAnonymousTape = */ true,
+            /*.typeInfo = */ type_args,
+            /*.runtimeActivity = */ runtimeActivity,
+            /*.strongZero = */ strongZero},
         TA,
         /*map*/ &augdata);
     assert(newf);

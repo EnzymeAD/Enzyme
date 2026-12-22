@@ -893,7 +893,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
 
     if (Def->isSubClassOf("MagicInst")) {
       if (Def->getName() == "Rows" || Def->isSubClassOf("Rows")) {
-        os << "({";
+        os << "[&](){";
         for (size_t i = Dag->getNumArgs() - 1;; i--) {
           os << "auto brow_" << i << " = ";
           rev_call_arg(forward, Dag, pattern, i, os, vars);
@@ -903,6 +903,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         }
         if (Dag->getNumArgs() == 1)
           os << "SmallVector<Value*, 1> vals = {to_blas_callconv(Builder2, ";
+        else
+          os << "return ";
         os << "get_blas_row(Builder2, ";
         for (size_t i = 0; i < Dag->getNumArgs(); i++) {
           os << "brow_" << i;
@@ -911,18 +913,20 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         os << "byRef, cublas)";
         if (Dag->getNumArgs() == 1)
           os << "[0], byRef, cublas, julia_decl_type, allocationBuilder, "
-                "\"\")}; vals";
-        os << ";})";
+                "\"\")}; return vals;";
+        else
+          os << ";";
+        os << "}()";
         return;
       }
       if (Def->getName() == "Concat") {
-        os << "({";
+        os << "[&](){";
         for (size_t i = 0; i < Dag->getNumArgs(); i++) {
           os << "auto concat_" << i << " = ";
           rev_call_arg(forward, Dag, pattern, i, os, vars);
           os << "; ";
         }
-        os << "concat_values<";
+        os << "return concat_values<";
         for (size_t i = 0; i < Dag->getNumArgs(); i++) {
           if (i != 0)
             os << ", ";
@@ -934,7 +938,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
             os << ", ";
           os << "concat_" << i;
         }
-        os << "); })";
+        os << "); }()";
         return;
       }
       if (Def->getName() == "ld") {
@@ -958,14 +962,14 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         const auto layoutName = Dag->getArgNameStr(0);
         const auto mName = Dag->getArgNameStr(1);
         const auto nName = Dag->getArgNameStr(2);
-        os << "({ Value *res = arg_" << mName << ";\n"
+        os << "[&](){ Value *res = arg_" << mName << ";\n"
            << "if (cblas) {\n"
            << "  Value *isRM = Builder2.CreateICmpEQ(arg_" << layoutName
            << ", ConstantInt::get(type_" << layoutName << ", 101));\n"
            << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
            << mName << ");\n"
            << "}\n"
-           << "SmallVector<Value *, 1>{res}; })";
+           << "return SmallVector<Value *, 1>{res}; }()";
         return;
       }
       if (Def->getName() == "is_left") {
@@ -982,7 +986,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
           PrintFatalError(pattern.getLoc(),
                           "only 1-arg side_to_trans operands supported");
         const auto sideName = Dag->getArgNameStr(0);
-        os << "({ Value *left = is_left(Builder2, arg_" << sideName
+        os << "[&](){ Value *left = is_left(Builder2, arg_" << sideName
            << ", byRef, cublas); Value *res;\n"
            << "if (cublas && !byRef) {\n"
            << "  res = CreateSelect(Builder2, left, "
@@ -1011,7 +1015,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << "SmallVector<Value *, 1> vs = {to_blas_callconv(Builder2, res, "
               "byRef, cublas, julia_decl_type, allocationBuilder, "
               "\"side_to_trans."
-           << sideName << "\")}; vs; })";
+           << sideName << "\")}; return vs; }()";
         return;
       }
     } else if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {
@@ -1047,21 +1051,21 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
     if (Def->getName() == "InactiveArgSpec" ||
         Def->isSubClassOf("InactiveArgSpec")) {
       if (Def->getValueAsBit("asserting")) {
-        os << "            ({std::string s;\n";
+        os << "            [&](){std::string s;\n";
         os << "            llvm::raw_string_ostream ss(s);\n";
-        os << "            ss << \"in Mode: \" << to_string(Mode) << "
+        os << "            ss << \"in Mode: \" << to_string(this->Mode) << "
               "\"\\n\";\n";
         os << "            ss << \"cannot handle blas argument within "
            << pattern.getName() << " of \" << call;\n";
-        os << "            EmitNoDerivativeError(ss.str(), call, gutils, "
+        os << "            EmitNoDerivativeError(ss.str(), call, this->gutils, "
               "Builder2);\n";
-        os << "            ArrayRef<Value*>(); })";
+        os << "            return ArrayRef<Value*>(); }()";
       }
       return;
     }
     if (Def->isSubClassOf("Binop")) {
       auto op = Def->getValueAsString("s");
-      os << "({";
+      os << "[&](){";
       for (size_t i = 0; i < Dag->getNumArgs(); i++) {
         os << "SmallVector<Value*, 1> marg_" << i << ";\n";
         os << " for (auto tmp : ";
@@ -1095,7 +1099,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "ConstantFP::get(subarg_1->getType(), 0.0)), "
               "ConstantFP::get(quot->getType(), 0.0), quot), byRef, cublas, "
               "julia_decl_type, allocationBuilder, \"FDivOrZero\"));\n"
-              " }\n vals; })";
+              " }\n return vals; }()";
         return;
       }
       os << "  vals.push_back(";
@@ -1117,13 +1121,13 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << Def->getValueAsString("s") << "\" )";
       else
         os << ")";
-      os << ");\n }\n vals; })";
+      os << ");\n }\n return vals; }()";
       return;
     }
     if (Def->isSubClassOf("BlasCall")) {
       const auto dfnc_name = Def->getValueAsString("s");
       assert(get_blas_ret_ty(dfnc_name) == "fpType");
-      os << "({";
+      os << "[&](){";
       os << "      // BlasCall " << dfnc_name << " (Arg)\n";
 
       rev_call_args(forward, "marg", pattern, Dag, os, dfnc_name, ArgType::fp,
@@ -1177,13 +1181,13 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       os << "    SmallVector<Value*, 1> resvec(1, to_blas_fp_callconv("
             "Builder2, resval, byRefFloat, blasFPType, allocationBuilder, "
             "\"blascall\"));\n"
-         << "    resvec;\n";
-      os << " })\n";
+         << "    return resvec;\n";
+      os << " }()\n";
       return;
     }
     if (Def->getName() == "FirstUse" || Def->isSubClassOf("FirstUse")) {
       auto var = Def->getValueAsString("var");
-      os << "({";
+      os << "[&](){";
       for (size_t i = 0; i < Dag->getNumArgs(); i++) {
         os << "SmallVector<Value*, 1> farg_" << i << ";\n";
         os << " for (auto tmp : ";
@@ -1201,22 +1205,22 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       else
         os << "first_use_" << var << " = Builder2.getFalse();\n";
 
-      os << " vals; })";
+      os << " return vals; }()";
       return;
     }
     if (Def->getName() == "First") {
-      os << "({";
+      os << "[&](){";
       for (size_t i = 0; i < Dag->getNumArgs(); i++) {
         os << "SmallVector<Value*, 1> sarg;\n";
         os << " for (auto tmp : ";
         rev_call_arg(forward, Dag, pattern, 0, os, vars);
         os << " ) { sarg.push_back(tmp); break; }\n";
       }
-      os << " sarg; })";
+      os << " return sarg; }()";
       return;
     }
     if (Def->getName() == "Lookup" || Def->getName() == "LoadLookup") {
-      os << "({";
+      os << "[&](){";
       for (size_t i = 0; i < Dag->getNumArgs(); i++) {
         os << "SmallVector<Value*, 1> larg_" << i << ";\n";
         os << " for (auto tmp : ";
@@ -1264,7 +1268,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       } else {
         os << "  SmallVector<Value*, 1> vals = { ptr, larg_1[1] };\n";
       }
-      os << "vals; })";
+      os << "return vals; }()";
       return;
     }
 
@@ -1735,10 +1739,11 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     if (Def->getValueAsBit("asserting")) {
       os << "            std::string s;\n";
       os << "            llvm::raw_string_ostream ss(s);\n";
-      os << "            ss << \"in Mode: \" << to_string(Mode) << \"\\n\";\n";
+      os << "            ss << \"in Mode: \" << to_string(this->Mode) << "
+            "\"\\n\";\n";
       os << "            ss << \"cannot handle blas argument " << argName
          << " within " << pattern.getName() << " of \" << call;\n";
-      os << "            EmitNoDerivativeError(ss.str(), call, gutils, "
+      os << "            EmitNoDerivativeError(ss.str(), call, this->gutils, "
             "Builder2);\n";
     }
     return;
