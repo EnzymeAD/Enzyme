@@ -34,3 +34,4 @@ add_mlir_dialect_library(
 
 add_subdirectory(Impulse)
 add_subdirectory(LLVMExt)
+add_subdirectory(Test)

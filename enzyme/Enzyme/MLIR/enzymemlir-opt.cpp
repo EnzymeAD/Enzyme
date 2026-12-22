@@ -39,6 +39,7 @@
 #include "Dialect/Dialect.h"
 #include "Dialect/Impulse/Impulse.h"
 #include "Dialect/LLVMExt/LLVMExt.h"
+#include "Dialect/Test/TestDialect.h"
 #include "Implementations/CoreDialectsAutoDiffImplementations.h"
 #include "Passes/Passes.h"
 
@@ -79,6 +80,7 @@ int main(int argc, char **argv) {
   registry.insert<mlir::enzyme::EnzymeDialect>();
   registry.insert<mlir::impulse::ImpulseDialect>();
   registry.insert<mlir::enzyme::llvm_ext::LLVMExtDialect>();
+  registry.insert<mlir::enzyme::test::TestDialect>();
 
   mlir::enzyme::registerEnzymePasses();
 
