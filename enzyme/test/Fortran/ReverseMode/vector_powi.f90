@@ -1,10 +1,11 @@
 ! REQUIRES: fortran
 ! UNSUPPORTED: ifx
-! RUN: %fc -flto -O3 -mllvm -force-vector-width=2 %loadFortran %s -S -o - | FileCheck %s --check-prefix=IR
+! RUN: if [ %llvmver -lt 24 ]; then %fc -flto -O3 -mllvm -force-vector-width=2 %loadFortran %s -S -o - | FileCheck %s --check-prefix=IR; fi
 ! RUN: %fc -flto -O3 -mllvm -force-vector-width=2 -c %loadFortran %s -o /dev/stdout | %opt %loadEnzyme %enzyme -o %t.ll && %fc -flto -O3 %t.ll -o %t1 && %t1 | FileCheck %s
 
 ! The loop vectorizer turns x**k with an integer k into llvm.powi on a vector
-! with a scalar exponent.
+! with a scalar exponent (LLVM 23 and earlier; LLVM 24+ scalarizes the powi
+! call instead, so the IR check only runs there).
 ! IR: call {{.*}}<2 x double> @llvm.powi.v2f64.i32(<2 x double>
 
 program main

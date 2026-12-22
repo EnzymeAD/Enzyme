@@ -1,6 +1,8 @@
 ! REQUIRES: fortran
 ! RUN: %fc -flto -O1 -c %loadFortran %s -o /dev/stdout | %opt %loadEnzyme %enzyme -S -o %t.ll && %fc -flto -O1 %t.ll -o %t1 && %t1 | FileCheck %s
-! RUN: %fc -flto -O1 -c %loadFortran %s -o %t.o && %fc -flto -O1 %flangEnzymeConfig %t.o -o %t2 && %t2 | FileCheck %s
+! The config-file LTO route needs ld.lld beside the compiler or on PATH
+! (-fuse-ld=lld in FlangEnzyme-XX.cfg is rejected without it).
+! RUN: %if flangenzyme_lld %{ %fc -flto -O1 -c %loadFortran %s -o %t.o && %fc -flto -O1 %flangEnzymeConfig %t.o -o %t2 && %t2 | FileCheck %s %}
 
 ! An assumed-shape array descriptor has the same base-address member as a
 ! scalar polymorphic descriptor. Here only the first element is read, so the
