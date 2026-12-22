@@ -3105,6 +3105,22 @@ public:
             }
           }
         }
+      // A float masked by all ones or all zeros is that float or zero: mask its
+      // derivative likewise.
+      if (FT)
+        for (int i = 0; i < 2; ++i)
+          if (isMaskOfFloats(BO.getOperand(i), FT, dl) &&
+              !gutils->isConstantValue(BO.getOperand(1 - i))) {
+            Value *mask =
+                lookup(gutils->getNewFromOriginal(BO.getOperand(i)), Builder2);
+            auto rule = [&](Value *idiff) {
+              return Builder2.CreateAnd(idiff, mask);
+            };
+            (i == 0 ? dif1 : dif0) =
+                applyChainRule(BO.getType(), Builder2, rule, idiff);
+            addingType = FT;
+            goto done;
+          }
       if (looseTypeAnalysis) {
         llvm::errs() << "warning: binary operator is integer and constant: "
                      << BO << "\n";
@@ -3152,6 +3168,18 @@ public:
     }
     case Instruction::Or: {
       auto &dl = gutils->oldFunc->getParent()->getDataLayout();
+
+      // A select by a mask of floats: both sides receive the derivative, which
+      // the `and` of each then masks.
+      if (isSelectByMask(orig_op0, orig_op1))
+        if (Type *flt = TR.query(&BO).allFloat(&BO, dl)) {
+          if (!gutils->isConstantValue(orig_op0))
+            dif0 = idiff;
+          if (!gutils->isConstantValue(orig_op1))
+            dif1 = idiff;
+          addingType = flt;
+          goto done;
+        }
 
       // Packing of bit fields, e.g. two floats into one integer
       // (zext + shl + or): each operand receives its own bit field.
@@ -3400,6 +3428,21 @@ public:
             }
           }
         }
+      // A float masked by all ones or all zeros is that float or zero: mask its
+      // derivative likewise.
+      if (FT)
+        for (int i = 0; i < 2; ++i)
+          if (isMaskOfFloats(BO.getOperand(i), FT, dl) &&
+              !gutils->isConstantValue(BO.getOperand(1 - i))) {
+            Value *mask = gutils->getNewFromOriginal(BO.getOperand(i));
+            auto rule = [&](Value *dif) {
+              return Builder2.CreateAnd(dif, mask);
+            };
+            Value *dif = applyChainRule(BO.getType(), Builder2, rule,
+                                        diffe(BO.getOperand(1 - i), Builder2));
+            setDiffe(&BO, dif, Builder2);
+            return;
+          }
       if (looseTypeAnalysis) {
         forwardModeInvertedPointerFallback(BO);
         llvm::errs() << "warning: binary operator is integer and constant: "
@@ -3453,8 +3496,10 @@ public:
                        constantval1 ? nullptr : diffe(orig_op1, Builder2)};
 
       // Packing of bit fields, e.g. two floats into one integer
-      // (zext + shl + or): the shadows are packed the same way.
-      if (isStructurallyDisjointOr(orig_op0, orig_op1)) {
+      // (zext + shl + or), or a select by a mask: the shadows are combined
+      // the same way.
+      if (isStructurallyDisjointOr(orig_op0, orig_op1) ||
+          isSelectByMask(orig_op0, orig_op1)) {
         Value *res;
         if (dif[0] && dif[1]) {
           auto rule = [&](Value *d0, Value *d1) {
