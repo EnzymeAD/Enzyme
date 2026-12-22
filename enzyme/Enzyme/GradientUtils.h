@@ -28,6 +28,7 @@
 #ifndef ENZYME_GUTILS_H_
 #define ENZYME_GUTILS_H_
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -652,12 +653,11 @@ public:
   llvm::Value *applyChainRule(llvm::Type *diffType, llvm::IRBuilder<> &Builder,
                               Func rule, Args... args) {
     if (width > 1) {
-      const int size = sizeof...(args);
-      llvm::Value *vals[size] = {args...};
+      std::array<llvm::Value *, sizeof...(args)> vals{args...};
 
-      for (size_t i = 0; i < size; ++i)
-        if (vals[i])
-          assert(llvm::cast<llvm::ArrayType>(vals[i]->getType())
+      for (llvm::Value *val : vals)
+        if (val)
+          assert(llvm::cast<llvm::ArrayType>(val->getType())
                      ->getNumElements() == width);
 
       llvm::Type *wrappedType = diffType->isVoidTy()
@@ -683,12 +683,11 @@ public:
   template <typename Func, typename... Args>
   void applyChainRule(llvm::IRBuilder<> &Builder, Func rule, Args... args) {
     if (width > 1) {
-      const int size = sizeof...(args);
-      llvm::Value *vals[size] = {args...};
+      std::array<llvm::Value *, sizeof...(args)> vals{args...};
 
-      for (size_t i = 0; i < size; ++i)
-        if (vals[i])
-          assert(llvm::cast<llvm::ArrayType>(vals[i]->getType())
+      for (llvm::Value *val : vals)
+        if (val)
+          assert(llvm::cast<llvm::ArrayType>(val->getType())
                      ->getNumElements() == width);
 
       for (unsigned int i = 0; i < getWidth(); ++i) {

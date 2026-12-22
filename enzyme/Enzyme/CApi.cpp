@@ -738,23 +738,23 @@ LLVMValueRef EnzymeCreatePrimalAndGradient(
   return wrap(eunwrap(Logic).CreatePrimalAndGradient(
       RequestContext(cast_or_null<Instruction>(unwrap(request_req)),
                      unwrap(request_ip)),
-      (ReverseCacheKey){
-          .todiff = cast<Function>(unwrap(todiff)),
-          .retType = (DIFFE_TYPE)retType,
-          .constant_args = nconstant_args,
-          .subsequent_calls_may_write = (bool)subsequent_calls_may_write,
-          .overwritten_args = overwritten_args,
-          .returnUsed = (bool)returnValue,
-          .shadowReturnUsed = (bool)dretUsed,
-          .mode = (DerivativeMode)mode,
-          .width = width,
-          .freeMemory = (bool)freeMemory,
-          .AtomicAdd = (bool)AtomicAdd,
-          .additionalType = unwrap(additionalArg),
-          .forceAnonymousTape = (bool)forceAnonymousTape,
-          .typeInfo = eunwrap(typeInfo, cast<Function>(unwrap(todiff))),
-          .runtimeActivity = (bool)runtimeActivity,
-          .strongZero = (bool)strongZero},
+      ReverseCacheKey{
+          /*.todiff = */ cast<Function>(unwrap(todiff)),
+          /*.retType = */ (DIFFE_TYPE)retType,
+          /*.constant_args = */ nconstant_args,
+          /*.subsequent_calls_may_write = */ (bool)subsequent_calls_may_write,
+          /*.overwritten_args = */ overwritten_args,
+          /*.returnUsed = */ (bool)returnValue,
+          /*.shadowReturnUsed = */ (bool)dretUsed,
+          /*.mode = */ (DerivativeMode)mode,
+          /*.width = */ width,
+          /*.freeMemory = */ (bool)freeMemory,
+          /*.AtomicAdd = */ (bool)AtomicAdd,
+          /*.additionalType = */ unwrap(additionalArg),
+          /*.forceAnonymousTape = */ (bool)forceAnonymousTape,
+          /*.typeInfo = */ eunwrap(typeInfo, cast<Function>(unwrap(todiff))),
+          /*.runtimeActivity = */ (bool)runtimeActivity,
+          /*.strongZero = */ (bool)strongZero},
       eunwrap(TA), eunwrap(augmented)));
 }
 EnzymeAugmentedReturnPtr EnzymeCreateAugmentedPrimal(
@@ -1177,7 +1177,11 @@ struct MyAttributorLegacyPass : public ModulePass {
     AU.addRequired<TargetLibraryInfoWrapperPass>();
   }
 };
-extern "C++" char MyAttributorLegacyPass::ID = 0;
+
+extern "C++" {
+char MyAttributorLegacyPass::ID = 0;
+}
+
 void EnzymeAddAttributorLegacyPass(LLVMPassManagerRef PM) {
   unwrap(PM)->add(new MyAttributorLegacyPass());
 }

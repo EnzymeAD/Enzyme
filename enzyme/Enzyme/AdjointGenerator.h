@@ -5475,23 +5475,24 @@ public:
 
         newcalled = gutils->Logic.CreatePrimalAndGradient(
             RequestContext(&call, &Builder2),
-            (ReverseCacheKey){
-                .todiff = cast<Function>(called),
-                .retType = subretType,
-                .constant_args = argsInverted,
-                .subsequent_calls_may_write = subsequent_calls_may_write,
-                .overwritten_args = overwritten_args,
-                .returnUsed = false,
-                .shadowReturnUsed = false,
-                .mode = DerivativeMode::ReverseModeGradient,
-                .width = gutils->getWidth(),
-                .freeMemory = true,
-                .AtomicAdd = true,
-                .additionalType = tape ? getUnqual(tape->getType()) : nullptr,
-                .forceAnonymousTape = false,
-                .typeInfo = nextTypeInfo,
-                .runtimeActivity = gutils->runtimeActivity,
-                .strongZero = gutils->strongZero},
+            ReverseCacheKey{
+                /*.todiff = */ cast<Function>(called),
+                /*.retType = */ subretType,
+                /*.constant_args = */ argsInverted,
+                /*.subsequent_calls_may_write = */ subsequent_calls_may_write,
+                /*.overwritten_args = */ overwritten_args,
+                /*.returnUsed = */ false,
+                /*.shadowReturnUsed = */ false,
+                /*.mode = */ DerivativeMode::ReverseModeGradient,
+                /*.width = */ gutils->getWidth(),
+                /*.freeMemory = */ true,
+                /*.AtomicAdd = */ true,
+                /*.additionalType = */
+                tape ? getUnqual(tape->getType()) : nullptr,
+                /*.forceAnonymousTape = */ false,
+                /*.typeInfo = */ nextTypeInfo,
+                /*.runtimeActivity = */ gutils->runtimeActivity,
+                /*.strongZero = */ gutils->strongZero},
             TR.analyzer->interprocedural, subdata,
             /*omp*/ true);
 
