@@ -39,17 +39,17 @@ attributes #1 = { noinline }
 ; CHECK-NEXT:  %al = load float, float* %a
 ; CHECK-NEXT:  %[[myabs1:.+]] = call fast float @augmented_myabs(float %al)
 ; CHECK-NEXT:  %bl = load float, float* %b
-; CHECK-NEXT:  %[[myabsret:.+]] = call fast float @augmented_myabs(float %bl)
-; CHECK-NEXT:  %add = fadd float %[[myabs1]], %[[myabsret]]
-; CHECK-NEXT:  store float %add, float* %ret
 ; CHECK-NEXT:  %[[ldret:.+]] = load float, float* %"ret'"
 ; CHECK-NEXT:  store float 0.000000e+00, float* %"ret'"
-; CHECK-NEXT:  %[[dabsb:.+]] = call { float } @diffemyabs(float %bl, float %[[ldret]])
-; CHECK-NEXT:  %[[extb:.+]] = extractvalue { float } %[[dabsb]], 0
+; CHECK-NEXT:  %[[dabsb:.+]] = call { float, float } @diffemyabs(float %bl, float %[[ldret]])
+; CHECK-NEXT:  %[[extb:.+]] = extractvalue { float, float } %[[dabsb]], 1
+; CHECK-NEXT:  %[[myabsret:.+]] = extractvalue { float, float } %[[dabsb]], 0
+; CHECK-NEXT:  %add = fadd float %[[myabs1]], %[[myabsret]]
+; CHECK-NEXT:  store float %add, float* %ret
 ; CHECK-NEXT:  %[[preb:.+]] = load float, float* %"b'"
 ; CHECK-NEXT:  %[[totalb:.+]] = fadd fast float %[[preb]], %[[extb]]
 ; CHECK-NEXT:  store float %[[totalb]], float* %"b'"
-; CHECK-NEXT:  %[[dabsa:.+]] = call { float } @diffemyabs(float %al, float %[[ldret]])
+; CHECK-NEXT:  %[[dabsa:.+]] = call { float } @diffemyabs.{{[0-9]+}}(float %al, float %[[ldret]])
 ; CHECK-NEXT:  %[[exta:.+]] = extractvalue { float } %[[dabsa]], 0
 ; CHECK-NEXT:  %[[prea:.+]] = load float, float* %"a'"
 ; CHECK-NEXT:  %[[totala:.+]] = fadd fast float %[[prea]], %[[exta]]

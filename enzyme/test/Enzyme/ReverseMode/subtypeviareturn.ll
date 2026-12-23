@@ -36,26 +36,22 @@ declare dso_local void @__enzyme_autodiff(i8*, ...)
 
 ; CHECK: define internal void @diffefoo(i64* %inp, i64* %"inp'", i64* %out, i64* %"out'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %call = call i64 @augmented_subload(i64* %inp, i64* %"inp'")
-; CHECK-NEXT:   store i64 %call, i64* %out{{(, align 4)?}}, !tbaa !
-; CHECK-NEXT:   %0 = load i64, i64* %"out'"
+; CHECK-NEXT:   %[[dout:.+]] = load i64, i64* %"out'"
 ; CHECK-NEXT:   store i64 0, i64* %"out'"
-; CHECK-NEXT:   call void @diffesubload(i64* %inp, i64* %"inp'", i64 %0)
+; CHECK-NEXT:   %[[dsub:.+]] = call { i64 } @diffesubload(i64* %inp, i64* %"inp'", i64 %[[dout]])
+; CHECK-NEXT:   %[[call:.+]] = extractvalue { i64 } %[[dsub]], 0
+; CHECK-NEXT:   store i64 %[[call]], i64* %out{{(, align 4)?}}, !tbaa !
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
-; CHECK: define internal i64 @augmented_subload(i64* %inp, i64* %"inp'")
+; CHECK: define internal { i64 } @diffesubload(i64* %inp, i64* %"inp'", i64 %differeturn)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %res = load i64, i64* %inp
-; CHECK-NEXT:   ret i64 %res
-; CHECK-NEXT: }
-
-; CHECK: define internal void @diffesubload(i64* %inp, i64* %"inp'", i64 %differeturn)
-; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = bitcast i64* %"inp'" to double*
+; CHECK-NEXT:   %[[bc:.+]] = bitcast i64* %"inp'" to double*
 ; CHECK-DAG:    %[[add1:.+]] = bitcast i64 %differeturn to double
-; CHECK-DAG:    %[[add2:.+]] = load double, double* %0
-; CHECK-NEXT:   %3 = fadd fast double %[[add2]], %[[add1]]
-; CHECK-NEXT:   store double %3, double* %0
-; CHECK-NEXT:   ret void
+; CHECK-DAG:    %[[add2:.+]] = load double, double* %[[bc]]
+; CHECK-NEXT:   %[[sum:.+]] = fadd fast double %[[add2]], %[[add1]]
+; CHECK-NEXT:   store double %[[sum]], double* %[[bc]]
+; CHECK-NEXT:   %[[ret:.+]] = insertvalue { i64 } undef, i64 %res, 0
+; CHECK-NEXT:   ret { i64 } %[[ret]]
 ; CHECK-NEXT: }

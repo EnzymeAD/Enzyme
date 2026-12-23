@@ -10,6 +10,7 @@
 ; is only needed to recompute %d, which is in turn needed to recompute %z.
 
 declare void @__enzyme_autodiff(...)
+declare void @keep_split() readnone
 
 define double @g(double %v) {
 entry:
@@ -63,6 +64,7 @@ entry:
   %b = call double @indirect(ptr %x, i64 %n)
   %s = fadd double %a, %b
   store double %s, ptr %y, align 8
+  call void @keep_split()
   ret void
 }
 

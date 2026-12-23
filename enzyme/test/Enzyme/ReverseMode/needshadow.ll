@@ -740,6 +740,7 @@ declare void @llvm.lifetime.start.p0i8(i64, i8* nocapture) #1
 declare void @llvm.lifetime.end.p0i8(i64, i8* nocapture) #1
 
 declare double @__enzyme_autodiff(i8*, double*, double*, double*, double*, <2 x double>*, <2 x double>*)
+declare void @keep_split() readnone
 
 ; Function Attrs: nounwind uwtable
 define internal void @_ZL6matvecPKN5Eigen6MatrixIdLin1ELin1ELi0ELin1ELin1EEEPKNS0_IdLin1ELi1ELi0ELin1ELi1EEEPS4_(double* noalias %W, double* noalias %b, <2 x double>* %output) #3 {
@@ -749,6 +750,7 @@ entry:
   ; %a11 = load <2 x double>*, <2 x double>** %output, align 8, !tbaa !13
   %zz = call <2 x double> @mid(double* %W, double* %b)
   store <2 x double> %zz, <2 x double>* %output, align 16, !tbaa !10
+  call void @keep_split()
   ret void
 }
 

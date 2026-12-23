@@ -1735,6 +1735,12 @@ bool legalCombinedForwardReverse(
       }
       if (!post->mayWriteToMemory())
         return false;
+      // A store or memory intrinsic which is moved after the call as well
+      // stays after inst, as long as the call is not in a loop: only writes in
+      // the block of the call are moved (see [nonspec] below).
+      if (usetree.count(post) && getWriteLocation(post) &&
+          !gutils->OrigLI->getLoopFor(origop->getParent()))
+        return false;
       // post may not write memory which inst, moved after it, reads.
       bool conflict =
           inst->mayReadFromMemory() &&

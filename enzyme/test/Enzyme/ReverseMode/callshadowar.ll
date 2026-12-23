@@ -36,6 +36,7 @@ define void @outer(double* %in, i64 %v) {
 entry:
   %r = call double @sub(double* %in, i64 %v)
   store double %r, double* %in, align 8
+  call void @keep_split()
   ret void
 }
 
@@ -46,6 +47,7 @@ entry:
 }
 
 declare void @__enzyme_autodiff(...)
+declare void @keep_split() readnone
 
 ; CHECK: define internal { i8*, double } @augmented_sub(double* %in, double* %"in'", i64 %v)
 ; CHECK-NEXT: entry:
