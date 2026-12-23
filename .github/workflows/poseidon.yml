@@ -15,7 +15,7 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &paths
       - '.github/workflows/poseidon.yml'
       - '.github/workflows/enzyme-mlir.yml'
       - 'enzyme/Enzyme/**'
@@ -24,14 +24,7 @@ on:
       - 'enzyme/cmake/**'
       - 'enzyme/CMakeLists.txt'
   pull_request:
-    paths:
-      - '.github/workflows/poseidon.yml'
-      - '.github/workflows/enzyme-mlir.yml'
-      - 'enzyme/Enzyme/**'
-      - 'enzyme/Poseidon/**'
-      - 'enzyme/test/Poseidon/**'
-      - 'enzyme/cmake/**'
-      - 'enzyme/CMakeLists.txt'
+    paths: *paths
   merge_group:
   workflow_dispatch:
 
@@ -62,7 +55,7 @@ jobs:
       with:
         persist-credentials: false
 
-    # The paths of the push and pull_request filters above.
+    # The paths of the filters above.
     - name: Check for changes to Poseidon
       id: changes
       env:

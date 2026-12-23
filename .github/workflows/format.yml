@@ -8,6 +8,7 @@ on:
     paths: &paths
       - '.github/workflows/format.yml'
       - 'enzyme/Enzyme/**'
+      - 'enzyme/Poseidon/**'
       - 'enzyme/tools/enzyme-tblgen/**'
   # Triggers the workflow on pushes to open pull requests affecting '&paths' above
   pull_request:
