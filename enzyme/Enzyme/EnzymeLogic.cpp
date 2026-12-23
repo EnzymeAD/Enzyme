@@ -5543,9 +5543,10 @@ Function *EnzymeLogic::CreateForwardDiff(
       Value *additionalValue = v;
       assert(augmenteddata);
 
-      // TODO VERIFY THIS
-      if (augmenteddata->tapeType &&
-          augmenteddata->tapeType != additionalValue->getType()) {
+      // `tapeType` is only recorded for a tape kept in memory, which the
+      // argument then points to. Comparing types misses a single-pointer tape
+      // (with opaque pointers, or with `i8*` under typed pointers).
+      if (augmenteddata->tapeType) {
         IRBuilder<> BuilderZ(gutils->inversionAllocs);
         if (!augmenteddata->tapeType->isEmptyTy()) {
           auto tapep = BuilderZ.CreatePointerCast(
