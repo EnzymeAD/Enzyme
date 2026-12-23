@@ -208,14 +208,15 @@ struct StoreOpInterfaceReverse
           gutils->addToDiffe(val, loadedGradientOp, builder);
         }
 
-        auto zero =
-            cast<AutoDiffTypeInterface>(gutils->getShadowType(val.getType()))
-                .createNullValue(builder, op->getLoc());
-
-        auto zeroStoreOp = memref::StoreOp::create(
-            builder, storeOp.getLoc(), zero, memrefGradient,
-            ArrayRef<Value>(retrievedArguments));
-        zeroStoreOp.setAlignmentAttr(storeOp.getAlignmentAttr());
+        if (!gutils->shadowClearElidable(op, storeOp.getMemref())) {
+          auto zero =
+              cast<AutoDiffTypeInterface>(gutils->getShadowType(val.getType()))
+                  .createNullValue(builder, op->getLoc());
+          auto zeroStoreOp = memref::StoreOp::create(
+              builder, storeOp.getLoc(), zero, memrefGradient,
+              ArrayRef<Value>(retrievedArguments));
+          zeroStoreOp.setAlignmentAttr(storeOp.getAlignmentAttr());
+        }
       }
     }
 
