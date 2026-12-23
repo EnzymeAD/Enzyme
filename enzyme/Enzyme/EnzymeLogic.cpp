@@ -1516,6 +1516,21 @@ bool shouldAugmentCall(CallInst *op, const GradientUtils *gutils) {
   return modifyPrimal;
 }
 
+/// Whether a write to Loc in the loop L writes memory in every iteration which
+/// it writes in no other: L is not within another loop and the address advances
+/// in each iteration by a constant of at least the size written.
+static bool writesOtherMemoryEachIteration(ScalarEvolution &SE, const Loop *L,
+                                           const MemoryLocation &Loc) {
+  if (L->getParentLoop() || !Loc.Size.hasValue())
+    return false;
+  auto AR = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(const_cast<Value *>(Loc.Ptr)));
+  if (!AR || AR->getLoop() != L)
+    return false;
+  auto Step = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+  uint64_t Size = Loc.Size.getValue();
+  return Step && Step->getAPInt().abs().uge(Size);
+}
+
 bool legalCombinedForwardReverse(
     CallInst *origop,
     const std::map<ReturnInst *, StoreInst *> &replacedReturns,
@@ -1726,9 +1741,12 @@ bool legalCombinedForwardReverse(
   // Check if any of the unmoved operations will make it illegal to move the
   // instruction
 
+  const Loop *origLoop = gutils->OrigLI->getLoopFor(origop->getParent());
+
   for (auto inst : usetree) {
     if (!inst->mayReadOrWriteMemory())
       continue;
+    auto instLoc = getWriteLocation(inst);
     allFollowersOf(inst, [&](Instruction *post) {
       if (unnecessaryInstructions.count(post)) {
         return false;
@@ -1741,9 +1759,16 @@ bool legalCombinedForwardReverse(
           writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                /*maybeReader*/ inst,
                                /*maybeWriter*/ post);
-      // Nor memory which inst writes, unless post is moved along with it.
-      if (!conflict && inst->mayWriteToMemory() && !usetree.count(post)) {
-        if (auto instLoc = getWriteLocation(inst))
+      // Nor memory which inst writes, unless post is moved along with it and
+      // the two stay in order. The reverse pass runs the iterations of a loop
+      // backwards, so there that only holds for inst and itself, when it
+      // writes other memory in every iteration.
+      bool inOrder = origLoop ? post == inst && instLoc &&
+                                    writesOtherMemoryEachIteration(
+                                        *gutils->OrigSE, origLoop, *instLoc)
+                              : usetree.count(post) != 0;
+      if (!conflict && inst->mayWriteToMemory() && !inOrder) {
+        if (instLoc)
           conflict = writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI,
                                           *instLoc, post);
         else if (auto postLoc = getWriteLocation(post))
