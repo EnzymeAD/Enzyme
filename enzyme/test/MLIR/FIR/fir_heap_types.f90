@@ -9,7 +9,7 @@
 ! RUN: %flang_enzyme -module-dir %t.mod -O0 -emit-llvm %s -o - | FileCheck %s
 ! RUN: %flang_enzyme -module-dir %t.mod -mmlir -enzyme-fir-heap-types=false -O0 -emit-llvm %s -o - | FileCheck %s --check-prefix=NOHEAP
 
-! CHECK-LABEL: define void @heaps_(
+! CHECK-LABEL: define void @_QMheap_typesPheaps(
 ! CHECK: call ptr @aligned_alloc(i64 64, i64 %{{[0-9]+}}), !enzyme_type ![[R8:[0-9]+]]
 ! CHECK: call ptr @aligned_alloc(i64 64, i64 %{{[0-9]+}}), !enzyme_type ![[R4:[0-9]+]]
 ! CHECK: call ptr @aligned_alloc(i64 64, i64 %{{[0-9]+}}), !enzyme_type ![[R4]]
@@ -25,27 +25,42 @@
 ! CHECK-DAG: ![[INT]] = !{!"Unknown", i32 -1, ![[INTP:[0-9]+]]}
 ! CHECK-DAG: ![[INTP]] = !{!"Pointer", i32 -1, ![[I:[0-9]+]]}
 ! CHECK-DAG: ![[I]] = !{!"Integer"}
-! NOHEAP-LABEL: define void @heaps_(
+! NOHEAP-LABEL: define void @_QMheap_typesPheaps(
 ! NOHEAP-NOT: @aligned_alloc({{.*}}!enzyme_type
 ! NOHEAP: ret void
 
 module heap_types
+  use, intrinsic :: iso_fortran_env, only: int64, real32, real64
+  implicit none
+  public
   type :: rec
-    real(8) :: a
+    real(real64) :: a
     integer :: k
-  end type
-end module
-subroutine heaps(n, m)
-  use heap_types
-  integer :: n, m
-  real(8), allocatable :: r8(:,:)
-  real(4), allocatable :: r4(:)
-  complex(4), allocatable :: c4(:)
-  integer(8), allocatable :: i8(:)
-  logical, allocatable :: l4(:)
-  character(len=8), allocatable :: ch(:)
-  type(rec), allocatable :: rs(:)
-  external :: use
-  allocate(r8(n,m), r4(n), c4(n), i8(n), l4(n), ch(n), rs(n))
-  call use(r8, r4, c4, i8, l4, ch, rs)
-end subroutine
+  end type rec
+  interface
+    subroutine use_all(r8, r4, c4, i8, l4, ch, rs)
+      import :: rec, int64, real32, real64
+      implicit none
+      real(real64), intent(in) :: r8(:,:)
+      real(real32), intent(in) :: r4(:)
+      complex(real32), intent(in) :: c4(:)
+      integer(int64), intent(in) :: i8(:)
+      logical, intent(in) :: l4(:)
+      character(len=8), intent(in) :: ch(:)
+      type(rec), intent(in) :: rs(:)
+    end subroutine use_all
+  end interface
+contains
+  subroutine heaps(n, m)
+    integer, intent(in) :: n, m
+    real(real64), allocatable :: r8(:,:)
+    real(real32), allocatable :: r4(:)
+    complex(real32), allocatable :: c4(:)
+    integer(int64), allocatable :: i8(:)
+    logical, allocatable :: l4(:)
+    character(len=8), allocatable :: ch(:)
+    type(rec), allocatable :: rs(:)
+    allocate(r8(n,m), r4(n), c4(n), i8(n), l4(n), ch(n), rs(n))
+    call use_all(r8, r4, c4, i8, l4, ch, rs)
+  end subroutine heaps
+end module heap_types
