@@ -2083,6 +2083,19 @@ getBaseObjects(llvm::Value *V, bool offsetAllowed = true) {
   return results;
 }
 
+/// Return the destination MemoryLocation written by a StoreInst,
+/// AtomicRMWInst, AtomicCmpXchgInst, or (non-atomic) MemIntrinsic, or
+/// std::nullopt for other instructions.
+static inline std::optional<llvm::MemoryLocation>
+getWriteLocation(const llvm::Instruction *I) {
+  if (auto *MI = llvm::dyn_cast<llvm::MemIntrinsic>(I))
+    return llvm::MemoryLocation::getForDest(MI);
+  if (llvm::isa<llvm::StoreInst, llvm::AtomicRMWInst, llvm::AtomicCmpXchgInst>(
+          I))
+    return llvm::MemoryLocation::get(I);
+  return std::nullopt;
+}
+
 static inline llvm::ModRefInfo getModRefInfo(llvm::AAResults &AA,
                                              const llvm::Instruction *I,
                                              const llvm::MemoryLocation &loc) {
