@@ -24,6 +24,7 @@ define void @outer(ptr %n, ptr %m, ptr %v) {
 entry:
   call fastcc void @sub(i1 false, ptr %n, ptr %m, ptr %v)
   call void @llvm.memcpy.p0.p0.i64(ptr %n, ptr %m, i64 4, i1 false)
+  store i32 0, ptr %n, align 4
   ret void
 }
 

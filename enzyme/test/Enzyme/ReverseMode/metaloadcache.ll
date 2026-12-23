@@ -2,6 +2,7 @@
 ; RUN: %opt < %s %newLoadEnzyme -enzyme-preopt=false -enzyme-detect-readthrow=0 -passes="enzyme,function(mem2reg,sroa,instsimplify,%simplifycfg)" -S | FileCheck %s
 
 declare double @__enzyme_autodiff(i8*, ...)
+declare void @keep_split() readnone
 
 define void @lame(double* %data, double* %ddata, i64* %W, i64* %Wp) {
 entry:
@@ -13,6 +14,7 @@ define void @matvec(double* %this, i64* %d0) {
 entry:
   %call = call double @metaloader(double* %this)
   store double %call, double* %this, align 8
+  call void @keep_split()
   ret void
 }
 
