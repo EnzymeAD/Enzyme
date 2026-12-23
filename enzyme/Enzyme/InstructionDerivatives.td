@@ -1028,7 +1028,7 @@ def : CallPattern<(Op $xre, $xim, $yre, $yim),
 def : CallPattern<(Op $x, $n),
                   ["scalbn", "scalbnf", "scalbnl", "scalbnln", "scalbnlnf", "scalbnlnl"],
                   [
-                    (Call<(SameFunc)> (DiffeRet), $n),
+                    (Call<(SameFunc), [ReadNone,NoUnwind]> (DiffeRet), $n),
                     (InactiveArg)
                   ],
                   (ForwardFromSummedReverse),
@@ -1038,7 +1038,7 @@ def : CallPattern<(Op $x, $n),
 def : CallPattern<(Op $num, $exp),
                   ["ldexp", "ldexpf", "ldexpl"],
                   [
-                    (Call<(SameFunc)> (DiffeRet), $exp),
+                    (Call<(SameFunc), [ReadNone,NoUnwind]> (DiffeRet), $exp),
                     (InactiveArg)
                   ],
                   (ForwardFromSummedReverse),
@@ -1133,7 +1133,7 @@ def : IntrPattern<(Op $x),
                   [["sincos", "20", ""]],
                   [
                   (
-                   ArrayRet (FMul (ExtractValue<[1]> (Call<(SameFunc)> $x):$callset), (DiffeRet)),
+                   ArrayRet (FMul (ExtractValue<[1]> (Call<(SameFunc), [ReadNone,NoUnwind]> $x):$callset), (DiffeRet)),
                             (FNeg (FMul (ExtractValue<[0]> $callset), (DiffeRet)))
                   )
                   ],
@@ -1154,25 +1154,25 @@ def : IntrPattern<(Op $x),
 
 def : IntrPattern<(Op $x),
                   [["tan", "19", ""]],
-                  [(FMul (DiffeRet), (FAdd (ConstantFP<"1.0"> $x), (FMul(Call<(SameFunc)> $x):$c, $c)))],
+                  [(FMul (DiffeRet), (FAdd (ConstantFP<"1.0"> $x), (FMul(Call<(SameFunc), [ReadNone,NoUnwind]> $x):$c, $c)))],
                   (ForwardFromSummedReverse)
                   >;
 
 def : IntrPattern<(Op $x),
                   [["exp"]],
-                  [(FMul (DiffeRet), (Call<(SameFunc)> $x))],
+                  [(FMul (DiffeRet), (Call<(SameFunc), [ReadNone,NoUnwind]> $x))],
                   (ForwardFromSummedReverse)                  
                   >;
 
 def : IntrPattern<(Op $x),
                   [["exp2"], ["nvvm_ex2_approx_ftz_f", "", "21"], ["nvvm_ex2_approx_f", "", "21"], ["nvvm_ex2_approx_d", "", "21"], ["nvvm_ex2_approx_ftz", "22", ""], ["nvvm_ex2_approx", "22", ""]],
-                  [(FMul (DiffeRet), (FMul (ConstantFP<"0.6931471805599453"> $x), (Call<(SameFunc)> $x)))]                  ,
+                  [(FMul (DiffeRet), (FMul (ConstantFP<"0.6931471805599453"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $x)))]                  ,
                   (ForwardFromSummedReverse)
                   >;
 
 def : IntrPattern<(Op $x),
                   [["exp10", "18", ""]],
-                  [(FMul (DiffeRet), (FMul (ConstantFP<"2.302585092994046"> $x), (Call<(SameFunc)> $x)))],
+                  [(FMul (DiffeRet), (FMul (ConstantFP<"2.302585092994046"> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> $x)))],
                   (ForwardFromSummedReverse)
                   >;
 
@@ -1197,7 +1197,7 @@ def : IntrPattern<(Op $x),
 def : IntrPattern<(Op $x, $y),
                   [["copysign"]],
                   [
-                    (FMul (DiffeRet), (FMul (Call<(SameFunc)> (ConstantFP<"1.0"> $x), $x), (Call<(SameFunc)> (ConstantFP<"1.0"> $y), $y))),
+                    (FMul (DiffeRet), (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> (ConstantFP<"1.0"> $x), $x), (Call<(SameFunc), [ReadNone,NoUnwind]> (ConstantFP<"1.0"> $y), $y))),
                     (InactiveArg)
                   ],
                   (ForwardFromSummedReverse)
@@ -1268,12 +1268,12 @@ def : CallPattern<(Op (Op $x, $y):$z),
 def : IntrPattern<(Op $x, $y),
                   [["pow"]],
                   [
-                    (CheckedMul (DiffeRet), (FMul $y, (Call<(SameFunc)> $x, (FSub $y, (ConstantFP<"1"> $y))))),
+                    (CheckedMul (DiffeRet), (FMul $y, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, (FSub $y, (ConstantFP<"1"> $y))))),
                     (CheckedMul (DiffeRet),
                       (Select
                         (FCmpOEQ $x, (ConstantFP<"0"> $x)),
                         (ConstantFP<"0"> $x),
-                        (FMul (Call<(SameFunc)> $x, $y), (Intrinsic<"log"> $x))
+                        (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y), (Intrinsic<"log"> $x))
                       )
                     )
                   ],
@@ -1291,7 +1291,7 @@ def : IntrPattern<(Op $x, $y),
                           (IsVectorTyped $x,
                             (SIToFP (VectorSplat (VectorSize (TypeOf $x)), $y), (TypeOf $x)),
                             (SIToFP $y, (TypeOf $x))),
-                          (Call<(SameFunc)> $x, (ISub $y, (ConstantInt<1> $y))))
+                          (Call<(SameFunc), [ReadNone,NoUnwind]> $x, (ISub $y, (ConstantInt<1> $y))))
                       )
                      ),
                     (InactiveArg)
