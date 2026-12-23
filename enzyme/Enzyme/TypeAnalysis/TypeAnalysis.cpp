@@ -7017,6 +7017,18 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
           EmitFailure("UnknownLibmType", call.getDebugLoc(), &call, ss.str());
           return;
         }
+      } else if (auto *VectorReturnType = dyn_cast<VectorType>(T)) {
+        if (VectorReturnType->getElementType()->isFloatingPointTy()) {
+          updateAnalysis(
+              &call,
+              TypeTree(ConcreteType(
+                           VectorReturnType->getElementType()->getScalarType()))
+                  .Only(-1, &call),
+              &call);
+        } else {
+          llvm::errs() << *T << " - " << call << '\n';
+          llvm_unreachable("Unknown type for libm");
+        }
       } else {
         std::string str;
         raw_string_ostream ss(str);
