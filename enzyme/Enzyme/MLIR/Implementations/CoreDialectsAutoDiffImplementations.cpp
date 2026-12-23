@@ -24,6 +24,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 
@@ -37,6 +38,12 @@ using namespace mlir::enzyme;
 static llvm::cl::opt<bool> EnzymeMLIRFastMath(
     "enzyme-mlir-fast-math", llvm::cl::init(true), llvm::cl::Hidden,
     llvm::cl::desc("Build derivative expressions with fast-math enabled"));
+
+static llvm::cl::opt<bool> enzymeMLIRBatchMemoryIdentity(
+    "enzyme-mlir-batch-memory-identity", llvm::cl::init(true), llvm::cl::Hidden,
+    llvm::cl::desc("In vector forward mode, differentiate a memory identity "
+                   "operation that implements BatchOpInterface as one batched "
+                   "operation rather than once per direction"));
 
 void mlir::enzyme::setDerivativeFastMath(Operation *op) {
   if (!op || !EnzymeMLIRFastMath)
@@ -226,6 +233,52 @@ static bool contains(ArrayRef<int> ar, int v) {
   return false;
 }
 
+/// In vector forward mode, emits the shadow of a memory identity operation as
+/// one operation batched over the directions. Returns false, with no shadow
+/// set, if the operation cannot be batched.
+static bool tryBatchMemoryIdentityForward(Operation *orig, OpBuilder &builder,
+                                          MGradientUtils *gutils,
+                                          ArrayRef<Value> newOperands,
+                                          ArrayRef<bool> inverted) {
+  auto batchIface = dyn_cast<BatchOpInterface>(orig);
+  if (!batchIface)
+    return false;
+
+  // A shadow already holds one value per direction. Any other operand has the
+  // same value in every direction.
+  IRMapping mapper;
+  SmallVector<Operation *> broadcasts;
+  for (auto [operand, val, isShadow] :
+       llvm::zip_equal(orig->getOperands(), newOperands, inverted)) {
+    Value mapped = val;
+    if (!isShadow) {
+      mapped = gutils->broadcastToWidth(builder, orig->getLoc(), val);
+      broadcasts.push_back(mapped.getDefiningOp());
+    }
+    mapper.map(operand, mapped);
+  }
+
+  int64_t width = gutils->width;
+  bool batched = succeeded(batchIface.createBatch(builder, mapper, {width}));
+  // The interface builds the batched operation itself, and may give a result
+  // another type than its shadow has: one it infers, say, where the original
+  // operation declares a less precise one.
+  for (Value res : orig->getResults())
+    if (batched &&
+        mapper.lookup(res).getType() != gutils->getShadowType(res.getType()))
+      batched = false;
+  if (batched)
+    for (Value res : orig->getResults())
+      if (!gutils->isConstantValue(res))
+        gutils->setDiffe(res, mapper.lookup(res), builder);
+
+  // The interface may have looked through a broadcast rather than used it.
+  for (Operation *bcast : broadcasts)
+    if (bcast->use_empty())
+      bcast->erase();
+  return batched;
+}
+
 LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
     Operation *orig, OpBuilder &builder, MGradientUtils *gutils,
     ArrayRef<int> storedVals) {
@@ -282,6 +335,11 @@ LogicalResult mlir::enzyme::detail::memoryIdentityForwardHandler(
       newOperands.push_back(gutils->invertPointerM(operand.get(), builder));
     }
   }
+
+  if (gutils->width > 1 && enzymeMLIRBatchMemoryIdentity &&
+      tryBatchMemoryIdentityForward(orig, builder, gutils, newOperands,
+                                    inverted))
+    return success();
 
   // Assuming shadows following the originals are fine.
   // TODO: consider extending to have a ShadowableTerminatorOpInterface
