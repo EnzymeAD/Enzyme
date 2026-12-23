@@ -1727,7 +1727,7 @@ bool legalCombinedForwardReverse(
   // instruction
 
   for (auto inst : usetree) {
-    if (!inst->mayReadFromMemory())
+    if (!inst->mayReadOrWriteMemory())
       continue;
     allFollowersOf(inst, [&](Instruction *post) {
       if (unnecessaryInstructions.count(post)) {
@@ -1735,9 +1735,22 @@ bool legalCombinedForwardReverse(
       }
       if (!post->mayWriteToMemory())
         return false;
-      if (writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
+      // post may not write memory which inst, moved after it, reads.
+      bool conflict =
+          inst->mayReadFromMemory() &&
+          writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                /*maybeReader*/ inst,
-                               /*maybeWriter*/ post)) {
+                               /*maybeWriter*/ post);
+      // Nor memory which inst writes, unless post is moved along with it.
+      if (!conflict && inst->mayWriteToMemory() && !usetree.count(post)) {
+        if (auto instLoc = getWriteLocation(inst))
+          conflict = writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI,
+                                          *instLoc, post);
+        else if (auto postLoc = getWriteLocation(post))
+          conflict = writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI,
+                                          *postLoc, inst);
+      }
+      if (conflict) {
         if (EnzymePrintPerf) {
           if (called)
             llvm::errs() << " [mem] failed to replace function "
