@@ -7444,25 +7444,9 @@ static bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
       return false;
   }
 
-  if (auto si = dyn_cast<StoreInst>(maybeWriter)) {
-    auto loc = MemoryLocation::get(si);
+  if (auto loc = getWriteLocation(maybeWriter)) {
     return isRefSet(
-        getModRefInfo(AA, maybeReader, maybeReaderLoc, loc.Ptr, loc.Size));
-  }
-  if (auto rmw = dyn_cast<AtomicRMWInst>(maybeWriter)) {
-    auto loc = MemoryLocation::get(rmw);
-    return isRefSet(
-        getModRefInfo(AA, maybeReader, maybeReaderLoc, loc.Ptr, loc.Size));
-  }
-  if (auto xch = dyn_cast<AtomicCmpXchgInst>(maybeWriter)) {
-    auto loc = MemoryLocation::get(xch);
-    return isRefSet(
-        getModRefInfo(AA, maybeReader, maybeReaderLoc, loc.Ptr, loc.Size));
-  }
-  if (auto mti = dyn_cast<MemIntrinsic>(maybeWriter)) {
-    auto loc = MemoryLocation::getForDest(mti);
-    return isRefSet(
-        getModRefInfo(AA, maybeReader, maybeReaderLoc, loc.Ptr, loc.Size));
+        getModRefInfo(AA, maybeReader, maybeReaderLoc, loc->Ptr, loc->Size));
   }
 
   if (!maybeReader ||
