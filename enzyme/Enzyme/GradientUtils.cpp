@@ -9351,8 +9351,9 @@ void GradientUtils::computeMinCache() {
       for (Instruction &I : BB) {
         if (!legalRecompute(&I, Available2, nullptr)) {
           if (DifferentialUseAnalysis::is_value_needed_in_reverse<
-                  QueryType::Primal>(this, &I, minCutMode, FullSeen,
-                                     notForAnalysis)) {
+                  QueryType::Primal, /*OneLevel*/ false,
+                  /*CachedPHIs*/ true>(this, &I, minCutMode, FullSeen,
+                                       notForAnalysis)) {
             bool oneneed = DifferentialUseAnalysis::is_value_needed_in_reverse<
                 QueryType::Primal,
                 /*OneLevel*/ true>(this, &I, minCutMode, OneLevelSeen,
@@ -9414,7 +9415,8 @@ void GradientUtils::computeMinCache() {
       if (Intermediates.count(V))
         continue;
       bool multiLevel = DifferentialUseAnalysis::is_value_needed_in_reverse<
-          QueryType::Primal>(this, V, minCutMode, FullSeen, notForAnalysis);
+          QueryType::Primal, /*OneLevel*/ false,
+          /*CachedPHIs*/ true>(this, V, minCutMode, FullSeen, notForAnalysis);
       if (!multiLevel) {
         continue;
       }

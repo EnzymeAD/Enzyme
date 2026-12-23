@@ -1387,6 +1387,19 @@ bool checkLoopyReductionPHI(const GradientUtils *gutils,
   return true;
 }
 
+bool isBackedgeOfNonRecomputableLoopPHI(const GradientUtils *gutils,
+                                        const llvm::Instruction *user,
+                                        const llvm::Value *val) {
+  auto P = dyn_cast<PHINode>(user);
+  auto I = dyn_cast<Instruction>(val);
+  if (!P || !I)
+    return false;
+  auto L = gutils->OrigLI->getLoopFor(P->getParent());
+  if (!L || L->getHeader() != P->getParent() || !L->contains(I))
+    return false;
+  return !gutils->legalRecompute(P, ValueToValueMapTy(), nullptr);
+}
+
 void pushLoopyPHIPreheader(const GradientUtils *gutils, llvm::Value *V,
                            llvm::SetVector<llvm::Value *> &Intermediates,
                            std::deque<llvm::Value *> &todo) {

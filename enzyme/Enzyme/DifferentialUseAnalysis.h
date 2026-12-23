@@ -88,7 +88,18 @@ void pushLoopyPHIPreheader(const GradientUtils *gutils, llvm::Value *V,
                            llvm::SetVector<llvm::Value *> &Intermediates,
                            std::deque<llvm::Value *> &todo);
 
-template <QueryType VT, bool OneLevel = false>
+/// Whether `user` is a phi of a loop header which cannot be recomputed in the
+/// reverse pass, and `val` is the value an iteration of that loop computes for
+/// the next one.
+bool isBackedgeOfNonRecomputableLoopPHI(const GradientUtils *gutils,
+                                        const llvm::Instruction *user,
+                                        const llvm::Value *val);
+
+/// `CachedPHIs` denotes that the caller itself asks about (or treats as
+/// available, such as the canonical induction variable) each loop phi which
+/// cannot be recomputed in the reverse pass, and caches it or what it is needed
+/// for.
+template <QueryType VT, bool OneLevel = false, bool CachedPHIs = false>
 inline bool is_value_needed_in_reverse(
     const GradientUtils *gutils, const llvm::Value *inst, DerivativeMode mode,
     std::map<UsageKey, bool> &seen,
@@ -285,9 +296,19 @@ inline bool is_value_needed_in_reverse(
       }
     }
 
+    // With `CachedPHIs`, a loop phi which cannot be recomputed is never
+    // recomputed from `inst`, the value of its previous iteration. Do not
+    // start the query of such a phi from here: it may reach back to a query
+    // still in progress, whose inductive `false` would then be recorded for
+    // the phi.
+    bool startsLoopPHIQuery =
+        CachedPHIs && isa<PHINode>(user) && !seen.count(UsageKey(user, VT)) &&
+        isBackedgeOfNonRecomputableLoopPHI(gutils, user, inst);
+
     // If a sub user needs, we need
-    if (!OneLevel && is_value_needed_in_reverse<VT>(gutils, user, mode, seen,
-                                                    oldUnreachable)) {
+    if (!OneLevel && !startsLoopPHIQuery &&
+        is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+            gutils, user, mode, seen, oldUnreachable)) {
       if (EnzymePrintDiffUse)
         llvm::errs() << " Need: " << to_string(VT) << "(" << mode << ") of "
                      << *inst << " in reverse as sub-need " << *user << "\n";
@@ -486,8 +507,8 @@ inline bool is_value_needed_in_reverse(
         // directly say unused by induction instead of checking the final
         // loads.
         for (LoadInst *L : pair.second.loads)
-          if (is_value_needed_in_reverse<VT>(gutils, L, mode, seen,
-                                             oldUnreachable)) {
+          if (is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                  gutils, L, mode, seen, oldUnreachable)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
                            << " in reverse as rematload " << *L << '\n';
@@ -497,8 +518,8 @@ inline bool is_value_needed_in_reverse(
           if (is_use_directly_needed_in_reverse(gutils, lpair.operand, mode,
                                                 lpair.loadCall, oldUnreachable,
                                                 QueryType::Primal) ||
-              is_value_needed_in_reverse<VT>(gutils, lpair.loadCall, mode, seen,
-                                             oldUnreachable)) {
+              is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                  gutils, lpair.loadCall, mode, seen, oldUnreachable)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
                            << " in reverse as rematloadcall " << *lpair.loadCall
@@ -506,8 +527,8 @@ inline bool is_value_needed_in_reverse(
             return seen[idx] = true;
           }
 
-        if (is_value_needed_in_reverse<VT>(gutils, pair.first, mode, seen,
-                                           oldUnreachable)) {
+        if (is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                gutils, pair.first, mode, seen, oldUnreachable)) {
           if (EnzymePrintDiffUse)
             llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
                          << " in reverse as rematalloc " << *pair.first << '\n';
