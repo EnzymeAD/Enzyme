@@ -75,6 +75,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/Support/CommandLine.h"
 
 #include <cstddef>
 #include <map>
@@ -393,6 +394,11 @@ static enzyme::TypeTreeAttr descriptorType(fir::BaseBoxType box) {
   return enzyme::getTypeTreeAttr(box.getContext(), pointerTo(desc));
 }
 
+static llvm::cl::opt<bool>
+    annotateHeap("enzyme-fir-heap-types", llvm::cl::init(true),
+                 llvm::cl::desc("Annotate heap allocations (fir.allocmem) "
+                                "with the type of their data"));
+
 namespace {
 struct FIRTypeAnnotationsPass
     : public PassWrapper<FIRTypeAnnotationsPass, OperationPass<ModuleOp>> {
@@ -608,6 +614,23 @@ struct FIRTypeAnnotationsPass
         fn->setAttr(FlangEnzymeDialect::getLocalTypesAttrName(),
                     DictionaryAttr::get(ctx, locals));
     }
+
+    // Heap allocations (ALLOCATABLE and POINTER data, temporaries): the
+    // allocated type is a REAL, INTEGER, LOGICAL or COMPLEX scalar or array,
+    // typed as a local of that type is (a whole object, so at every offset
+    // if its size is not constant). Flang's codegen keeps the attribute on
+    // the call to the allocation function. CHARACTER and derived-type data
+    // stay unannotated.
+    if (annotateHeap)
+      module.walk([&](fir::AllocMemOp heap) {
+        if (heap->hasAttr(enzyme::EnzymeDialect::getTypeTreeAttrName()))
+          return;
+        Type ty = heap.getInType();
+        if (isa<fir::CharacterType>(fir::unwrapSequenceType(ty)))
+          return;
+        if (auto t = localType(ty, dl))
+          heap->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(), t->first);
+      });
 
     auto accessType = [&](Type ty) -> enzyme::TypeTreeAttr {
       if (auto ct = dyn_cast<mlir::ComplexType>(ty))
