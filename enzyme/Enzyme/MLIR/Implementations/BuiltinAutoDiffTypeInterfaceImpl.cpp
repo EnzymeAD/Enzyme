@@ -39,6 +39,14 @@ static mlir::Type batchType(mlir::Type type, int64_t width) {
     return TT.clone(shape);
   }
 
+  if (auto VT = dyn_cast<mlir::VectorType>(type)) {
+    SmallVector<int64_t> shape{width};
+    llvm::append_range(shape, VT.getShape());
+    SmallVector<bool> scalableDims{false};
+    llvm::append_range(scalableDims, VT.getScalableDims());
+    return VectorType::get(shape, VT.getElementType(), scalableDims);
+  }
+
   return RankedTensorType::get({width}, type);
 }
 
@@ -90,12 +98,13 @@ public:
   }
 };
 
-class TensorTypeInterface
-    : public AutoDiffTypeInterface::ExternalModel<TensorTypeInterface,
-                                                  TensorType> {
+template <typename ConcreteType>
+class ShapedTypeInterface
+    : public AutoDiffTypeInterface::ExternalModel<
+          ShapedTypeInterface<ConcreteType>, ConcreteType> {
 public:
   Attribute createNullAttr(Type self) const {
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     auto ET = tenType.getElementType();
 
     if (auto F = dyn_cast<FloatType>(ET)) {
@@ -113,7 +122,7 @@ public:
       APInt apvalue(IT.getWidth(), 0);
       return DenseElementsAttr::get(tenType, apvalue);
     }
-    llvm::errs() << " cannot create null value of tensor type: " << tenType
+    llvm::errs() << " cannot create null value of shaped type: " << tenType
                  << "\n";
     assert(0);
     return nullptr;
@@ -121,14 +130,14 @@ public:
   Value createNullValue(Type self, OpBuilder &builder, Location loc) const {
     auto attr = createNullAttr(self);
     assert(attr);
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     return arith::ConstantOp::create(builder, loc, tenType,
                                      cast<TypedAttr>(attr));
   }
 
   Value createAddOp(Type self, OpBuilder &builder, Location loc, Value a,
                     Value b) const {
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     auto ET = tenType.getElementType();
     auto iface = cast<AutoDiffTypeInterface>(ET);
     return iface.createAddOp(builder, loc, a, b);
@@ -136,7 +145,7 @@ public:
 
   Value createConjOp(Type self, OpBuilder &builder, Location loc,
                      Value a) const {
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     auto ET = tenType.getElementType();
     auto iface = cast<AutoDiffTypeInterface>(ET);
     auto added = iface.createConjOp(builder, loc, a);
@@ -149,7 +158,7 @@ public:
 
   bool isMutable(Type self) const {
     auto element = dyn_cast<AutoDiffTypeInterface>(
-        cast<TensorType>(self).getElementType());
+        cast<ShapedType>(self).getElementType());
     return element && element.isMutable();
   }
   LogicalResult zeroInPlace(Type self, OpBuilder &builder, Location loc,
@@ -158,7 +167,7 @@ public:
   }
 
   bool isZero(Type self, Value val) const {
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     auto ET = tenType.getElementType();
     DenseElementsAttr eAttr;
 
@@ -191,7 +200,7 @@ public:
   }
 
   int64_t getApproxSize(Type self) const {
-    auto tenType = cast<TensorType>(self);
+    auto tenType = cast<ShapedType>(self);
     auto elType = cast<AutoDiffTypeInterface>(tenType.getElementType());
     if (!elType)
       return INT64_MAX;
@@ -347,8 +356,11 @@ void mlir::enzyme::registerBuiltinDialectAutoDiffInterface(
     Float64Type::attachInterface<FloatTypeInterface<Float64Type>>(*context);
     IntegerType::attachInterface<IntegerTypeInterface<IntegerType>>(*context);
     IndexType::attachInterface<IntegerTypeInterface<IndexType>>(*context);
-    UnrankedTensorType::attachInterface<TensorTypeInterface>(*context);
-    RankedTensorType::attachInterface<TensorTypeInterface>(*context);
+    UnrankedTensorType::attachInterface<ShapedTypeInterface<TensorType>>(
+        *context);
+    RankedTensorType::attachInterface<ShapedTypeInterface<TensorType>>(
+        *context);
+    VectorType::attachInterface<ShapedTypeInterface<VectorType>>(*context);
     ComplexType::attachInterface<ComplexTypeInterface>(*context);
   });
 }

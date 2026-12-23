@@ -46,6 +46,10 @@ set(LLVM_TARGET_DEFINITIONS MathDerivatives.td)
 enzyme_tablegen(MathDerivatives.inc -gen-mlir-derivatives)
 add_public_tablegen_target(MathDerivativesIncGen)
 
+set(LLVM_TARGET_DEFINITIONS VectorDerivatives.td)
+enzyme_tablegen(VectorDerivatives.inc -gen-mlir-derivatives)
+add_public_tablegen_target(VectorDerivativesIncGen)
+
 set(LLVM_TARGET_DEFINITIONS FuncDerivatives.td)
 enzyme_tablegen(FuncDerivatives.inc -gen-mlir-derivatives)
 add_public_tablegen_target(FuncDerivativesIncGen)
@@ -71,6 +75,7 @@ add_mlir_library(
   SCFAutoDiffOpInterfaceImpl.cpp
   CFAutoDiffOpInterfaceImpl.cpp
   MathAutoDiffOpInterfaceImpl.cpp
+  VectorAutoDiffOpInterfaceImpl.cpp
   GPUAutoDiffOpInterfaceImpl.cpp
   EnzymeAutoDiffOpInterfaceImpl.cpp
   DEPENDS
@@ -88,6 +93,7 @@ add_mlir_library(
   MemRefDerivativesIncGen
   TensorDerivativesIncGen
   MathDerivativesIncGen
+  VectorDerivativesIncGen
   EnzymeDerivativesIncGen
   MLIREnzymeEnumsIncGen
   LINK_LIBS
@@ -101,4 +107,5 @@ add_mlir_library(
   MLIREnzymeAutoDiffInterface
   MLIRIR
   MLIRSCFDialect
+  MLIRVectorDialect
   MLIRLinalgDialect)
