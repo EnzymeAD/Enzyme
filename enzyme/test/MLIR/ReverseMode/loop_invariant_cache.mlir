@@ -47,7 +47,8 @@ func.func @dloop_invariant_cache(%ub0: index, %ub1: index, %x: memref<?x?xf32>, 
 // CHECK:             %[[SITOFP_0:.*]] = arith.sitofp %[[INDEX_CAST_0]] : i32 to f32
 // CHECK:             memref.store %[[SITOFP_0]], %[[ALLOCA_0]]{{\[}}%[[VAL_0]]] : memref<8xf32>
 // CHECK:           }
-// CHECK:           %[[ALLOC_0:.*]] = memref.alloc(%[[ARG0]]) : memref<?x8xf32>
+// CHECK:           %[[N:.*]] = arith.maxsi %[[ARG0]], %[[CONSTANT_2]] : index
+// CHECK:           %[[ALLOC_0:.*]] = memref.alloc(%[[N]]) : memref<?x8xf32>
 // CHECK:           scf.for %[[VAL_1:.*]] = %[[CONSTANT_2]] to %[[ARG0]] step %[[CONSTANT_1]] {
 // CHECK:             %[[SUBVIEW_0:.*]] = memref.subview %[[ALLOC_0]]{{\[}}%[[VAL_1]], 0] [1, 8] [1, 1] : memref<?x8xf32> to memref<8xf32, strided<[1], offset: ?>>
 // CHECK:             scf.for %[[VAL_2:.*]] = %[[CONSTANT_2]] to %[[CONSTANT_0]] step %[[CONSTANT_1]] {
@@ -63,12 +64,14 @@ func.func @dloop_invariant_cache(%ub0: index, %ub1: index, %x: memref<?x?xf32>, 
 // CHECK:             }
 // CHECK:           }
 // CHECK:           memref.store %[[CONSTANT_3]], %[[ALLOCA_0]]{{\[}}%[[CONSTANT_2]]] : memref<8xf32>
+// CHECK:           %[[RN:.*]] = arith.maxsi %[[ARG0]], %[[CONSTANT_2]] : index
 // CHECK:           scf.for %[[VAL_4:.*]] = %[[CONSTANT_2]] to %[[ARG0]] step %[[CONSTANT_1]] {
-// CHECK:             %[[SUBI_0:.*]] = arith.subi %[[ARG0]], %[[CONSTANT_1]] : index
+// CHECK:             %[[SUBI_0:.*]] = arith.subi %[[RN]], %[[CONSTANT_1]] : index
 // CHECK:             %[[SUBI_1:.*]] = arith.subi %[[SUBI_0]], %[[VAL_4]] : index
 // CHECK:             %[[SUBVIEW_1:.*]] = memref.subview %[[ALLOC_0]]{{\[}}%[[SUBI_1]], 0] [1, 8] [1, 1] : memref<?x8xf32> to memref<8xf32, strided<[1], offset: ?>>
+// CHECK:             %[[RM:.*]] = arith.maxsi %[[ARG1]], %[[CONSTANT_2]] : index
 // CHECK:             scf.for %[[VAL_5:.*]] = %[[CONSTANT_2]] to %[[ARG1]] step %[[CONSTANT_1]] {
-// CHECK:               %[[SUBI_2:.*]] = arith.subi %[[ARG1]], %[[CONSTANT_1]] : index
+// CHECK:               %[[SUBI_2:.*]] = arith.subi %[[RM]], %[[CONSTANT_1]] : index
 // CHECK:               %[[SUBI_3:.*]] = arith.subi %[[SUBI_2]], %[[VAL_5]] : index
 // CHECK:               %[[REMSI_1:.*]] = arith.remsi %[[SUBI_3]], %[[CONSTANT_0]] : index
 // CHECK:               %[[LOAD_3:.*]] = memref.load %[[SUBVIEW_1]]{{\[}}%[[REMSI_1]]] : memref<8xf32, strided<[1], offset: ?>>

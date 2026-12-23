@@ -39,25 +39,12 @@ namespace {
 struct ForOpEnzymeOpsRemover
     : public ForLikeEnzymeOpsRemover<ForOpEnzymeOpsRemover, scf::ForOp> {
 public:
-  // TODO: support non constant number of iteration by using unknown dimensions
   static std::optional<int64_t>
   getConstantNumberOfIterations(scf::ForOp forOp) {
-    auto lb = forOp.getLowerBound();
-    auto ub = forOp.getUpperBound();
-    auto step = forOp.getStep();
-
-    IntegerAttr lbAttr, ubAttr, stepAttr;
-    if (!matchPattern(lb, m_Constant(&lbAttr)))
+    auto count = forOp.getStaticTripCount();
+    if (!count || count->getActiveBits() > 63)
       return std::nullopt;
-    if (!matchPattern(ub, m_Constant(&ubAttr)))
-      return std::nullopt;
-    if (!matchPattern(step, m_Constant(&stepAttr)))
-      return std::nullopt;
-
-    int64_t lbI = lbAttr.getInt(), ubI = ubAttr.getInt(),
-            stepI = stepAttr.getInt();
-
-    return (ubI - lbI) / stepI;
+    return count->getZExtValue();
   }
 
   static SmallVector<IntOrValue, 1> getDimensionBounds(OpBuilder &builder,
@@ -68,9 +55,15 @@ public:
     } else {
       Value lb = forOp.getLowerBound(), ub = forOp.getUpperBound(),
             step = forOp.getStep();
-      Value diff = arith::SubIOp::create(builder, forOp->getLoc(), ub, lb);
-      Value nSteps =
-          arith::DivUIOp::create(builder, forOp->getLoc(), diff, step);
+      // Clamp empty ranges before unsigned subtraction. A final partial
+      // step still executes once and needs its own slot.
+      Location loc = forOp.getLoc();
+      Value end =
+          forOp.getUnsignedCmp()
+              ? arith::MaxUIOp::create(builder, loc, ub, lb).getResult()
+              : arith::MaxSIOp::create(builder, loc, ub, lb).getResult();
+      Value diff = arith::SubIOp::create(builder, loc, end, lb);
+      Value nSteps = arith::CeilDivUIOp::create(builder, loc, diff, step);
       return {IntOrValue(nSteps)};
     }
   }
@@ -106,15 +99,12 @@ public:
       assert(Equivalent(forOp.getStep(), otherForOp.getStep()));
 
       Location loc = forOp.getLoc();
-      // The reverse IV can be computed as (lb + ub - 1 - iv)
-      Value revIV =
-          arith::AddIOp::create(rewriter, loc, otherForOp.getLowerBound(),
-                                otherForOp.getUpperBound());
-      Value c1 = arith::ConstantOp::create(
-          rewriter, loc, IntegerAttr::get(revIV.getType(), 1));
-      revIV = arith::SubIOp::create(rewriter, loc, revIV, c1);
-      revIV = arith::SubIOp::create(rewriter, loc, revIV,
-                                    otherForOp.getBody()->getArgument(0));
+      // The tape is indexed in iterations. Recompute the original IV in
+      // the units of the forward loop, including its nonzero lower bound.
+      Value offset = arith::MulIOp::create(rewriter, loc, reversedOther.front(),
+                                           otherForOp.getStep());
+      Value revIV = arith::AddIOp::create(rewriter, loc,
+                                          otherForOp.getLowerBound(), offset);
       map.map(forOp.getBody()->getArgument(0), revIV);
     }
     return map;
@@ -125,7 +115,8 @@ public:
                                            ArrayRef<Value> operands) {
     auto newOtherForOp = scf::ForOp::create(
         rewriter, otherForOp->getLoc(), otherForOp.getLowerBound(),
-        otherForOp.getUpperBound(), otherForOp.getStep(), operands);
+        otherForOp.getUpperBound(), otherForOp.getStep(), operands,
+        /*bodyBuilder=*/nullptr, otherForOp.getUnsignedCmp());
 
     // The rebuilt loop is the same loop with extra iteration arguments, so it
     // keeps everything that was set on it. Without this, anything the caller
@@ -160,6 +151,11 @@ struct ForOpInterfaceReverse
 
   static std::optional<int64_t>
   getConstantNumberOfIterations(scf::ForOp forOp) {
+    // The static checkpoint schedule also needs the actual start and step.
+    // SCF can infer a trip count even when those are not constant.
+    if (!matchPattern(forOp.getLowerBound(), m_Constant()) ||
+        !matchPattern(forOp.getStep(), m_Constant()))
+      return std::nullopt;
     return ForOpEnzymeOpsRemover::getConstantNumberOfIterations(forOp);
   }
 
@@ -292,9 +288,10 @@ struct ForOpInterfaceReverse
   static scf::ForOp createLoopWithSameBounds(OpBuilder &builder, Location loc,
                                              scf::ForOp templateLoop,
                                              ValueRange inits) {
-    return scf::ForOp::create(builder, loc, templateLoop.getLowerBound(),
-                              templateLoop.getUpperBound(),
-                              templateLoop.getStep(), inits);
+    return scf::ForOp::create(
+        builder, loc, templateLoop.getLowerBound(),
+        templateLoop.getUpperBound(), templateLoop.getStep(), inits,
+        /*bodyBuilder=*/nullptr, templateLoop.getUnsignedCmp());
   }
 
   // start + step * (segment base + localIV): the original loop's own induction
@@ -378,8 +375,9 @@ public:
     auto end = gutils->popCache(caches[1], builder);
     auto step = gutils->popCache(caches[2], builder);
 
-    auto repFor = scf::ForOp::create(builder, forOp.getLoc(), start, end, step,
-                                     incomingGradients);
+    auto repFor = scf::ForOp::create(
+        builder, forOp.getLoc(), start, end, step, incomingGradients,
+        /*bodyBuilder=*/nullptr, forOp.getUnsignedCmp());
     preserveAttributesButCheckpointing(repFor, forOp);
 
     bool valid = true;

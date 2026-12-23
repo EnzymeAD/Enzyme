@@ -149,8 +149,10 @@ static Value ensureIndexType(Value value, OpBuilder &builder) {
   }
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointAfterValue(value);
-  return arith::IndexCastOp::create(builder, value.getLoc(),
-                                    builder.getIndexType(), value);
+  // Trip counts and normalized cache indices are nonnegative, even
+  // when the high bit is set in the loop's integer type.
+  return arith::IndexCastUIOp::create(builder, value.getLoc(),
+                                      builder.getIndexType(), value);
 }
 
 static Value traceToNonBlockArgSource(Value value) {
