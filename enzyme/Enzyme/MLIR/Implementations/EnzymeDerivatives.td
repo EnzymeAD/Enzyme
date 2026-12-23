@@ -11,7 +11,7 @@ def TransposeInversePermutation : GlobalExpr</*needsprimal*/0, /*needsshadow*/0,
   SmallVector<int64_t> invPerm(origPerm.size() + offset, 0);
   for (auto [i, d] : llvm::enumerate(origPerm))
     invPerm[d + offset] = static_cast<int64_t>(i) + offset;
-  return invPerm;
+  invPerm;
 }]>;
 
 def : MemoryIdentityOp<"enzyme", "TransposeOp", [], [0], (Op $x),

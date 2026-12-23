@@ -140,7 +140,7 @@ def SelectIfActive : StaticSelect<"!gutils->isConstantValue(imVal)">;
 
 def SelectIfComplex : StaticSelect<[{
   auto ty = imVal.getType();
-  return isa<ComplexType>(ty) ||
+  isa<ComplexType>(ty) ||
     (isa<TensorType>(ty) &&
       isa<ComplexType>(cast<TensorType>(ty).getElementType()));
 }]>;
@@ -171,7 +171,7 @@ def ResultShadowTypes : GlobalExpr</*needsprimal*/0, /*needsshadow*/0, [{
   SmallVector<Type> shadowTypes(op->getResultTypes());
   for (Type &ty : shadowTypes)
     ty = cast<AutoDiffTypeInterface>(ty).getShadowType(gutils->width);
-  return shadowTypes;
+  shadowTypes;
 }]>;
 
 def TypeOf : Operation</*primal*/0, /*shadow*/0> {
