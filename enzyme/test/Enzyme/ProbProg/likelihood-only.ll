@@ -46,30 +46,30 @@ entry:
 
 ; CHECK: define internal void @diffelikelihood_test(double* "enzyme_likelihood" %likelihood, double* %"likelihood'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = call double @normal(double 0.000000e+00, double 1.000000e+00)
-; CHECK-NEXT:   %likelihood.mu = call fast double @augmented_normal_logpdf.2(double 0.000000e+00, double 1.000000e+00, double %0)
+; CHECK-NEXT:   %[[mu:.+]] = call double @normal(double 0.000000e+00, double 1.000000e+00)
+; CHECK-NEXT:   %likelihood.mu = call fast double @augmented_normal_logpdf(double 0.000000e+00, double 1.000000e+00, double %[[mu]])
 ; CHECK-NEXT:   %log_prob_sum = load double, double* %likelihood
-; CHECK-NEXT:   %1 = fadd double %log_prob_sum, %likelihood.mu
-; CHECK-NEXT:   store double %1, double* %likelihood
-; CHECK-NEXT:   %2 = call double @normal(double %0, double 1.000000e+00)
-; CHECK-NEXT:   %likelihood.x = call fast double @augmented_normal_logpdf(double %0, double 1.000000e+00, double %2)
+; CHECK-NEXT:   %[[s1:.+]] = fadd double %log_prob_sum, %likelihood.mu
+; CHECK-NEXT:   store double %[[s1]], double* %likelihood
+; CHECK-NEXT:   %[[x:.+]] = call double @normal(double %[[mu]], double 1.000000e+00)
 ; CHECK-NEXT:   %log_prob_sum1 = load double, double* %likelihood
-; CHECK-NEXT:   %3 = fadd double %log_prob_sum1, %likelihood.x
-; CHECK-NEXT:   store double %3, double* %likelihood
 ; CHECK-NEXT:   br label %invertentry
 
 ; CHECK: invertentry:                                      ; preds = %entry
-; CHECK-NEXT:   %4 = load double, double* %"likelihood'"
+; CHECK-NEXT:   %[[dl1:.+]] = load double, double* %"likelihood'"
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"likelihood'"
-; CHECK-NEXT:   %5 = load double, double* %"likelihood'"
-; CHECK-NEXT:   %6 = fadd fast double %5, %4
-; CHECK-NEXT:   store double %6, double* %"likelihood'"
-; CHECK-NEXT:   %7 = call { double, double } @diffenormal_logpdf(double %0, double 1.000000e+00, double %2, double %4)
-; CHECK-NEXT:   %8 = load double, double* %"likelihood'"
+; CHECK-NEXT:   %[[dl2:.+]] = load double, double* %"likelihood'"
+; CHECK-NEXT:   %[[dl3:.+]] = fadd fast double %[[dl2]], %[[dl1]]
+; CHECK-NEXT:   store double %[[dl3]], double* %"likelihood'"
+; CHECK-NEXT:   %[[dx:.+]] = call { double, double, double } @diffenormal_logpdf(double %[[mu]], double 1.000000e+00, double %[[x]], double %[[dl1]])
+; CHECK-NEXT:   %[[lx:.+]] = extractvalue { double, double, double } %[[dx]], 0
+; CHECK-NEXT:   %[[s2:.+]] = fadd double %log_prob_sum1, %[[lx]]
+; CHECK-NEXT:   store double %[[s2]], double* %likelihood
+; CHECK-NEXT:   %[[dl4:.+]] = load double, double* %"likelihood'"
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"likelihood'"
-; CHECK-NEXT:   %9 = load double, double* %"likelihood'"
-; CHECK-NEXT:   %10 = fadd fast double %9, %8
-; CHECK-NEXT:   store double %10, double* %"likelihood'"
-; CHECK-NEXT:   %11 = call { double } @diffenormal_logpdf.3(double 0.000000e+00, double 1.000000e+00, double %0, double %8)
+; CHECK-NEXT:   %[[dl5:.+]] = load double, double* %"likelihood'"
+; CHECK-NEXT:   %[[dl6:.+]] = fadd fast double %[[dl5]], %[[dl4]]
+; CHECK-NEXT:   store double %[[dl6]], double* %"likelihood'"
+; CHECK-NEXT:   %[[dmu:.+]] = call { double } @diffenormal_logpdf.{{[0-9]+}}(double 0.000000e+00, double 1.000000e+00, double %[[mu]], double %[[dl4]])
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

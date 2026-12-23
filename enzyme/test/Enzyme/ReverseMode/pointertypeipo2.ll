@@ -1,6 +1,7 @@
 ; RUN: %opt < %s %newLoadEnzyme -enzyme-preopt=false -passes="enzyme,function(mem2reg,sroa,instsimplify,%simplifycfg)" -S | FileCheck %s
 
 declare void @__enzyme_autodiff(...)
+declare void @keep_split() readnone
 
 ; Function Attrs: alwaysinline norecurse nounwind uwtable
 define dso_local double @caller() local_unnamed_addr #0 {
@@ -18,6 +19,7 @@ define internal void @mv(i64* %m_dims, i64* %out) #1 {
 entry:
   %call4 = call i64 @sub(i64* nonnull %m_dims)
   store i64 %call4, i64* %out
+  call void @keep_split()
   ret void
 }
 

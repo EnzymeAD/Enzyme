@@ -10,6 +10,7 @@ declare noalias nonnull ptr addrspace(10) @julia.gc_alloc_obj(ptr, i64, ptr addr
 declare noundef nonnull ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) nocapture noundef nonnull readnone, ptr noundef nonnull readnone) local_unnamed_addr #2
 
 declare void @__enzyme_autodiff(...) local_unnamed_addr
+declare void @keep_split() memory(none)
 
 define void @dsquare(double %arg) local_unnamed_addr {
 bb:
@@ -33,6 +34,7 @@ bb:
   %i6 = addrspacecast ptr addrspace(10) %arg to ptr addrspace(11)
   %i12 = load ptr, ptr addrspace(11) %i6, align 8, !tbaa !3, !alias.scope !8, !noalias !11, !enzyme_type !16, !enzymejl_byref_BITS_VALUE !19, !enzymejl_source_type_Ptr\7BFloat64\7D !19, !enzyme_nocache !19
   %i33 = load double, ptr %i12, align 8, !tbaa !25, !alias.scope !28, !noalias !29, !enzyme_type !30, !enzymejl_byref_BITS_VALUE !19, !enzymejl_source_type_Float64 !19
+  call void @keep_split()
   ret double %i33
 }
 

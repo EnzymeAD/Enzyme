@@ -36,6 +36,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalValue.h"
@@ -46,6 +47,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/Support/ErrorHandling.h"
 #include <cmath>
+#include <optional>
 
 #if LLVM_VERSION_MAJOR >= 16
 #define private public
@@ -1725,6 +1727,55 @@ bool legalCombinedForwardReverse(
   // Check if any of the unmoved operations will make it illegal to move the
   // instruction
 
+  BasicBlock *origBB = origop->getParent();
+  std::optional<bool> origBBCanReenter;
+  auto canReenterOrigBB = [&]() {
+    if (origBBCanReenter)
+      return *origBBCanReenter;
+    bool canReenter = false;
+    if (!pred_empty(origBB)) {
+      if (gutils->OrigLI && gutils->OrigLI->getLoopFor(origBB)) {
+        canReenter = true;
+      } else {
+        allFollowersOf(origBB->getTerminator(), [&](Instruction *I) {
+          if (I->getParent() != origBB)
+            return false;
+          canReenter = true;
+          return true;
+        });
+      }
+    }
+    origBBCanReenter = canReenter;
+    return canReenter;
+  };
+  // A write already in usetree that follows reader in the same non-reentrant
+  // block moves after reader in postCreate (preserving reader -> writer),
+  // provided no later unmoved write aliases the same location (WAW).
+  auto canSkipMovedWriter = [&](Instruction *reader, Instruction *writer) {
+    if (!usetree.count(writer) || reader->getParent() != origBB ||
+        writer->getParent() != origBB || !reader->comesBefore(writer) ||
+        writer->isVolatile() || writer->isAtomic())
+      return false;
+    auto writeLoc = getWriteLocation(writer);
+    if (!writeLoc || canReenterOrigBB())
+      return false;
+    bool hasWAW = false;
+    allFollowersOf(writer, [&](Instruction *later) {
+      if (unnecessaryInstructions.count(later) || !later->mayWriteToMemory())
+        return false;
+      if (usetree.count(later) && later->getParent() == origBB &&
+          writer->comesBefore(later))
+        return false;
+      if (writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI, *writeLoc,
+                               later)) {
+        hasWAW = true;
+        return true;
+      }
+      return false;
+    });
+    return !hasWAW;
+  };
+
   for (auto inst : usetree) {
     if (!inst->mayReadFromMemory())
       continue;
@@ -1736,7 +1787,8 @@ bool legalCombinedForwardReverse(
         return false;
       if (writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                /*maybeReader*/ inst,
-                               /*maybeWriter*/ post)) {
+                               /*maybeWriter*/ post) &&
+          !canSkipMovedWriter(inst, post)) {
         if (EnzymePrintPerf) {
           if (called)
             llvm::errs() << " [mem] failed to replace function "
@@ -1756,38 +1808,42 @@ bool legalCombinedForwardReverse(
       break;
   }
 
-  allFollowersOf(origop, [&](Instruction *post) {
-    if (unnecessaryInstructions.count(post))
-      return false;
-    if (!origop->mayWriteToMemory() && !origop->mayReadFromMemory())
-      return false;
-    if (auto CI = dyn_cast<CallInst>(post)) {
-      bool noFree = false;
-      noFree |= CI->hasFnAttr(Attribute::NoFree);
-      auto called = getFunctionFromCall(CI);
-      StringRef funcName = getFuncNameFromCall(CI);
-      if (funcName == "llvm.trap")
-        noFree = true;
-      if (!noFree && called) {
-        noFree |= called->hasFnAttribute(Attribute::NoFree);
-      }
-      if (!noFree) {
-        if (EnzymePrintPerf) {
-          if (called)
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (called->getName()) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-          else
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (*calledValue) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-        }
-        legal = false;
-        return true;
-      }
-    }
+  if (!legal)
     return false;
-  });
+
+  if (llvm::any_of(usetree, [&](Instruction *I) {
+        return !unnecessaryInstructions.count(I) && I->mayReadOrWriteMemory();
+      }))
+    allFollowersOf(origop, [&](Instruction *post) {
+      if (unnecessaryInstructions.count(post))
+        return false;
+      if (auto CI = dyn_cast<CallInst>(post)) {
+        bool noFree = false;
+        noFree |= CI->hasFnAttr(Attribute::NoFree);
+        auto called = getFunctionFromCall(CI);
+        StringRef funcName = getFuncNameFromCall(CI);
+        if (funcName == "llvm.trap")
+          noFree = true;
+        if (!noFree && called) {
+          noFree |= called->hasFnAttribute(Attribute::NoFree);
+        }
+        if (!noFree) {
+          if (EnzymePrintPerf) {
+            if (called)
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (called->getName()) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+            else
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (*calledValue) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+          }
+          legal = false;
+          return true;
+        }
+      }
+      return false;
+    });
 
   if (!legal)
     return false;
