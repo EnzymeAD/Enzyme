@@ -757,6 +757,38 @@ BasicBlock *GradientUtils::isOriginal(const BasicBlock *newinst) const {
   return cast_or_null<BasicBlock>(isOriginal((const Value *)newinst));
 }
 
+/// Mark an Enzyme-emitted (non-primal) call to a pointer-free, non-strictfp,
+/// external memory-free libm function as readnone and nounwind at the call site
+/// only, leaving the callee declaration and primal calls untouched.
+static void markEmittedLibMCall(CallInst *CI) {
+  if (CI->isStrictFP() || CI->getType()->isPointerTy())
+    return;
+  for (const Value *A : CI->args())
+    if (A->getType()->isPointerTy())
+      return;
+  auto *F = getFunctionFromCall(CI);
+  if (!F || !F->empty() || F->isIntrinsic() || F->isVarArg() ||
+      F->hasFnAttribute(Attribute::StrictFP))
+    return;
+  if (!isMemFreeLibMFunction(getFuncNameFromCall(CI)))
+    return;
+  if (!CI->doesNotAccessMemory()) {
+#if LLVM_VERSION_MAJOR >= 16
+    CI->setOnlyReadsMemory();
+    CI->setOnlyWritesMemory();
+#else
+    CI->removeFnAttr(Attribute::ReadOnly);
+    CI->removeFnAttr(Attribute::WriteOnly);
+    CI->removeFnAttr(Attribute::ArgMemOnly);
+    CI->removeFnAttr(Attribute::InaccessibleMemOnly);
+    CI->removeFnAttr(Attribute::InaccessibleMemOrArgMemOnly);
+    CI->addFnAttr(Attribute::ReadNone);
+#endif
+  }
+  if (!CI->doesNotThrow())
+    CI->addFnAttr(Attribute::NoUnwind);
+}
+
 Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
                               const ValueToValueMapTy &available,
                               UnwrapMode unwrapMode, BasicBlock *scope,
@@ -1480,6 +1512,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     toreturn->setAttributes(op->getAttributes());
     toreturn->setCallingConv(op->getCallingConv());
     toreturn->setTailCallKind(op->getTailCallKind());
+    markEmittedLibMCall(toreturn);
     if (toreturn->getParent()->getParent() == op->getParent()->getParent())
       toreturn->setDebugLoc(getNewFromOriginal(op->getDebugLoc()));
     else
