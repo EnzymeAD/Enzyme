@@ -334,6 +334,34 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return false;
   }
 
+  struct ScopedSeedPublication {
+    MGradientUtilsReverse *gutils;
+    Block *body;
+    SmallVector<std::pair<Value, Value>> saved; // (original, previous or null)
+
+    ScopedSeedPublication(MGradientUtilsReverse *gutils, Block *body,
+                          const IRMapping &mapping)
+        : gutils(gutils), body(body) {
+      if (FinalClass::publishesCopiedSeeds())
+        return;
+      for (auto [oldVal, newVal] : mapping.getValueMap()) {
+        if (isDefinedInBlock(body, oldVal))
+          continue;
+        saved.emplace_back(oldVal,
+                           gutils->originalToNewFn.lookupOrNull(oldVal));
+        gutils->originalToNewFn.map(oldVal, newVal);
+      }
+    }
+    ~ScopedSeedPublication() {
+      for (auto [oldVal, prev] : saved) {
+        if (prev)
+          gutils->originalToNewFn.map(oldVal, prev);
+        else
+          gutils->originalToNewFn.erase(oldVal);
+      }
+    }
+  };
+
   static void copyBlockWithoutTerminator(OpBuilder &builder, Block *b,
                                          MGradientUtilsReverse *gutils,
                                          IRMapping &mapping) {
@@ -1232,7 +1260,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(term))) {
       if (active) {
-        gutils->addToDiffe(operand, adjArgs[revIdx], builder);
+        if (!gutils->isConstantValue(operand))
+          gutils->addToDiffe(operand, adjArgs[revIdx], builder);
         revIdx++;
       }
     }
@@ -1245,6 +1274,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
       // Same as in reversePeriodic: a cache a body op's reverse rule asks for
       // is per-step, so it is created outside the remat loop.
       SegmentCacheCreatorGuard cacheGuard(gutils, revWhile.op);
+      ScopedSeedPublication seeds(gutils, FinalClass::getBodyBlock(forOp),
+                                  mapping);
       for (auto it = first; it != last; ++it)
         valid &= gutils->Logic.visitChild(&*it, builder, gutils).succeeded();
     }
@@ -1420,7 +1451,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      if (active)
+      if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
   }
@@ -1440,7 +1471,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     for (auto &&[active, operand] : llvm::zip_equal(
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
-      if (active)
+      if (active && !gutils->isConstantValue(operand))
         gutils->zeroDiffe(operand, builder);
     }
   }
@@ -1763,7 +1794,9 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
              operandsActive, FinalClass::getCarriedTerminatorOperands(
                                  origBody->getTerminator()))) {
       if (active) {
-        gutils->addToDiffe(operand, revLoopBody->getArgument(revIdx), builder);
+        if (!gutils->isConstantValue(operand))
+          gutils->addToDiffe(operand, revLoopBody->getArgument(revIdx),
+                             builder);
         revIdx++;
       }
     }
@@ -1780,6 +1813,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
       // be created outside the replayed segment -- `revInner` is the anchor the
       // dialect gets to place it before.
       SegmentCacheCreatorGuard cacheGuard(gutils, revInner);
+      ScopedSeedPublication seeds(gutils, origBodyBlock, mapping);
       for (auto it = first; it != last; ++it) {
         Operation *o = &*it;
         valid &= gutils->Logic.visitChild(o, builder, gutils).succeeded();

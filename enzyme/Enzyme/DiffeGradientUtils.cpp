@@ -683,21 +683,12 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
       for (auto idx : idxs)
         ss << *idx << ",";
       ss << "}\n";
-      if (auto inst = dyn_cast<Instruction>(val)) {
-        EmitNoTypeError(ss.str(), *inst, this, BuilderM);
-        return addedSelects;
-      } else if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        TR.dump(ss);
-        llvm::errs() << ss.str() << "\n";
-        llvm_unreachable("Cannot deduce adding type");
-        return addedSelects;
-      }
+      // Report this at the location of the builder, which is that of the
+      // instruction being differentiated: it is what requires the add, rather
+      // than the value whose type is unknown.
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
+      return addedSelects;
     }
     assert(addingType);
     assert(addingType->isFPOrFPVectorTy());
@@ -720,22 +711,9 @@ DiffeGradientUtils::addToDiffe(Value *val, Value *dif, IRBuilder<> &BuilderM,
          << " old: " << *old << " dif: " << *dif << "\n"
          << " oldBitSize: " << oldBitSize << " newBitSize: " << newBitSize
          << "\n";
-      if (CustomErrorHandler) {
-        LLVMBuilderRef BR = startCallbackBuilder(BuilderM);
-        CustomErrorHandler(ss.str().c_str(), wrap(val), ErrorType::NoType,
-                           TR.analyzer, nullptr, BR);
-        finishCallbackBuilder(BR, BuilderM);
-        return addedSelects;
-      } else {
-        DebugLoc loc;
-        if (auto inst = dyn_cast<Instruction>(val))
-          EmitFailure("CannotDeduceType", inst->getDebugLoc(), inst, ss.str());
-        else {
-          llvm::errs() << ss.str() << "\n";
-          llvm_unreachable("Cannot deduce adding type");
-        }
-        return addedSelects;
-      }
+      EmitNoTypeError(ss.str(), *val, BuilderM.getCurrentDebugLocation(), this,
+                      BuilderM);
+      return addedSelects;
     }
 
     Value *bcold = old;
@@ -1154,6 +1132,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
      }
      */
     AtomicRMWInst::BinOp op = AtomicRMWInst::FAdd;
+    auto syncScope = getAtomicSyncScope(*newFunc->getParent());
     if (auto vt = dyn_cast<VectorType>(addingType)) {
       assert(!vt->getElementCount().isScalable());
       size_t numElems = vt->getElementCount().getKnownMinValue();
@@ -1176,8 +1155,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
             }
           }
           BuilderM.CreateAtomicRMW(op, vptr, vdif, alignv,
-                                   AtomicOrdering::Monotonic,
-                                   SyncScope::System);
+                                   AtomicOrdering::Monotonic, syncScope);
         }
       };
       applyChainRule(BuilderM, rule, dif, ptr);
@@ -1195,7 +1173,7 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(Instruction *orig,
           }
         }
         BuilderM.CreateAtomicRMW(op, ptr, dif, alignv,
-                                 AtomicOrdering::Monotonic, SyncScope::System);
+                                 AtomicOrdering::Monotonic, syncScope);
       };
       applyChainRule(BuilderM, rule, dif, ptr);
     }
@@ -1311,19 +1289,41 @@ void DiffeGradientUtils::addToInvertedPtrDiffe(
 
   assert(prediff);
 
+  const DataLayout &DL = oldFunc->getParent()->getDataLayout();
   BasicBlock *merge = nullptr;
 
   while (1) {
     unsigned nextStart = size;
 
-    auto dt = vd[{-1}];
-    for (size_t i = start; i < size; ++i) {
+    ConcreteType dt = vd[{-1}];
+    for (size_t i = start; i < size;) {
+      ConcreteType next = vd[{(int)i}];
+      if (i == start && next == BaseType::Anything) {
+        dt = next;
+        ++i;
+        continue;
+      }
       bool Legal = true;
-      dt.checkedOrIn(vd[{(int)i}], /*PointerIntSame*/ true, Legal);
+      ConcreteType tmp = dt;
+      tmp.checkedOrIn(next, /*PointerIntSame*/ true, Legal);
+      // Prevent fusion of {Anything, non-Anything} so Anything does not
+      // overwrite a known Float type in checkedOrIn.
+      if ((dt == BaseType::Anything &&
+           (next != BaseType::Anything && next.isKnown())) ||
+          (next == BaseType::Anything &&
+           (dt != BaseType::Anything && dt.isKnown())))
+        Legal = false;
       if (!Legal) {
         nextStart = i;
         break;
       }
+      dt = tmp;
+      if (Type *flt = next.isFloat())
+        i += DL.getTypeSizeInBits(flt) / 8;
+      else if (next == BaseType::Pointer)
+        i += DL.getPointerSizeInBits() / 8;
+      else
+        ++i;
     }
     if (!dt.isKnown()) {
       TR.dump();

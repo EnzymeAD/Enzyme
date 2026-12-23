@@ -53,7 +53,7 @@ define double @_take(ptr %a0, i1 %a1) {
 ; CHECK-NEXT:   br label %.lr.ph
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffe_take(ptr %a0, ptr %"a0'", i1 %a1, double %differeturn, ptr %tapeArg)
+; CHECK: define internal void @diffe_take(ptr %a0, ptr %"a0'", i1 %a1, double %differeturn, ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(8) %tapeArg)
 ; CHECK-NEXT:   tail call void @free(ptr nonnull %tapeArg)
 ; CHECK-NEXT:   br i1 %a1, label %.lr.ph, label %invert.lr.ph1.peel.next
 

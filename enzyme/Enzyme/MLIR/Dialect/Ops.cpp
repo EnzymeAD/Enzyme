@@ -697,6 +697,55 @@ void BroadcastOp::build(OpBuilder &builder, OperationState &result, Value input,
   build(builder, result, resultTy, input, shapeAttr);
 }
 
+//===----------------------------------------------------------------------===//
+// TransposeOp
+//===----------------------------------------------------------------------===//
+
+void TransposeOp::build(OpBuilder &builder, OperationState &result, Value input,
+                        ArrayRef<int64_t> permutation) {
+  auto rtt = cast<RankedTensorType>(input.getType());
+  SmallVector<int64_t> outShape;
+  outShape.reserve(permutation.size());
+  for (int64_t dim : permutation)
+    outShape.push_back(rtt.getDimSize(dim));
+  build(builder, result, rtt.clone(outShape), input,
+        builder.getDenseI64ArrayAttr(permutation));
+}
+
+OpFoldResult TransposeOp::fold(FoldAdaptor adaptor) {
+  auto isIdentity = [](ArrayRef<int64_t> perm) {
+    for (auto [idx, dim] : llvm::enumerate(perm))
+      if (dim != static_cast<int64_t>(idx))
+        return false;
+    return true;
+  };
+
+  ArrayRef<int64_t> perm = getPermutation();
+  if (isIdentity(perm) && getInput().getType() == getOutput().getType())
+    return getInput();
+
+  if (auto prev = getInput().getDefiningOp<TransposeOp>()) {
+    ArrayRef<int64_t> prevPerm = prev.getPermutation();
+    if (prevPerm.size() == perm.size()) {
+      SmallVector<int64_t> composed;
+      composed.reserve(perm.size());
+      for (int64_t d : perm) {
+        if (d < 0 || static_cast<size_t>(d) >= prevPerm.size())
+          return {};
+        composed.push_back(prevPerm[d]);
+      }
+      if (isIdentity(composed) &&
+          prev.getInput().getType() == getOutput().getType())
+        return prev.getInput();
+      getInputMutable().assign(prev.getInput());
+      setPermutationAttr(DenseI64ArrayAttr::get(getContext(), composed));
+      return getOutput();
+    }
+  }
+
+  return {};
+}
+
 /**
  *
  * Modifies activities for the AutoDiffOp.
@@ -884,13 +933,14 @@ public:
           if (dres_type_intf && !isMutable(dres_type) &&
               dres_type_intf.isZero(dres)) {
             // constnoneed
+            changed = true;
             new_act = ActivityAttr::get(rewriter.getContext(),
                                         Activity::enzyme_constnoneed);
           } else {
             in_args.push_back(dres);
             in_ty.push_back(dres_type);
           }
-          newRetActivityArgs.push_back(iattr);
+          newRetActivityArgs.push_back(new_act);
           break;
         }
       case Activity::enzyme_const:

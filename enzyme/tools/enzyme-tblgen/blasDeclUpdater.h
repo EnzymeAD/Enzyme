@@ -33,6 +33,9 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
+  os << "  const bool cublasv2 = blas.prefix == \"cublas\" && "
+        "llvm::StringRef(blas.suffix).contains(\"v2\");\n";
+  os << "  (void)cublasv2;\n";
   os << "#if LLVM_VERSION_MAJOR >= 16\n"
      << "  F->setOnlyAccessesArgMemory();\n"
      << "#else\n"
@@ -57,10 +60,10 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   DenseSet<size_t> mutableArgs = pattern.getMutableArgs();
 
   if (mutableArgs.size() == 0) {
-    // under cublas, these functions have an extra write-only return ptr
+    // under cublas v2, these functions have an extra write-only return ptr
     // argument
     if (has_active_return(name)) {
-      os << "  if (!cublas) {\n";
+      os << "  if (!cublasv2) {\n";
     }
     os << "#if LLVM_VERSION_MAJOR >= 16\n";
     os << "  F->setOnlyReadsMemory();\n";
@@ -93,7 +96,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     if (argPos == 0 && lv23)
       continue;
     auto typeOfArg = argTypeMap.lookup(argPos);
-    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData) {
+    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
+        typeOfArg == ArgType::ap) {
       os << "  "
             "argTys.push_back(llvm::isa<llvm::PointerType>(prevFT->"
             "getParamType(argTys.size())) ? "
@@ -119,8 +123,6 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   os << "  }\n";
 
   if (has_active_return(name)) {
-    os << "const bool cublasv2 = blas.prefix == "
-          "\"cublas\" && llvm::StringRef(blas.suffix).contains(\"v2\");\n";
     os << "  if (cublasv2) argTys.push_back(getUnqual(fpType));\n";
   }
 
@@ -179,7 +181,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   for (size_t argPos = 0; argPos < numArgs; argPos++) {
     auto typeOfArg = argTypeMap.lookup(argPos);
     size_t i = (lv23 ? argPos - 1 : argPos);
-    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData) {
+    if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
+        typeOfArg == ArgType::ap) {
       os << "  addFunctionNoCapture(F, " << i << " + offset);\n";
       if (mutableArgs.count(argPos) == 0) {
         // Only emit ReadOnly if the arg isn't mutable
@@ -194,9 +197,9 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   }
 
   if (has_active_return(name)) {
-    // under cublas, these functions have an extra return ptr argument
+    // under cublas v2, these functions have an extra return ptr argument
     size_t ptrRetArg = argTypeMap.size();
-    os << "  if (cublas) {\n"
+    os << "  if (cublasv2) {\n"
        << "      F->removeParamAttr(" << ptrRetArg << " + offset"
        << ", llvm::Attribute::ReadNone);\n"
        << "      if (F->getFunctionType()->getParamType(" << ptrRetArg

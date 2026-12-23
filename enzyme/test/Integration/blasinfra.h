@@ -340,6 +340,7 @@ enum class CallType {
   DOT,
   AXPY,
   LASCL,
+  GEAM,
   COPY,
   LACPY,
   MEMSET,
@@ -474,6 +475,9 @@ void printty(CallType v) {
     return;
   case CallType::LASCL:
     printf("LASCL");
+    return;
+  case CallType::GEAM:
+    printf("GEAM");
     return;
   case CallType::MEMSET:
     printf("MEMSET");
@@ -683,6 +687,37 @@ void printcall(BlasCall rcall) {
     printty(rcall.pout_arg1);
     printf(", ldb=");
     printty(rcall.iarg5);
+    printf(")");
+    return;
+  case CallType::GEAM:
+    printf("GEAM(abi=");
+    printty(rcall.abi);
+    printf(", handle=");
+    printty(rcall.handle);
+    printf(", transA=");
+    printty(rcall.targ1);
+    printf(", transB=");
+    printty(rcall.targ2);
+    printf(", M=");
+    printty(rcall.iarg1);
+    printf(", N=");
+    printty(rcall.iarg2);
+    printf(", alpha=");
+    printty(rcall.farg1);
+    printf(", A=");
+    printty(rcall.pin_arg1);
+    printf(", lda=");
+    printty(rcall.iarg4);
+    printf(", beta=");
+    printty(rcall.farg2);
+    printf(", B=");
+    printty(rcall.pin_arg2);
+    printf(", ldb=");
+    printty(rcall.iarg5);
+    printf(", C=");
+    printty(rcall.pout_arg1);
+    printf(", ldc=");
+    printty(rcall.iarg6);
     printf(")");
     return;
   case CallType::LASCL:
@@ -1685,6 +1720,34 @@ cublasDlascl(cublasHandle_t *handle, cublasOperation_t type, int KL, int KU,
                              UNUSED_TRANS});
   return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
 }
+// C = alpha * op(A) + beta * op(B). A matrix whose scalar is zero is not read.
+__attribute__((noinline)) cublasStatus_t
+cublasDgeam(cublasHandle_t *handle, cublasOperation_t transA,
+            cublasOperation_t transB, int M, int N, double *alpha, double *A,
+            int lda, double *beta, double *B, int ldb, double *C, int ldc) {
+  calls.push_back((BlasCall){ABIType::CUBLAS,
+                             handle,
+                             inDerivative,
+                             CallType::GEAM,
+                             C,
+                             A,
+                             B,
+                             *alpha,
+                             *beta,
+                             CUBLAS_LAYOUT,
+                             (char)transA,
+                             (char)transB,
+                             M,
+                             N,
+                             UNUSED_INT,
+                             lda,
+                             ldb,
+                             ldc,
+                             UNUSED_TRANS,
+                             UNUSED_TRANS,
+                             UNUSED_TRANS});
+  return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
+}
 __attribute__((noinline)) cublasStatus_t cublasDlacpy(cublasHandle_t *handle,
                                                       char uplo, int M, int N,
                                                       double *A, int lda,
@@ -2027,6 +2090,22 @@ __attribute__((noinline)) void cblas_dtrmv(char layout, char uplo, char trans,
   calls.push_back(call);
 }
 
+//  op( A )*x = b,
+__attribute__((noinline)) void cblas_dtrsv(char layout, char uplo, char trans,
+                                           char diag, int N, double *A, int lda,
+                                           double *X, int incx) {
+  (void)layout;
+  (void)uplo;
+  (void)trans;
+  (void)diag;
+  (void)N;
+  (void)A;
+  (void)lda;
+  (void)X;
+  (void)incx;
+  assert(0 && "unexpected cblas_dtrsv call");
+}
+
 //     B := alpha*op( A )*B,   or   B := alpha*B*op( A ),
 __attribute__((noinline)) void cblas_dtrmm(char layout, char side, char uplo,
                                            char trans, char diag, int M, int N,
@@ -2062,6 +2141,8 @@ __attribute__((noinline)) void cblas_dtrmm(char layout, char side, char uplo,
 //    A = L  * L**T,  if UPLO = 'L',
 __attribute__((noinline)) void cblas_dpotrf(char layout, char uplo,
                                             int N, double *A, int lda, int* info) {
+  if (info)
+    *info = 0;
   BlasCall call = {ABIType::CBLAS,
                    UNUSED_HANDLE,
                    inDerivative,
@@ -2373,7 +2454,7 @@ BlasInfo pointer_to_index(void *v, BlasInfo inputs[6]) {
   void* ptrs[3][2] = {
     {A, dA},
     {B, dB},
-    {C, dB}
+    {C, dC}
   };
 
   for (int i = 0; i < 3; i++) {
@@ -2562,6 +2643,34 @@ void checkMemory(BlasCall rcall, BlasInfo inputs[6], std::string test,
                  const vector<BlasCall> &trace) {
   switch (rcall.type) {
     return;
+  case CallType::GEAM: {
+    // C = alpha * op(A) + beta * op(B)
+    auto C = pointer_to_index(rcall.pout_arg1, inputs);
+    auto A = pointer_to_index(rcall.pin_arg1, inputs);
+    auto B = pointer_to_index(rcall.pin_arg2, inputs);
+
+    auto layout = rcall.layout;
+    auto transA = !is_normal(rcall.targ1);
+    auto transB = !is_normal(rcall.targ2);
+    auto M = rcall.iarg1;
+    auto N = rcall.iarg2;
+    auto alpha = rcall.farg1;
+    auto lda = rcall.iarg4;
+    auto beta = rcall.farg2;
+    auto ldb = rcall.iarg5;
+    auto ldc = rcall.iarg6;
+
+    // A matrix whose scalar is zero is not referenced.
+    if (alpha != 0.0)
+      checkMatrix(A, "A", layout, /*rows=*/(!transA) ? M : N,
+                  /*cols=*/(!transA) ? N : M, /*ld=*/lda, test, rcall, trace);
+    if (beta != 0.0)
+      checkMatrix(B, "B", layout, /*rows=*/(!transB) ? M : N,
+                  /*cols=*/(!transB) ? N : M, /*ld=*/ldb, test, rcall, trace);
+    checkMatrix(C, "C", layout, /*rows=*/M, /*cols=*/N, /*ld=*/ldc, test, rcall,
+                trace);
+    return;
+  }
   case CallType::LASCL: {
     auto A = pointer_to_index(rcall.pout_arg1, inputs);
 
@@ -3092,6 +3201,34 @@ void checkMemoryTrace(BlasInfo inputs[6], std::string test,
 void init() {
   inDerivative = false;
   calls.clear();
+}
+
+// The calls with which Enzyme scales the M x N matrix Y by a beta that is
+// neither zero nor one: one scal for a contiguous matrix, otherwise one per
+// column (or per row if row major). Tests that use this need dimensions that
+// fit the leading dimension, unlike the mock M, N and K above.
+void expectMatScal(char layout, int M, int N, double beta, double *Y, int ldy) {
+  bool rowMajor = layout == CblasRowMajor;
+  int inner = rowMajor ? N : M;
+  int outer = rowMajor ? M : N;
+  if (ldy == inner) {
+    cblas_dscal(inner * outer, beta, Y, 1);
+    return;
+  }
+  for (int j = 0; j < outer; j++)
+    cblas_dscal(inner, beta, Y + (size_t)j * ldy, 1);
+}
+
+// As expectMatScal, for the triangle of the N x N matrix Y selected by uplo.
+void expectTriScal(char layout, char uplo, int N, double beta, double *Y,
+                   int ldy) {
+  bool lower = uplo == 'L' || uplo == 'l';
+  bool startsAtDiag = lower != (layout == CblasRowMajor);
+  for (int j = 0; j < N; j++) {
+    int len = startsAtDiag ? N - j : j + 1;
+    int shift = startsAtDiag ? j : 0;
+    cblas_dscal(len, beta, Y + (size_t)j * ldy + shift, 1);
+  }
 }
 
 void checkTest(std::string name) {

@@ -35,7 +35,7 @@ entry:
 ; CHECK-NEXT:   ret i8* %2
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffef({} addrspace(10)* %z, {} addrspace(10)* %"z'", i8* %tapeArg)
+; CHECK: define internal void @diffef({} addrspace(10)* %z, {} addrspace(10)* %"z'", i8* noalias nocapture %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %tapeArg)
 ; CHECK-NEXT:   %0 = call token (...) @llvm.julia.gc_preserve_begin({} addrspace(10)* %z, {} addrspace(10)* %"z'")

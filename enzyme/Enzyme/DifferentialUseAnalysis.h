@@ -88,7 +88,18 @@ void pushLoopyPHIPreheader(const GradientUtils *gutils, llvm::Value *V,
                            llvm::SetVector<llvm::Value *> &Intermediates,
                            std::deque<llvm::Value *> &todo);
 
-template <QueryType VT, bool OneLevel = false>
+/// Whether `user` is a phi of a loop header which cannot be recomputed in the
+/// reverse pass, and `val` is the value an iteration of that loop computes for
+/// the next one.
+bool isBackedgeOfNonRecomputableLoopPHI(const GradientUtils *gutils,
+                                        const llvm::Instruction *user,
+                                        const llvm::Value *val);
+
+/// `CachedPHIs` denotes that the caller itself asks about (or treats as
+/// available, such as the canonical induction variable) each loop phi which
+/// cannot be recomputed in the reverse pass, and caches it or what it is needed
+/// for.
+template <QueryType VT, bool OneLevel = false, bool CachedPHIs = false>
 inline bool is_value_needed_in_reverse(
     const GradientUtils *gutils, const llvm::Value *inst, DerivativeMode mode,
     std::map<UsageKey, bool> &seen,
@@ -285,110 +296,23 @@ inline bool is_value_needed_in_reverse(
       }
     }
 
+    // With `CachedPHIs`, a loop phi which cannot be recomputed is never
+    // recomputed from `inst`, the value of its previous iteration. Do not
+    // start the query of such a phi from here: it may reach back to a query
+    // still in progress, whose inductive `false` would then be recorded for
+    // the phi.
+    bool startsLoopPHIQuery =
+        CachedPHIs && isa<PHINode>(user) && !seen.count(UsageKey(user, VT)) &&
+        isBackedgeOfNonRecomputableLoopPHI(gutils, user, inst);
+
     // If a sub user needs, we need
-    if (!OneLevel && is_value_needed_in_reverse<VT>(gutils, user, mode, seen,
-                                                    oldUnreachable)) {
+    if (!OneLevel && !startsLoopPHIQuery &&
+        is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+            gutils, user, mode, seen, oldUnreachable)) {
       if (EnzymePrintDiffUse)
         llvm::errs() << " Need: " << to_string(VT) << "(" << mode << ") of "
                      << *inst << " in reverse as sub-need " << *user << "\n";
       return seen[idx] = true;
-    }
-
-    // Anything we may try to rematerialize requires its store operands for
-    // the reverse pass.
-    if (!OneLevel) {
-      bool isStored = false;
-      // The address a store writes to (e.g. an index into the allocation
-      // loaded from memory) is only needed when the store is replayed in the
-      // reverse pass, i.e. when the allocation is rematerialized there.
-      // Stores into a backwards-only shadow rebuild their address from the
-      // shadow (is_use_directly_needed_in_reverse).
-      bool isStoredAddress = false;
-      if (auto SI = dyn_cast<StoreInst>(user)) {
-        isStored = inst == SI->getValueOperand();
-        isStoredAddress = inst == SI->getPointerOperand();
-      } else if (auto MTI = dyn_cast<MemTransferInst>(user)) {
-        isStored = inst == MTI->getSource() || inst == MTI->getLength();
-        isStoredAddress = inst == MTI->getDest();
-      } else if (auto MS = dyn_cast<MemSetInst>(user)) {
-        isStored = inst == MS->getLength() || inst == MS->getValue();
-        isStoredAddress = inst == MS->getDest();
-      } else if (auto CB = dyn_cast<CallBase>(user)) {
-        auto name = getFuncNameFromCall(CB);
-        if (isJuliaWriteBarrier(name)) {
-          auto sz = CB->arg_size();
-          // First pointer is the destination
-          for (size_t i = 1; i < sz; i++)
-            isStored |= inst == CB->getArgOperand(i);
-        }
-      }
-      if (isStored || isStoredAddress) {
-        for (auto pair : gutils->rematerializableAllocations) {
-          // If already decided to cache the whole allocation, ignore
-          if (gutils->needsCacheWholeAllocation(pair.first)) {
-            continue;
-          }
-
-          // If caching the outer allocation and have already set that this is
-          // not needed return early. This is necessary to avoid unnecessarily
-          // deciding stored values are needed if we have already decided to
-          // cache the whole allocation.
-          auto found = seen.find(std::make_pair(pair.first, QueryType::Primal));
-          if (found != seen.end() && !found->second) {
-            continue;
-          }
-
-          // Directly consider all the load uses to avoid an illegal inductive
-          // recurrence. Specifically if we're asking if the alloca is used,
-          // we'll set it to unused, then check the gep, then here we'll
-          // directly say unused by induction instead of checking the final
-          // loads.
-          if (pair.second.stores.count(user)) {
-            bool allocNeeded =
-                gutils->allocationsToBeRematerialized.count(pair.first);
-            if (allocNeeded) {
-              if (EnzymePrintDiffUse)
-                llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                             << " in reverse from rematerialized alloc "
-                             << *pair.first << "\n";
-              return seen[idx] = true;
-            }
-            // The store is not replayed if the allocation is not
-            // rematerialized, so its address is not needed.
-            if (!isStored)
-              continue;
-            for (LoadInst *L : pair.second.loads)
-              if (is_value_needed_in_reverse<VT>(gutils, L, mode, seen,
-                                                 oldUnreachable)) {
-                if (EnzymePrintDiffUse)
-                  llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                               << " in reverse as rematload " << *L << "\n";
-                return seen[idx] = true;
-              }
-            for (auto &pair : pair.second.loadLikeCalls)
-              if (is_use_directly_needed_in_reverse(
-                      gutils, pair.operand, mode, pair.loadCall, oldUnreachable,
-                      QueryType::Primal) ||
-                  is_value_needed_in_reverse<VT>(gutils, pair.loadCall, mode,
-                                                 seen, oldUnreachable)) {
-                if (EnzymePrintDiffUse)
-                  llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
-                               << " in reverse as rematloadcall "
-                               << *pair.loadCall << "\n";
-                return seen[idx] = true;
-              }
-
-            if (is_value_needed_in_reverse<VT>(gutils, pair.first, mode, seen,
-                                               oldUnreachable)) {
-              if (EnzymePrintDiffUse)
-                llvm::errs()
-                    << " Need: " << to_string(VT) << " of " << *inst
-                    << " in reverse as rematalloc " << *pair.first << "\n";
-              return seen[idx] = true;
-            }
-          }
-        }
-      }
     }
 
     // One may need to this value in the computation of loop
@@ -483,6 +407,12 @@ inline bool is_value_needed_in_reverse(
     //  not llvm runtime values
     if (isa<InsertValueInst>(user) || isa<ExtractValueInst>(user))
       primalUsedInShadowPointer = false;
+    // The shadow of a phi or select is made of the shadows of the values it
+    // chooses between, which for an active value does not involve its primal.
+    if (isa<PHINode>(user) || (isa<SelectInst>(user) &&
+                               cast<SelectInst>(user)->getCondition() != inst))
+      if (!gutils->isConstantValue(const_cast<Value *>(inst)))
+        primalUsedInShadowPointer = false;
 
     if (primalUsedInShadowPointer)
       if (!user->getType()->isVoidTy() &&
@@ -508,6 +438,104 @@ inline bool is_value_needed_in_reverse(
     assert(!inst->getType()->isTokenTy());
 
     return seen[idx] = true;
+  }
+
+  // Anything we may try to rematerialize requires its store operands for
+  // the reverse pass, including the address a store writes to. Check this
+  // after direct and regular user uses above: a store's address is derived
+  // from its allocation, so recursing to the allocation first can cycle back
+  // to `inst` while `seen[idx]` is still false and record the allocation as
+  // unneeded before a direct or regular user (such as a runtime activity check
+  // on the store) marks `inst` needed.
+  if (VT == QueryType::Primal && !OneLevel &&
+      !gutils->rematerializableAllocations.empty()) {
+    for (auto use : inst->users()) {
+      if (use == inst)
+        continue;
+      const Instruction *user = dyn_cast<Instruction>(use);
+      if (!user)
+        continue;
+
+      bool isStored = false;
+      if (auto SI = dyn_cast<StoreInst>(user)) {
+        isStored =
+            inst == SI->getValueOperand() || inst == SI->getPointerOperand();
+      } else if (auto MTI = dyn_cast<MemTransferInst>(user)) {
+        isStored = inst == MTI->getSource() || inst == MTI->getLength() ||
+                   inst == MTI->getDest();
+      } else if (auto MS = dyn_cast<MemSetInst>(user)) {
+        isStored = inst == MS->getLength() || inst == MS->getValue() ||
+                   inst == MS->getDest();
+      } else if (auto CB = dyn_cast<CallBase>(user)) {
+        auto name = getFuncNameFromCall(CB);
+        if (isJuliaWriteBarrier(name)) {
+          auto sz = CB->arg_size();
+          // First pointer is the destination
+          for (size_t i = 1; i < sz; i++)
+            isStored |= inst == CB->getArgOperand(i);
+        }
+      }
+      if (!isStored)
+        continue;
+
+      for (const auto &pair : gutils->rematerializableAllocations) {
+        if (!pair.second.stores.count(user))
+          continue;
+
+        // If already decided to cache the whole allocation, ignore
+        if (gutils->needsCacheWholeAllocation(pair.first)) {
+          continue;
+        }
+
+        // If the min cut already decided that this allocation is not needed
+        // in the reverse pass, its stores are not replayed. This must be
+        // read from the decision itself and not from `seen`: an allocation
+        // whose query is still in progress is also unneeded in `seen`, but
+        // only as the inductive assumption. Skipping the allocation then
+        // would record the address of a store into it (which is derived
+        // from the allocation, so reached from its users) as unneeded, and
+        // that answer would outlive the assumption once a load is found to
+        // need the allocation.
+        if (auto AI = dyn_cast<Instruction>(pair.first))
+          if (gutils->unnecessaryIntermediates.count(AI)) {
+            continue;
+          }
+
+        // Directly consider all the load uses to avoid an illegal inductive
+        // recurrence. Specifically if we're asking if the alloca is used,
+        // we'll set it to unused, then check the gep, then here we'll
+        // directly say unused by induction instead of checking the final
+        // loads.
+        for (LoadInst *L : pair.second.loads)
+          if (is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                  gutils, L, mode, seen, oldUnreachable)) {
+            if (EnzymePrintDiffUse)
+              llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                           << " in reverse as rematload " << *L << '\n';
+            return seen[idx] = true;
+          }
+        for (const auto &lpair : pair.second.loadLikeCalls)
+          if (is_use_directly_needed_in_reverse(gutils, lpair.operand, mode,
+                                                lpair.loadCall, oldUnreachable,
+                                                QueryType::Primal) ||
+              is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                  gutils, lpair.loadCall, mode, seen, oldUnreachable)) {
+            if (EnzymePrintDiffUse)
+              llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                           << " in reverse as rematloadcall " << *lpair.loadCall
+                           << '\n';
+            return seen[idx] = true;
+          }
+
+        if (is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
+                gutils, pair.first, mode, seen, oldUnreachable)) {
+          if (EnzymePrintDiffUse)
+            llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                         << " in reverse as rematalloc " << *pair.first << '\n';
+          return seen[idx] = true;
+        }
+      }
+    }
   }
   return false;
 }

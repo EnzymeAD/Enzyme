@@ -72,7 +72,7 @@ define void @top_shadow_scalar_tape(ptr %x, ptr %buf, ptr %out) {
 entry:
   call void @callee_shadow_scalar_tape(ptr %x, ptr %buf, ptr %out)
   %y = load double, ptr %out, align 8
-  %res = fmul double %y, 3.000000e+00
+  %res = fmul double %y, %y
   store double %res, ptr %out, align 8
   ret void
 }
@@ -97,7 +97,7 @@ define void @top_shadow_struct_tape(ptr %x, ptr %buf1, ptr %buf2, ptr %out) {
 entry:
   call void @callee_shadow_struct_tape(ptr %x, ptr %buf1, ptr %buf2, ptr %out)
   %y = load double, ptr %out, align 8
-  %res = fmul double %y, 2.000000e+00
+  %res = fmul double %y, %y
   store double %res, ptr %out, align 8
   ret void
 }
@@ -190,7 +190,7 @@ entry:
   %r1 = load double, ptr %dx, align 8
   call i32 (ptr, ...) @printf(ptr @.str, double %r1)
 
-  ; Case 2: out = 3 * (x * w) at x = 4, w = 5 => dx = 15.0
+  ; Case 2: out = (x * w)^2 at x = 4, w = 5 => dx = 200.0
   store double 4.000000e+00, ptr %x, align 8
   store double 0.000000e+00, ptr %dx, align 8
   store double 5.000000e+00, ptr %buf1, align 8
@@ -200,7 +200,7 @@ entry:
   %r2 = load double, ptr %dx, align 8
   call i32 (ptr, ...) @printf(ptr @.str, double %r2)
 
-  ; Case 3: out = 2 * (x * w1 * w2) at x = 3, w1 = 5, w2 = 7 => dx = 70.0
+  ; Case 3: out = (x * w1 * w2)^2 at x = 3, w1 = 5, w2 = 7 => dx = 7350.0
   store double 3.000000e+00, ptr %x, align 8
   store double 0.000000e+00, ptr %dx, align 8
   store double 5.000000e+00, ptr %buf1, align 8
@@ -295,8 +295,8 @@ entry:
 ; CHECK: store double {{.*}}, ptr %[[RDX6]]
 
 ; EVAL: 24.0
-; EVAL-NEXT: 15.0
-; EVAL-NEXT: 70.0
+; EVAL-NEXT: 200.0
+; EVAL-NEXT: 7350.0
 ; EVAL-NEXT: 80.0
 ; EVAL-NEXT: 150.0
 ; EVAL-NEXT: 196.0

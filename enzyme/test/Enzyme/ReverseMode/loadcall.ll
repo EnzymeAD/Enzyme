@@ -68,7 +68,7 @@ attributes #4 = { nounwind }
 !8 = !{!9, !9, i64 0}
 !9 = !{!"any pointer", !4, i64 0}
 
-; CHECK: define internal void @diffebad(double* %a, double* %"a'", double %differeturn, i8* %tapeArg)
+; CHECK: define internal void @diffebad(double* {{(readnone )?}}%a, double* {{(readnone )?}}%"a'", double %differeturn, i8* noalias nocapture dereferenceable(8) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to double**
 ; CHECK-NEXT:   %[[callp:.+]] = load double*, double** %0{{(, align 8)?}}, !enzyme_mustcache !

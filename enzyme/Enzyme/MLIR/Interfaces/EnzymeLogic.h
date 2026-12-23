@@ -49,6 +49,10 @@ template <> struct ConcreteTypeTraits<mlir::Type> {
   static bool less(mlir::Type A, mlir::Type B) {
     return A.getAsOpaquePointer() < B.getAsOpaquePointer();
   }
+
+  static void reportInternalError(llvm::StringRef Msg) {
+    llvm::report_fatal_error(Msg, /*gen_crash_diag=*/false);
+  }
 };
 
 template <> struct TypeTreeTraits<mlir::Type> {
@@ -83,6 +87,10 @@ template <> struct TypeTreeTraits<mlir::Type> {
     else
       llvm::errs() << Msg << "\n";
   }
+
+  static void reportInternalError(llvm::StringRef Msg) {
+    llvm::report_fatal_error(Msg, /*gen_crash_diag=*/false);
+  }
 };
 
 namespace mlir {
@@ -91,6 +99,17 @@ namespace enzyme {
 using MConcreteType = GenericConcreteType<mlir::Type>;
 
 using MTypeTree = GenericTypeTree<mlir::Type>;
+
+/// The type tree of a pointer to data of type tree `pointee`.
+MTypeTree pointerTo(MTypeTree pointee);
+
+/// The type tree of `type` at every offset.
+MTypeTree everywhere(MConcreteType type);
+
+class TypeTreeAttr;
+
+/// The #enzyme.type_tree attribute holding `tree`, or null if `tree` is empty.
+TypeTreeAttr getTypeTreeAttr(MLIRContext *context, const MTypeTree &tree);
 
 // The MLIR counterpart of TypeResults. There is no type analysis behind it.
 class MTypeResults {
@@ -103,6 +122,8 @@ public:
 
   MConcreteType firstPointer(size_t num, Value val, bool errIfNotFound = true,
                              bool pointerIntSame = false) const;
+
+  bool anyPointer(Value val) const;
 };
 
 class MEnzymeLogic {

@@ -94,14 +94,21 @@ static void scal2Tests() {
 
   init();
 
+  // The derivative with respect to alpha needs the A that scal was given,
+  // which is copied before scal overwrites it.
+  assert(foundCalls.size() > 2);
+  double *A_cache = (double *)foundCalls[0].pout_arg1;
+  cublasDcopy(handle, N, A, incA, A_cache, 1);
+  inputs[4] = BlasInfo(A_cache, N, 1);
+
   my_dscal_v2(handle, N, alpha, A, incA);
 
   inDerivative = true;
 
-  double *dalpha = (double *)foundCalls[1].pout_arg1;
+  double *dalpha = (double *)foundCalls[2].pout_arg1;
   inputs[3] = BlasInfo(dalpha, 1, 1);
 
-  cublasDdot_v2(handle, N, A, incA, dA, incA, dalpha);
+  cublasDdot_v2(handle, N, A_cache, 1, dA, incA, dalpha);
   cublasDscal_v2(handle, N, &alpha, dA, incA);
 
   checkTest(Test);
@@ -445,10 +452,11 @@ static void gemmTests() {
             transB_bool ? dC : A, transB_bool ? incC : lda,
             transB_bool ? A : dC, transB_bool ? lda : incC, 1.0, dB, incB);
 
-        // TODO we are currently faking support here, this needs to be actually implemented
-        double c10 = 1.0;
-        cublasDlascl(handle, (cublasOperation_t)2, 0, 0, &c10, &beta, M, N,
-                     dC, incC, 0);
+        // dC *= beta. geam does not read a matrix whose scalar is zero.
+        double c0 = 0.0;
+        cublasDgeam(handle, cublasOperation_t::CUBLAS_OP_N,
+                    cublasOperation_t::CUBLAS_OP_N, M, N, &c0, dC, incC, &beta,
+                    dC, incC, dC, incC);
 
         checkTest(Test);
 

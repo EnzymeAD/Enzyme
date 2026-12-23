@@ -90,7 +90,8 @@ struct AffineAtomicRMWOpInterfaceReverse
       setDerivativeFastMath(enzyme::AffineAtomicRMWOp::create(
           builder, rmwOp.getLoc(), gradient.getType(),
           arith::AtomicRMWKind::addf, rmwOp.getOrdering(), gradient,
-          memrefGradient, retrievedArguments, rmwOp.getMap(), alignAttr));
+          memrefGradient, retrievedArguments, rmwOp.getMap(), alignAttr,
+          arith::FastMathFlags::none, rmwOp.getIgnoreDenormalMode()));
     }
 
     return success();
@@ -162,8 +163,30 @@ struct AffineAtomicRMWOpForwardInterface
         arith::AtomicRMWKind::addf, rmwOp.getOrdering(), shadowVal,
         shadowMemref, shadowIndices, rmwOp.getMap(), rmwOp.getAlignmentAttr());
     shadowOp->setAttr("fastmath", newOp.getFastmathAttr());
+    shadowOp.setIgnoreDenormalMode(rmwOp.getIgnoreDenormalMode());
     if (!gutils->isConstantValue(rmwOp.getResult()))
       gutils->setDiffe(rmwOp.getResult(), shadowOp.getResult(), builder);
+    return success();
+  }
+};
+
+struct EnzymeTransposeOpBatchInterface
+    : public BatchOpInterface::ExternalModel<EnzymeTransposeOpBatchInterface,
+                                             enzyme::TransposeOp> {
+  LogicalResult createBatch(Operation *src, OpBuilder &builder,
+                            IRMapping &mapper,
+                            ArrayRef<int64_t> batchSizes) const {
+    auto transOp = cast<enzyme::TransposeOp>(src);
+    int64_t numBatchDims = static_cast<int64_t>(batchSizes.size());
+    SmallVector<int64_t> perm;
+    perm.reserve(numBatchDims + transOp.getPermutation().size());
+    for (int64_t i = 0; i < numBatchDims; ++i)
+      perm.push_back(i);
+    for (int64_t d : transOp.getPermutation())
+      perm.push_back(d + numBatchDims);
+    auto newTrans = enzyme::TransposeOp::create(
+        builder, transOp.getLoc(), mapper.lookup(transOp.getInput()), perm);
+    mapper.map(transOp.getOutput(), newTrans.getOutput());
     return success();
   }
 };
@@ -180,5 +203,7 @@ void mlir::enzyme::registerEnzymeDialectAutoDiffInterface(
         AffineAtomicRMWOpInterfaceReverse>(*context);
     enzyme::AffineAtomicRMWOp::attachInterface<
         AffineAtomicRMWOpForwardInterface>(*context);
+    enzyme::TransposeOp::attachInterface<EnzymeTransposeOpBatchInterface>(
+        *context);
   });
 }

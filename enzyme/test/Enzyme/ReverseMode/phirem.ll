@@ -71,7 +71,7 @@ pass14:
 ; CHECK-NEXT:   ret { i8*, double } %5
 ; CHECK-NEXT: }
 
-; CHECK: define internal { double } @diffef(double %x, i64 %v, double %differeturn, i8* %tapeArg)
+; CHECK: define internal { double } @diffef(double %x, i64 %v, double %differeturn, i8* noalias nocapture dereferenceable(16) %tapeArg)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %0 = bitcast i8* %tapeArg to { i8*, double }*
 ; CHECK-NEXT:   %truetape = load { i8*, double }, { i8*, double }* %0, align 8

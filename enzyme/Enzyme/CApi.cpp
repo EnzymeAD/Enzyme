@@ -83,7 +83,7 @@ EnzymeAugmentedReturnPtr ewrap(const AugmentedReturn &AR) {
 }
 
 ConcreteType eunwrap(CConcreteType CDT, llvm::LLVMContext &ctx) {
-  switch (CDT) {
+  switch (static_cast<int>(CDT)) {
   case DT_Anything:
     return BaseType::Anything;
   case DT_Integer:
@@ -104,8 +104,14 @@ ConcreteType eunwrap(CConcreteType CDT, llvm::LLVMContext &ctx) {
     return ConcreteType(llvm::Type::getFP128Ty(ctx));
   case DT_Unknown:
     return BaseType::Unknown;
+  default:
+    break;
   }
-  llvm_unreachable("Unknown concrete type to unwrap");
+  std::string Str;
+  llvm::raw_string_ostream SS(Str);
+  SS << "Unknown concrete type to unwrap: " << static_cast<int>(CDT);
+  TypeTreeTraits<llvm::Type *>::reportInternalError(SS.str());
+  return BaseType::Unknown;
 }
 
 std::vector<int> eunwrap(IntList IL) {
@@ -149,10 +155,14 @@ CConcreteType ewrap(const ConcreteType &CT) {
     case BaseType::Unknown:
       return DT_Unknown;
     case BaseType::Float:
-      llvm_unreachable("Illegal conversion of concretetype");
+      break;
     }
   }
-  llvm_unreachable("Illegal conversion of concretetype");
+  std::string Str;
+  llvm::raw_string_ostream SS(Str);
+  SS << "Illegal conversion of ConcreteType to CConcreteType: " << CT.str();
+  TypeTreeTraits<llvm::Type *>::reportInternalError(SS.str());
+  return DT_Unknown;
 }
 
 IntList ewrap(const std::vector<int> &offsets) {
@@ -400,7 +410,8 @@ void EnzymeRegisterCallHandler(const char *Name,
   };
 }
 
-void EnzymeRegisterFwdCallHandler(char *Name, CustomFunctionForward FwdHandle) {
+void EnzymeRegisterFwdCallHandler(const char *Name,
+                                  CustomFunctionForward FwdHandle) {
   auto &pair = customFwdCallHandlers[Name];
   pair = [=](IRBuilder<> &B, CallInst *CI, GradientUtils &gutils,
              Value *&normalReturn, Value *&shadowReturn) -> bool {

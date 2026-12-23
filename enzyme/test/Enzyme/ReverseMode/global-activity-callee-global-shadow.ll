@@ -1,8 +1,10 @@
 ; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify)" -enzyme-global-activity=1 -S | FileCheck %s; fi
 
-; Under global activity, @f writes @g and its callee @leaf reads it. Both
-; derivatives must use the same shadow global: a zeroed local shadow in
-; @diffeleaf would drop the adjoint that @diffef reads from @g_shadow.
+; Under global activity, @f writes @g and its callee @leaf reads it.
+; @diffeleaf is created first, with a zeroed local shadow of @g, since @leaf
+; makes no calls. When @diffef then creates @g_shadow, the local shadow and
+; its zeroing are replaced, so @diffeleaf accumulates into @g_shadow, from
+; which @diffef reads the adjoint.
 
 @g = internal global [2 x double] zeroinitializer, align 8, !enzyme_type !0
 
@@ -42,6 +44,7 @@ entry:
 
 ; CHECK: define internal void @diffeleaf(double %differeturn)
 ; CHECK-NOT: alloca
+; CHECK-NOT: llvm.memset
 ; CHECK: invertentry:
 ; CHECK-NEXT:   %[[M0:.+]] = fmul fast double %differeturn, %l
 ; CHECK-NEXT:   %[[M1:.+]] = fmul fast double %differeturn, %l

@@ -55,24 +55,20 @@ attributes #3 = { readnone }
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[dimsipge:.+]] = getelementptr inbounds %Type, %Type* %"evaluator.i.i'", i64 0, i32 1
 ; CHECK-NEXT:   %dims = getelementptr inbounds %Type, %Type* %evaluator.i.i, i64 0, i32 1
-; CHECK-NEXT:   %call = call i64 @augmented_total(i64* nonnull %dims, i64* nonnull %[[dimsipge]])
-; CHECK-NEXT:   %flt = uitofp i64 %call to float
 ; CHECK-NEXT:   %[[dataipge:.+]] = getelementptr inbounds %Type, %Type* %"evaluator.i.i'", i64 0, i32 0
 ; CHECK-NEXT:   %data = getelementptr inbounds %Type, %Type* %evaluator.i.i, i64 0, i32 0
-; CHECK-NEXT:   store float %flt, float* %data, align 4
 ; CHECK-NEXT:   store float 0.000000e+00, float* %[[dataipge]], align 4
-; CHECK-NEXT:   call void @diffetotal(i64* nonnull %dims, i64* nonnull %[[dimsipge]])
+; CHECK-NEXT:   %[[dtot:.+]] = call { i64 } @diffetotal(i64* nonnull %dims, i64* nonnull %[[dimsipge]])
+; CHECK-NEXT:   %[[call:.+]] = extractvalue { i64 } %[[dtot]], 0
+; CHECK-NEXT:   %flt = uitofp i64 %[[call]] to float
+; CHECK-NEXT:   store float %flt, float* %data, align 4
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
-; CHECK: define internal i64 @augmented_total(i64* %this, i64* %"this'")
+; CHECK: define internal { i64 } @diffetotal(i64* %this, i64* %"this'")
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %loaded = load i64, i64* %this, align 4
 ; CHECK-NEXT:   %mcall = tail call i64 @meta(i64 %loaded)
-; CHECK-NEXT:   ret i64 %mcall
-; CHECK-NEXT: }
-
-; CHECK: define internal void @diffetotal(i64* %this, i64* %"this'")
-; CHECK-NEXT: entry:
-; CHECK-NEXT:   ret void
+; CHECK-NEXT:   %[[ret:.+]] = insertvalue { i64 } undef, i64 %mcall, 0
+; CHECK-NEXT:   ret { i64 } %[[ret]]
 ; CHECK-NEXT: }

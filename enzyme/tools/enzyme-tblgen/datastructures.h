@@ -138,6 +138,8 @@ public:
   ArrayRef<SMLoc> getLoc() const;
   ArgType getTypeOfArg(StringRef name) const;
   const DagInit *getDuals() const;
+  bool cacheAfterPrimal() const;
+  bool reverseRuleOrder() const;
 };
 
 #endif

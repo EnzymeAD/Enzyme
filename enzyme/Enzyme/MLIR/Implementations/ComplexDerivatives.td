@@ -7,6 +7,19 @@ def : MLIRDerivative<"complex", "AddOp", (Op $x, $y),
                     ]
                   >;
 
+def : MLIRDerivative<"complex", "SubOp", (Op $x, $y),
+                    [
+                      (DiffeRet),
+                      (ComplexNeg(DiffeRet)),
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "NegOp", (Op $x),
+                    [
+                      (ComplexNeg (DiffeRet))
+                    ]
+                  >;
+
 def : MLIRDerivative<"complex", "MulOp", (Op $x, $y),
                     [
                       (CheckedComplexMul (DiffeRet), $y),
@@ -214,4 +227,18 @@ def : MLIRDerivative<"complex", "Log1pOp", (Op $x),
                         (DiffeRet),
                         (ComplexAdd $x, (ComplexConstant<"1"> $x)))
                     ]
+                  >;
+
+def : MLIRDerivative<"complex", "AbsOp", (Op $x),
+                    [
+                      (ComplexCreate
+                        (TypeOf $x),
+                        (MulF (DiffeRet), (ComplexRe (ComplexSign $x):$s)),
+                        (NegF (MulF (DiffeRet), (ComplexIm $s)))
+                      )
+                    ],
+                    (AddF
+                      (MulF (ComplexRe (Shadow $x)), (ComplexRe (ComplexSign $x):$s)),
+                      (MulF (ComplexIm (Shadow $x)), (ComplexIm $s))
+                    )
                   >;

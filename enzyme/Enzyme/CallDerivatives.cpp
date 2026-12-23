@@ -25,6 +25,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AdjointGenerator.h"
+#include "CApi.h"
 #include "FlangRuntime.h"
 
 using namespace llvm;
@@ -2679,9 +2680,9 @@ bool AdjointGenerator::handleKnownCallDerivatives(
   }
 
   if (funcName == "printf" || funcName == "puts" ||
-      startsWith(funcName, "_ZN3std2io5stdio6_print") ||
-      startsWith(funcName, "_ZN4core3fmt")) {
-    if (Mode == DerivativeMode::ReverseModeGradient) {
+      isRustPrintFunction(funcName) || isRustFmtFunction(funcName)) {
+    if (Mode == DerivativeMode::ReverseModeGradient ||
+        Mode == DerivativeMode::ForwardModeSplit) {
       eraseIfUnused(call, /*erase*/ true, /*check*/ false);
     }
     return true;
@@ -3411,7 +3412,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             gutils->populateSeenFromKnownRecompute();
         bool backwardsShadow = false;
         bool forwardsShadow = true;
-        for (auto pair : gutils->backwardsOnlyShadows) {
+        for (const auto &pair : gutils->backwardsOnlyShadows) {
           if (pair.second.stores.count(&call)) {
             backwardsShadow = true;
             forwardsShadow = pair.second.primalInitialize;
@@ -3631,6 +3632,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
               inLoop = true;
           }
         }
+        // The shadow of a garbage collected allocation is never freed, so there
+        // is no need to keep it for the reverse pass to free it. Like the
+        // shadow of a load, it is only kept for a pass which uses it, where the
+        // augmented forward pass decides for the reverse pass.
+        bool isGCAlloc = isGCAllocationFunction(funcName);
+        bool cacheShadow = !backwardsShadow;
+        if (cacheShadow && isGCAlloc) {
+          if (Mode == DerivativeMode::ReverseModePrimal)
+            gutils->getReturnDiffeType(&call, nullptr, &cacheShadow,
+                                       DerivativeMode::ReverseModeGradient);
+          else if (Mode != DerivativeMode::ReverseModeCombined)
+            cacheShadow = shadowReturnUsed;
+        }
         {
 
           if (!forwardsShadow) {
@@ -3652,6 +3666,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                 isAlloca = true;
               goto endAnti;
             }
+          }
+          // The shadow is not on the tape and this pass does not use it.
+          if (!backwardsShadow && !cacheShadow &&
+              Mode != DerivativeMode::ReverseModePrimal) {
+            Value *replacement = getUndefinedValueForType(
+                *gutils->oldFunc->getParent(), placeholder->getType());
+            gutils->replaceAWithB(placeholder, replacement);
+            gutils->invertedPointers.erase(found);
+            gutils->invertedPointers.insert(
+                std::make_pair(&call, InvertedPointerVH(gutils, replacement)));
+            gutils->erase(placeholder);
+            anti = replacement;
+            goto endAnti;
           }
           placeholder->setName("");
           if (shadowHandlers.find(funcName) != shadowHandlers.end()) {
@@ -3679,7 +3706,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             if (auto inst = dyn_cast<Instruction>(anti))
               bb.SetInsertPoint(inst);
 
-            if (!backwardsShadow)
+            if (cacheShadow)
               anti = gutils->cacheForReverse(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
           } else {
@@ -3767,10 +3794,10 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             gutils->replaceAWithB(placeholder, anti);
             gutils->erase(placeholder);
 
-            if (!backwardsShadow)
+            if (cacheShadow)
               anti = gutils->cacheForReverse(
                   bb, anti, getIndex(&call, CacheType::Shadow, BuilderZ));
-            else {
+            else if (backwardsShadow) {
               if (auto MD = hasMetadata(&call, "enzyme_fromstack")) {
                 isAlloca = true;
                 bb.SetInsertPoint(cast<Instruction>(anti));
@@ -3882,7 +3909,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         if (((Mode == DerivativeMode::ReverseModeCombined && shouldFree()) ||
              (Mode == DerivativeMode::ReverseModeGradient && shouldFree()) ||
              (Mode == DerivativeMode::ForwardModeSplit && shouldFree())) &&
-            !isAlloca) {
+            !isAlloca && !isGCAlloc) {
           IRBuilder<> Builder2(&call);
           getReverseBuilder(Builder2);
           assert(anti);
@@ -3900,24 +3927,31 @@ bool AdjointGenerator::handleKnownCallDerivatives(
             if (CI) {
               CI->addAttributeAtIndex(AttributeList::FirstArgIndex,
                                       Attribute::NonNull);
-              bool combined = Mode == DerivativeMode::ReverseModeCombined;
+              // Only pair enzyme_cache_alloc with the free when the shadow
+              // allocation is created in this function; otherwise anti is a
+              // tape value or placeholder and must not be extracted into the
+              // reverse block.
+              Value *anti_i = nullptr;
+              if (Mode == DerivativeMode::ReverseModeCombined ||
+                  backwardsShadow) {
+                unsigned lane = static_cast<unsigned>(i);
+                anti_i = gutils->getWidth() == 1
+                             ? anti
+                             : GradientUtils::extractMeta(
+                                   Builder2, anti, ArrayRef<unsigned>(lane), "",
+                                   /*fallback=*/false);
+              }
+              auto *anti_call = dyn_cast_or_null<CallInst>(anti_i);
               auto ident = MDNode::getDistinct(
                   CI->getContext(),
                   {ConstantAsMetadata::get(
-                      combined ? ConstantInt::getTrue(CI->getContext())
-                               : ConstantInt::getFalse(CI->getContext()))});
-              Value *anti_i =
-                  gutils->getWidth() == 1
-                      ? anti
-                      : GradientUtils::extractMeta(Builder2, anti, i);
-              // In split mode the shadow allocation comes out of the tape. If
-              // it is the only value on the tape, it is the tape argument.
-              if (auto anti_inst = dyn_cast<Instruction>(anti_i)) {
-                anti_inst->setMetadata("enzyme_cache_alloc",
+                      anti_call ? ConstantInt::getTrue(CI->getContext())
+                                : ConstantInt::getFalse(CI->getContext()))});
+              if (anti_call)
+                anti_call->setMetadata("enzyme_cache_alloc",
                                        MDNode::get(CI->getContext(), {ident}));
-                CI->setMetadata("enzyme_cache_free",
-                                MDNode::get(CI->getContext(), {ident}));
-              }
+              CI->setMetadata("enzyme_cache_free",
+                              MDNode::get(CI->getContext(), {ident}));
             }
           }
         }
@@ -4119,8 +4153,14 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // allocation (but not always the other way around.
           if (AllocationLoop)
             assert(found->second.LI);
+          // In the reverse function of split mode, an allocation within a
+          // loop only exists in the rematerialized loop, unless the replay of
+          // the forward pass loads from it.
+          bool onlyInRematerializedLoop =
+              Mode == DerivativeMode::ReverseModeGradient && AllocationLoop &&
+              !isRematerializationUsedInForwardReplay(&call);
           if (auto MD = hasMetadata(&call, "enzyme_fromstack")) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop) {
+            if (onlyInRematerializedLoop) {
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             } else {
@@ -4132,7 +4172,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           // No need to free GC.
           if (EnzymeJuliaAddrLoad && isa<PointerType>(call.getType()) &&
               cast<PointerType>(call.getType())->getAddressSpace() == 10) {
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (onlyInRematerializedLoop)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4153,14 +4193,19 @@ bool AdjointGenerator::handleKnownCallDerivatives(
                   freecall->getContext(),
                   {ConstantAsMetadata::get(
                       ConstantInt::getTrue(freecall->getContext()))});
-              newCall->setMetadata(
-                  "enzyme_cache_alloc",
-                  MDNode::get(freecall->getContext(), {ident}));
+              // If the allocation is preserved in the replay of the forward
+              // pass, it is freed there, and this instead frees the distinct
+              // allocation made by the rematerialized loop.
+              if (!(Mode == DerivativeMode::ReverseModeGradient &&
+                    AllocationLoop && !onlyInRematerializedLoop))
+                newCall->setMetadata(
+                    "enzyme_cache_alloc",
+                    MDNode::get(freecall->getContext(), {ident}));
               freecall->setMetadata(
                   "enzyme_cache_free",
                   MDNode::get(freecall->getContext(), {ident}));
             }
-            if (Mode == DerivativeMode::ReverseModeGradient && AllocationLoop)
+            if (onlyInRematerializedLoop)
               gutils->rematerializedPrimalOrShadowAllocations.push_back(
                   newCall);
             return true;
@@ -4435,7 +4480,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
 
     bool backwardsShadow = false;
     bool forwardsShadow = true;
-    for (auto pair : gutils->backwardsOnlyShadows) {
+    for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&call)) {
         backwardsShadow = true;
         forwardsShadow = pair.second.primalInitialize;
@@ -4865,13 +4910,35 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     }
     auto callval = call.getCalledOperand();
 
-    for (auto rmat : gutils->backwardsOnlyShadows) {
-      if (gutils->allocationsToBeRematerialized.count(rmat.first) &&
-          rmat.second.frees.count(&call)) {
+    for (const auto &rmat : gutils->backwardsOnlyShadows) {
+      if (rmat.second.frees.count(&call)) {
+        // The forward pass of split mode has its own copy of a shadow which
+        // the primal initializes: the reverse pass creates another, so
+        // nothing hands this one to it. Free it along with the primal,
+        // whether or not the primal itself is rematerialized.
         bool shouldFree = false;
         if (rmat.second.primalInitialize) {
           if (Mode == DerivativeMode::ReverseModePrimal)
             shouldFree = true;
+        }
+
+        // A call that may free several allocations, e.g. through a phi, frees
+        // the shadow of whichever it is given. That is only the forward
+        // pass's to free if it owns the shadow of each of them.
+        if (shouldFree) {
+          SmallVector<const Value *, 2> objects;
+          getUnderlyingObjects(call.getArgOperand(0), objects);
+          for (auto obj : objects) {
+            if (isa<ConstantPointerNull>(obj))
+              continue;
+            auto found =
+                gutils->backwardsOnlyShadows.find(const_cast<Value *>(obj));
+            if (found == gutils->backwardsOnlyShadows.end() ||
+                !found->second.primalInitialize) {
+              shouldFree = false;
+              break;
+            }
+          }
         }
 
         if (shouldFree) {
@@ -4880,10 +4947,20 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           auto origfree = call.getArgOperand(0);
           auto tofree = gutils->invertPointerM(origfree, Builder2);
           if (tofree != origfree) {
-            SmallVector<Value *, 2> args = {tofree};
-            CallInst *CI =
-                Builder2.CreateCall(call.getFunctionType(), callval, args);
-            CI->setAttributes(call.getAttributes());
+            // Any further arguments, e.g. the size of a sized delete, are
+            // those of the primal.
+            auto rule = [&](Value *tofree) {
+              SmallVector<Value *, 2> args = {tofree};
+              for (size_t i = 1; i < call.arg_size(); i++)
+                args.push_back(
+                    gutils->getNewFromOriginal(call.getArgOperand(i)));
+              CallInst *CI =
+                  Builder2.CreateCall(call.getFunctionType(), callval, args);
+              CI->setAttributes(call.getAttributes());
+              CI->setCallingConv(call.getCallingConv());
+              CI->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+            };
+            applyChainRule(Builder2, rule, tofree);
           }
         }
         break;
@@ -4891,7 +4968,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     }
 
     // If a rematerializable allocation.
-    for (auto rmat : gutils->rematerializableAllocations) {
+    for (const auto &rmat : gutils->rematerializableAllocations) {
       if (gutils->allocationsToBeRematerialized.count(rmat.first) &&
           rmat.second.frees.count(&call)) {
         // Leave the original free behavior since this won't be used
@@ -4900,6 +4977,11 @@ bool AdjointGenerator::handleKnownCallDerivatives(
           eraseIfUnused(call);
           return true;
         } else if (Mode == DerivativeMode::ReverseModeGradient) {
+          // The replay of the forward pass frees what it allocates, the
+          // reverse pass frees what it rematerializes.
+          if (isAllocatedInLoop(rmat.first) &&
+              isRematerializationUsedInForwardReplay(rmat.first))
+            return true;
           eraseIfUnused(call, /*erase*/ true, /*check*/ false);
           return true;
         } else {
@@ -4996,7 +5078,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     auto daddress = lookup(gutils->getNewFromOriginal(address), Builder2);
 
     Value *dchoice;
-    if (TR.query(&call)[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(&call)) {
       dchoice = gutils->invertPointerM(&call, Builder2);
     } else {
       dchoice = diffe(&call, Builder2);
@@ -5033,7 +5115,7 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     auto dname = lookup(gutils->getNewFromOriginal(name), Builder2);
     Value *darg;
 
-    if (TR.query(arg)[{-1}].isPossiblePointer()) {
+    if (TR.anyPointer(arg)) {
       darg = gutils->invertPointerM(arg, Builder2);
     } else {
       darg = diffe(arg, Builder2);

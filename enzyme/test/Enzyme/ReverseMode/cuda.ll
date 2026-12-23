@@ -80,6 +80,6 @@ attributes #3 = { nounwind }
 ; CHECK-NEXT:   %0 = load double, double* %"gep'ipg", align 4
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"gep'ipg", align 4
 ; CHECK-NEXT:   %[[m0diffeld:.+]] = fmul fast double %0, %x
-; CHECK-NEXT:   %{{.*}} = atomicrmw fadd double* %"g0'ipg", double %[[m0diffeld]] monotonic
+; CHECK-NEXT:   %{{.*}} = atomicrmw fadd double* %"g0'ipg", double %[[m0diffeld]] syncscope("device") monotonic
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }

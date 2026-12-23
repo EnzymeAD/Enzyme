@@ -61,3 +61,37 @@ func.func @forloop_const(%x: memref<?xf64> {enzyme.tag = "x"}) -> f64 {
     } {tag = "outer_res"}
     return %sum : f64
 }
+
+// -----
+
+// CHECK-LABEL: @affine_parallel_reduce
+// CHECK:         "x": Active
+// CHECK:         "load": Active
+// CHECK:         "inner_res": Active
+// CHECK:         "par_res": Active
+func.func @affine_parallel_reduce(%x: memref<?xf64> {enzyme.tag = "x"}, %n: index, %m: index) -> f64 {
+    %cst = arith.constant 0.0 : f64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %sum = affine.parallel (%iv) = (0) to (symbol(%n)) reduce ("addf") -> (f64) {
+        %v = affine.load %x[%iv] {tag = "load"} : memref<?xf64>
+        %acc = scf.for %jv = %c0 to %m step %c1 iter_args(%it = %cst) -> f64 {
+            %next = arith.addf %it, %v : f64
+            scf.yield %next : f64
+        } {tag = "inner_res"}
+        affine.yield %acc : f64
+    } {tag = "par_res"}
+    return %sum : f64
+}
+
+// CHECK-LABEL: @affine_parallel_reduce_const
+// CHECK:         "par_const": Constant
+func.func @affine_parallel_reduce_const(%x: memref<?xf64> {enzyme.tag = "x"}, %n: index) -> f64 {
+    %cst = arith.constant 0.0 : f64
+    %sum = affine.parallel (%iv) = (0) to (symbol(%n)) reduce ("addf") -> (f64) {
+        %v = affine.load %x[%iv] : memref<?xf64>
+        %s = arith.mulf %v, %v : f64
+        affine.yield %cst : f64
+    } {tag = "par_const"}
+    return %sum : f64
+}

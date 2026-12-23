@@ -97,7 +97,7 @@ void emit_input_caching(const TGPattern &pattern, raw_ostream &os) {
     for (auto &toCache : get_input_mat(ruleDag)) {
       os << "  // we cache the following matrix,\n"
          << "  // since one rule uses input<" << toCache.getKey() << ">\n"
-         << "  if (active_" << name << ") {\n"
+         << "  if (cacheMode && active_" << name << ") {\n"
          << "    need_" << toCache.getKey() << " = true;\n"
          << "    cache_" << toCache.getKey() << " = true;\n"
          << "  }\n";
@@ -163,25 +163,33 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
     if (ty == ArgType::ap) {
       os
 << "    if (cache_" << name << ") {\n"
-<< "      Value *malloc_size;\n"
-<< "      // arg_malloc_size will keep the original type\n"
-<< "      Value *arg_malloc_size;\n"
-<< "      malloc_size = arg_" << nameVec[dimensions[0]] << ";\n"
-<< "      arg_malloc_size = malloc_size;\n"
-<< "      malloc_size = load_if_ref(BuilderZ, intType, malloc_size, byRef);\n"
+<< "      Value *n_val = load_if_ref(BuilderZ, intType, arg_" << nameVec[dimensions[0]] << ", byRef);\n"
+<< "      Value *zero_int = ConstantInt::get(intType, 0);\n"
+<< "      Value *n_pos = BuilderZ.CreateSelect(BuilderZ.CreateICmpSLE(n_val, zero_int), zero_int, n_val);\n"
+<< "      const DataLayout &DL = gutils->oldFunc->getParent()->getDataLayout();\n"
+<< "      Type *sizeTy = DL.getIntPtrType(call.getContext(), 0);\n"
+<< "      Value *n_ext = BuilderZ.CreateZExtOrTrunc(n_pos, sizeTy);\n"
+<< "      Value *malloc_size = BuilderZ.CreateLShr(BuilderZ.CreateMul(n_ext, BuilderZ.CreateAdd(n_ext, ConstantInt::get(sizeTy, 1))), 1);\n"
 << "      CallInst *malloccall = nullptr;\n"
 << "      auto malins = CreateAllocation(BuilderZ, fpType, malloc_size, \"cache." << name << "\", &malloccall);\n"
 << "      if (malloccall) {\n"
 << "        auto ident = MDNode::getDistinct(malloccall->getContext(), {ConstantAsMetadata::get(ConstantInt::getFalse(malloccall->getContext()))});\n"
 << "        malloccall->setMetadata(\"enzyme_cache_alloc\", MDNode::get(malloccall->getContext(), {ident}));\n"
-<< "      }\n";
-
-    os
-<< "      Value *margs[] = {malins, arg_" << name << ", malloc_size, llvm::ConstantInt::getFalse(IntegerType::getInt1Ty(call.getContext()))};\n"
-<< "      Type *tys[] = {margs[0]->getType(), margs[1]->getType(),"
-<< "                     margs[2]->getType()};\n"
+<< "      }\n"
+<< "      ValueType valueTypes[] = {" << valueTypes << "};\n"
+<< "      valueTypes[" << argIdx << "] = ValueType::Primal;\n";
+      for (auto len_pos : pattern.getRelatedLengthArgs(argIdx, /*hideuplo*/true)) {
+        os << "      if (byRef) valueTypes[" << len_pos << "] = ValueType::Primal;\n";
+      }
+      os
+<< "      Value *src = arg_" << name << ";\n"
+<< "      if (src->getType()->isIntegerTy())\n"
+<< "        src = BuilderZ.CreateIntToPtr(src, malins->getType());\n"
+<< "      Value *bytes = BuilderZ.CreateMul(malloc_size, ConstantInt::get(sizeTy, DL.getTypeAllocSize(fpType)));\n"
+<< "      Value *margs[] = {malins, src, bytes, llvm::ConstantInt::getFalse(IntegerType::getInt1Ty(call.getContext()))};\n"
+<< "      Type *tys[] = {margs[0]->getType(), margs[1]->getType(), margs[2]->getType()};\n"
 << "      auto memcpyF = getIntrinsicDeclaration(gutils->oldFunc->getParent(), Intrinsic::memcpy, tys);\n"
-<< "      BuilderZ.CreateCall(memcpyF, margs);\n"
+<< "      BuilderZ.CreateCall(memcpyF, margs, gutils->getInvertedBundles(&call, valueTypes, BuilderZ, /*lookup*/false));\n"
 << "      cacheValues.push_back(malins);\n"
 << "    }\n";
   } else if (ty == ArgType::vincData) {
@@ -209,11 +217,8 @@ os
     os
 << "      arg_malloc_size = malloc_size;\n"
 << "      malloc_size = load_if_ref(BuilderZ, intType, malloc_size, byRef);\n"
-<< "      Instruction *SubZero = nullptr;\n"
 << "      CallInst *malloccall = nullptr;\n"
-<< "      auto malins = CreateAllocation(BuilderZ, fpType, malloc_size, \"cache." << vecName << "\", &malloccall";
-    if (pattern.getName() == "potrf") os << ", &SubZero";
-    os << ");\n"
+<< "      auto malins = CreateAllocation(BuilderZ, fpType, malloc_size, \"cache." << vecName << "\", &malloccall);\n"
 << "      if (malloccall) {\n"
 << "        auto ident = MDNode::getDistinct(malloccall->getContext(), {ConstantAsMetadata::get(ConstantInt::getFalse(malloccall->getContext()))});\n"
 << "        malloccall->setMetadata(\"enzyme_cache_alloc\", MDNode::get(malloccall->getContext(), {ident}));\n"
@@ -295,11 +300,8 @@ os
 << "      auto *len1 = load_if_ref(BuilderZ, intType, M, byRef);\n"
 << "      auto *len2 = load_if_ref(BuilderZ, intType, N, byRef);\n"
 << "      auto *matSize = BuilderZ.CreateMul(len1, len2);\n"
-<< "      Instruction *SubZero = nullptr;\n"
 << "      CallInst *malloccall = nullptr;\n"
-<< "      auto malins = CreateAllocation(BuilderZ, fpType, matSize, \"cache." << matName << "\", &malloccall";
-    if (pattern.getName() == "potrf") os << ", &SubZero";
-    os << ");\n"
+<< "      auto malins = CreateAllocation(BuilderZ, fpType, matSize, \"cache." << matName << "\", &malloccall);\n"
 << "      if (malloccall) {\n"
 << "        auto ident = MDNode::getDistinct(malloccall->getContext(), {ConstantAsMetadata::get(ConstantInt::getFalse(malloccall->getContext()))});\n"
 << "        malloccall->setMetadata(\"enzyme_cache_alloc\", MDNode::get(malloccall->getContext(), {ident}));\n"
@@ -346,8 +348,13 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
 << "  if ((Mode == DerivativeMode::ReverseModeCombined ||\n"
 << "       Mode == DerivativeMode::ReverseModePrimal) && cachetype) {\n"
 << "    SmallVector<Value *, 2> cacheValues;\n";
-if (pattern.getName() == "potrf" || pattern.getName() == "trtrs") {
-os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
+if (pattern.cacheAfterPrimal()) {
+  for (const auto &rule : rules) {
+    if (!get_input_mat(rule.getRuleDag()).empty())
+      PrintFatalError(pattern.getLoc(),
+                      "cacheAfterPrimal cannot be combined with input<...>");
+  }
+  os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
   os << "    if (byRef) {\n";
   for (size_t i = 0; i < nameVec.size(); i++) {
@@ -357,7 +364,8 @@ os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode())
     const char* scalType;
     if (ty == ArgType::len || ty == ArgType::vincInc || ty == ArgType::mldLD) {
       scalType = "intType";
-    } else if (ty == ArgType::trans) {
+    } else if (ty == ArgType::trans || ty == ArgType::uplo ||
+               ty == ArgType::diag || ty == ArgType::side) {
       scalType = "charType";
     } else if (ty == ArgType::fp) {
       scalType = "fpType";

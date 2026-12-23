@@ -20,6 +20,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #define DEBUG_TYPE "enzyme-batch"
 
@@ -94,6 +95,132 @@ LogicalResult handleCallLikeOp(
   return success();
 }
 
+// Permute a shadow tensor between (batch..., width, inner...) and
+// (width, batch..., inner...).
+static SmallVector<int64_t>
+makeBatchWidthPerm(int64_t rank, int64_t numBatchDims, bool toWidthFirst) {
+  SmallVector<int64_t> perm;
+  perm.reserve(rank);
+  if (toWidthFirst) {
+    perm.push_back(numBatchDims);
+    for (int64_t i = 0; i < numBatchDims; ++i)
+      perm.push_back(i);
+  } else {
+    for (int64_t i = 0; i < numBatchDims; ++i)
+      perm.push_back(i + 1);
+    perm.push_back(0);
+  }
+  for (int64_t i = numBatchDims + 1; i < rank; ++i)
+    perm.push_back(i);
+  return perm;
+}
+
+// Batch a vector-mode (width > 1) differentiation op (call- or region-based),
+// permuting shadow operands/results between (batch..., width, inner...) and
+// (width, batch..., inner...).
+template <typename DiffOpTy>
+static LogicalResult handleVectorDiffOp(
+    DiffOpTy diffOp, OpBuilder &builder, IRMapping &mapper,
+    llvm::ArrayRef<int64_t> batchSizes,
+    std::map<BatchCacheKey, FunctionOpInterface> &batchedFunctionCache) {
+  constexpr bool isRegion =
+      std::is_same_v<DiffOpTy, enzyme::ForwardDiffRegionOp> ||
+      std::is_same_v<DiffOpTy, enzyme::AutoDiffRegionOp>;
+
+  FunctionOpInterface calledFunc;
+  if constexpr (!isRegion) {
+    calledFunc = SymbolTable::lookupNearestSymbolFrom<FunctionOpInterface>(
+        diffOp, diffOp.getFnAttr());
+    if (!calledFunc)
+      return failure();
+  }
+
+  SmallVector<bool> isShadowIn(diffOp->getNumOperands(), false);
+  for (OpOperand *opnd : diffOp.getShadowOperands())
+    isShadowIn[opnd->getOperandNumber()] = true;
+
+  SmallVector<bool> isShadowOut(diffOp->getNumResults(), false);
+  for (OpResult res : diffOp.getShadowResults())
+    isShadowOut[res.getResultNumber()] = true;
+
+  int64_t numBatchDims = static_cast<int64_t>(batchSizes.size());
+  for (auto [idx, operand] : llvm::enumerate(diffOp->getOperands())) {
+    if (!isShadowIn[idx])
+      continue;
+    auto rtt = dyn_cast<RankedTensorType>(mapper.lookup(operand).getType());
+    if (!rtt || rtt.getRank() <= numBatchDims)
+      return failure();
+  }
+
+  SmallVector<Type> resultTypes;
+  for (auto [idx, ty] : llvm::enumerate(diffOp->getResultTypes())) {
+    TensorType batchedTy = applyBatchSizes(ty, batchSizes);
+    if (!isShadowOut[idx]) {
+      resultTypes.push_back(batchedTy);
+      continue;
+    }
+    auto rtt = dyn_cast<RankedTensorType>(batchedTy);
+    if (!rtt || rtt.getRank() <= numBatchDims)
+      return failure();
+    SmallVector<int64_t> shape;
+    for (int64_t d : makeBatchWidthPerm(rtt.getRank(), numBatchDims, true))
+      shape.push_back(rtt.getDimSize(d));
+    resultTypes.push_back(rtt.clone(shape));
+  }
+
+  FunctionOpInterface batchedFunc;
+  if constexpr (!isRegion) {
+    batchedFunc = batchCloneFunction(builder, calledFunc,
+                                     "batched_" + calledFunc.getName().str(),
+                                     batchSizes, batchedFunctionCache);
+    if (!batchedFunc)
+      return failure();
+  }
+
+  Location loc = diffOp.getLoc();
+  SmallVector<Value> newOperands;
+  for (auto [idx, operand] : llvm::enumerate(diffOp->getOperands())) {
+    Value mapped = mapper.lookup(operand);
+    if (isShadowIn[idx]) {
+      auto rtt = cast<RankedTensorType>(mapped.getType());
+      mapped = enzyme::TransposeOp::create(
+          builder, loc, mapped,
+          makeBatchWidthPerm(rtt.getRank(), numBatchDims, true));
+    }
+    newOperands.push_back(mapped);
+  }
+
+  OperationState state(loc, diffOp->getName());
+  state.addOperands(newOperands);
+  state.addTypes(resultTypes);
+  state.addAttributes(diffOp->getAttrs());
+  for (unsigned i = 0; i < diffOp->getNumRegions(); ++i)
+    state.addRegion();
+  Operation *newOp = builder.create(state);
+
+  if constexpr (!isRegion) {
+    newOp->setAttr("fn", SymbolRefAttr::get(batchedFunc));
+  } else {
+    for (auto &&[oldReg, newReg] :
+         llvm::zip(diffOp->getRegions(), newOp->getRegions()))
+      batchCloneRegion(builder, &oldReg, &newReg, mapper, batchSizes,
+                       batchedFunctionCache);
+  }
+
+  for (auto [idx, oldRes, newRes] :
+       llvm::enumerate(diffOp->getResults(), newOp->getResults())) {
+    Value mappedRes = newRes;
+    if (isShadowOut[idx]) {
+      auto rtt = cast<RankedTensorType>(newRes.getType());
+      mappedRes = enzyme::TransposeOp::create(
+          builder, loc, newRes,
+          makeBatchWidthPerm(rtt.getRank(), numBatchDims, false));
+    }
+    mapper.map(oldRes, mappedRes);
+  }
+  return success();
+}
+
 LogicalResult handleCallOp(
     func::CallOp callOp, OpBuilder &builder, IRMapping &mapper,
     llvm::ArrayRef<int64_t> batchSizes,
@@ -114,11 +241,25 @@ void batchCloneBlock(
         continue;
     }
 
-    if (isa<enzyme::ForwardDiffOp, enzyme::AutoDiffOp>(&src)) {
-      if (succeeded(handleCallLikeOp(&src, "fn", builder, mapper, batchSizes,
-                                     batchedFunctionCache)))
-        continue;
-    }
+    auto diffRes =
+        llvm::TypeSwitch<Operation *, LogicalResult>(&src)
+            .Case<enzyme::ForwardDiffOp, enzyme::AutoDiffOp>([&](auto op) {
+              if (op.getWidth() > 1 && !batchSizes.empty())
+                return handleVectorDiffOp(op, builder, mapper, batchSizes,
+                                          batchedFunctionCache);
+              return handleCallLikeOp(op, "fn", builder, mapper, batchSizes,
+                                      batchedFunctionCache);
+            })
+            .Case<enzyme::ForwardDiffRegionOp, enzyme::AutoDiffRegionOp>(
+                [&](auto op) {
+                  if (op.getWidth() > 1 && !batchSizes.empty())
+                    return handleVectorDiffOp(op, builder, mapper, batchSizes,
+                                              batchedFunctionCache);
+                  return failure();
+                })
+            .Default([](Operation *) { return failure(); });
+    if (succeeded(diffRes))
+      continue;
 
     if (auto ifaceOp = dyn_cast<BatchOpInterface>(&src)) {
       auto res = ifaceOp.createBatch(builder, mapper, batchSizes);

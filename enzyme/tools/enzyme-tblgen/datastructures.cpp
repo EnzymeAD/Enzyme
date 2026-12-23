@@ -113,9 +113,6 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
 
     return false;
   }
-  if (Def->getName() == "ShadowNoInc" || Def->isSubClassOf("ShadowNoInc")) {
-    return false;
-  }
 
   for (size_t i = 0; i < toSearch->getNumArgs(); i++) {
     if (auto arg = dyn_cast<DagInit>(toSearch->getArg(i))) {
@@ -174,7 +171,7 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
           }
         }
         if (argPosition == -1) {
-          return false;
+          continue;
         }
         auto ty = argTypesFull.lookup(argPosition);
         if (ty == ArgType::vincData || ty == ArgType::mldData) {
@@ -518,4 +515,12 @@ ArgType TGPattern::getTypeOfArg(StringRef argName) const {
 
 const DagInit *TGPattern::getDuals() const {
   return record->getValueAsDag("ArgDuals");
+}
+
+bool TGPattern::cacheAfterPrimal() const {
+  return record->getValueAsBit("cacheAfterPrimal");
+}
+
+bool TGPattern::reverseRuleOrder() const {
+  return record->getValueAsBit("reverseRuleOrder");
 }

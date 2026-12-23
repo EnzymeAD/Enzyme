@@ -46,6 +46,7 @@ def Enzyme_Dialect : Dialect {
     static StringRef getTypeTreeAttrName() { return "enzyme.type"; }
     static StringRef getArgTypeTreesAttrName() { return "enzyme.arg_types"; }
     static StringRef getRetTypeTreesAttrName() { return "enzyme.ret_types"; }
+    static StringRef getTrueTypeAttrName() { return "enzyme.truetype"; }
   }];
 }
 

@@ -7,11 +7,16 @@
 ! RUN: %fc -cpp -DCALLEE_ONLY -flto -O2 -c %flangEnzymeConfig -module-dir %t.mods %s -o %t.callee.o
 ! RUN: %fc -cpp -DCALLER_ONLY -flto -O2 -c %flangEnzymeConfig -I %t.mods %s -o %t.caller.o
 ! RUN: %fc -flto -O2 %flangEnzymeConfig %t.caller.o %t.callee.o -o %t1 && %t1 | FileCheck %s
-! With -flto=thin, lld differentiates each module on its own, which then has to
-! define the function: ThinLTO imports functions that are called, not ones that
-! are only passed to __enzyme_autodiff, so here both are in one object file.
-! RUN: %fc -cpp -flto=thin -O2 -c %flangEnzymeConfig -module-dir %t.mods %s -o %t.thin.o
-! RUN: %fc -flto=thin -O2 %flangEnzymeConfig %t.thin.o -o %t2 && %t2 | FileCheck %s
+! With -flto=thin, lld differentiates each module on its own after the thin
+! link. Enzyme's pre-link run asks the thin link to import the function passed
+! to __enzyme_autodiff, which ThinLTO would not import for a mere reference.
+! RUN: %fc -cpp -DCALLEE_ONLY -flto=thin -O2 -c %flangEnzymeConfig -module-dir %t.mods %s -o %t.callee.thin.o
+! RUN: %fc -cpp -DCALLER_ONLY -flto=thin -O2 -c %flangEnzymeConfig -I %t.mods %s -o %t.caller.thin.o
+! RUN: %fc -flto=thin -O2 %flangEnzymeConfig %t.caller.thin.o %t.callee.thin.o -o %t2 && %t2 | FileCheck %s
+! At -O0 the pre-link run defers as well (LLVM 24 and later).
+! RUN: if [ %llvmver -ge 24 ]; then %fc -cpp -DCALLEE_ONLY -flto=thin -O0 -c %flangEnzymeConfig -module-dir %t.mods %s -o %t.callee.thin0.o; fi
+! RUN: if [ %llvmver -ge 24 ]; then %fc -cpp -DCALLER_ONLY -flto=thin -O0 -c %flangEnzymeConfig -I %t.mods %s -o %t.caller.thin0.o; fi
+! RUN: if [ %llvmver -ge 24 ]; then %fc -flto=thin -O2 %flangEnzymeConfig %t.caller.thin0.o %t.callee.thin0.o -o %t3 && %t3 | FileCheck %s; fi
 
 #ifndef CALLER_ONLY
 module config_file_lto_cube

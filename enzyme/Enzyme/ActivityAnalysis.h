@@ -20,13 +20,14 @@
 //
 // This file contains the declaration of Activity Analysis -- an AD-specific
 // analysis that deduces if a given instruction or value can impact the
-// calculation of a derivative. This file consists of two mutually recurive
+// calculation of a derivative. This file consists of two mutually recursive
 // functions that compute this for values and instructions, respectively.
 //
 //===----------------------------------------------------------------------===//
 #ifndef ENZYME_ACTIVE_VAR_H
 #define ENZYME_ACTIVE_VAR_H 1
 
+#include <cassert>
 #include <cstdint>
 #include <deque>
 
@@ -43,9 +44,12 @@
 
 #include "llvm/Support/CommandLine.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/IR/InstVisitor.h"
 
+#include "ScopedPtrSet.h"
 #include "TypeAnalysis/TypeAnalysis.h"
 #include "Utils.h"
 
@@ -91,17 +95,22 @@ private:
   /// Instructions that don't propagate adjoints
   /// These instructions could return an active pointer, but
   /// do not propagate adjoints themselves
-  llvm::SmallPtrSet<llvm::Instruction *, 4> ConstantInstructions;
+  ScopedPtrSet<llvm::Instruction *, 4> ConstantInstructions;
 
   /// Instructions that could propagate adjoints
-  llvm::SmallPtrSet<llvm::Instruction *, 20> ActiveInstructions;
+  ScopedPtrSet<llvm::Instruction *, 20> ActiveInstructions;
 
   /// Values that do not contain derivative information, either
   /// directly or as a pointer to
-  llvm::SmallPtrSet<llvm::Value *, 4> ConstantValues;
+  ScopedPtrSet<llvm::Value *, 4> ConstantValues;
 
   /// Values that may contain derivative information
-  llvm::SmallPtrSet<llvm::Value *, 2> ActiveValues;
+  ScopedPtrSet<llvm::Value *, 2> ActiveValues;
+
+  /// Values currently assumed active by this or an enclosing hypothesis.
+  /// They must not be erased from ActiveValues and re-evaluated until the
+  /// hypothesis finishes and merges back into its parent.
+  ScopedPtrSet<llvm::Value *, 2> AssumedActiveValues;
 
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
@@ -158,6 +167,7 @@ private:
         ConstantInstructions(Other.ConstantInstructions),
         ActiveInstructions(Other.ActiveInstructions),
         ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
+        AssumedActiveValues(Other.AssumedActiveValues),
         DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);
@@ -168,10 +178,15 @@ private:
   /// Import known constants from an existing analyzer
   void insertConstantsFrom(TypeResults const &TR,
                            ActivityAnalyzer &Hypothesis) {
-    for (auto I : Hypothesis.ConstantInstructions) {
+    llvm::SmallPtrSet<llvm::Instruction *, 8> NewConstInsts;
+    ConstantInstructions.collectDiffFrom(Hypothesis.ConstantInstructions,
+                                         NewConstInsts);
+    for (auto *I : NewConstInsts) {
       InsertConstantInstruction(TR, I);
     }
-    for (auto V : Hypothesis.ConstantValues) {
+    llvm::SmallPtrSet<llvm::Value *, 8> NewConstVals;
+    ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, NewConstVals);
+    for (auto *V : NewConstVals) {
       InsertConstantValue(TR, V);
     }
   }
@@ -179,27 +194,37 @@ private:
   /// Import known data from an existing analyzer
   void insertAllFrom(TypeResults const &TR, ActivityAnalyzer &Hypothesis,
                      llvm::Value *Orig, llvm::Value *Orig2 = nullptr) {
-    insertConstantsFrom(TR, Hypothesis);
-    for (auto I : Hypothesis.ActiveInstructions) {
-      bool inserted = ActiveInstructions.insert(I).second;
+    // Record what the hypothesis found active before importing its constants.
+    // Importing a constant re-evaluates whatever was waiting on it, but only
+    // if that is already recorded as active. In the other order, a value the
+    // hypothesis found active is recorded as active after the constant it was
+    // waiting on has been imported, and is never re-evaluated.
+    llvm::SmallPtrSet<llvm::Instruction *, 8> NewActiveInsts;
+    ActiveInstructions.collectDiffFrom(Hypothesis.ActiveInstructions,
+                                       NewActiveInsts);
+    for (auto *I : NewActiveInsts) {
+      bool inserted = ActiveInstructions.insert(I);
       if (inserted && directions == 3 && EnzymeEnableRecursiveHypotheses) {
         ReEvaluateInstIfInactiveValue[Orig].insert(I);
         if (Orig2 && Orig2 != Orig)
           ReEvaluateInstIfInactiveValue[Orig2].insert(I);
       }
     }
-    for (auto V : Hypothesis.ActiveValues) {
-      bool inserted = ActiveValues.insert(V).second;
+    llvm::SmallPtrSet<llvm::Value *, 8> NewActiveVals;
+    ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, NewActiveVals);
+    for (auto *V : NewActiveVals) {
+      bool inserted = ActiveValues.insert(V);
       if (inserted && directions == 3 && EnzymeEnableRecursiveHypotheses) {
         ReEvaluateValueIfInactiveValue[Orig].insert(V);
         if (Orig2 && Orig2 != Orig)
           ReEvaluateValueIfInactiveValue[Orig2].insert(V);
       }
     }
+    insertConstantsFrom(TR, Hypothesis);
 
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveInst) {
-      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
-                                                        pair.second.end());
+      ReEvaluateValueIfInactiveInst[pair.first].insert(pair.second.begin(),
+                                                       pair.second.end());
       if (ConstantInstructions.count(pair.first)) {
         InsertConstantInstruction(TR, pair.first);
       }
@@ -228,6 +253,13 @@ private:
   /// than the instruction itself is active.
   bool isInstructionInactiveFromOrigin(TypeResults const &TR, llvm::Value *val,
                                        bool considerValue);
+
+  /// Return whether all inputs of call \p CI (its arguments, and globals under
+  /// EnzymeGlobalActivity) are constant. When \p OnlyReadableArgs is true,
+  /// nocapture write-only / return-like out-parameters are skipped.
+  bool isCallInactiveFromInputs(TypeResults const &TR, llvm::CallInst *CI,
+                                bool OnlyReadableArgs = false,
+                                llvm::Value **ActiveArg = nullptr);
 
 public:
   enum class UseActivity {

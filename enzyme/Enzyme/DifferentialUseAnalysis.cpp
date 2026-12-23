@@ -81,7 +81,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   // Floating point numbers cannot be used as a shadow pointer/etc
   if (qtype == QueryType::ShadowByConstPrimal)
-    if (TR.query(const_cast<Value *>(val))[{-1}].isFloat())
+    if (TR.queryOrTrueType(const_cast<Value *>(val))[{-1}].isFloat())
       return false;
 
   if (!user) {
@@ -157,7 +157,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     } else {
       bool backwardsShadow = false;
       bool forwardsShadow = true;
-      for (auto pair : gutils->backwardsOnlyShadows) {
+      for (const auto &pair : gutils->backwardsOnlyShadows) {
         if (pair.second.stores.count(SI) &&
             !gutils->isConstantValue(pair.first)) {
           backwardsShadow = true;
@@ -189,8 +189,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         // Likewise, if not rematerializing in reverse pass, you
         // don't need to keep the pointer operand for known pointers
 
-        auto ct = TR.query(const_cast<Value *>(SI->getValueOperand()))[{-1}];
-        if (ct == BaseType::Pointer || ct == BaseType::Integer) {
+        if (!TR.anyFloat(const_cast<StoreInst *>(SI))) {
 
           if (!((mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||
                 (mode == DerivativeMode::ReverseModeGradient &&
@@ -219,7 +218,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
   if (!shadow)
     if (auto LI = dyn_cast<LoadInst>(user)) {
       if (gutils->runtimeActivity) {
-        auto vd = TR.query(const_cast<llvm::Instruction *>(user));
+        auto vd = TR.queryOrTrueType(const_cast<llvm::Instruction *>(user));
         if (!vd.isKnown()) {
           auto ET = LI->getType();
           // It verbatim needs to replicate the same behavior as
@@ -255,7 +254,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     if (!shadow) {
       // Unless we're storing into a backwards only shadow store
       if (MTI->getArgOperand(1) == val || MTI->getArgOperand(2) == val) {
-        for (auto pair : gutils->backwardsOnlyShadows)
+        for (const auto &pair : gutils->backwardsOnlyShadows)
           if (pair.second.stores.count(MTI)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need direct primal of " << *val
@@ -295,7 +294,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
       // Preserve the primal of length of memsets of backward creation shadows,
       // or if float-like and non constant value.
       if (MS->getArgOperand(1) == val || MS->getArgOperand(2) == val) {
-        for (auto pair : gutils->backwardsOnlyShadows)
+        for (const auto &pair : gutils->backwardsOnlyShadows)
           if (pair.second.stores.count(MS)) {
             if (EnzymePrintDiffUse)
               llvm::errs() << " Need direct primal of " << *val
@@ -452,7 +451,11 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   if (ID != Intrinsic::not_intrinsic) {
     if (ID == Intrinsic::lifetime_start || ID == Intrinsic::lifetime_end ||
-        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore) {
+        ID == Intrinsic::stacksave || ID == Intrinsic::stackrestore
+#if LLVM_VERSION_MAJOR >= 20
+        || ID == Intrinsic::fake_use
+#endif
+    ) {
       return false;
     }
 #if LLVM_VERSION_MAJOR > 20
@@ -669,7 +672,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
           isStored |= val == CI->getArgOperand(i);
         bool rematerialized = false;
         if (isStored)
-          for (auto pair : gutils->backwardsOnlyShadows)
+          for (const auto &pair : gutils->backwardsOnlyShadows)
             if (pair.second.stores.count(CI) &&
                 !gutils->isConstantValue(pair.first)) {
               rematerialized = true;
@@ -890,7 +893,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         },
         gutils, V);
   }
-  for (auto pair : gutils->rematerializableAllocations) {
+  for (const auto &pair : gutils->rematerializableAllocations) {
     if (Intermediates.count(pair.first)) {
       for (LoadInst *L : pair.second.loads) {
         if (Intermediates.count(L)) {
@@ -1060,9 +1063,38 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         if (auto G = dyn_cast<GetElementPtrInst>((*mp.begin()).V)) {
           if (G->getType()->getPointerAddressSpace() == 13)
             continue;
+          // A GEP into a Julia object that stays in addrspace(10) is a
+          // derived (interior) pointer. Caching it would put a non-object
+          // pointer in a GC-tracked tape slot, which the GC then marks as if
+          // it were an object. Cache the base object instead.
+          if (G->getType()->getPointerAddressSpace() == 10 &&
+              !G->hasAllZeroIndices())
+            continue;
         }
         if (hasNoCache((*mp.begin()).V)) {
           continue;
+        }
+        {
+          auto next = (*mp.begin()).V;
+          // A pointer into a rematerializable allocation cannot be cached:
+          // the reverse pass either recreates the allocation, which the
+          // cached pointer would not point into, or caches it whole, and
+          // derives the pointer from that. Keep caching V (for instance an
+          // index of the pointer).
+          if (!gutils->rematerializableAllocations.count(next) &&
+              next->getType()->isPointerTy() &&
+              gutils->rematerializableAllocations.count(getBaseObject(next)))
+            continue;
+          // V is an operand of a store into a rematerializable allocation
+          // (or is needed to compute one). Caching V lets the reverse pass
+          // recreate the allocation, whereas moving the cut onto the
+          // allocation keeps the allocation itself alive until the reverse
+          // pass, on top of caching the pointer to it. Only do so if that
+          // requires caching fewer times than V.
+          if (moreOuterLoop == 0 &&
+              gutils->rematerializableAllocations.count(next) &&
+              !gutils->rematerializableAllocations.count(V))
+            continue;
         }
         // If an allocation call, we cannot cache any "capturing" users
         if (isAllocationCall(V, TLI) || isa<AllocaInst>(V)) {
@@ -1353,6 +1385,19 @@ bool checkLoopyReductionPHI(const GradientUtils *gutils,
     return false;
 
   return true;
+}
+
+bool isBackedgeOfNonRecomputableLoopPHI(const GradientUtils *gutils,
+                                        const llvm::Instruction *user,
+                                        const llvm::Value *val) {
+  auto P = dyn_cast<PHINode>(user);
+  auto I = dyn_cast<Instruction>(val);
+  if (!P || !I)
+    return false;
+  auto L = gutils->OrigLI->getLoopFor(P->getParent());
+  if (!L || L->getHeader() != P->getParent() || !L->contains(I))
+    return false;
+  return !gutils->legalRecompute(P, ValueToValueMapTy(), nullptr);
 }
 
 void pushLoopyPHIPreheader(const GradientUtils *gutils, llvm::Value *V,

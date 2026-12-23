@@ -30,8 +30,13 @@
 #include "EnzymeLogic.h"
 #include "ActivityAnalysis.h"
 #include "AdjointGenerator.h"
+#include "CApi.h"
 #include "EnzymeLogic.h"
 #include "TypeAnalysis/TypeAnalysis.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/PointerUnion.h"
+#include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalValue.h"
@@ -122,6 +127,10 @@ cl::opt<bool> EnzymeAssumeUnknownNoFree(
     "enzyme-assume-unknown-nofree", cl::init(false), cl::Hidden,
     cl::desc("Assume unknown instructions are nofree as needed"));
 
+cl::opt<bool>
+    EnzymeCoalesceTape("enzyme-coalesce-tape", cl::init(true), cl::Hidden,
+                       cl::desc("Coalesce mutually exclusive tape slots"));
+
 LLVMValueRef (*EnzymeFixupReturn)(LLVMBuilderRef, LLVMValueRef) = nullptr;
 }
 
@@ -157,6 +166,9 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
     case Intrinsic::assume:
+#if LLVM_VERSION_MAJOR >= 20
+    case Intrinsic::fake_use:
+#endif
 #if LLVM_VERSION_MAJOR >= 13
     case Intrinsic::experimental_noalias_scope_decl:
 #endif
@@ -377,11 +389,6 @@ struct CacheAnalysis {
 
     if (hasNoCache(&li))
       return false;
-
-    if (EnzymeJuliaAddrLoad)
-      if (auto PT = dyn_cast<PointerType>(li.getType()))
-        if (PT->getAddressSpace() == 13)
-          return false;
 
     // Only use invariant load data if either, we are not using Julia
     // or we can guarantee that no following instruction will write to memory.
@@ -1194,7 +1201,7 @@ void calculateUnusedValuesInFunction(
           StringRef funcName = CF ? CF->getName() : "";
           if (isa<MemTransferInst>(inst) || isa<StoreInst>(inst) ||
               isa<MemSetInst>(inst) || isJuliaWriteBarrier(funcName)) {
-            for (auto pair : gutils->rematerializableAllocations) {
+            for (const auto &pair : gutils->rematerializableAllocations) {
               if (pair.second.stores.count(inst)) {
                 if (DifferentialUseAnalysis::is_value_needed_in_reverse<
                         QueryType::Primal>(gutils, pair.first, mode, PrimalSeen,
@@ -1509,6 +1516,21 @@ bool shouldAugmentCall(CallInst *op, const GradientUtils *gutils) {
   return modifyPrimal;
 }
 
+/// Whether a write to Loc in the loop L writes memory in every iteration which
+/// it writes in no other: L is not within another loop and the address advances
+/// in each iteration by a constant of at least the size written.
+static bool writesOtherMemoryEachIteration(ScalarEvolution &SE, const Loop *L,
+                                           const MemoryLocation &Loc) {
+  if (L->getParentLoop() || !Loc.Size.hasValue())
+    return false;
+  auto AR = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(const_cast<Value *>(Loc.Ptr)));
+  if (!AR || AR->getLoop() != L)
+    return false;
+  auto Step = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+  uint64_t Size = Loc.Size.getValue();
+  return Step && Step->getAPInt().abs().uge(Size);
+}
+
 bool legalCombinedForwardReverse(
     CallInst *origop,
     const std::map<ReturnInst *, StoreInst *> &replacedReturns,
@@ -1635,8 +1657,7 @@ bool legalCombinedForwardReverse(
       }
       return;
     }
-    if (!I->getType()->isVoidTy() &&
-        gutils->TR.query(I)[{-1}].isPossiblePointer() &&
+    if (!I->getType()->isVoidTy() && gutils->TR.anyPointer(I) &&
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Shadow>(
             gutils, I, DerivativeMode::ReverseModeCombined, oldUnreachable)) {
       legal = false;
@@ -1720,18 +1741,47 @@ bool legalCombinedForwardReverse(
   // Check if any of the unmoved operations will make it illegal to move the
   // instruction
 
+  const Loop *origLoop = gutils->OrigLI->getLoopFor(origop->getParent());
+
   for (auto inst : usetree) {
-    if (!inst->mayReadFromMemory())
+    if (!inst->mayReadOrWriteMemory())
       continue;
+    auto instLoc = getWriteLocation(inst);
     allFollowersOf(inst, [&](Instruction *post) {
       if (unnecessaryInstructions.count(post)) {
         return false;
       }
       if (!post->mayWriteToMemory())
         return false;
-      if (writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
+      // A store or memory intrinsic which is moved after the call as well
+      // stays after inst, as long as the call is not in a loop: only writes in
+      // the block of the call are moved (see [nonspec] below).
+      if (usetree.count(post) && getWriteLocation(post) &&
+          !gutils->OrigLI->getLoopFor(origop->getParent()))
+        return false;
+      // post may not write memory which inst, moved after it, reads.
+      bool conflict =
+          inst->mayReadFromMemory() &&
+          writesToMemoryReadBy(&gutils->TR, *gutils->OrigAA, gutils->TLI,
                                /*maybeReader*/ inst,
-                               /*maybeWriter*/ post)) {
+                               /*maybeWriter*/ post);
+      // Nor memory which inst writes, unless post is moved along with it and
+      // the two stay in order. The reverse pass runs the iterations of a loop
+      // backwards, so there that only holds for inst and itself, when it
+      // writes other memory in every iteration.
+      bool inOrder = origLoop ? post == inst && instLoc &&
+                                    writesOtherMemoryEachIteration(
+                                        *gutils->OrigSE, origLoop, *instLoc)
+                              : usetree.count(post) != 0;
+      if (!conflict && inst->mayWriteToMemory() && !inOrder) {
+        if (instLoc)
+          conflict = writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI,
+                                          *instLoc, post);
+        else if (auto postLoc = getWriteLocation(post))
+          conflict = writesToMemoryReadBy(*gutils->OrigAA, gutils->TLI,
+                                          *postLoc, inst);
+      }
+      if (conflict) {
         if (EnzymePrintPerf) {
           if (called)
             llvm::errs() << " [mem] failed to replace function "
@@ -1751,38 +1801,42 @@ bool legalCombinedForwardReverse(
       break;
   }
 
-  allFollowersOf(origop, [&](Instruction *post) {
-    if (unnecessaryInstructions.count(post))
-      return false;
-    if (!origop->mayWriteToMemory() && !origop->mayReadFromMemory())
-      return false;
-    if (auto CI = dyn_cast<CallInst>(post)) {
-      bool noFree = false;
-      noFree |= CI->hasFnAttr(Attribute::NoFree);
-      auto called = getFunctionFromCall(CI);
-      StringRef funcName = getFuncNameFromCall(CI);
-      if (funcName == "llvm.trap")
-        noFree = true;
-      if (!noFree && called) {
-        noFree |= called->hasFnAttribute(Attribute::NoFree);
-      }
-      if (!noFree) {
-        if (EnzymePrintPerf) {
-          if (called)
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (called->getName()) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-          else
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (*calledValue) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-        }
-        legal = false;
-        return true;
-      }
-    }
+  if (!legal)
     return false;
-  });
+
+  if (llvm::any_of(usetree, [&](Instruction *I) {
+        return !unnecessaryInstructions.count(I) && I->mayReadOrWriteMemory();
+      }))
+    allFollowersOf(origop, [&](Instruction *post) {
+      if (unnecessaryInstructions.count(post))
+        return false;
+      if (auto CI = dyn_cast<CallInst>(post)) {
+        bool noFree = false;
+        noFree |= CI->hasFnAttr(Attribute::NoFree);
+        auto called = getFunctionFromCall(CI);
+        StringRef funcName = getFuncNameFromCall(CI);
+        if (funcName == "llvm.trap")
+          noFree = true;
+        if (!noFree && called) {
+          noFree |= called->hasFnAttribute(Attribute::NoFree);
+        }
+        if (!noFree) {
+          if (EnzymePrintPerf) {
+            if (called)
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (called->getName()) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+            else
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (*calledValue) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+          }
+          legal = false;
+          return true;
+        }
+      }
+      return false;
+    });
 
   if (!legal)
     return false;
@@ -1950,28 +2004,31 @@ void restoreCache(
   // behavior and unwrap behavior for all replacements.
   SmallVector<std::pair<Value *, Value *>, 4> newIToNextI;
 
-  for (const auto &m : mapping) {
-    if (m.first.second == CacheType::Self &&
-        gutils->knownRecomputeHeuristic.count(m.first.first)) {
-      assert(gutils->knownRecomputeHeuristic.count(m.first.first));
-      if (!isa<CallInst>(m.first.first)) {
-        auto newi = gutils->getNewFromOriginal(m.first.first);
+  // Restore cached values in program order; mapping is ordered by Instruction*
+  // address.
+  for (auto &BB : *gutils->oldFunc)
+    for (auto &I : BB) {
+      auto found = mapping.find(std::make_pair(&I, CacheType::Self));
+      if (found == mapping.end() || !gutils->knownRecomputeHeuristic.count(&I))
+        continue;
+      if (!isa<CallInst>(&I)) {
+        auto newi = gutils->getNewFromOriginal(&I);
         if (auto PN = dyn_cast<PHINode>(newi))
           if (gutils->fictiousPHIs.count(PN)) {
-            assert(gutils->fictiousPHIs[PN] == m.first.first);
+            assert(gutils->fictiousPHIs[PN] == &I &&
+                   "fictitious PHI must map back to its original instruction");
             gutils->fictiousPHIs.erase(PN);
           }
         IRBuilder<> BuilderZ(
             gutils->getFirstNonPHIOrPlaceholder(newi->getNextNode()));
-        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, m.second,
+        Value *nexti = gutils->cacheForReverse(BuilderZ, newi, found->second,
                                                /*replace*/ false);
         newIToNextI.emplace_back(newi, nexti);
       } else {
-        auto newi = gutils->getNewFromOriginal((Value *)m.first.first);
+        auto newi = gutils->getNewFromOriginal(static_cast<Value *>(&I));
         newIToNextI.emplace_back(newi, newi);
       }
     }
-  }
 
   std::map<Value *, SmallVector<Instruction *, 4>> unwrapToOrig;
   for (auto pair : gutils->unwrappedLoads)
@@ -1989,10 +2046,21 @@ void restoreCache(
   // This most occur after all the replacements have been made
   // in the previous loop, lest a loop bound being unwrapped use
   // a value being replaced.
-  for (auto pair : newIToNextI) {
-    auto newi = pair.first;
-    auto nexti = pair.second;
-    for (auto V : unwrapToOrig[newi]) {
+  DenseMap<Instruction *, Value *> unwrappedToNext;
+  for (auto pair : newIToNextI)
+    for (auto V : unwrapToOrig[pair.first])
+      unwrappedToNext[V] = pair.second;
+
+  // Visit the unwrapped loads in program order. Values looked up while
+  // unwrapping are cached per block, so an earlier load must be replaced
+  // before a later one in the same block can reuse them.
+  for (auto &BB : *gutils->newFunc) {
+    for (auto &I : make_early_inc_range(BB)) {
+      auto found = unwrappedToNext.find(&I);
+      if (found == unwrappedToNext.end())
+        continue;
+      auto V = found->first;
+      auto nexti = found->second;
       ValueToValueMapTy available;
       if (auto MD = hasMetadata(V, "enzyme_available")) {
         for (auto &pair : MD->operands()) {
@@ -2112,6 +2180,207 @@ void restoreCache(
         }
       }
   }
+}
+
+/// The `enzyme_truetype` of the tape value \p V, which caches the value or
+/// shadow of \p origInst. Null if not known: a tape value is only given a type
+/// if the instruction has an `enzyme_truetype`, or is a float or an integer
+/// throughout.
+static MDNode *getTapeTrueType(const Value *V, Instruction *origInst,
+                               const TypeResults &TR) {
+  // A cache within a loop or per OpenMP thread is a pointer to what is cached,
+  // and the shadow of a vector mode derivative an array of it.
+  Type *T = V->getType();
+  if (isa<UndefValue>(V) || T->isPointerTy() || T != origInst->getType())
+    return nullptr;
+  if (MDNode *MD = hasMetadata(origInst, "enzyme_truetype"))
+    return MD;
+  ConcreteType CT = TR.query(origInst)[{-1}];
+  if (!CT.isFloat() && CT != BaseType::Integer)
+    return nullptr;
+  LLVMContext &Ctx = T->getContext();
+  return MDNode::get(Ctx, {MDString::get(Ctx, CT.str()),
+                           ConstantAsMetadata::get(
+                               ConstantInt::get(Type::getInt64Ty(Ctx), 0))});
+}
+
+/// The `enzyme_truetype` of a tape of type \p tapeType (unwrapped if
+/// \p removeTapeStruct) whose slots have `enzyme_truetype`s \p slotTrueTypes.
+/// Null if any slot has no type or the struct has padding, so that no byte of
+/// the tape is left unknown.
+static MDNode *combineTapeTrueTypes(ArrayRef<MDNode *> slotTrueTypes,
+                                    Type *tapeType, bool removeTapeStruct,
+                                    const DataLayout &DL) {
+  if (slotTrueTypes.empty())
+    return nullptr;
+  if (removeTapeStruct)
+    return slotTrueTypes[0];
+
+  auto *ST = cast<StructType>(tapeType);
+  const StructLayout *SL = DL.getStructLayout(ST);
+  LLVMContext &Ctx = tapeType->getContext();
+  Type *I64 = Type::getInt64Ty(Ctx);
+  SmallVector<Metadata *, 8> entries;
+  uint64_t expectedOff = 0;
+  for (unsigned i = 0; i < ST->getNumElements(); ++i) {
+    MDNode *slotMD = slotTrueTypes[i];
+    uint64_t off = SL->getElementOffset(i);
+    uint64_t sz = (DL.getTypeSizeInBits(ST->getElementType(i)) + 7) / 8;
+    if (!slotMD || slotMD->getNumOperands() < 2 || sz == 0 ||
+        off != expectedOff)
+      return nullptr;
+    for (unsigned j = 0; j + 1 < slotMD->getNumOperands(); j += 2) {
+      auto *offMD = cast<ConstantAsMetadata>(slotMD->getOperand(j + 1));
+      uint64_t subOff = cast<ConstantInt>(offMD->getValue())->getZExtValue();
+      entries.push_back(slotMD->getOperand(j));
+      entries.push_back(
+          ConstantAsMetadata::get(ConstantInt::get(I64, off + subOff)));
+    }
+    expectedOff = off + sz;
+  }
+  if (entries.empty() || expectedOff != SL->getSizeInBytes())
+    return nullptr;
+  return MDNode::get(Ctx, entries);
+}
+
+/// The augmentation in \p augRet of the call \p origInst, if the tape value
+/// \p V is the tape which a call of its augmented function returns.
+static const AugmentedReturn *getSubAugmentation(const AugmentedReturn &augRet,
+                                                 Instruction *origInst,
+                                                 const Value *V) {
+  // A call differentiated by a custom handler has an opaque tape, and
+  // subaugmentations holds the type of that tape in place of an augmentation.
+  auto *call = dyn_cast<CallInst>(origInst);
+  if (!call || customCallHandlers.count(getFuncNameFromCall(call)))
+    return nullptr;
+  auto found = augRet.subaugmentations.find(call);
+  if (found == augRet.subaugmentations.end())
+    return nullptr;
+  // The call of the augmented function returns the tape, by itself or in a
+  // struct. A tape cached within a loop is a pointer to the cache instead.
+  if (auto *EV = dyn_cast<ExtractValueInst>(V))
+    V = EV->getAggregateOperand();
+  auto *CB = dyn_cast<CallBase>(V);
+  if (!CB || CB->getCalledFunction() != found->second->fn)
+    return nullptr;
+  return found->second;
+}
+
+/// Set \p reach to, for each block of \p index by its index there, which of
+/// those blocks it reaches along at least one edge of \p F.
+static void getReachability(const Function &F,
+                            const DenseMap<const BasicBlock *, unsigned> &index,
+                            SmallVectorImpl<BitVector> &reach) {
+  reach.assign(index.size(), BitVector(index.size()));
+  // The strongly connected components are visited after those they lead to,
+  // so what the successors of a block outside of its component reach is known.
+  DenseMap<const BasicBlock *, BitVector> reached;
+  for (scc_iterator<const Function *> SCC = scc_begin(&F); !SCC.isAtEnd();
+       ++SCC) {
+    BitVector out(index.size());
+    for (const BasicBlock *BB : *SCC)
+      for (const BasicBlock *succ : successors(BB)) {
+        auto found = index.find(succ);
+        if (found != index.end())
+          out.set(found->second);
+        auto prior = reached.find(succ);
+        if (prior != reached.end())
+          out |= prior->second;
+      }
+    for (const BasicBlock *BB : *SCC) {
+      auto found = index.find(BB);
+      if (found != index.end())
+        reach[found->second] = out;
+      reached[BB] = out;
+    }
+  }
+}
+
+/// Whether no call of the function runs both the block \p BB and one of the
+/// blocks \p Others, given which blocks each reaches in \p reach.
+static bool isExclusiveWith(unsigned BB, ArrayRef<unsigned> Others,
+                            ArrayRef<BitVector> reach) {
+  for (unsigned Other : Others)
+    if (BB == Other || reach[BB].test(Other) || reach[Other].test(BB))
+      return false;
+  return true;
+}
+
+/// Let tape values of the augmented function of \p gutils share a slot of its
+/// tape when no call of the function stores more than one of them and they hold
+/// the same types: either both have the same `enzyme_truetype` in
+/// \p trueTypes, or both are the tape of a call of the same augmented function.
+/// The augmented function may itself be differentiated, and type analysis then
+/// rejects a tape field which is stored values of conflicting types. Updates
+/// \p slotOf, the slot of each tape value, \p MallocTypes and \p trueTypes,
+/// the LLVM type and the `enzyme_truetype` of each slot, and the tape indices
+/// of \p augRet.
+static void coalesceTapeSlots(const GradientUtils *gutils,
+                              AugmentedReturn &augRet,
+                              SmallVectorImpl<Type *> &MallocTypes,
+                              SmallVectorImpl<MDNode *> &trueTypes,
+                              SmallVectorImpl<unsigned> &slotOf) {
+  ArrayRef<WeakTrackingVH> tapeVals = gutils->getTapeValues();
+  assert(MallocTypes.size() == tapeVals.size() &&
+         "expected a tape slot per tape value");
+
+  // What tells that tape values hold the same types: their `enzyme_truetype`,
+  // or the augmentation of the call whose tape they are. Null if neither.
+  using SlotType = PointerUnion<const MDNode *, const AugmentedReturn *>;
+  SmallVector<SlotType, 4> slotKey(trueTypes.begin(), trueTypes.end());
+  for (const auto &pair : augRet.tapeIndices)
+    if (pair.second >= 0 && pair.first.second == CacheType::Tape)
+      if (auto *sub = getSubAugmentation(augRet, pair.first.first,
+                                         tapeVals[pair.second]))
+        slotKey[pair.second] = sub;
+
+  // The block defining each tape value which may share a slot (-1 if it may
+  // not), by an index, and which of those blocks each of them reaches.
+  DenseMap<const BasicBlock *, unsigned> blockIndex;
+  SmallVector<int, 4> blockOf(tapeVals.size(), -1);
+  for (unsigned i = 0; i < tapeVals.size(); ++i)
+    if (slotKey[i])
+      if (auto *I = dyn_cast<Instruction>(tapeVals[i]))
+        blockOf[i] = blockIndex.try_emplace(I->getParent(), blockIndex.size())
+                         .first->second;
+  if (blockIndex.size() < 2)
+    return;
+  SmallVector<BitVector, 0> reach;
+  getReachability(*gutils->newFunc, blockIndex, reach);
+
+  // The blocks defining the tape values in each slot.
+  SmallVector<SmallVector<unsigned, 1>, 4> blocksIn;
+  // The slots which can be shared, by LLVM type and by what they hold.
+  DenseMap<std::pair<Type *, SlotType>, SmallVector<unsigned, 4>> sharable;
+
+  for (unsigned i = 0; i < tapeVals.size(); ++i) {
+    unsigned slot = blocksIn.size();
+    if (blockOf[i] >= 0) {
+      auto &candidates = sharable[{MallocTypes[i], slotKey[i]}];
+      for (unsigned other : candidates)
+        if (isExclusiveWith(blockOf[i], blocksIn[other], reach)) {
+          slot = other;
+          break;
+        }
+      if (slot == blocksIn.size())
+        candidates.push_back(slot);
+    }
+
+    if (slot == blocksIn.size()) {
+      blocksIn.emplace_back();
+      MallocTypes[slot] = MallocTypes[i];
+      trueTypes[slot] = trueTypes[i];
+    }
+    if (blockOf[i] >= 0)
+      blocksIn[slot].push_back(blockOf[i]);
+    slotOf[i] = slot;
+  }
+  MallocTypes.resize(blocksIn.size());
+  trueTypes.resize(blocksIn.size());
+
+  for (auto &pair : augRet.tapeIndices)
+    if (pair.second >= 0)
+      pair.second = slotOf[pair.second];
 }
 
 //! return structtype if recursive function
@@ -2289,11 +2558,17 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       else
         bb.CreateRet(cal);
 
+      // The wrapper has the signature of the call, so record the activity of
+      // the call, not the massaged activity given to the custom rule. The
+      // reverse pass of a split-mode caller compares the activity of the call
+      // with the one recorded here.
       return insert_or_assign<AugmentedCacheKey, AugmentedReturn>(
                  AugmentedCachedFunctions, tup,
                  AugmentedReturn(NewF, aug.tapeType, aug.tapeIndices,
                                  aug.returns, aug.overwritten_args_map,
-                                 aug.can_modref_map, next_constant_args,
+                                 aug.can_modref_map,
+                                 std::vector<DIFFE_TYPE>(constant_args.begin(),
+                                                         constant_args.end()),
                                  shadowReturnUsed))
           ->second;
     }
@@ -2755,7 +3030,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
           Value *invertri = nullptr;
           if (gutils->isConstantValue(orig_oldval)) {
             if (!gutils->runtimeActivity &&
-                gutils->TR.query(orig_oldval)[{-1}].isPossiblePointer()) {
+                gutils->TR.anyPointer(orig_oldval)) {
               if (!isa<UndefValue>(orig_oldval) &&
                   !isa<ConstantPointerNull>(orig_oldval)) {
                 std::string str;
@@ -2867,9 +3142,29 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   if (!nonRecursiveUse)
     MallocTypes.clear();
 
+  // The `enzyme_truetype` of each tape value, null if not known.
+  SmallVector<MDNode *, 4> tapeTrueTypes(gutils->getTapeValues().size());
+  for (const auto &pair :
+       AugmentedCachedFunctions.find(tup)->second.tapeIndices)
+    if (pair.second >= 0 && pair.first.second != CacheType::Tape)
+      tapeTrueTypes[pair.second] = getTapeTrueType(
+          gutils->getTapeValues()[pair.second], pair.first.first, gutils->TR);
+
+  // The slot of the tape each tape value is kept in. Where tape values share a
+  // slot, MallocTypes and tapeTrueTypes become those of the slots.
+  SmallVector<unsigned, 4> tapeSlots(gutils->getTapeValues().size());
+  for (unsigned i = 0; i < tapeSlots.size(); ++i)
+    tapeSlots[i] = i;
+  if (EnzymeCoalesceTape && !MallocTypes.empty())
+    coalesceTapeSlots(gutils, AugmentedCachedFunctions.find(tup)->second,
+                      MallocTypes, tapeTrueTypes, tapeSlots);
+
   Type *tapeType = StructType::get(nf->getContext(), MallocTypes);
 
-  bool removeTapeStruct = MallocTypes.size() == 1;
+  // A tape of one slot which tape values share stays a struct: each of the
+  // values needs its own extractvalue in the reverse pass, so that
+  // newToOriginalFn remains one-to-one.
+  bool removeTapeStruct = MallocTypes.size() == 1 && tapeSlots.size() == 1;
   if (removeTapeStruct) {
     tapeType = MallocTypes[0];
 
@@ -2881,9 +3176,16 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     }
   }
 
+  if (!MallocTypes.empty())
+    AugmentedCachedFunctions.find(tup)->second.tapeTrueType =
+        combineTapeTrueTypes(tapeTrueTypes, tapeType, removeTapeStruct,
+                             nf->getParent()->getDataLayout());
+
+  // A large tape is kept in heap memory like the tape of a recursive function,
+  // so that the augmented function returns only a pointer to it.
   bool recursive =
       AugmentedCachedFunctions.find(tup)->second.fn->getNumUses() > 0 ||
-      forceAnonymousTape;
+      forceAnonymousTape || (!omp && isLargeTapeType(tapeType));
   bool noTape = MallocTypes.size() == 0 && !forceAnonymousTape;
 
   StructType *sty = cast<StructType>(gutils->newFunc->getReturnType());
@@ -3035,6 +3337,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
   CloneFunctionInto(NewF, nf, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   IRBuilder<> ib(getFirstNonPHI(&NewF->getEntryBlock()));
 
@@ -3103,12 +3406,14 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         IRBuilder<> ib(inst->getNextNode());
         if (isa<PHINode>(inst))
           ib.SetInsertPoint(getFirstNonPHI(inst->getParent()));
-        Value *Idxs[] = {ib.getInt32(0), ib.getInt32(i)};
+        Value *Idxs[] = {ib.getInt32(0), ib.getInt32(tapeSlots[i])};
         Value *gep = tapeMemory;
         if (!removeTapeStruct) {
           gep = ib.CreateInBoundsGEP(tapeType, tapeMemory, Idxs, "");
         }
         auto storeinst = ib.CreateStore(VMap[v], gep);
+        if (MDNode *MD = tapeTrueTypes[tapeSlots[i]])
+          storeinst->setMetadata("enzyme_truetype", MD);
         PostCacheStore(storeinst, ib);
       }
       ++i;
@@ -3356,8 +3661,7 @@ void createTerminator(DiffeGradientUtils *gutils, BasicBlock *oBB,
     bool floatLike = rt->isFPOrFPVectorTy();
     if (!floatLike && TR.getReturnAnalysis().Inner0().isPossiblePointer()) {
       if (gutils->isConstantValue(ret)) {
-        if (!gutils->runtimeActivity &&
-            TR.query(ret)[{-1}].isPossiblePointer()) {
+        if (!gutils->runtimeActivity && TR.anyPointer(ret)) {
           if (!isa<UndefValue>(ret) && !isa<ConstantPointerNull>(ret)) {
             std::string str;
             raw_string_ostream ss(str);
@@ -3502,7 +3806,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
 
   // PHINodes to replace that will contain true iff the predecessor was given
   // basicblock
-  std::map<BasicBlock *, PHINode *> replacePHIs;
+  MapVector<BasicBlock *, PHINode *> replacePHIs;
   SmallVector<SelectInst *, 4> selects;
 
   IRBuilder<> phibuilder(BB2);
@@ -3788,7 +4092,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
         targetToPreds.begin()->first);
 
   } else {
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         phiTargetToPreds;
     for (auto pair : replacePHIs) {
       phiTargetToPreds[pair.first].emplace_back(pair.first, BB);
@@ -3804,7 +4108,7 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
     gutils->branchToCorrespondingTarget(BB, phibuilder, phiTargetToPreds,
                                         &replacePHIs);
 
-    std::map<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
+    MapVector<BasicBlock *, std::vector<std::pair<BasicBlock *, BasicBlock *>>>
         targetToPreds;
     for (auto pred : predecessors(BB)) {
       targetToPreds[gutils->getReverseOrLatchMerge(pred, BB)].emplace_back(pred,
@@ -3870,8 +4174,12 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
       return prevFunction;
   }
 
-  if (key.returnUsed)
-    assert(key.mode == DerivativeMode::ReverseModeCombined);
+  if (key.returnUsed) {
+    assert(key.mode == DerivativeMode::ReverseModeCombined &&
+           "primal return is only supported in combined reverse mode");
+    assert(!key.todiff->getReturnType()->isVoidTy() &&
+           "cannot return primal result of void-returning function");
+  }
 
   TargetLibraryInfo &TLI =
       PPC.FAM.getResult<TargetLibraryAnalysis>(*key.todiff);
@@ -3972,6 +4280,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         auto truetape = bb.CreateLoad(aug.tapeType, tapep, "tapeld");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (aug.tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", aug.tapeTrueType);
 
         if (key.freeMemory) {
           auto size = NewF->getParent()->getDataLayout().getTypeAllocSizeInBits(
@@ -4117,9 +4427,48 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         }
       }
 
-      FunctionType *FTy =
-          FunctionType::get(revfn->getReturnType(), dupargs,
-                            revfn->getFunctionType()->isVarArg());
+      // A constant floating-point argument is massaged to OUT_DIFF, so the
+      // custom reverse pass also returns its adjoint. The caller does not
+      // expect an adjoint for a constant argument, so only return the
+      // adjoints of the arguments that are OUT_DIFF in the call.
+      Type *RetTy = revfn->getReturnType();
+      SmallVector<unsigned, 2> keptAdjoints;
+      bool dropAdjoints = false;
+      {
+        unsigned idx = 0;
+        for (size_t act_idx = 0; act_idx < key.constant_args.size();
+             act_idx++) {
+          if (next_constant_args[act_idx] != DIFFE_TYPE::OUT_DIFF)
+            continue;
+          if (key.constant_args[act_idx] == DIFFE_TYPE::OUT_DIFF)
+            keptAdjoints.push_back(idx);
+          else
+            dropAdjoints = true;
+          idx++;
+        }
+        if (dropAdjoints) {
+          auto ST = dyn_cast<StructType>(RetTy);
+          if (!ST || ST->getNumElements() != idx) {
+            std::string s;
+            llvm::raw_string_ostream ss(s);
+            ss << "Unexpected return type of custom reverse pass for function "
+               << key.todiff->getName() << ": " << *RetTy << ", expected "
+               << idx << " adjoints\n";
+            if (context.req)
+              ss << " at context: " << *context.req;
+            EmitNoDerivativeError(ss.str(), key.todiff, context);
+            dropAdjoints = false;
+          } else {
+            SmallVector<Type *, 2> keptTys;
+            for (auto kept : keptAdjoints)
+              keptTys.push_back(ST->getElementType(kept));
+            RetTy = StructType::get(ST->getContext(), keptTys);
+          }
+        }
+      }
+
+      FunctionType *FTy = FunctionType::get(
+          RetTy, dupargs, revfn->getFunctionType()->isVarArg());
       Function *NewF = Function::Create(
           FTy, Function::LinkageTypes::InternalLinkage,
           "fixgradient_" + key.todiff->getName(), key.todiff->getParent());
@@ -4169,7 +4518,14 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         bb.CreateRet(UndefValue::get(NewF->getReturnType()));
       else if (NewF->getReturnType()->isVoidTy())
         bb.CreateRetVoid();
-      else
+      else if (dropAdjoints) {
+        Value *res = UndefValue::get(NewF->getReturnType());
+        for (auto en : llvm::enumerate(keptAdjoints))
+          res = bb.CreateInsertValue(res,
+                                     bb.CreateExtractValue(cal, {en.value()}),
+                                     {(unsigned)en.index()});
+        bb.CreateRet(res);
+      } else
         bb.CreateRet(cal);
 
       return insert_or_assign2<ReverseCacheKey, Function *>(
@@ -4503,6 +4859,31 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
     // TODO VERIFY THIS
     if (augmenteddata->tapeType && (omp || key.forceAnonymousTape)) {
+      if (!omp && key.forceAnonymousTape) {
+        auto *tapeArg = cast<Argument>(additionalValue);
+        unsigned tapeArgNo = tapeArg->getArgNo();
+        const DataLayout &DL = gutils->newFunc->getParent()->getDataLayout();
+        uint64_t tapeSize =
+            DL.getTypeAllocSize(augmenteddata->tapeType).getKnownMinValue();
+        gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoAlias);
+        if (!gutils->FreeMemory || !CustomDeallocator)
+          addFunctionNoCapture(gutils->newFunc, tapeArgNo);
+        if (!gutils->FreeMemory) {
+          gutils->newFunc->addParamAttr(tapeArgNo, Attribute::NoFree);
+          if (!augmenteddata->tapeType->isEmptyTy())
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadOnly);
+          else
+            gutils->newFunc->addParamAttr(tapeArgNo, Attribute::ReadNone);
+        }
+        if (tapeSize != 0) {
+#if LLVM_VERSION_MAJOR >= 14
+          gutils->newFunc->addDereferenceableParamAttr(tapeArgNo, tapeSize);
+#else
+          gutils->newFunc->addDereferenceableAttr(
+              tapeArgNo + AttributeList::FirstArgIndex, tapeSize);
+#endif
+        }
+      }
       IRBuilder<> BuilderZ(gutils->inversionAllocs);
       if (!augmenteddata->tapeType->isEmptyTy()) {
         auto tapep = BuilderZ.CreatePointerCast(
@@ -4514,6 +4895,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
             BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
         truetape->setMetadata("enzyme_mustcache",
                               MDNode::get(truetape->getContext(), {}));
+        if (augmenteddata->tapeTrueType)
+          truetape->setMetadata("enzyme_truetype", augmenteddata->tapeTrueType);
 
         if (!omp && gutils->FreeMemory) {
           CreateDealloc(BuilderZ, additionalValue);
@@ -4704,9 +5087,33 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
   unsigned int SharedAddrSpace = getGPUSharedAddrSpace(TT);
 
   if (key.mode == DerivativeMode::ReverseModeCombined) {
+    // Only the shared-memory shadows this derivative can reach are zeroed:
+    // each one it stores to counts towards its kernel's static shared memory.
+    SmallPtrSet<const Value *, 16> reachable;
+    bool indirectCall = false;
+    SmallVector<const Value *, 16> todo;
+    if (isGPUArch(TT))
+      todo.push_back(gutils->newFunc);
+    while (!todo.empty()) {
+      const Value *cur = todo.pop_back_val();
+      if (!reachable.insert(cur).second)
+        continue;
+      if (auto *F = dyn_cast<Function>(cur))
+        for (const Instruction &I : instructions(F))
+          todo.push_back(&I);
+      if (auto *CB = dyn_cast<CallBase>(cur))
+        indirectCall |= !CB->isInlineAsm() && !getFunctionFromCall(CB);
+      if (auto *U = dyn_cast<User>(cur))
+        for (const Value *op : U->operand_values())
+          todo.push_back(op);
+    }
     BasicBlock *sharedBlock = nullptr;
     for (auto &g : gutils->newFunc->getParent()->globals()) {
       if (hasMetadata(&g, "enzyme_internalshadowglobal")) {
+        if (isGPUArch(TT) &&
+            g.getType()->getAddressSpace() == SharedAddrSpace &&
+            !indirectCall && !reachable.count(&g))
+          continue;
         IRBuilder<> entryBuilder(gutils->inversionAllocs,
                                  gutils->inversionAllocs->begin());
 
@@ -5185,9 +5592,10 @@ Function *EnzymeLogic::CreateForwardDiff(
       Value *additionalValue = v;
       assert(augmenteddata);
 
-      // TODO VERIFY THIS
-      if (augmenteddata->tapeType &&
-          augmenteddata->tapeType != additionalValue->getType()) {
+      // `tapeType` is only recorded for a tape kept in memory, which the
+      // argument then points to. Comparing types misses a single-pointer tape
+      // (with opaque pointers, or with `i8*` under typed pointers).
+      if (augmenteddata->tapeType) {
         IRBuilder<> BuilderZ(gutils->inversionAllocs);
         if (!augmenteddata->tapeType->isEmptyTy()) {
           auto tapep = BuilderZ.CreatePointerCast(
@@ -5196,6 +5604,9 @@ Function *EnzymeLogic::CreateForwardDiff(
               BuilderZ.CreateLoad(augmenteddata->tapeType, tapep, "truetape");
           truetape->setMetadata("enzyme_mustcache",
                                 MDNode::get(truetape->getContext(), {}));
+          if (augmenteddata->tapeTrueType)
+            truetape->setMetadata("enzyme_truetype",
+                                  augmenteddata->tapeTrueType);
 
           if (!omp && gutils->FreeMemory) {
             CreateDealloc(BuilderZ, additionalValue);
@@ -5967,6 +6378,7 @@ llvm::Function *EnzymeLogic::CreateTruncateFunc(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6078,6 +6490,7 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
                     CloneFunctionChangeType::LocalChangesOnly, Returns, "",
                     nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setLinkage(Function::LinkageTypes::InternalLinkage);
 
@@ -6592,7 +7005,13 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
 
   TargetLibraryInfo &TLI = PPC.FAM.getResult<TargetLibraryAnalysis>(*F);
 
-  if (isAllocationFunction(F->getName(), TLI))
+  StringRef funcName = getFuncName(F);
+  if (isAllocationFunction(funcName, TLI))
+    return F;
+
+  // Julia may declare write barriers after the frontend marked the existing
+  // declarations nofree, so do not rely on the attribute.
+  if (isJuliaWriteBarrier(funcName))
     return F;
 
   // clang-format off
@@ -6814,8 +7233,24 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
                         "fprintf",
                         "fputc",
                          "memchr",
+                         "memrchr",
+                         "memcmp",
+                         "bcmp",
+                         "strcmp",
+                         "strncmp",
+                         "strcoll",
+                         "strcasecmp",
+                         "strncasecmp",
+                         "strspn",
+                         "strcspn",
+                         "strchr",
+                         "strrchr",
+                         "strstr",
+                         "strpbrk",
                          "time",
                          "strlen",
+                         "strnlen",
+                         "wcslen",
                          "__cxa_begin_catch",
                          "__cxa_guard_acquire",
                          "__cxa_guard_release",
@@ -6849,7 +7284,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   };
   // clang-format on
 
-  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()))
+  if (startsWith(F->getName(), "_ZNSolsE") || NoFrees.count(F->getName()) ||
+      NoFrees.count(funcName))
     return F;
 
   std::string demangledName = llvm::demangle(F->getName().str());
@@ -6868,13 +7304,16 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   // These LLVM flang runtime functions do not free memory of the program.
   // They are not marked nofree, since the I/O runtime frees its own I/O
   // statement state.
-  if (isFlangRuntimeNoFree(F->getName()) ||
-      isRustInactiveRuntimeFunction(F->getName()))
+  if (isFlangRuntimeNoFree(funcName) ||
+      isRustInactiveRuntimeFunction(funcName) || isRustPrintFunction(funcName))
     return F;
 
   switch (F->getIntrinsicID()) {
   case Intrinsic::lifetime_start:
   case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR >= 20
+  case Intrinsic::fake_use:
+#endif
   case Intrinsic::memcpy:
   case Intrinsic::memmove:
   case Intrinsic::memset:
@@ -6946,6 +7385,7 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   CloneFunctionInto(NewF, F, VMap, CloneFunctionChangeType::LocalChangesOnly,
                     Returns, "", nullptr);
   resetClonedGUID(NewF);
+  dropPreservedLinkage(NewF);
 
   NewF->setVisibility(llvm::GlobalValue::DefaultVisibility);
   NewF->setLinkage(llvm::GlobalValue::InternalLinkage);
@@ -6971,7 +7411,12 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
       }
       if (isDeallocationFunction(funcName, TLI))
         toErase.push_back(&I);
-      else {
+      else if (startsWith(funcName, "julia.atomicmodify.")) {
+        if (auto CI = dyn_cast<CallBase>(&I)) {
+          if (CI->arg_size() >= 2)
+            CI->setArgOperand(1, CreateNoFree(context, CI->getArgOperand(1)));
+        }
+      } else {
         if (auto CI = dyn_cast<CallInst>(&I)) {
           auto callval = CI->getCalledOperand();
           CI->setCalledOperand(CreateNoFree(context, callval));
@@ -6998,8 +7443,36 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   return NewF;
 }
 
+void EnzymeLogic::replaceLocalGlobalShadows(GlobalVariable *Global,
+                                            ArrayRef<Constant *> Shadows) {
+  auto Found = LocalGlobalShadows.find(Global);
+  if (Found == LocalGlobalShadows.end())
+    return;
+  for (LocalGlobalShadow &Local : Found->second) {
+    assert(Local.Lane < Shadows.size() &&
+           "a local shadow lane has no shadow global");
+    // The shadow global accumulates derivatives across functions and calls,
+    // so it must not be zeroed where the local shadow was.
+    if (auto *Init =
+            dyn_cast_or_null<CallInst>(static_cast<Value *>(Local.Init))) {
+      Value *Dest = Init->getArgOperand(0);
+      Init->eraseFromParent();
+      if (auto *Cast = dyn_cast<BitCastInst>(Dest))
+        if (Cast->use_empty())
+          Cast->eraseFromParent();
+    }
+    // The alloca itself is left for later cleanup, since its function may
+    // still be being differentiated.
+    if (auto *Alloca =
+            dyn_cast_or_null<AllocaInst>(static_cast<Value *>(Local.Shadow)))
+      Alloca->replaceAllUsesWith(Shadows[Local.Lane]);
+  }
+  LocalGlobalShadows.erase(Found);
+}
+
 void EnzymeLogic::clear() {
   PPC.clear();
+  LocalGlobalShadows.clear();
   AugmentedCachedFunctions.clear();
   ReverseCachedFunctions.clear();
   NoFreeCachedFunctions.clear();

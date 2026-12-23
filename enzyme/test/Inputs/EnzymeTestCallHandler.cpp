@@ -93,6 +93,22 @@ static uint8_t forwardArgSelf(LLVMBuilderRef builder, LLVMValueRef call,
   return 0;
 }
 
+/// Custom forward-mode handler for `__enzyme_test_fwd_arg_shadow(ptr %p)`.
+/// Only inverts `%p` when Enzyme requests a shadow return (`*shadowReturn`).
+static uint8_t forwardArgShadowFwd(LLVMBuilderRef builder, LLVMValueRef call,
+                                   GradientUtils *gutils,
+                                   LLVMValueRef *normalReturn,
+                                   LLVMValueRef *shadowReturn) {
+  (void)normalReturn;
+  if (shadowReturn && *shadowReturn) {
+    LLVMValueRef ptrOperand = LLVMGetOperand(call, 0);
+    *shadowReturn =
+        EnzymeGradientUtilsInvertPointer(gutils, ptrOperand, builder);
+    return 0;
+  }
+  return 1;
+}
+
 namespace {
 struct RegisterTestCallHandlers {
   RegisterTestCallHandlers() {
@@ -102,6 +118,8 @@ struct RegisterTestCallHandlers {
                               reverseArgTape);
     EnzymeRegisterCallHandler("__enzyme_test_arg_self", forwardArgSelf,
                               reverseNoOp);
+    EnzymeRegisterFwdCallHandler("__enzyme_test_fwd_arg_shadow",
+                                 forwardArgShadowFwd);
   }
 };
 } // namespace

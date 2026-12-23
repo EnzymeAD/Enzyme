@@ -36,10 +36,15 @@ entry:
   ret void
 }
 
-; CHECK: define internal void @diffef(i8* %A, i8* %"A'")
+; CHECK: define internal void @diffef({{(ptr|i8\*)}} %A, {{(ptr|i8\*)}} %"A'")
 ; CHECK: entry:
-; CHECK:   call void @dpotrf_64_(i8* %uplo, i64* %n, i8* %A, i64* %lda, i8* %info_p, i64 1) 
+; CHECK-NOT: @malloc
+; CHECK:   alloca [4096 x double]
+; CHECK:   call void @dpotrf_64_(
 
 ; CHECK: invertentry:
-; CHECK:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
-; CHECK:   call void @llvm.memset.p0i8.i64(i8* %malloccall, i8 0, i64 %{{.*}}, i1 false)
+; CHECK-NOT: @malloc
+; CHECK:   call void @dsymm_64_(
+; CHECK:   call void @dtrsm_64_(
+; CHECK:   call void @dgemm_64_(
+; CHECK:   ret void

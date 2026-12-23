@@ -952,6 +952,18 @@ gentbl_cc_library(
 )
 
 gentbl_cc_library(
+    name = "tensor-derivatives",
+    strip_include_prefix = "Enzyme/MLIR",
+    tbl_outs = [(
+        ["-gen-mlir-derivatives"],
+        "Enzyme/MLIR/Implementations/TensorDerivatives.inc",
+    )],
+    tblgen = ":enzyme-tblgen",
+    td_file = "Enzyme/MLIR/Implementations/TensorDerivatives.td",
+    deps = [":ImplementationsCommonTdFiles"],
+)
+
+gentbl_cc_library(
     name = "math-derivatives",
     strip_include_prefix = "Enzyme/MLIR",
     tbl_outs = [(
@@ -1008,6 +1020,7 @@ cc_library(
         "Enzyme/MLIR/Target/*.h",
         "Enzyme/EnzymeCallMarkers.h",
         "Enzyme/PassUtils.h",
+        "Enzyme/ScopedPtrSet.h",
         "Enzyme/Utils.h",
         "Enzyme/TypeAnalysis/*.h",
     ]),
@@ -1045,6 +1058,7 @@ cc_library(
         ":memref-derivatives",
         ":nvvm-derivatives",
         ":scf-derivatives",
+        ":tensor-derivatives",
         "@llvm-project//llvm:Analysis",
         "@llvm-project//llvm:Core",
         "@llvm-project//llvm:Demangle",
