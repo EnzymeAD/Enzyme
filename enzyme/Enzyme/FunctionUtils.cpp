@@ -8878,7 +8878,7 @@ return true;
     }
 */
   }
-  LLVM_ATTRIBUTE_NOINLINE void dump() const { llvm::errs() << *this << "\n"; }
+  LLVM_ATTRIBUTE_NOINLINE void dump() const { llvm::errs() << *this << '\n'; }
   InnerTy notB(const ConstraintContext &ctx) const {
     switch (ty) {
     case Type::None:
