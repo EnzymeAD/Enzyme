@@ -36,6 +36,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalValue.h"
@@ -1756,38 +1757,42 @@ bool legalCombinedForwardReverse(
       break;
   }
 
-  allFollowersOf(origop, [&](Instruction *post) {
-    if (unnecessaryInstructions.count(post))
-      return false;
-    if (!origop->mayWriteToMemory() && !origop->mayReadFromMemory())
-      return false;
-    if (auto CI = dyn_cast<CallInst>(post)) {
-      bool noFree = false;
-      noFree |= CI->hasFnAttr(Attribute::NoFree);
-      auto called = getFunctionFromCall(CI);
-      StringRef funcName = getFuncNameFromCall(CI);
-      if (funcName == "llvm.trap")
-        noFree = true;
-      if (!noFree && called) {
-        noFree |= called->hasFnAttribute(Attribute::NoFree);
-      }
-      if (!noFree) {
-        if (EnzymePrintPerf) {
-          if (called)
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (called->getName()) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-          else
-            llvm::errs() << " [freeing] failed to replace function "
-                         << (*calledValue) << " due to freeing " << *post
-                         << " usetree: " << *origop << "\n";
-        }
-        legal = false;
-        return true;
-      }
-    }
+  if (!legal)
     return false;
-  });
+
+  if (llvm::any_of(usetree, [&](Instruction *I) {
+        return !unnecessaryInstructions.count(I) && I->mayReadOrWriteMemory();
+      }))
+    allFollowersOf(origop, [&](Instruction *post) {
+      if (unnecessaryInstructions.count(post))
+        return false;
+      if (auto CI = dyn_cast<CallInst>(post)) {
+        bool noFree = false;
+        noFree |= CI->hasFnAttr(Attribute::NoFree);
+        auto called = getFunctionFromCall(CI);
+        StringRef funcName = getFuncNameFromCall(CI);
+        if (funcName == "llvm.trap")
+          noFree = true;
+        if (!noFree && called) {
+          noFree |= called->hasFnAttribute(Attribute::NoFree);
+        }
+        if (!noFree) {
+          if (EnzymePrintPerf) {
+            if (called)
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (called->getName()) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+            else
+              llvm::errs() << " [freeing] failed to replace function "
+                           << (*calledValue) << " due to freeing " << *post
+                           << " usetree: " << *origop << "\n";
+          }
+          legal = false;
+          return true;
+        }
+      }
+      return false;
+    });
 
   if (!legal)
     return false;
