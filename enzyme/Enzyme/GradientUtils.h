@@ -657,8 +657,9 @@ public:
 
       for (llvm::Value *val : vals)
         if (val)
-          assert(llvm::cast<llvm::ArrayType>(val->getType())
-                     ->getNumElements() == width);
+          assert(
+              llvm::cast<llvm::ArrayType>(val->getType())->getNumElements() ==
+              width);
 
       llvm::Type *wrappedType = diffType->isVoidTy()
                                     ? nullptr
@@ -687,8 +688,9 @@ public:
 
       for (llvm::Value *val : vals)
         if (val)
-          assert(llvm::cast<llvm::ArrayType>(val->getType())
-                     ->getNumElements() == width);
+          assert(
+              llvm::cast<llvm::ArrayType>(val->getType())->getNumElements() ==
+              width);
 
       for (unsigned int i = 0; i < getWidth(); ++i) {
         auto tup = std::tuple<Args...>{
