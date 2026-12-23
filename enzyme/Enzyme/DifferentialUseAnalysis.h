@@ -95,7 +95,8 @@ bool isBackedgeOfNonRecomputableLoopPHI(const GradientUtils *gutils,
                                         const llvm::Instruction *user,
                                         const llvm::Value *val);
 
-/// `CachedPHIs` denotes that the caller itself asks about each loop phi which
+/// `CachedPHIs` denotes that the caller itself asks about (or treats as
+/// available, such as the canonical induction variable) each loop phi which
 /// cannot be recomputed in the reverse pass, and caches it or what it is needed
 /// for.
 template <QueryType VT, bool OneLevel = false, bool CachedPHIs = false>
@@ -295,19 +296,17 @@ inline bool is_value_needed_in_reverse(
       }
     }
 
-    // If a sub user needs, we need. With `CachedPHIs`, do not start the query
-    // of a loop phi which cannot be recomputed on behalf of `inst`, the value
-    // an iteration computes for the next one: the caller asks such a phi
-    // itself, and caches it or what it is needed for, rather than recomputing
-    // it from `inst`. If the phi depends on itself through `inst`, its query
-    // would otherwise come back to a value whose own query is in progress
-    // (`inst`, or a value `inst` is asked for), which until then is assumed to
-    // be unneeded, and record the phi as unneeded even if that value is then
-    // found to be needed.
-    if (!OneLevel &&
-        !(CachedPHIs &&
-          isBackedgeOfNonRecomputableLoopPHI(gutils, user, inst) &&
-          !seen.count(UsageKey(user, VT))) &&
+    // With `CachedPHIs`, a loop phi which cannot be recomputed is never
+    // recomputed from `inst`, the value of its previous iteration. Do not
+    // start the query of such a phi from here: it may reach back to a query
+    // still in progress, whose inductive `false` would then be recorded for
+    // the phi.
+    bool startsLoopPHIQuery =
+        CachedPHIs && isa<PHINode>(user) && !seen.count(UsageKey(user, VT)) &&
+        isBackedgeOfNonRecomputableLoopPHI(gutils, user, inst);
+
+    // If a sub user needs, we need
+    if (!OneLevel && !startsLoopPHIQuery &&
         is_value_needed_in_reverse<VT, OneLevel, CachedPHIs>(
             gutils, user, mode, seen, oldUnreachable)) {
       if (EnzymePrintDiffUse)
