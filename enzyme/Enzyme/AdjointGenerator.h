@@ -7049,14 +7049,21 @@ public:
         }
       }
 
+      // In combined mode the callee's forward and reverse passes execute
+      // back-to-back within one call, so nothing in the caller can overwrite
+      // memory between them (matching Enzyme.cpp's top-level setup).
+      const bool isCombined = subMode == DerivativeMode::ReverseModeCombined;
       newcalled = gutils->Logic.CreatePrimalAndGradient(
           RequestContext(&call, &Builder2),
           (ReverseCacheKey){
               .todiff = cast<Function>(called),
               .retType = subretType,
               .constant_args = argsInverted,
-              .subsequent_calls_may_write = subsequent_calls_may_write,
-              .overwritten_args = overwritten_args,
+              .subsequent_calls_may_write =
+                  isCombined ? false : subsequent_calls_may_write,
+              .overwritten_args =
+                  isCombined ? std::vector<bool>(overwritten_args.size(), false)
+                             : overwritten_args,
               .returnUsed = replaceFunction && subretused,
               .shadowReturnUsed = shadowReturnUsed && replaceFunction,
               .mode = subMode,
