@@ -8,6 +8,7 @@ on:
     paths: &paths
       - '.github/workflows/format.yml'
       - 'enzyme/Enzyme/**'
+      - 'enzyme/Poseidon/**'
       - 'enzyme/tools/enzyme-tblgen/**'
   # Triggers the workflow on pushes to open pull requests affecting '&paths' above
   pull_request:
@@ -38,7 +39,7 @@ jobs:
         persist-credentials: false
     - uses: DoozyX/clang-format-lint-action@bcb4eb2cb0d707ee4f3e5cc3b456eb075f12cf73 # v0.20
       with:
-        source: 'enzyme/Enzyme enzyme/tools/enzyme-tblgen'
+        source: 'enzyme/Enzyme enzyme/Poseidon enzyme/tools/enzyme-tblgen'
         exclude: './CMakeLists.txt enzyme/Enzyme/SCEV'
         style: 'llvm'
         clangFormatVersion: 16

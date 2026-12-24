@@ -153,6 +153,10 @@ if len("@ENZYME_BINARY_DIR@") != 0:
                       + config.llvm_ver + config.llvm_shlib_ext)
 config.substitutions.append(('%loadLLDEnzymeOpt', loadLLDEnzymeOpt))
 
+config.substitutions.append(('%loadPoseidon',
+                             ' -load-pass-plugin=@ENZYME_BINARY_DIR@/Poseidon/Poseidon-'
+                             + config.llvm_ver + config.llvm_shlib_ext))
+
 loadTestCallHandler = ''
 if len("@ENZYME_BINARY_DIR@") != 0 and "@ENZYME_TEST_PLUGIN_ENABLED@" == "1":
   loadTestCallHandler = (' -load=@ENZYME_BINARY_DIR@/test/EnzymeTestCallHandler-'
