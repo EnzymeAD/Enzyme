@@ -181,45 +181,49 @@ computeOffsetForSampleInSelection(Operation *op, FunctionOpInterface fn,
   return -1;
 }
 
-static SmallVector<impulse::SupportInfo>
+static FailureOr<SmallVector<impulse::SupportInfo>>
 collectSupportInfoForSelection(Operation *op, FunctionOpInterface fn,
                                ArrayAttr selection, ArrayAttr allAddresses,
                                SymbolTableCollection &symbolTable) {
   auto sampleMap = buildSampleOpMap(fn);
+  DenseMap<Attribute, int64_t> traceOffsets;
+  int64_t traceOffset = 0;
+  for (auto address : allAddresses.getAsRange<ArrayAttr>()) {
+    traceOffsets[address] = traceOffset;
+    if (!computePositionSizeForAddress(op, sampleMap, address.getValue(),
+                                       symbolTable, traceOffset)) {
+      op->emitError("Could not find sample with symbol in address chain");
+      return failure();
+    }
+  }
+
   SmallVector<impulse::SupportInfo> supports;
-  int64_t currentPositionOffset = 0;
-
-  for (auto addr : selection) {
-    auto address = cast<ArrayAttr>(addr);
-    if (address.empty())
-      continue;
-
-    // TODO: Handle nested cases
-    if (address.size() != 1)
-      continue;
-
-    auto targetSymbol = address[0];
-    auto sampleOp = findSampleBySymbol(sampleMap, targetSymbol);
-    if (!sampleOp)
-      continue;
-
-    auto supportAttr = sampleOp.getSupportAttr();
-
-    int64_t sampleSize = computeSampleElementCount(op, sampleOp);
-    if (sampleSize < 0)
-      continue;
-
-    int64_t traceOffset = computeOffsetForSampleInSelection(
-        op, fn, allAddresses, targetSymbol, symbolTable);
-    if (traceOffset < 0) {
+  int64_t positionOffset = 0;
+  for (auto address : selection.getAsRange<ArrayAttr>()) {
+    auto it = traceOffsets.find(address);
+    if (it == traceOffsets.end()) {
       op->emitError("Symbol in selection not found in all_addresses - cannot "
                     "determine trace offset for scattered selection");
-      return {};
+      return failure();
     }
 
-    supports.emplace_back(currentPositionOffset, traceOffset, sampleSize,
-                          supportAttr);
-    currentPositionOffset += sampleSize;
+    impulse::SampleOp sampleOp = sampleMap.lookup(address[0]);
+    for (Attribute symbol : address.getValue().drop_front()) {
+      auto genFn = cast<FunctionOpInterface>(
+          symbolTable.lookupNearestSymbolFrom(sampleOp, sampleOp.getFnAttr()));
+      sampleOp = buildSampleOpMap(genFn).lookup(symbol);
+    }
+
+    if (!sampleOp.getLogpdfAttr()) {
+      op->emitError("Address in selection is a nested call, not a "
+                    "distribution");
+      return failure();
+    }
+
+    int64_t size = computeSampleElementCount(op, sampleOp);
+    supports.emplace_back(positionOffset, it->second, size,
+                          sampleOp.getSupportAttr());
+    positionOffset += size;
   }
 
   return supports;
@@ -673,8 +677,12 @@ struct ExpandImpulsePass
         if (positionSize <= 0)
           return failure();
 
-        supports = collectSupportInfoForSelection(mcmcOp, fn, selection,
-                                                  allAddresses, symbolTable);
+        FailureOr<SmallVector<SupportInfo>> infos =
+            collectSupportInfoForSelection(mcmcOp, fn, selection, allAddresses,
+                                           symbolTable);
+        if (failed(infos))
+          return failure();
+        supports = std::move(*infos);
 
         auto fnType = cast<FunctionType>(fn.getFunctionType());
         fnResultTypes.assign(fnType.getResults().begin(),
