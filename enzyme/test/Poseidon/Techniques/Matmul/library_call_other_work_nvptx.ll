@@ -1,13 +1,13 @@
 ; DEFINE: %{body} = sed -e 's/^@enzyme_dup = .*/&\n@hits = dso_local addrspace(1) global i32 0, align 4/' \
 ; DEFINE:   -e 's/^declare double @llvm.fmuladd.f64/declare void @record(ptr)\ndeclare i32 @pure(i32) nounwind willreturn memory(none)\n&/' \
 ; DEFINE:   %S/../../Inputs/stale_cache/matmul_device.ll
-; DEFINE: %{opt} = %opt %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-tau=1e-12 \
 ; DEFINE:   -poseidon-compilation-id=tcec -S
 ; DEFINE: %{host} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/host.ll \
-; DEFINE:   %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../../Inputs/matmul_site_profile \
+; DEFINE:   %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/../../Inputs/matmul_site_profile \
 ; DEFINE:   -mllvm -poseidon-early-prune -mllvm -poseidon-compilation-id=tcec -mllvm -poseidon-print -S -emit-llvm -o -
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: sed 's/ozaki_stub\.cu/tcec_matmul.cu/g' %S/../../Inputs/library_call/ozaki_stub_host.ll > %t/host.ll

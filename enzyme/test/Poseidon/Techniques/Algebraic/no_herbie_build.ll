@@ -1,5 +1,5 @@
 ; UNSUPPORTED: herbie
-; DEFINE: %{opt} = %opt < %S/../../Inputs/piecewise_rewrite/tester.ll %loadPoseidon \
+; DEFINE: %{opt} = %opt < %S/../../Inputs/piecewise_rewrite/tester.ll %newLoadEnzyme \
 ; DEFINE:   -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/../../Inputs/piecewise_rewrite/profiles \
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv \

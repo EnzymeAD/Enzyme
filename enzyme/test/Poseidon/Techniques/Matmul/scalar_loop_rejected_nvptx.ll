@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/prof -poseidon-enable-algebraic=false \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/prof -poseidon-enable-algebraic=false \
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-print -S
 ; RUN: rm -rf %t && mkdir -p %t/prof
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/trip_body.fpprofile

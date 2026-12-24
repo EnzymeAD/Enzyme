@@ -1,7 +1,7 @@
 // Ozaki-II library call through poseidon-clang++ under -poseidon-tau=1e-12: the
 // stub calls __poseidon_ozakiii_dgemm and the result is held to tau against
 // cublasDgemm.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/pcache %s -o %t/exe -lcublas
 // RUN: env POSEIDON_PROFILE_DIR=%t/profile %t/exe 1e-13 | FileCheck --check-prefix=PRIMAL %s

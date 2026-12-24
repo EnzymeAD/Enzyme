@@ -1,4 +1,4 @@
-// DEFINE: %{match} = %opt %loadPoseidon -load-pass-plugin=%poseidon_test_programs/poseidon-test-expansion-match%shlibext
+// DEFINE: %{match} = %opt %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-expansion-match%shlibext
 // RUN: rm -rf %t && mkdir -p %t/again
 // RUN: %{match} -passes=expansion-match-raw -S -o %t/raw.ll < /dev/null
 // RUN: %clang++ -O2 -c %t/raw.ll -o %t/raw.o

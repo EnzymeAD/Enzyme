@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // DEFINE: %{drv} = env TMPDIR=%t/tmp POSEIDON_ECHO=1 %poseidon_clangxx \
 // DEFINE:   -poseidon-profile-generate -x cuda --cuda-gpu-arch=%gpu_arch \
 // DEFINE:   --target=x86_64-unknown-linux-gnu \

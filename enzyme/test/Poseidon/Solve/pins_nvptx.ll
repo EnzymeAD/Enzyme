@@ -1,10 +1,10 @@
 ; DEFINE: %{reprice} = env FAKE_HERBIE_DIR=%S/../Inputs/no_early_prune/reprice_herbie \
-; DEFINE:   %opt %S/../Inputs/no_early_prune/reprice.ll %loadPoseidon -passes=poseidon \
+; DEFINE:   %opt %S/../Inputs/no_early_prune/reprice.ll %newLoadEnzyme -passes=poseidon \
 ; DEFINE:   -poseidon-profile-use=%S/../Inputs/no_early_prune/reprice -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-herbie-processes=1 \
 ; DEFINE:   -poseidon-enable-precision=true -poseidon-enable-matmul -poseidon-matmul-library-calls=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv
-; DEFINE: %{dev} = %opt %S/../Inputs/stale_cache/matmul_device.ll %loadPoseidon \
+; DEFINE: %{dev} = %opt %S/../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme \
 ; DEFINE:   -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul
 ; RUN: rm -rf %t && mkdir %t

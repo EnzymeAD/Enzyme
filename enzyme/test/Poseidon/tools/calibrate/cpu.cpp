@@ -1,4 +1,4 @@
-// REQUIRES: cpu-calibration, enzyme
+// REQUIRES: cpu-calibration
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -### -c -x c++ %s 2>&1 | sed -n 's/.*"-target-cpu" "\([^"]*\)".*/\1/p' > %t/cpu
 // RUN: sed 's/^/--cpu=/' %t/cpu > %t/cpu.rsp

@@ -1,7 +1,7 @@
 // poseidon-calibrate's in-kernel arm measures every class it proposes for one
 // product into an existing model, keeps every other row, and skips a product
 // the model already has.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: cp %gpu_cost_model %t/cm.csv
 // RUN: %poseidon_calibrate --out %t/cm.csv --only inkernel --n 256 --reps 3 --product 256x32x256:bcolmajor | FileCheck --check-prefix=FIRST --implicit-check-not='did not' %s

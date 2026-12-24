@@ -9,7 +9,6 @@
 #include "CallSites.h"
 
 #include "Annotations.h"
-#include "Enzyme/Utils.h"
 #include "Markers.h"
 #include "Site.h"
 #include "SiteIdentity.h"
@@ -18,6 +17,7 @@
 #include "Support/Utils.h"
 #include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
+#include "Utils.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"

@@ -1,52 +1,50 @@
-// REQUIRES: (amdgpu-registered-target && rocm) || (enzyme && cuda-toolkit && nvptx-registered-target)
+// REQUIRES: (amdgpu-registered-target && rocm) || (cuda-toolkit && nvptx-registered-target)
 // DEFINE: %{hip} = %clang -x hip --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -ffp-contract=on -S
 // DEFINE: %{cuda} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -ffp-contract=on -S
 // RUN: rm -rf %t && mkdir -p %t/a %t/n
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -I%poseidon_profile_inc %loadClangPoseidon %s -o %t/a/plain.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 %loadClangEnzyme -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/a/plain.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.s %t/a/plain.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -DAS_WRITTEN %s -o %t/a/as_written.site.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -I%poseidon_profile_inc %s -o %t/a/header.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.site.s %t/a/header.s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -DNO_SITE -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.nosite.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -DNO_SITE -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.nosite.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.s %t/a/use.nosite.s %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ %{hip} --offload-arch=%amdgpu_arch -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/a/cache %s -o %t/a/gen.ll %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ FileCheck --check-prefix=CALLS-AMDGPU %s < %t/a/gen.ll %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=%amdgpu_arch -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/a/cache %s -o %t/a/gen.ll %}
+// RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=CALLS-AMDGPU %s < %t/a/gen.ll %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx942 -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.s %t/a/use.s %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ mkdir -p %t/a/prof %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ sed -n 's/^@poseidon.static.preprocess__Z4wavePdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1Executed = 0\\0A/p' %t/a/gen.ll | sed 's/\\0A/\n/g' > %t/a/prof/_Z4wavePdPKdi.fpprofile %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ %{hip} --offload-arch=%amdgpu_arch -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%t/a/prof -mllvm -poseidon-print %s -o %t/a/use.profiled.s 2>&1 | FileCheck --check-prefix=PROFILED-AMDGPU %s %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ %{hip} --offload-arch=%amdgpu_arch -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.arch.s %}
-// RUN: %if amdgpu-registered-target && rocm && enzyme %{ diff %t/a/as_written.arch.s %t/a/use.profiled.s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.90a.s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a -I%poseidon_profile_inc %loadClangPoseidon %s -o %t/a/plain.90a.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ mkdir -p %t/a/prof %}
+// RUN: %if amdgpu-registered-target && rocm %{ sed -n 's/^@poseidon.static.preprocess__Z4wavePdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1Executed = 0\\0A/p' %t/a/gen.ll | sed 's/\\0A/\n/g' > %t/a/prof/_Z4wavePdPKdi.fpprofile %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=%amdgpu_arch -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%t/a/prof -mllvm -poseidon-print %s -o %t/a/use.profiled.s 2>&1 | FileCheck --check-prefix=PROFILED-AMDGPU %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=%amdgpu_arch %loadClangEnzyme -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.arch.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.arch.s %t/a/use.profiled.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a %loadClangEnzyme -DAS_WRITTEN -DNO_SITE %s -o %t/a/as_written.90a.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/a/plain.90a.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.90a.s %t/a/plain.90a.s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.90a.s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{hip} --offload-arch=gfx90a -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/a/use.90a.s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/a/as_written.90a.s %t/a/use.90a.s %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -DAS_WRITTEN -DNO_SITE %s -o %t/n/as_written.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangPoseidon %s -o %t/n/plain.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/plain.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -DAS_WRITTEN %s -o %t/n/as_written.site.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %s -o %t/n/header.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.site.ptx %t/n/header.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -DNO_SITE -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/n/use.nosite.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.nosite.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/n/cache %s -o %t/n/gen.ll %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ FileCheck --check-prefix=CALLS-NVPTX %s < %t/n/gen.ll %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/n/use.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.ptx %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ mkdir -p %t/n/prof %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z4wavePfPKfi_poseidon_body = .*c"\(.*\)\\00".*/\1Executed = 0\\0A/p' %t/n/gen.ll | sed 's/\\0A/\n/g' > %t/n/prof/_Z4wavePfPKfi.fpprofile %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%t/n/prof -mllvm -poseidon-print %s -o %t/n/use.profiled.ptx 2>&1 | FileCheck --check-prefix=PROFILED-NVPTX %s %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.profiled.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} %loadClangEnzyme -DAS_WRITTEN -DNO_SITE %s -o %t/n/as_written.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/n/plain.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/plain.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -DAS_WRITTEN %s -o %t/n/as_written.site.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %s -o %t/n/header.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.site.ptx %t/n/header.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -DNO_SITE -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/n/use.nosite.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.nosite.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/n/cache %s -o %t/n/gen.ll %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ FileCheck --check-prefix=CALLS-NVPTX %s < %t/n/gen.ll %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/n/use.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.ptx %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ mkdir -p %t/n/prof %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z4wavePfPKfi_poseidon_body = .*c"\(.*\)\\00".*/\1Executed = 0\\0A/p' %t/n/gen.ll | sed 's/\\0A/\n/g' > %t/n/prof/_Z4wavePfPKfi.fpprofile %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{cuda} -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%t/n/prof -mllvm -poseidon-print %s -o %t/n/use.profiled.ptx 2>&1 | FileCheck --check-prefix=PROFILED-NVPTX %s %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ diff %t/n/as_written.ptx %t/n/use.profiled.ptx %}
 
-// Profiling does not depend on Enzyme's plugin being loaded: device math
-// (ocml, libdevice) stays a call Enzyme differentiates by name, and a
-// never-executed profile (the generating compile's static header) is accepted
-// by Poseidon's plugin alone. A compile that changes nothing emits the source
-// as written (gfx942, gfx90a, NVPTX), as does including poseidon.h without the
-// plugin.
+// Device math (ocml, libdevice) stays a call Enzyme differentiates by name, and
+// a never-executed profile (the generating compile's static header) is
+// accepted. A compile that changes nothing emits the source as written (gfx942,
+// gfx90a, NVPTX), as does including poseidon.h without the plugin.
 
 #ifdef __HIP__
 #include <hip/hip_runtime.h>

@@ -1,19 +1,17 @@
-// REQUIRES: enzyme, amdgpu-registered-target, offload-new-driver
+// REQUIRES: amdgpu-registered-target, offload-new-driver
 // RUN: rm -rf %t && mkdir -p %t/drv %t/opt %t/rdc
-// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangPoseidonEnzyme %s -o %t/plain.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
-// RUN: %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangPoseidonEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/opt/k.o
+// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/plain.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
+// RUN: %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/opt/k.o
 // RUN: cd %t/opt && llvm-objdump --offloading k.o > /dev/null && llvm-readelf --dyn-syms k.o.*gfx942 | FileCheck --check-prefix=CO --implicit-check-not=__enzyme %s
-// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %poseidon_clangxx -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %s -o %t/drv/none.o | FileCheck --check-prefix=NOENZYME --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
-// RUN: %poseidon_clangxx -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/drv/k.o
+// RUN: %poseidon_clangxx -ffp-contract=on -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/drv/k.o
 // RUN: cd %t/drv && llvm-objdump --offloading k.o > /dev/null && llvm-readelf --dyn-syms k.o.*gfx942 | FileCheck --check-prefix=CO --implicit-check-not=__enzyme %s
-// RUN: %poseidon_clangxx -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -fgpu-rdc -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/rdc/k.o
+// RUN: %poseidon_clangxx -ffp-contract=on -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -fgpu-rdc -O2 -c -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/rdc/k.o
 // RUN: llvm-offload-binary %t/rdc/k.o --image=file=%t/rdc/dev.bc,arch=gfx942
 // RUN: llvm-dis %t/rdc/dev.bc -o - | FileCheck --check-prefix=DEV --implicit-check-not=__enzyme %s
 
 // A HIP -c compile without ROCm, whose device half is an LTO pre-link compile:
 // a site whose body is a derivative request stops the compile with the reason
-// unless -enzyme-lto-prelink is given (poseidon-clang++ asks for Enzyme's
-// plugin); with it no request is left. The device code is lto_prelink_deferred_site_nvptx.cu's.
+// unless -enzyme-lto-prelink is given; with it no request is left. The device code is lto_prelink_deferred_site_nvptx.cu's.
 
 #include <cstddef>
 
@@ -52,9 +50,6 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
 
 // DEFERRED: deferred_site_lto_amdgpu.hip:[[@LINE-16]]:{{[0-9]+}}: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1){{$}}
 // DEFERRED: exit status 1
-
-// NOENZYME: deferred_site_lto_amdgpu.hip:[[@LINE-19]]:{{[0-9]+}}: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered; add -fpass-plugin=<ClangEnzyme>.so after the Poseidon plugin{{$}}
-// NOENZYME: exit status 1
 
 // CO-NOT: UND {{[_a-zA-Z]}}
 // CO: FUNC GLOBAL PROTECTED {{[0-9]+}} _Z3jvpPKdS0_PdS1_{{$}}

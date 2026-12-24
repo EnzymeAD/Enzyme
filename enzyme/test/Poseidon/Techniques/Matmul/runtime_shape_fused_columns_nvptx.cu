@@ -2,7 +2,7 @@
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
 // RUN: rm -rf %t && mkdir -p %t/prof
 // RUN: sed 's/^MaxBlockDims = 1 64 1$/MaxBlockDims = 3 64 1/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_EUliE_EviT_~336e783cdb9a885d.fpprofile
-// DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%t/prof %s -o /dev/null
+// DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%t/prof %s -o /dev/null
 // RUN: %{cc} -mllvm -poseidon-cache=%t/on -mllvm -poseidon-matmul-fuse-assumed 2>&1 | FileCheck %s
 // RUN: %{cc} -mllvm -poseidon-cache=%t/off 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not='recognized GEMM' --implicit-check-not='wrote descriptor' %s
 

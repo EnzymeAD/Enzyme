@@ -42,10 +42,6 @@ bool isMarkerCall(llvm::StringRef calleeName);
 /// lowers; LLVM uniques a second declaration's name with a suffix.
 constexpr llvm::StringLiteral kAutodiffRequest = "__enzyme_autodiff_poseidon";
 
-/// The name of the function Enzyme generated the function `name` from; none
-/// when `name` is not one Enzyme gives what it generates.
-std::optional<llvm::StringRef> enzymeGeneratedFrom(llvm::StringRef name);
-
 /// The function the marker call `CI` names, or null, without a diagnostic.
 llvm::Function *markerTargetOrNull(llvm::CallInst *CI);
 /// The function the marker call `CI` names; an error if it names none or one

@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-enable-algebraic=false \
+; DEFINE: %{opt} = %opt %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-enable-algebraic=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv -disable-output
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %{opt} < %t/precision.ll -poseidon-profile-use=%S/../Inputs/explain/precision -poseidon-early-prune -poseidon-cache=%t/a -poseidon-tau=1e-6 -pass-remarks=poseidon -pass-remarks-missed=poseidon -pass-remarks-analysis=poseidon -poseidon-explain=%t/a -poseidon-print 2>&1 | FileCheck --check-prefix=FLOAT %s
@@ -71,10 +71,10 @@
 ; LONGJSON: "ir": "preprocess_[[NAME]]",
 ; LONGJSON: "name": "[[NAME]]",
 
-; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %opt < %t/remarks.ll %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/explain/cancellation -poseidon-early-prune -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-herbie-threads=1 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/cache -poseidon-tau=1e-6 -pass-remarks=poseidon -pass-remarks-missed=poseidon -pass-remarks-analysis=poseidon -poseidon-explain=%t/explain -disable-output 2>&1 | FileCheck --check-prefix=REMARK %s
+; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %opt < %t/remarks.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/explain/cancellation -poseidon-early-prune -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-herbie-threads=1 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/cache -poseidon-tau=1e-6 -pass-remarks=poseidon -pass-remarks-missed=poseidon -pass-remarks-analysis=poseidon -poseidon-explain=%t/explain -disable-output 2>&1 | FileCheck --check-prefix=REMARK %s
 ; RUN: FileCheck --check-prefix=RJSON %s < %t/explain/tester.explain.json
 ; RUN: rm -rf %t/cache
-; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %clang -O0 -x ir -c %t/remarks.ll -o /dev/null %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/explain/cancellation -mllvm -poseidon-early-prune -mllvm -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -mllvm -poseidon-herbie-threads=1 -mllvm -poseidon-cost-model=%cost_models/cm_cpu_native.csv -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-tau=1e-6 -Rpass=poseidon 2>&1 | FileCheck --check-prefix=RPASS %s
+; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %clang -O0 -x ir -c %t/remarks.ll -o /dev/null %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/../Inputs/explain/cancellation -mllvm -poseidon-early-prune -mllvm -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -mllvm -poseidon-herbie-threads=1 -mllvm -poseidon-cost-model=%cost_models/cm_cpu_native.csv -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-tau=1e-6 -Rpass=poseidon 2>&1 | FileCheck --check-prefix=RPASS %s
 
 ; remarks.ll: (1 - cos x) / x^2 on [1e-8, 1e-4], replayed Herbie's series.
 
@@ -119,7 +119,7 @@
 ; RJSON: "tau": {{[0-9.e+-]+}},
 ; RJSON-NEXT: "tau_from": "flag"
 
-; RUN: %opt < %t/left_alone.ll %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-explain=%t/ex -S -o /dev/null 2>&1 | FileCheck --check-prefix=WARN %s
+; RUN: %opt < %t/left_alone.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-explain=%t/ex -S -o /dev/null 2>&1 | FileCheck --check-prefix=WARN %s
 ; RUN: FileCheck --check-prefix=AJSON %s < %t/ex/counter.explain.json
 ; RUN: %poseidon_explain %t/ex | FileCheck --check-prefix=REPORT %s
 

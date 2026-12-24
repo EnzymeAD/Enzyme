@@ -9,10 +9,10 @@
 #include "Canonicalize.h"
 
 #include "Core/FPNode.h"
-#include "Enzyme/FunctionUtils.h"
-#include "Enzyme/Utils.h"
+#include "FunctionUtils.h"
 #include "SiteIdentity.h"
 #include "Support/Utils.h"
+#include "Utils.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"

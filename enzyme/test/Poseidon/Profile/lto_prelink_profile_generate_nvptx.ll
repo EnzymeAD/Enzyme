@@ -1,17 +1,16 @@
-; REQUIRES: enzyme, nvptx-device-profiler
+; REQUIRES: nvptx-device-profiler
 ; RUN: rm -rf %t && mkdir %t
-; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/full -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
-; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto=thin -x ir %s %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
-; RUN: %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/prelink -mllvm -enzyme-lto-prelink=1 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s
-; RUN: %if thinlto-o0-postlink %{ env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s %} \
-; RUN: %else %{ %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s %}
-; RUN: not %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/byname -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME %s
+; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/full -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
+; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto=thin -x ir %s %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
+; RUN: %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/prelink -mllvm -enzyme-lto-prelink=1 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s
+; RUN: %if thinlto-o0-postlink %{ env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s %} \
+; RUN: %else %{ %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s %}
+; RUN: not %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/byname -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME %s
 ; Profile generation in an LTO pre-link compile (every HIP device compile):
 ; Enzyme defers the probes' requests to the post-link run (full LTO; ThinLTO
 ; above O0, and from LLVM 24 at O0 too), which loads no plugin, unless
 ; -enzyme-lto-prelink; without it the compile stops with a configuration error
-; (exit status 1, no crash). Run by pipeline name, the pass names the deferral
-; only as a possibility.
+; (exit status 1, no crash). Run by pipeline name, the pass asks for Enzyme's.
 ; DEFERRED: {{^}}error: Poseidon: profile generation emitted a derivative request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1){{$}}
 ; DEFERRED-NEXT: {{^}}1 error generated.{{$}}
 ; DEFERRED-NEXT: exit status 1
@@ -24,7 +23,7 @@
 ; LOWERED: define {{.*}}@diffepreprocess_fms_kernel_poseidon_body(
 ; LOWERED: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess_fms_kernel_poseidon_body to ptr), i64 0,
 ; LOWERED: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess_fms_kernel_poseidon_body to ptr), i64 6,
-; BYNAME: {{^}}error: Poseidon: profile generation emitted a derivative request that nothing lowered; add -fpass-plugin=<ClangEnzyme>.so after the Poseidon plugin, and in an LTO pre-link compile -mllvm -enzyme-lto-prelink=1{{$}}
+; BYNAME: {{^}}error: Poseidon: profile generation emitted a derivative request that nothing lowered; run the enzyme pass before this one{{$}}
 
 source_filename = "lto_prelink_profgen.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

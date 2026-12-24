@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/Inputs/unbounded_input -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv \

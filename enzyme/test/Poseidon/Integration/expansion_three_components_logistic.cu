@@ -1,7 +1,7 @@
 // A 24-step logistic map solved three ways against a binary128 host result: at
 // 1e-16 two components keep FP64 and three select Expansion3, far closer than
 // FP64; at 1e-14 the two-component rewrite is selected, the least accurate.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/pcache %s -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/profile %t/exe 1e-11 1e-8 | FileCheck --check-prefix=EXEC %s

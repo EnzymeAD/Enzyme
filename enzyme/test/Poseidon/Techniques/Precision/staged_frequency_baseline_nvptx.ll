@@ -1,5 +1,5 @@
 ; RUN: rm -rf %t && mkdir %t
-; RUN: %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; RUN:   -poseidon-profile-use=%S/Inputs/staged_frequency_baseline -poseidon-early-prune -poseidon-cache=%t/c \
 ; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; RUN:   -poseidon-subgraph-merge-staging -poseidon-precision-tier-step=25 -poseidon-precision-three-tier=false \

@@ -3649,9 +3649,15 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 }
 
 bool registerFixupJuliaPass(llvm::StringRef Name, llvm::ModulePassManager &MPM);
+#ifdef ENZYME_POSEIDON
+void registerPoseidon(llvm::PassBuilder &PB, bool augment);
+#endif
 
 extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
                                               bool augment = false) {
+#ifdef ENZYME_POSEIDON
+  registerPoseidon(PB, augment);
+#endif
   if (augment) {
     augmentPassBuilder(PB);
   }

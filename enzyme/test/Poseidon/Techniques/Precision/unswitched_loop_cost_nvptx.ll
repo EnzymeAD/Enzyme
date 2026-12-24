@@ -1,5 +1,5 @@
 ; REQUIRES: nvptx-registered-target
-; DEFINE: %{opt} = %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/Inputs/unswitched_loop -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; DEFINE:   -poseidon-precision-expansions=true -poseidon-tau=1e-6 \

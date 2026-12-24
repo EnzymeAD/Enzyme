@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt < %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt < %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/../../Inputs/array_cores/profiles -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-herbie-binary=%S/../../Inputs/fake-herbie.sh \

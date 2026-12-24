@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // DEFINE: %{gen} = %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c
 // DEFINE: %{use} = %poseidon_clangxx -O2 -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -poseidon-cache=%t/c -poseidon-explain=%t/explain -poseidon-print
 // RUN: rm -rf %t && split-file %s %t

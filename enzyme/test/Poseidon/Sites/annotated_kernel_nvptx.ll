@@ -13,19 +13,19 @@
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/tauprof/fms_loose.fpprofile
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/tauprof/fms_tight.fpprofile
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/prof/fms_kernel.fpprofile
-; RUN: %opt %t/k.ll %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" %{use} -poseidon-cache=%t/attr -poseidon-cost-budget=-1e-9 -poseidon-print -S > %t/attr.out 2>&1
+; RUN: %opt %t/k.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" %{use} -poseidon-cache=%t/attr -poseidon-cost-budget=-1e-9 -poseidon-print -S > %t/attr.out 2>&1
 ; RUN: FileCheck %s < %t/attr.out
 ; RUN: FileCheck --check-prefix=CLEAN %s < %t/attr.out
 ; RUN: sed -n '/^; ModuleID/,$p' %t/attr.out > %t/attr.ll
 ; RUN: FileCheck --check-prefixes=MODULE,BODY %s < %t/attr.ll
-; RUN: %opt %t/k.ll %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-kernels=fms.* %{use} -poseidon-cache=%t/regex -poseidon-cost-budget=-1e-9 -poseidon-print -S 2>&1 | FileCheck --check-prefix=REGEX %s
-; RUN: %opt %t/k.ll %loadPoseidon -passes="poseidon,always-inline,poseidon-finalize" -S 2> %t/noprofile.err | FileCheck --check-prefixes=NOPROFILE,FP64 %s
+; RUN: %opt %t/k.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-kernels=fms.* %{use} -poseidon-cache=%t/regex -poseidon-cost-budget=-1e-9 -poseidon-print -S 2>&1 | FileCheck --check-prefix=REGEX %s
+; RUN: %opt %t/k.ll %newLoadEnzyme -passes="poseidon,always-inline,poseidon-finalize" -S 2> %t/noprofile.err | FileCheck --check-prefixes=NOPROFILE,FP64 %s
 ; RUN: FileCheck --check-prefix=NOPROFILE-WARN %s < %t/noprofile.err
-; RUN: %opt %t/k.ll %loadPoseidon -passes="poseidon,always-inline,poseidon-finalize" %{use} -poseidon-cache=%t/noop -poseidon-cost-budget=0 -S 2> %t/noop.err | FileCheck --check-prefixes=NOOP,FP64 %s
+; RUN: %opt %t/k.ll %newLoadEnzyme -passes="poseidon,always-inline,poseidon-finalize" %{use} -poseidon-cache=%t/noop -poseidon-cost-budget=0 -S 2> %t/noop.err | FileCheck --check-prefixes=NOOP,FP64 %s
 ; RUN: %if nvptx-registered-target %{ count 0 < %t/noop.err %}
-; RUN: %opt %t/k.ll %loadPoseidon -passes="poseidon,always-inline,poseidon-finalize" %{use} -poseidon-cache=%t/inlined -poseidon-cost-budget=-1e-9 -S 2> %t/inlined.err | FileCheck --check-prefix=INLINED %s
+; RUN: %opt %t/k.ll %newLoadEnzyme -passes="poseidon,always-inline,poseidon-finalize" %{use} -poseidon-cache=%t/inlined -poseidon-cost-budget=-1e-9 -S 2> %t/inlined.err | FileCheck --check-prefix=INLINED %s
 ; RUN: %if nvptx-registered-target %{ count 0 < %t/inlined.err %}
-; RUN: %opt %t/tau3.ll %loadPoseidon -passes="poseidon,always-inline,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/tauprof -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-precision-expansions=true -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache=%t/tau -S -poseidon-print > %t/tau.out 2> %t/tau.err
+; RUN: %opt %t/tau3.ll %newLoadEnzyme -passes="poseidon,always-inline,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/tauprof -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-precision-expansions=true -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache=%t/tau -S -poseidon-print > %t/tau.out 2> %t/tau.err
 ; RUN: FileCheck --check-prefix=TAU-ERR %s < %t/tau.err
 ; RUN: FileCheck --check-prefix=TAU-IR %s < %t/tau.out
 

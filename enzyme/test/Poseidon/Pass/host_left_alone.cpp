@@ -1,7 +1,6 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon %s -o %t/plain.ll
-// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-print -mllvm -poseidon-cache=%t/u %s -o %t/left.ll 2>&1 | FileCheck --check-prefix=LEFT %s
+// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/plain.ll
+// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-print -mllvm -poseidon-cache=%t/u %s -o %t/left.ll 2>&1 | FileCheck --check-prefix=LEFT %s
 // RUN: diff %t/plain.ll %t/left.ll
 //
 // RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %s -lstdc++ -lm -o %t/stock

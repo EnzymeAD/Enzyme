@@ -8,11 +8,11 @@
 
 #include "Markers.h"
 
-#include "Enzyme/EnzymeCallMarkers.h"
-#include "Enzyme/Utils.h"
+#include "EnzymeCallMarkers.h"
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
+#include "Utils.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -110,16 +110,10 @@ static bool isEnzymeRequestName(StringRef name) {
 
 /// Enzyme names what it generates after the function it differentiated, with
 /// one of these prefixes.
-std::optional<StringRef> enzymeGeneratedFrom(StringRef name) {
-  for (StringRef prefix :
-       {"fwddiffe", "diffe", "augmented_", "fwdsplit", "batch_"})
-    if (name.consume_front(prefix))
-      return name;
-  return std::nullopt;
-}
-
 static bool isEnzymeGeneratedName(StringRef name) {
-  return enzymeGeneratedFrom(name).has_value();
+  return any_of(ArrayRef<StringRef>{"fwddiffe", "diffe", "augmented_",
+                                    "fwdsplit", "batch_"},
+                [&](StringRef prefix) { return name.starts_with(prefix); });
 }
 
 /// Fold the code Enzyme generated for the request into the deferred body. What

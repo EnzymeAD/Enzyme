@@ -1,10 +1,10 @@
 ; DEFINE: %{regime} = env FAKE_HERBIE_DIR=%S/../Inputs/dp_cache_keys %opt < %S/../Inputs/piecewise_rewrite/tester.ll \
-; DEFINE:   %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE:   %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/../Inputs/piecewise_rewrite/profiles -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=true -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh \
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv
-; DEFINE: %{pass} = %loadPoseidon -passes="poseidon,poseidon-finalize"
-; DEFINE: %{passfn} = %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)"
+; DEFINE: %{pass} = %newLoadEnzyme -passes="poseidon,poseidon-finalize"
+; DEFINE: %{passfn} = %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)"
 ; DEFINE: %{joint} = -poseidon-profile-use=%S/../Inputs/joint_profiles -poseidon-early-prune
 ; DEFINE: %{pt} = -poseidon-enable-algebraic=false -poseidon-enable-precision=true
 ; DEFINE: %{cm} = -poseidon-cost-model=%cost_models/cm_cpu_native.csv

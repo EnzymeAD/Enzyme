@@ -12,10 +12,8 @@ set(POSEIDON_FLAGS "" CACHE STRING "Additional -poseidon-<flag>s")
 set(POSEIDON_MIN_VERSION 0.1 CACHE STRING "Version find_package asks for")
 
 find_package(Poseidon ${POSEIDON_MIN_VERSION} CONFIG REQUIRED)
-get_target_property(plugin Poseidon::Poseidon-${POSEIDON_LLVM_VERSION_MAJOR}
-                    LOCATION)
 message(STATUS "Poseidon ${Poseidon_VERSION} from ${Poseidon_DIR}")
-message(STATUS "Poseidon plugins ${plugin} ${POSEIDON_ENZYME_PLUGIN}")
+message(STATUS "Poseidon plugin ${POSEIDON_PLUGIN}")
 message(STATUS "Poseidon include ${POSEIDON_INCLUDE_DIR}")
 
 if(POSEIDON_MODE STREQUAL "plain")

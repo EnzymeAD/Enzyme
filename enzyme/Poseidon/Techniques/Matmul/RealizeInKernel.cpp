@@ -18,10 +18,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "Core/NumberFormat.h"
-#include "Enzyme/Utils.h"
 #include "MatmulInternal.h"
 #include "Support/Utils.h"
 #include "Targets/Target.h"
+#include "Utils.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"

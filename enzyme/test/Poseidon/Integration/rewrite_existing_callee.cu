@@ -1,6 +1,6 @@
 // A rewrite calls a libdevice function GlobalOpt already moved to fastcc; a call
 // in the C convention would be deleted with the site.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-kernels=waved -poseidon-profile-generate -poseidon-cache=%t/pcache %s -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/profile %t/exe | FileCheck --check-prefix=PRIMAL %s

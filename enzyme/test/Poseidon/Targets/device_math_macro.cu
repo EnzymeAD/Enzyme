@@ -1,10 +1,10 @@
 // REQUIRES: cuda-toolkit || amdgpu-registered-target
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
-// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon %s -o /dev/null
-// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch -nogpulib -nogpuinc --cuda-device-only -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon %s -o /dev/null
+// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme %s -o /dev/null
+// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch -nogpulib -nogpuinc --cuda-device-only -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme %s -o /dev/null
 // DEFINE: %{use} = -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 // DEFINE: %{waved} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -DWAVED -O2 -ffp-contract=on -S -I%poseidon_profile_inc
-// DEFINE: %{wuse} = %{waved} %loadClangPoseidon -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm -poseidon-tau=1e-3 \
+// DEFINE: %{wuse} = %{waved} %loadClangEnzyme -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm -poseidon-tau=1e-3 \
 // DEFINE:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-cost-model=%gpu_cost_model %s
 // RUN: %if cuda-toolkit %{ not %{nvptx} -UPOSEIDON_DEVICE_MATH %{use} 2>&1 | FileCheck -DLIB=libdevice %s %}
 // RUN: %if cuda-toolkit %{ %{nvptx} %{use} 2>&1 | FileCheck --allow-empty --check-prefix=DEFINED %s %}
@@ -16,12 +16,12 @@
 // RUN: %if amdgpu-registered-target %{ not %{amdgpu} -UPOSEIDON_DEVICE_MATH -DKERNELS -mllvm -poseidon-kernels=wave %{use} 2>&1 | FileCheck -DLIB=ocml %s %}
 // RUN: %if amdgpu-registered-target %{ not %{amdgpu} -UPOSEIDON_DEVICE_MATH -DMARKER %{use} 2>&1 | FileCheck -DLIB=ocml %s %}
 // RUN: %if amdgpu-registered-target %{ %{amdgpu} -UPOSEIDON_DEVICE_MATH 2>&1 | FileCheck --allow-empty --check-prefix=INACTIVE %s %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ rm -rf %t && mkdir -p %t/prof %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{waved} -emit-llvm %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen %s -o %t/gen.ll %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' > %t/waved.body %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ cat %t/waved.body %S/Inputs/device_math_macro/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ %{wuse} -mllvm -poseidon-cache=%t/defined -mllvm -poseidon-print -o %t/defined.ptx 2>&1 | FileCheck --check-prefix=WAVED %s %}
-// RUN: %if enzyme && cuda-toolkit && nvptx-registered-target %{ not %{wuse} -UPOSEIDON_DEVICE_MATH -mllvm -poseidon-cache=%t/undefined -o /dev/null 2>&1 | FileCheck -DLIB=libdevice %s %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ rm -rf %t && mkdir -p %t/prof %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{waved} -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen %s -o %t/gen.ll %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' > %t/waved.body %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ cat %t/waved.body %S/Inputs/device_math_macro/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ %{wuse} -mllvm -poseidon-cache=%t/defined -mllvm -poseidon-print -o %t/defined.ptx 2>&1 | FileCheck --check-prefix=WAVED %s %}
+// RUN: %if cuda-toolkit && nvptx-registered-target %{ not %{wuse} -UPOSEIDON_DEVICE_MATH -mllvm -poseidon-cache=%t/undefined -o /dev/null 2>&1 | FileCheck -DLIB=libdevice %s %}
 
 // A device module with a site and no POSEIDON_DEVICE_MATH, which keeps the
 // device math (libdevice, ocml) a rewrite or a derivative calls, stops a

@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %t/tester.ll %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt %t/tester.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv \
 ; DEFINE:   -poseidon-tau=1e-12 -poseidon-print -S
 ; RUN: rm -rf %t && split-file %s %t && mkdir %t/alternating %t/squares
@@ -23,17 +23,17 @@
 ; DEFINE: %{dot} = %poseidon_clangxx -O2 -g -poseidon-profile-use=%t/prof -poseidon-tau=5e-11 \
 ; DEFINE:   -poseidon-enable-algebraic=0 -poseidon-cost-model=%host_cost_model -poseidon-cache=%t/dc \
 ; DEFINE:   -poseidon-print -DTAU=5e-11 %t/dot.cpp
-; RUN: %if enzyme %{ %poseidon_clangxx -O2 -g -poseidon-profile-generate -poseidon-cache=%t/dc %t/dot.cpp -o %t/gen %}
-; RUN: %if enzyme %{ env POSEIDON_PROFILE_DIR=%t/prof %t/gen %}
-; RUN: %if enzyme %{ FileCheck --check-prefix=PROF %s < %t/prof/_Z3dotPKdS0_Pdii.fpprofile %}
-; RUN: %if enzyme %{ %{dot} -o %t/opt 2>&1 | FileCheck --check-prefix=SOLVE %s %}
-; RUN: %if enzyme %{ %t/opt | FileCheck --check-prefix=ERR %s %}
-; RUN: %if enzyme %{ %{dot} -poseidon-error-sum=squares -poseidon-explain=%t/dot-squares -o %t/opt-squares 2>&1 | FileCheck --check-prefix=DOT-SQUARES %s %}
-; RUN: %if enzyme %{ FileCheck --check-prefix=DOT-SQUARES-JSON %s < %t/dot-squares/_Z3dotPKdS0_Pdii.explain.json %}
-; RUN: %if enzyme %{ %t/opt-squares | FileCheck --check-prefix=ERR %s %}
-; RUN: %if enzyme %{ %{dot} -poseidon-error-sum=absolute -poseidon-explain=%t/dot-absolute -o %t/opt-absolute 2>&1 | FileCheck --check-prefix=DOT-ABSOLUTE %s %}
-; RUN: %if enzyme %{ FileCheck --check-prefix=DOT-ABSOLUTE-JSON %s < %t/dot-absolute/_Z3dotPKdS0_Pdii.explain.json %}
-; RUN: %if enzyme %{ %t/opt-absolute | FileCheck --check-prefix=ERR-ABSOLUTE %s %}
+; RUN: %poseidon_clangxx -O2 -g -poseidon-profile-generate -poseidon-cache=%t/dc %t/dot.cpp -o %t/gen
+; RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen
+; RUN: FileCheck --check-prefix=PROF %s < %t/prof/_Z3dotPKdS0_Pdii.fpprofile
+; RUN: %{dot} -o %t/opt 2>&1 | FileCheck --check-prefix=SOLVE %s
+; RUN: %t/opt | FileCheck --check-prefix=ERR %s
+; RUN: %{dot} -poseidon-error-sum=squares -poseidon-explain=%t/dot-squares -o %t/opt-squares 2>&1 | FileCheck --check-prefix=DOT-SQUARES %s
+; RUN: FileCheck --check-prefix=DOT-SQUARES-JSON %s < %t/dot-squares/_Z3dotPKdS0_Pdii.explain.json
+; RUN: %t/opt-squares | FileCheck --check-prefix=ERR %s
+; RUN: %{dot} -poseidon-error-sum=absolute -poseidon-explain=%t/dot-absolute -o %t/opt-absolute 2>&1 | FileCheck --check-prefix=DOT-ABSOLUTE %s
+; RUN: FileCheck --check-prefix=DOT-ABSOLUTE-JSON %s < %t/dot-absolute/_Z3dotPKdS0_Pdii.explain.json
+; RUN: %t/opt-absolute | FileCheck --check-prefix=ERR-ABSOLUTE %s
 
 ; An operation's accuracy weight is its summed |gradient|: with gradients that
 ; cancel in sign (SumGrad 0), narrowing is priced, and refused at 1e-12. Without

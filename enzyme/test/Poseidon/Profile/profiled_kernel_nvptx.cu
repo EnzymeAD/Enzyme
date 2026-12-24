@@ -1,6 +1,6 @@
-// REQUIRES: enzyme, nvptx-device-profiler
+// REQUIRES: nvptx-device-profiler
 // DEFINE: %{clang} = %clang -x cuda -nocudainc -nocudalib -S -emit-llvm \
-// DEFINE:   -I%poseidon_profile_inc %loadClangPoseidonEnzyme %s
+// DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
 // DEFINE: %{gen} = %{clang} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -mllvm -poseidon-profile-generate
 // DEFINE: %{host} = %{clang} --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin -mllvm -poseidon-cache=%t/c
 // RUN: rm -rf %t && mkdir -p %t && echo fatbin > %t/k.fatbin

@@ -8,8 +8,8 @@
 
 #include "Core/Session.h"
 #include "Core/Technique.h"
-#include "Enzyme/PassUtils.h"
 #include "PassInternal.h"
+#include "PassUtils.h"
 #include "Profile/Instrument.h"
 #include "Sites/Annotations.h"
 #include "Sites/CallSites.h"
@@ -38,22 +38,18 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/Passes/PassBuilder.h"
-#if LLVM_VERSION_MAJOR >= 22 && !defined(ENZYME_LLVM22_PRERELEASE)
-#include "llvm/Plugins/PassPlugin.h"
-#else
-#include "llvm/Passes/PassPlugin.h"
-#endif
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/Utils/Local.h"
 
-#include <dlfcn.h>
 #include <memory>
 #include <string>
 
 using namespace llvm;
+
+extern cl::opt<bool> EnzymeLTOPreLink;
 
 namespace poseidon {
 
@@ -90,23 +86,6 @@ PreservedAnalyses stopOnError(Session &S, Module &M, Error E) {
   return PreservedAnalyses::none();
 }
 
-// The plugin calls functions an Enzyme plugin defines (Enzyme's loop
-// canonicalization in Sites/Canonicalize.cpp), bound at their first call. A
-// compile that loaded no Enzyme plugin gets Enzyme's LLVM plugin here, for its
-// symbols alone: opened this way it registers no pass. dlopen, not
-// llvm::sys::DynamicLibrary, so that the name is looked up along this
-// plugin's run path.
-static Error requireEnzymeLibrary() {
-  if (dlsym(RTLD_DEFAULT, "EnzymeSetCLBool") ||
-      dlopen(POSEIDON_ENZYME_LIBRARY, RTLD_LAZY | RTLD_GLOBAL))
-    return Error::success();
-  return userError(Twine("Enzyme's LLVM plugin, whose functions the pass "
-                         "calls, did not load (") +
-                   dlerror() +
-                   "); install Enzyme to the prefix Poseidon is installed "
-                   "to, or load an Enzyme plugin in this compile");
-}
-
 AnalysisKey SessionAnalysis::Key;
 
 SessionAnalysis::Result SessionAnalysis::run(Module &M,
@@ -117,7 +96,7 @@ SessionAnalysis::Result SessionAnalysis::run(Module &M,
   } else {
     R.Owned = std::make_unique<Session>(*Opts, *PB);
     R.S = R.Owned.get();
-    if (Error E = joinErrors(validateOptions(*Opts), requireEnzymeLibrary()))
+    if (Error E = validateOptions(*Opts))
       stopOnError(*R.S, M, std::move(E));
   }
   return R;
@@ -125,25 +104,6 @@ SessionAnalysis::Result SessionAnalysis::run(Module &M,
 
 Session &sessionOf(Module &M, ModuleAnalysisManager &MAM) {
   return *MAM.getResult<SessionAnalysis>(M).S;
-}
-
-// Whether Enzyme has already run on M: Enzyme removes its prev_fixup marks
-// before its run ends, so enzyme_math functions without any prev_fixup, or a
-// function Enzyme generated from one M defines, mean it has. Extension-point
-// callbacks run in -fpass-plugin order, so a reversed plugin order shows here.
-static bool enzymeAlreadyRan(Module &M) {
-  bool anyMath = false, anyPending = false;
-  for (const Function &F : M) {
-    anyMath |= F.hasFnAttribute("enzyme_math");
-    anyPending |= F.hasFnAttribute("prev_fixup");
-  }
-  if (anyMath && !anyPending)
-    return true;
-  for (const Function &G : M)
-    if (std::optional<StringRef> from = enzymeGeneratedFrom(G.getName()))
-      if (const Function *F = M.getFunction(*from); F && !F->empty())
-        return true;
-  return false;
 }
 
 // Whether M holds a site. The host half of a CUDA or HIP compilation holds no
@@ -165,14 +125,6 @@ static bool hasSite(const Options &O, Module &M) {
       return true;
   }
   return false;
-}
-
-static Error requirePluginOrder(const Options &O, Module &M) {
-  if (!hasSite(O, M) || !enzymeAlreadyRan(M))
-    return Error::success();
-  return userError("Enzyme's pass ran on this module before Poseidon's; give "
-                   "the plugins in the order -fpass-plugin=<Poseidon>.so "
-                   "-fpass-plugin=<ClangEnzyme>.so");
 }
 
 static void runAlwaysInliner(Module &M, ModuleAnalysisManager &MAM) {
@@ -204,9 +156,6 @@ struct OptimizePass : PassParent<OptimizePass> {
     if (S.Stopped)
       return PreservedAnalyses::all();
     const Options &O = S.Opts;
-    if (Error E = requirePluginOrder(O, M))
-      return stopOnError(S, M, std::move(E));
-
     Expected<bool> perCall = lowerAnnotatedSites(S, M);
     if (!perCall)
       return stopOnError(S, M, perCall.takeError());
@@ -255,50 +204,31 @@ struct OptimizePass : PassParent<OptimizePass> {
 
 } // namespace
 
-// Whether an Enzyme plugin registered its pass with PB. Enzyme's LLVM plugin
-// opened for its symbols (requireEnzymeLibrary) registers its options and no
-// pass.
-static bool enzymePassRegistered(PassBuilder &PB) {
-  ModulePassManager MPM;
-  if (Error E = PB.parsePassPipeline(MPM, "enzyme")) {
-    consumeError(std::move(E));
-    return false;
-  }
-  return true;
-}
-
 // Whether Enzyme's pass left the module's derivative requests to the LTO
-// post-link run: in these phases it does unless -enzyme-lto-prelink is given,
-// and an Enzyme without that option never does. Before LLVM 24 the ThinLTO
-// post-link pipeline runs no callback at O0, so Enzyme does not defer there.
-static bool enzymeDeferredToPostLink(PassBuilder &PB, ThinOrFullLTOPhase Phase,
+// post-link run: in these phases it does unless -enzyme-lto-prelink is given.
+// Before LLVM 24 the ThinLTO post-link pipeline runs no callback at O0, so
+// Enzyme does not defer there.
+static bool enzymeDeferredToPostLink(ThinOrFullLTOPhase Phase,
                                      OptimizationLevel Level) {
-  if (!enzymePassRegistered(PB))
-    return false;
-  if (Phase != ThinOrFullLTOPhase::FullLTOPreLink &&
-      (Phase != ThinOrFullLTOPhase::ThinLTOPreLink ||
-       (LLVM_VERSION_MAJOR < 24 && Level == OptimizationLevel::O0)))
-    return false;
-  auto &Opts = cl::getRegisteredOptions();
-  auto It = Opts.find("enzyme-lto-prelink");
-  return It != Opts.end() &&
-         !static_cast<cl::opt<bool> *>(It->second)->getValue();
+  return !EnzymeLTOPreLink &&
+         (Phase == ThinOrFullLTOPhase::FullLTOPreLink ||
+          (Phase == ThinOrFullLTOPhase::ThinLTOPreLink &&
+           (LLVM_VERSION_MAJOR >= 24 || Level != OptimizationLevel::O0)));
 }
 
 // The end of the error about a derivative request still unlowered where the
 // pass expects Enzyme to have run: why, when the phase says, and what to pass.
 // A pass run by pipeline name is not told which phase it runs in.
 static std::string
-unloweredRequestReason(PassBuilder &PB, std::optional<ThinOrFullLTOPhase> Phase,
+unloweredRequestReason(std::optional<ThinOrFullLTOPhase> Phase,
                        OptimizationLevel Level) {
   if (!Phase)
-    return "; add -fpass-plugin=<ClangEnzyme>.so after the Poseidon plugin, "
-           "and in an LTO pre-link compile -mllvm -enzyme-lto-prelink=1";
-  if (enzymeDeferredToPostLink(PB, *Phase, Level))
+    return "; run the enzyme pass before this one";
+  if (enzymeDeferredToPostLink(*Phase, Level))
     return ", which Enzyme leaves to the post-link run of an LTO pre-link "
            "compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang "
            "-mllvm -Xclang -enzyme-lto-prelink=1)";
-  return "; add -fpass-plugin=<ClangEnzyme>.so after the Poseidon plugin";
+  return "";
 }
 
 namespace {
@@ -358,16 +288,10 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
   // Runs Enzyme once more, by its registered pipeline name, to lower the
   // reverse-mode request profile generation emits for a deferred clone; nothing
   // later in the pipeline would.
-  Error runEnzyme(Module &M, LocalAnalysisManagers &AMs) {
+  void runEnzyme(Module &M, LocalAnalysisManagers &AMs) {
     ModulePassManager MPM;
-    if (Error E = PB->parsePassPipeline(MPM, "enzyme"))
-      return userError(Twine("a deferred site needs a second Enzyme run, and "
-                             "the Enzyme pass pipeline is not registered (") +
-                       toString(std::move(E)) +
-                       "); add -fpass-plugin=<ClangEnzyme>.so after the "
-                       "Poseidon plugin");
+    cantFail(PB->parsePassPipeline(MPM, "enzyme"));
     MPM.run(M, AMs.MAM);
-    return Error::success();
   }
 
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
@@ -401,7 +325,7 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
             userError(*B, Twine("the marked body ") + B->getName() +
                               " still holds an __enzyme_* request that nothing "
                               "lowered" +
-                              unloweredRequestReason(*PB, Phase, Level)));
+                              unloweredRequestReason(Phase, Level)));
     // The canonical form of a deferred site is taken here, in both phases, so
     // that the slots the profile was numbered against are the ones the solve
     // sees.
@@ -448,8 +372,7 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
     runAlwaysInliner(M, AMs.MAM);
 
     if (instrumented) {
-      if (Error E = runEnzyme(M, AMs))
-        return stopOnError(S, M, std::move(E));
+      runEnzyme(M, AMs);
       runAlwaysInliner(M, AMs.MAM);
     }
 
@@ -550,7 +473,7 @@ struct FinalizePass : PassParent<FinalizePass> {
             S, M,
             userError(Twine("profile generation emitted a derivative request "
                             "that nothing lowered") +
-                      unloweredRequestReason(*PB, Phase, Level)));
+                      unloweredRequestReason(Phase, Level)));
     const Target &T = Target::of(M);
     if (Error E = finalizeModule(S, M))
       return stopOnError(S, M, std::move(E));
@@ -660,7 +583,7 @@ struct HostStubPass : PassParent<HostStubPass> {
 
 // The canonical prefix, which brings a site body to the form the profile is
 // numbered against. It matches the start of Enzyme's OptimizerEarly pipeline,
-// which runs after this plugin's callback.
+// whose callback runs after Poseidon's.
 static void addCanonicalPrefix(ModulePassManager &MPM,
                                OptimizationLevel Level) {
   if (Level != OptimizationLevel::O0) {
@@ -674,7 +597,7 @@ static void addCanonicalPrefix(ModulePassManager &MPM,
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
 }
 
-static void registerPasses(PassBuilder &PB) {
+static void registerPasses(PassBuilder &PB, bool augment) {
   // Every pass reads the options from the session of the module it runs on, so
   // the module compiled as written, whose session carries its own, runs the
   // same pipeline.
@@ -682,6 +605,26 @@ static void registerPasses(PassBuilder &PB) {
       [O = readOptions(), &PB](ModuleAnalysisManager &MAM) {
         MAM.registerPass([&] { return SessionAnalysis(O, PB); });
       });
+
+  PB.registerPipelineParsingCallback(
+      [&PB](StringRef Name, ModulePassManager &MPM,
+            ArrayRef<PassBuilder::PipelineElement>) {
+        if (Name == "poseidon") {
+          MPM.addPass(OptimizePass());
+          return true;
+        }
+        if (Name == "poseidon-finalize") {
+          MPM.addPass(FinalizePass());
+          return true;
+        }
+        if (Name == "poseidon-deferred-sites") {
+          MPM.addPass(DeferredSitePass(&PB, OptimizationLevel::O3));
+          return true;
+        }
+        return false;
+      });
+  if (!augment)
+    return;
 
   auto loadHostStub = [](ModulePassManager &MPM, OptimizationLevel) {
     MPM.addPass(LowerSitesPass());
@@ -733,30 +676,14 @@ static void registerPasses(PassBuilder &PB) {
       [loadFinalize](ModulePassManager &MPM, OptimizationLevel Level) {
         loadFinalize(MPM, Level, ThinOrFullLTOPhase::FullLTOPostLink);
       });
-
-  PB.registerPipelineParsingCallback(
-      [PBp](StringRef Name, ModulePassManager &MPM,
-            ArrayRef<PassBuilder::PipelineElement>) {
-        if (Name == "poseidon") {
-          MPM.addPass(OptimizePass());
-          return true;
-        }
-        if (Name == "poseidon-finalize") {
-          MPM.addPass(FinalizePass());
-          return true;
-        }
-        if (Name == "poseidon-deferred-sites") {
-          MPM.addPass(DeferredSitePass(PBp, OptimizationLevel::O3));
-          return true;
-        }
-        return false;
-      });
 }
 
 } // namespace poseidon
 
-extern "C" ::llvm::PassPluginLibraryInfo LLVM_ATTRIBUTE_WEAK
-llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "Poseidon", "v0.1",
-          [](llvm::PassBuilder &PB) { poseidon::registerPasses(PB); }};
+// Clang on LLVM main registers a plugin given with -fpass-plugin twice, by its
+// name and as a clang plugin.
+void registerPoseidon(PassBuilder &PB, bool augment) {
+  ModulePassManager MPM;
+  if (errorToBool(PB.parsePassPipeline(MPM, "poseidon")))
+    poseidon::registerPasses(PB, augment);
 }

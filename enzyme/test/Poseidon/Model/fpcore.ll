@@ -1,6 +1,6 @@
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: %opt %t/evaluate.ll %loadPoseidon -load-pass-plugin=%poseidon_test_programs/poseidon-test-model%shlibext -passes=evaluate-fpcore -disable-output | FileCheck --check-prefix=EVAL %s
-; RUN: %opt %t/lower.ll %loadPoseidon -load-pass-plugin=%poseidon_test_programs/poseidon-test-model%shlibext -passes=lower-fpcore -S | FileCheck --check-prefix=LOWER %s
+; RUN: %opt %t/evaluate.ll %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-model%shlibext -passes=evaluate-fpcore -disable-output | FileCheck --check-prefix=EVAL %s
+; RUN: %opt %t/lower.ll %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-model%shlibext -passes=lower-fpcore -S | FileCheck --check-prefix=LOWER %s
 
 ;--- evaluate.ll
 ; The MPFR reference and the binary64 evaluation agree on Herbie's constants

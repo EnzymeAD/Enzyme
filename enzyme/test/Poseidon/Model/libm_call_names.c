@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clang -O2 -poseidon-profile-generate -poseidon-cache=%t/cg %s -o %t/gen
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen > /dev/null

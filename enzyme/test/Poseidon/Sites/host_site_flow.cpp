@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir -p %t/inc/poseidon && cp %S/../../../Poseidon/include/poseidon/poseidon.h %t/inc/poseidon/
 // RUN: %clang -x c++ -O2 -c -DOTHER_TU %s -o %t/other.o
 // RUN: %clang -x c++ -O2 -ffp-contract=on -I%t/inc %s -x none %t/other.o -lstdc++ -lm -o %t/stock

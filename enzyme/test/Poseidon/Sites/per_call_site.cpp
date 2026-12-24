@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %s -lstdc++ -lm -o %t/stock
 // RUN: %t/stock > %t/stock.out
@@ -20,8 +19,8 @@
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-use=%t/prof0 -poseidon-early-prune -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -poseidon-cache=%t/c20 %s -poseidon-print -o %t/use20 2>&1 | FileCheck --check-prefix=LEVEL %s
 // RUN: %t/use0 > %t/use0.out
 // RUN: diff %t/use.out %t/use0.out
-// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DNONCONST %s -o /dev/null 2>&1 | FileCheck --check-prefix=NONCONST %s
-// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DMARKED %s -o /dev/null 2>&1 | FileCheck --check-prefix=MARKED %s
+// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DNONCONST %s -o /dev/null 2>&1 | FileCheck --check-prefix=NONCONST %s
+// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DMARKED %s -o /dev/null 2>&1 | FileCheck --check-prefix=MARKED %s
 
 // __poseidon_optimize makes one call the site, with its own profile, target and
 // rewritten copy; only the call of sq whose range FP32 holds is rewritten.

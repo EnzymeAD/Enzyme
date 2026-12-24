@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -S
 ; DEFINE: %{fma} = %S/../Inputs/fma_site_profile/tester.fpprofile
@@ -6,7 +6,7 @@
 ; RUN: echo "qoi 1" > %t/metric_only/metric.txt
 ; RUN: sed 's/^  %mul = fmul fast double %add, %z$/  %extra = fmul fast double %add, %add\n  %mul = fmul fast double %extra, %z/' %t/tester.ll > %t/drift.ll
 ; RUN: printf 'SiteId = 0\nCanonicalHash = f9f2bd660c90d989\nExecuted = 0\n\n' > %t/never_executed/tester.fpprofile
-; RUN: %if enzyme %{ %opt < %t/tester.ll %loadPoseidonEnzyme -passes="poseidon,enzyme,poseidon-finalize" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck %s --check-prefix=GEN %}
+; RUN: %opt < %t/tester.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck %s --check-prefix=GEN
 ; RUN: %{opt} < %t/tester.ll -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune -poseidon-print 2>&1 | FileCheck %s --check-prefix=MATCH --implicit-check-not=error: --implicit-check-not=CanonicalHash
 ; RUN: not %{opt} < %t/drift.ll -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune 2>&1 | FileCheck %s --check-prefix=DRIFT
 ; RUN: sed '1i SiteId = 2147483648' %{fma} > %t/site_id/tester.fpprofile

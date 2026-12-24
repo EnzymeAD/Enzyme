@@ -43,36 +43,28 @@ config.environment['XDG_CACHE_HOME'] = os.path.join(config.test_exec_root,
 poseidon_bin = os.path.join(config.poseidon_build_root, 'bin')
 poseidon_lib = os.path.join(config.poseidon_build_root, 'lib')
 poseidon_runtime = os.path.join(config.poseidon_src_root, 'runtime')
-poseidon_plugin = os.path.join(
-    poseidon_lib, 'Poseidon-' + config.llvm_ver + config.llvm_shlib_ext)
+# Enzyme's plugins, which hold Poseidon: ClangEnzyme for clang, LLVMEnzyme for
+# opt.
+clang_plugin, opt_plugin = (
+    os.path.join(config.enzyme_obj_root, 'Enzyme',
+                 name + config.llvm_ver + config.llvm_shlib_ext)
+    for name in ('ClangEnzyme-', 'LLVMEnzyme-'))
 python = '"' + sys.executable + '"'
 
-# Loading a plugin. Before LLVM 22 clang parses -mllvm before loading
-# -fpass-plugin, and from LLVM 24 opt loads -load-pass-plugin only after
-# parsing its command line, so a plugin's options exist only if it is also
-# loaded with -load. A compile that loads Poseidon's plugin defines
-# POSEIDON_DEVICE_MATH, as poseidon-clang does.
-def clang_load(plugin):
-    if int(config.llvm_ver) < 22:
-        return '-fpass-plugin=' + plugin + ' -Xclang -load -Xclang ' + plugin
-    return '-fpass-plugin=' + plugin
-def opt_load(plugin):
-    return '-load-pass-plugin=' + plugin + ' -load=' + plugin
-clang_load_poseidon = clang_load(poseidon_plugin) + ' -DPOSEIDON_DEVICE_MATH'
-
 # lit applies substitutions in list order, so a name that is a prefix of
-# another (%loadClangPoseidon, %poseidon_clang, %cmake) comes after it.
+# another (%loadClangEnzyme, %poseidon_clang, %cmake) comes after it.
 config.substitutions += [
-    # The plugins, and Enzyme's ('Enzyme' last: it differentiates the probes).
-    ('%loadClangPoseidonEnzyme',
-     clang_load_poseidon + ' ' + clang_load(config.enzyme_clang_plugin)),
-    ('%loadClangPoseidon', clang_load_poseidon),
-    ('%loadClangEnzyme', clang_load(config.enzyme_clang_plugin)),
-    ('%loadPoseidonEnzyme',
-     opt_load(poseidon_plugin) + ' ' + opt_load(config.enzyme_opt_plugin)),
-    ('%loadPoseidon', opt_load(poseidon_plugin)),
-    ('%poseidon_plugin', poseidon_plugin),
-    ('%enzyme_clang_plugin', config.enzyme_clang_plugin),
+    # The plugin, as in Enzyme's suite. From LLVM 24 opt loads
+    # -load-pass-plugin only after parsing its command line, so -load gives it
+    # the plugin's options; and clang runs a clang plugin on source alone, so an
+    # IR input takes -fpass-plugin as well. A compile defines
+    # POSEIDON_DEVICE_MATH, as poseidon-clang does.
+    ('%newLoadEnzyme', '-load-pass-plugin=' + opt_plugin + ' -load=' + opt_plugin),
+    ('%loadClangEnzymeIR',
+     '-fplugin=' + clang_plugin + ' -fpass-plugin=' + clang_plugin +
+     ' -DPOSEIDON_DEVICE_MATH'),
+    ('%loadClangEnzyme',
+     '-fplugin=' + clang_plugin + ' -DPOSEIDON_DEVICE_MATH'),
     # The tools.
     ('%poseidon_clangxx', os.path.join(poseidon_bin, 'poseidon-clang++')),
     ('%poseidon_clang', os.path.join(poseidon_bin, 'poseidon-clang')),
@@ -144,8 +136,6 @@ if int(config.llvm_ver) >= 24:
 # information, as Enzyme's suites name them.
 for arch in config.llvm_targets_to_build.split(';'):
     config.available_features.add(arch.lower() + '-registered-target')
-if os.path.isfile(config.enzyme_clang_plugin):
-    config.available_features.add('enzyme')
 if os.path.isfile(config.poseidon_herbie_binary) and os.access(
         config.poseidon_herbie_binary, os.X_OK):
     config.available_features.add('herbie')

@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -O2 -g -poseidon-profile-generate -poseidon-cache=%t/c -poseidon-print %s -o %t/gen 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: llvm-nm %t/gen | FileCheck --check-prefix=SYM %s

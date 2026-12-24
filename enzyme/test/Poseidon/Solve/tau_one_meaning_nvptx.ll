@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" \
+; DEFINE: %{opt} = %opt %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" \
 ; DEFINE:   -poseidon-profile-use=%S/Inputs/tau_one_meaning -poseidon-early-prune -poseidon-enable-algebraic=false \
 ; DEFINE:   -poseidon-enable-precision=true -poseidon-enable-matmul -poseidon-matmul-library-calls=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -S -poseidon-print
@@ -17,7 +17,7 @@
 ; RUN: diff %t/site.cmp.ll %t/flag.cmp.ll
 ; RUN: cat %t/x1/*.explain.json | FileCheck --check-prefix=FROMSITE %s
 ; RUN: cat %t/x2/*.explain.json | FileCheck --check-prefix=FROMFLAG %s
-; RUN: not %opt %t/key.ll %loadPoseidon -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/tau_one_meaning -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache=%t/c4 -S -o /dev/null 2>&1 | FileCheck --check-prefix=KEY %s
+; RUN: not %opt %t/key.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/tau_one_meaning -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache=%t/c4 -S -o /dev/null 2>&1 | FileCheck --check-prefix=KEY %s
 ; RUN: %{opt} %s -o /dev/null -poseidon-tau=1e-4 -poseidon-matmul-sample-log-bits=0 -poseidon-cache=%t/c5 -poseidon-explain=%t/x5 2>&1 | FileCheck --check-prefix=SUM %s
 ; RUN: %{opt} %s -o /dev/null -poseidon-tau=1e-4 -poseidon-matmul-sample-log-bits=0 -poseidon-solve-jointly -poseidon-cache=%t/c6 -poseidon-explain=%t/x6 2>&1 | FileCheck --check-prefix=SUM %s
 ; RUN: %{err} %t/x5/matmul_body.explain.json | FileCheck --check-prefix=SUM-EXPLAIN %s
@@ -26,7 +26,7 @@
 ; RUN: %{err} %t/x7/matmul_body.explain.json | FileCheck --check-prefix=SHARE-EXPLAIN %s
 ; RUN: mkdir %t/squares
 ; RUN: sed -e '/SumSens = /h' -e '/SumAbsGrad = /{p;s/SumAbsGrad/SumSqGrad/p;g;s/SumSens/SumSqSens/}' %S/Inputs/tau_one_meaning/matmul_body.fpprofile > %t/squares/matmul_body.fpprofile
-; RUN: %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/squares -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-enable-matmul -poseidon-matmul-library-calls=false -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -S -poseidon-print -o /dev/null -poseidon-tau=1e-4 -poseidon-matmul-sample-log-bits=0 -poseidon-cache=%t/c8 -poseidon-explain=%t/x8 2>&1 | FileCheck --check-prefix=SQUARES %s
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/squares -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-enable-matmul -poseidon-matmul-library-calls=false -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -S -poseidon-print -o /dev/null -poseidon-tau=1e-4 -poseidon-matmul-sample-log-bits=0 -poseidon-cache=%t/c8 -poseidon-explain=%t/x8 2>&1 | FileCheck --check-prefix=SQUARES %s
 ; RUN: %python -c "import json, math, sys; d = json.load(open(sys.argv[1])); a = {x['kind']: x for u in d['subgraphs'] for x in u['alternatives'] if x['status'] == 'applied'}; m = a['matmul']['modelled_domain_error']; p = a['precision']['modelled_error']; print('site %%.6e product %%.6e precision %%.6e root-sum-of-squares %%.6e' %% (d['result']['modelled_rel_error'], m, p, math.hypot(m, p)))" %t/x8/matmul_body.explain.json | FileCheck --check-prefix=SQUARES-EXPLAIN %s
 
 ; A site with a matrix product and elementwise work: the accuracy target at the

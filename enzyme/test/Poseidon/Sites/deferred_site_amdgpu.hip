@@ -1,6 +1,6 @@
-// REQUIRES: enzyme, amdgpu-registered-target, rocm
+// REQUIRES: amdgpu-registered-target, rocm
 // DEFINE: %{clang} = %clang -x hip --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 \
-// DEFINE:   -I%poseidon_profile_inc %loadClangPoseidonEnzyme %s
+// DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
 // RUN: rm -rf %t && mkdir %t
 // RUN: %{clang} --offload-arch=gfx942 -S -emit-llvm -mllvm -poseidon-print -o %t/plain.ll 2>&1 | FileCheck --check-prefix=PLAIN %s
 // RUN: FileCheck --check-prefix=LEFT --implicit-check-not=jvp_body --implicit-check-not=__enzyme %s < %t/plain.ll

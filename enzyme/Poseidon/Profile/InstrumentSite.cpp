@@ -10,7 +10,6 @@
 
 #include "Core/Session.h"
 #include "Core/Technique.h"
-#include "Enzyme/Utils.h"
 #include "Sites/Annotations.h"
 #include "Sites/CallSites.h"
 #include "Sites/Canonicalize.h"
@@ -21,6 +20,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/Utils.h"
 #include "Targets/Target.h"
+#include "Utils.h"
 #include "runtime/profile/DeviceProfiler.h"
 #include "runtime/profile/ProfileFormat.h"
 

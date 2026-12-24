@@ -2,7 +2,7 @@
 // the CUDA counterpart records; the optimized build takes that counterpart's
 // library-call descriptor (Inputs/host_gemm_hip, in the manifest of a copy of
 // the source under a fixed name) and dispatches to the HIP Ozaki-II runtime.
-// REQUIRES: enzyme, hip-device
+// REQUIRES: hip-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -O2 -poseidon-profile-generate -poseidon-cache=%t/pcache -poseidon-launch-dir=%t/pcache %s -o %t/exe
 // RUN: cat %t/pcache/launches_*.json | FileCheck --check-prefix=DESC %s

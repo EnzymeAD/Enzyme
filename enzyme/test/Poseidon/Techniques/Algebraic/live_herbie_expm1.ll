@@ -1,5 +1,5 @@
 ; REQUIRES: herbie
-; RUN: %opt < %s %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%S/Inputs/expm1div_profiles -poseidon-early-prune -poseidon-enable-algebraic=true -poseidon-herbie-binary=%herbie_binary -poseidon-herbie-timeout=300 -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -poseidon-print -S 2>&1 | FileCheck %s
+; RUN: %opt < %s %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%S/Inputs/expm1div_profiles -poseidon-early-prune -poseidon-enable-algebraic=true -poseidon-herbie-binary=%herbie_binary -poseidon-herbie-timeout=300 -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -poseidon-print -S 2>&1 | FileCheck %s
 
 ; Live Herbie on (exp(x) - 1) / x. The binary64 search answers expm1(x) / x
 ; behind a guard for |x| <= 2^-52, an arm no sample of [-1, 2] reaches, which

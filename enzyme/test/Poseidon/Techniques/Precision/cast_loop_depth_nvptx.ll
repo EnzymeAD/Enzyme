@@ -1,5 +1,5 @@
 ; RUN: rm -rf %t && mkdir %t
-; RUN: %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; RUN:   -poseidon-profile-use=%S/Inputs/cast_loop_depth -poseidon-early-prune -poseidon-cache=%t/c \
 ; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; RUN:   -poseidon-tau=1e-6 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv \

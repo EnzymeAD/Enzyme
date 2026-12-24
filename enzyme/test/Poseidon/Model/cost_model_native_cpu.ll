@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %s %loadPoseidon -poseidon-profile-use=%S/../Inputs/joint_profiles -poseidon-early-prune \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme -poseidon-profile-use=%S/../Inputs/joint_profiles -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true -S
 ; DEFINE: %{fn} = -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-print
 ; RUN: rm -rf %t && mkdir %t

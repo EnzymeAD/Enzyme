@@ -1,25 +1,24 @@
-// REQUIRES: enzyme
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O1 -S -emit-llvm -I%poseidon_profile_inc %s
 // DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -cuid=0 -O1 -S -emit-llvm -I%poseidon_profile_inc %s
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-c -o %t/nvptx-gen.ll %}
+// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-c -o %t/nvptx-gen.ll %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=GEN,GEN-NVPTX --implicit-check-not=__poseidon_site_explicit %s < %t/nvptx-gen.ll %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=NOMARKER-NVPTX --implicit-check-not=__poseidon_site_explicit %s < %t/nvptx-gen.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/nvptx-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/nvptx-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=IR,IR-NVPTX --implicit-check-not=__poseidon_site_explicit %s < %t/nvptx-use.ll %}
 // RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only -o - | tee %t/nvptx-plain.ll | FileCheck --check-prefixes=PLAIN,PLAIN-NVPTX %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=DECL --implicit-check-not='define {{.*}}@__poseidon_site_explicit' %s < %t/nvptx-plain.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/nvptx-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
+// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/nvptx-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=HOST --implicit-check-not=__poseidon_site_explicit --implicit-check-not=__poseidon_fp_optimize %s < %t/nvptx-host.ll %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/amdgpu-c -o %t/amdgpu-gen.ll %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/amdgpu-c -o %t/amdgpu-gen.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=GEN,GEN-AMDGPU --implicit-check-not=__poseidon_site_explicit %s < %t/amdgpu-gen.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=NOMARKER-AMDGPU --implicit-check-not=__poseidon_site_explicit %s < %t/amdgpu-gen.ll %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/amdgpu-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangEnzyme -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/amdgpu-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=IR,IR-AMDGPU --implicit-check-not=__poseidon_site_explicit %s < %t/amdgpu-use.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only -o - | tee %t/amdgpu-plain.ll | FileCheck --check-prefixes=PLAIN,PLAIN-AMDGPU %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=DECL --implicit-check-not='define {{.*}}@__poseidon_site_explicit' %s < %t/amdgpu-plain.ll %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/amdgpu-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/amdgpu-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=HOST --implicit-check-not=__poseidon_site_explicit --implicit-check-not=__poseidon_fp_optimize %s < %t/amdgpu-host.ll %}
 
 // In device code an explicit list makes the call a site over the function

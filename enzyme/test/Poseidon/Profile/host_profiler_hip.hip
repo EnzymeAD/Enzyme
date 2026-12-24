@@ -1,6 +1,6 @@
-// REQUIRES: enzyme, amdgpu-registered-target, rocm
+// REQUIRES: amdgpu-registered-target, rocm
 // DEFINE: %{clang} = %clang -S -emit-llvm -I%poseidon_profile_inc \
-// DEFINE:   %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate \
+// DEFINE:   %loadClangEnzyme -mllvm -poseidon-profile-generate \
 // DEFINE:   -mllvm -poseidon-cache=%t/c
 // RUN: rm -rf %t && mkdir %t
 // RUN: %{clang} -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -mllvm -poseidon-compilation-id=scale %s -o %t/dev.ll

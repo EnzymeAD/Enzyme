@@ -2,7 +2,7 @@
 // dense product over DeviceTensor captures is recognized with extents read from
 // the lambda's fields and dispatched by the stub, which checks each tensor's
 // leading extent at the launch; a padded tensor runs the kernel as written.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/pcache -poseidon-launch-dir=%t/pcache %s -o %t/exe
 // RUN: cat %t/pcache/launches_*.json | FileCheck --check-prefix=DESC %s

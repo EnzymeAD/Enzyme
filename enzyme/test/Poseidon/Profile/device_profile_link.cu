@@ -1,9 +1,8 @@
-// REQUIRES: enzyme
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda -nocudainc -nocudalib -S -emit-llvm \
-// DEFINE:   -I%poseidon_profile_inc %loadClangPoseidonEnzyme %s
+// DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
 // DEFINE: %{amdgpu} = %clang -x hip --rocm-path=%rocm_path -cuid=0 -I%poseidon_profile_inc \
-// DEFINE:   %loadClangPoseidonEnzyme %s
+// DEFINE:   %loadClangEnzyme %s
 // DEFINE: %{gen} = -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/c
 // DEFINE: %{rt} = FileCheck --check-prefix=RT --implicit-check-not='declare {{.*}}@poseidon' %s
 // RUN: rm -rf %t && mkdir -p %t && echo fatbin > %t/k.fatbin

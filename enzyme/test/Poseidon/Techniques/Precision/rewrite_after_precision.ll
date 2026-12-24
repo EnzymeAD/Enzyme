@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = env FAKE_HERBIE_DIR=%S/Inputs/rewrite_after_precision %opt %loadPoseidon \
+; DEFINE: %{opt} = env FAKE_HERBIE_DIR=%S/Inputs/rewrite_after_precision %opt %newLoadEnzyme \
 ; DEFINE:   -passes="poseidon,poseidon-finalize" -poseidon-early-prune -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-herbie-binary=%S/../../Inputs/fake-herbie.sh -poseidon-enable-precision=true -S -poseidon-print
 ; DEFINE: %{up} = %t/upstream.ll -poseidon-profile-use=%S/../../Inputs/subgraph_split \

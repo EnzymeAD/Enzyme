@@ -1,5 +1,5 @@
 // An opt pass plugin for Techniques/Precision/expansion_identity.cpp and
-// expansion_fast_flags.cpp, calling the Poseidon plugin it is loaded after.
+// expansion_fast_flags.cpp, calling the Enzyme plugin it is loaded after.
 // expansion-match-raw writes raw-component functions p<n>_<op> for n = 2, 3, 4
 // through the emitters and boundary converters; expansion-match-model also
 // writes FP64/FP32 functions of single operations and random chains, evaluates
@@ -8,7 +8,7 @@
 // apply-expansion materializes every FP64 instruction of each ex<n>_* function.
 #include "Core/FPCore.h"
 #include "Core/FPNode.h"
-#include "Enzyme/PassUtils.h"
+#include "PassUtils.h"
 #include "Model/Evaluators.h"
 #include "Support/Utils.h"
 #include "Techniques/Precision/Expansion.h"

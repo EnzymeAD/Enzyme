@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt < %S/../../Inputs/piecewise_rewrite/tester.ll %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{opt} = %opt < %S/../../Inputs/piecewise_rewrite/tester.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-profile-use=%S/../../Inputs/piecewise_rewrite/profiles -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-herbie-processes=1 -poseidon-enable-precision=false \

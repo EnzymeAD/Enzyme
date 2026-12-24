@@ -1,4 +1,4 @@
-; DEFINE: %{split} = %opt %s %loadPoseidon -passes="poseidon,poseidon-finalize" \
+; DEFINE: %{split} = %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv \
 ; DEFINE:   "-poseidon-pin=P0=All FP64(50%%) + FP32(50%%)" -S

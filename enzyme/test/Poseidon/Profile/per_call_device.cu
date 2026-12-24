@@ -1,9 +1,8 @@
-// REQUIRES: enzyme
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc
 // DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm -I%poseidon_profile_inc
-// DEFINE: %{gen} = %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate
-// DEFINE: %{use} = %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
+// DEFINE: %{gen} = %loadClangEnzyme -mllvm -poseidon-profile-generate
+// DEFINE: %{use} = %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 // RUN: rm -rf %t && mkdir %t
 // RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-c -mllvm -poseidon-print %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=IR-NVPTX %s < %t/nvptx.ll %}

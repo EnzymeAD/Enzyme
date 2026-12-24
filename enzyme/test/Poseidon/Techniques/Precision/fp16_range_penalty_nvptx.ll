@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %s %loadPoseidon \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme \
 ; DEFINE:   -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
 ; DEFINE:   -poseidon-precision-expansions=false -poseidon-precision-tier-step=100 \

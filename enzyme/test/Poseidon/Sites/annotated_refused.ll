@@ -1,16 +1,16 @@
-; DEFINE: %{clang} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -Wno-override-module %t/host.ll %loadClangPoseidon -S -emit-llvm
+; DEFINE: %{clang} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -Wno-override-module %t/host.ll %loadClangEnzymeIR -S -emit-llvm
 ; DEFINE: %{use} = -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: not %{clang} -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen -o /dev/null 2>&1 | FileCheck --check-prefix=ERR --implicit-check-not=error: %s
 ; RUN: not %{clang} -mllvm %{use} -mllvm -poseidon-cache=%t/use -o /dev/null 2>&1 | FileCheck --check-prefix=ERR --implicit-check-not=error: %s
-; RUN: %opt %t/host.ll %loadPoseidon -passes=poseidon -S -o %t/off.ll 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not=warning: %s
+; RUN: %opt %t/host.ll %newLoadEnzyme -passes=poseidon -S -o %t/off.ll 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not=warning: %s
 ; RUN: FileCheck --check-prefix=OFFIR %s < %t/off.ll
 ; RUN: %opt %t/host.ll -S -o %t/in.ll
 ; RUN: sed '/^$/d' %t/in.ll > %t/in.cmp
 ; RUN: sed -e 's/ #[0-9]* {$/ {/' -e '/^attributes #/d' -e '/^$/d' %t/off.ll | diff %t/in.cmp -
-; RUN: not %opt %t/value.ll %loadPoseidon -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=VALUE %s
-; RUN: not %opt %t/byref.ll %loadPoseidon -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=BYREF %s
-; RUN: not %opt %t/callform.ll %loadPoseidon -passes="poseidon,poseidon-finalize" %{use} -poseidon-cache=%t/cf -S -o /dev/null 2>&1 | FileCheck --check-prefix=CALLFORM %s
+; RUN: not %opt %t/value.ll %newLoadEnzyme -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=VALUE %s
+; RUN: not %opt %t/byref.ll %newLoadEnzyme -passes=poseidon %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=BYREF %s
+; RUN: not %opt %t/callform.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{use} -poseidon-cache=%t/cf -S -o /dev/null 2>&1 | FileCheck --check-prefix=CALLFORM %s
 
 ; A function carrying POSEIDON_OPTIMIZE that cannot be a site. On the host
 ; (host.ll) every such function is an error under profile generation or use,

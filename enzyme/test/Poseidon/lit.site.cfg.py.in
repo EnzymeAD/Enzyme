@@ -11,8 +11,6 @@ config.llvm_targets_to_build = "@LLVM_TARGETS_TO_BUILD@"
 
 config.enzyme_src_root = "@ENZYME_SOURCE_DIR@"
 config.enzyme_obj_root = "@ENZYME_BINARY_DIR@"
-config.enzyme_clang_plugin = "@POSEIDON_ENZYME_PLUGIN@"
-config.enzyme_opt_plugin = "@POSEIDON_ENZYME_OPT_PLUGIN@"
 
 config.poseidon_src_root = "@POSEIDON_SOURCE_DIR@"
 config.poseidon_build_root = "@POSEIDON_BINARY_DIR@"

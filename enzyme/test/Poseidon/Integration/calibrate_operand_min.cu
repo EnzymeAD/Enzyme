@@ -1,7 +1,7 @@
 // poseidon-calibrate's operand-min arm measures the floor of every in-kernel
 // class it proposes and of every library call the model prices into an
 // existing model, keeps every other row, and skips a row the model has.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // UNSUPPORTED: tcec-cumpsgemm
 // RUN: rm -rf %t && mkdir %t
 // RUN: cp %gpu_cost_model %t/cm.csv

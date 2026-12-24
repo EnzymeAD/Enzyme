@@ -14,7 +14,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "Core/Session.h"
-#include "Enzyme/Utils.h"
 #include "MatmulInternal.h"
 #include "Sites/CallSites.h"
 #include "Sites/LaunchManifest.h"
@@ -22,6 +21,7 @@
 #include "Support/Diagnostics.h"
 #include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
+#include "Utils.h"
 #include "runtime/gemm/LibraryCalls.def"
 
 #include "llvm/ADT/STLExtras.h"

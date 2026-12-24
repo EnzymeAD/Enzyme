@@ -120,10 +120,8 @@ function(poseidon_embed_device_profiler suffix consumer)
     set(_target _${_target})
   endif()
   add_custom_target(poseidon_device_profiler${_target} DEPENDS ${_inc})
-  add_dependencies(${POSEIDON_PLUGIN_TARGET} poseidon_device_profiler${_target})
-  target_include_directories(
-    ${POSEIDON_PLUGIN_TARGET}
-    PRIVATE ${POSEIDON_BINARY_DIR})
+  add_dependencies(PoseidonObjects poseidon_device_profiler${_target})
+  target_include_directories(PoseidonObjects PRIVATE ${POSEIDON_BINARY_DIR})
   set_property(
     SOURCE ${consumer}
     DIRECTORY ${POSEIDON_SOURCE_DIR}

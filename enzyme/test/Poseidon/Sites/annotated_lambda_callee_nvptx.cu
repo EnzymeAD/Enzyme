@@ -1,10 +1,10 @@
-// REQUIRES: enzyme, nvptx-device-profiler
+// REQUIRES: nvptx-device-profiler
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2> %t/gen.err
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2> %t/gen.err
 // RUN: FileCheck --check-prefix=GEN %s < %t/gen.err
 // RUN: FileCheck --check-prefix=PROBES %s < %t/gen.ll
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/empty -DEMPTY_ONLY %s -o /dev/null 2>&1 | FileCheck --check-prefix=EMPTY %s
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidon -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/empty -DEMPTY_ONLY %s -o /dev/null 2>&1 | FileCheck --check-prefix=EMPTY %s
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O3 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s
 
 // A site is everything its kernel runs: the callee `element` of the annotated
 // lambda is folded into the kernel and profiled there. A recursive callee

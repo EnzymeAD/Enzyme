@@ -1,4 +1,4 @@
-; DEFINE: %{opt} = %opt %s %loadPoseidon \
+; DEFINE: %{opt} = %opt %s %newLoadEnzyme \
 ; DEFINE:   -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-matmul -poseidon-matmul-library-calls=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cost-budget=-1e-9 -poseidon-print -S

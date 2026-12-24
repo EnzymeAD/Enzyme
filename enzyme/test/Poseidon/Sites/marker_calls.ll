@@ -1,9 +1,9 @@
-; DEFINE: %{opt} = %loadPoseidon -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv
+; DEFINE: %{opt} = %newLoadEnzyme -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: cat %t/tester.ll %t/nothing.ll > %t/nothing_full.ll
 ; RUN: cat %t/tester.ll %t/two.ll > %t/two_full.ll
 ; RUN: cat %t/tester.ll %t/guid.ll > %t/guid_full.ll
-; RUN: %opt < %t/noaction.ll %loadPoseidon -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -S | FileCheck --check-prefix=NOACTION %s
+; RUN: %opt < %t/noaction.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -S | FileCheck --check-prefix=NOACTION %s
 ; RUN: %opt < %t/nothing_full.ll -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" %{opt} -poseidon-enable-precision=false -poseidon-cache= -S | FileCheck --check-prefix=NOTHING %s
 ; RUN: %opt < %t/two_full.ll -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" %{opt} -poseidon-enable-precision=true -poseidon-precision-expansions=false -poseidon-cache=%t/two -S -poseidon-print 2>&1 | FileCheck --check-prefix=TWO %s
 ; RUN: %if guid-metadata %{ %opt < %t/guid_full.ll -passes="assign-guid,poseidon,poseidon-finalize" %{opt} -poseidon-enable-precision=true -poseidon-precision-expansions=false -poseidon-cache=%t/guid -S | FileCheck --check-prefix=GUID %s %}

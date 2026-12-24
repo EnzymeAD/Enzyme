@@ -53,7 +53,7 @@ option(ENZYME_WARN_COMPILER
 option(ENZYME_ENABLE_REACTANT "Build support library for Reactant C++ frontend"
        OFF)
 option(ENZYME_POSEIDON
-       "Build the Poseidon numerical optimizer plugin and driver" OFF)
+       "Build the Poseidon numerical optimizer into the enzyme plugins" OFF)
 set(ENZYME_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(ENZYME_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR})
 set(Fortran_COMPILER ${CMAKE_Fortran_COMPILER})

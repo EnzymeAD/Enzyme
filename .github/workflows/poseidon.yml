@@ -1,4 +1,4 @@
-# Builds Enzyme with the Poseidon plugin and runs check-poseidon, on a change to
+# Builds Enzyme with Poseidon in it and runs check-poseidon, on a change to
 # the paths below. Against the apt LLVM releases Poseidon is built as it is by
 # default, without Herbie. Against the LLVM commit the MLIR workflow pins,
 # which is ahead of the releases, it is built both ways: one more job builds

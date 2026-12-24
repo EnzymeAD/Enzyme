@@ -6,9 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Runs the clang the plugins were built against with Poseidon's plugin,
-// Enzyme's to generate a profile, Poseidon's header directory and the runtimes
-// the action links. A -poseidon-<flag> reaches the pass as
+// Runs the clang Enzyme's plugin was built against with that plugin, which
+// holds Poseidon's passes, Poseidon's header directory and the runtimes the
+// action links. A -poseidon-<flag> reaches the pass as
 // -Xclang -mllvm -Xclang -poseidon-<flag>.
 //
 //===----------------------------------------------------------------------===//
@@ -144,7 +144,7 @@ static void printWrapped(raw_ostream &OS, StringRef text, size_t column,
 static void printHelp(StringRef Prog) {
   outs()
       << Prog
-      << ": clang with the Poseidon pass plugins loaded.\n\n"
+      << ": clang with the plugin of Enzyme and Poseidon loaded.\n\n"
          "  1. compile with -poseidon-profile-generate\n"
          "  2. run the program on a small problem; it writes its profile to\n"
          "     POSEIDON_PROFILE_DIR (default " POSEIDON_DEFAULT_PROFILE_DIR
@@ -172,13 +172,13 @@ static void printHelp(StringRef Prog) {
   }
   outs() << "  -poseidon-help";
   printWrapped(outs(), "this message", 15, Indent);
-  outs() << "\nAny other -poseidon-<flag>[=<value>], with or without -mllvm "
-            "before\nit, reaches the pass as -Xclang -mllvm -Xclang "
-            "-poseidon-<flag>.\nPOSEIDON_PLUGIN and POSEIDON_ENZYME_PLUGIN "
-            "override the plugin paths baked\nin at build time; with "
-            "POSEIDON_ECHO set, the driver prints the clang command\nline it "
-            "runs. Every -poseidon-<flag> is listed by\n  "
-         << Prog << " -mllvm -help-hidden -c -x c /dev/null\n";
+  outs()
+      << "\nAny other -poseidon-<flag>[=<value>], with or without -mllvm "
+         "before\nit, reaches the pass as -Xclang -mllvm -Xclang "
+         "-poseidon-<flag>.\nPOSEIDON_PLUGIN overrides the plugin path baked "
+         "in at build time; with\nPOSEIDON_ECHO set, the driver prints the "
+         "clang command line it runs. Every -poseidon-<flag> is listed\nby\n  "
+      << Prog << " -mllvm -help-hidden -c -x c /dev/null\n";
 }
 
 /// The `<flag>[=<value>]` of -poseidon-<flag>[=<value>] or
@@ -478,51 +478,29 @@ linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
 }
 
 namespace {
-/// The plugins, header directory and runtime directory a compile uses.
+/// The plugin, header directory and runtime directory a compile uses.
 struct Installation {
-  std::string Plugin, Enzyme, Include, LibDir;
+  std::string Plugin, Include, LibDir;
 };
 } // namespace
 
 /// Those of the build tree the driver `Exe` runs from or of its installation,
-/// never some of each; Enzyme's plugin only to generate a profile.
-static Expected<Installation> locate(StringRef Exe, bool ProfileGenerate) {
-  StringRef BuiltEnzyme = POSEIDON_DRIVER_ENZYME;
-  Installation In = {POSEIDON_DRIVER_PLUGIN, BuiltEnzyme.str(),
-                     POSEIDON_DRIVER_INCLUDE, POSEIDON_DRIVER_LIBDIR};
+/// never some of each.
+static Expected<Installation> locate(StringRef Exe) {
+  Installation In = {POSEIDON_DRIVER_PLUGIN, POSEIDON_DRIVER_INCLUDE,
+                     POSEIDON_DRIVER_LIBDIR};
   if (!sys::fs::equivalent(sys::path::parent_path(Exe),
                            POSEIDON_DRIVER_BINDIR)) {
     StringRef Prefix = sys::path::parent_path(sys::path::parent_path(Exe));
-    In.Plugin = underPrefix(Prefix, POSEIDON_DRIVER_INSTALL_LIBDIR
-                            "/" POSEIDON_DRIVER_PLUGIN_NAME);
-    if (!BuiltEnzyme.empty())
-      // Enzyme installs its plugins to lib/.
-      In.Enzyme =
-          underPrefix(Prefix, "lib/" + sys::path::filename(BuiltEnzyme));
+    // Enzyme installs its plugins to lib/.
+    In.Plugin = underPrefix(Prefix, "lib/" + sys::path::filename(In.Plugin));
     In.Include = underPrefix(Prefix, POSEIDON_DRIVER_INSTALL_INCLUDEDIR);
     In.LibDir = underPrefix(Prefix, POSEIDON_DRIVER_INSTALL_LIBDIR);
   }
   In.Plugin = envOr("POSEIDON_PLUGIN", In.Plugin);
   if (!sys::fs::exists(In.Plugin))
-    return createStringError("Poseidon plugin not found at " + In.Plugin +
+    return createStringError("Enzyme's plugin not found at " + In.Plugin +
                              "; set POSEIDON_PLUGIN");
-  // Enzyme differentiates the probes and nothing else; a program with
-  // derivatives of its own loads it itself, as with clang alone.
-  if (!ProfileGenerate) {
-    In.Enzyme.clear();
-  } else if (std::string Given = envOr("POSEIDON_ENZYME_PLUGIN", "");
-             !Given.empty()) {
-    In.Enzyme = Given;
-  } else if (In.Enzyme.empty()) {
-    return createStringError(
-        "-poseidon-profile-generate needs Enzyme to "
-        "differentiate the probes, and this build has no "
-        "ClangEnzyme plugin; set POSEIDON_ENZYME_PLUGIN to one");
-  } else if (!sys::fs::exists(In.Enzyme)) {
-    return createStringError("Enzyme plugin not found at " + In.Enzyme +
-                             "; install Enzyme to the same prefix or set "
-                             "POSEIDON_ENZYME_PLUGIN");
-  }
   return In;
 }
 
@@ -635,7 +613,7 @@ int main(int argc, char **argv) {
   // input is linked by the C++ driver.
   bool WantCXX = Prog.contains("++") || Inv.CXX;
   std::string Clang = WantCXX ? POSEIDON_DRIVER_CLANGXX : POSEIDON_DRIVER_CLANG;
-  Expected<Installation> Found = locate(Exe, R.ProfileGenerate);
+  Expected<Installation> Found = locate(Exe);
   if (!Found)
     return userError(Prog, toString(Found.takeError()));
   const Installation &In = *Found;
@@ -645,23 +623,14 @@ int main(int argc, char **argv) {
   // Without an input clang compiles and links nothing (-v, --version,
   // -print-*), and gets the user's arguments alone.
   if (Inv.HasInput) {
-    // Before LLVM 22 clang parses -mllvm before loading -fpass-plugin, so the
-    // plugins' options are known only if they are also loaded with -load.
-    auto AddPlugin = [&](const std::string &P) {
-      Cmd.push_back("-fpass-plugin=" + P);
-#if LLVM_VERSION_MAJOR < 22
-      Cmd.append({"-Xclang", "-load", "-Xclang", P});
-#endif
-    };
-    AddPlugin(In.Plugin);
-    if (!In.Enzyme.empty())
-      AddPlugin(In.Enzyme);
+    // clang runs a clang plugin on source alone; -fpass-plugin serves an IR
+    // input, that of the last step of a -save-temps compile among them.
+    Cmd.append({"-fplugin=" + In.Plugin, "-fpass-plugin=" + In.Plugin});
     // A HIP device compile is an LTO pre-link compile, where Enzyme leaves
     // derivatives to a device link that loads no plugin. Ahead of the user's
     // arguments, so that their -enzyme-lto-prelink wins.
-    if (Inv.HIP && !In.Enzyme.empty())
-      Cmd.append(
-          {"-Xclang", "-mllvm", "-Xclang", POSEIDON_DRIVER_ENZYME_HIP_OPTION});
+    if (Inv.HIP && R.ProfileGenerate)
+      Cmd.append({"-Xclang", "-mllvm", "-Xclang", "-enzyme-lto-prelink=1"});
     // A system directory, as the CMake package gives it.
     Cmd.append({"-isystem", In.Include});
     // Error-free transformations survive only if the compiler contracts within

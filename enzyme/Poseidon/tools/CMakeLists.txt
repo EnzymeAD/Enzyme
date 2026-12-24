@@ -22,10 +22,7 @@ target_compile_definitions(
   PRIVATE
     POSEIDON_DRIVER_CLANG="${LLVM_TOOLS_BINARY_DIR}/clang"
     POSEIDON_DRIVER_CLANGXX="${LLVM_TOOLS_BINARY_DIR}/clang++"
-    POSEIDON_DRIVER_PLUGIN_NAME="${POSEIDON_PLUGIN_TARGET}${CMAKE_SHARED_MODULE_SUFFIX}"
-    POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:${POSEIDON_PLUGIN_TARGET}>"
-    POSEIDON_DRIVER_ENZYME="${POSEIDON_ENZYME_PLUGIN}"
-    POSEIDON_DRIVER_ENZYME_HIP_OPTION="${POSEIDON_ENZYME_HIP_OPTION}"
+    POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:ClangEnzyme-${LLVM_VERSION_MAJOR}>"
     POSEIDON_DRIVER_INCLUDE="${POSEIDON_INCLUDE_DIR}"
     POSEIDON_DRIVER_LIBDIR="${POSEIDON_BINARY_DIR}/lib"
     POSEIDON_DRIVER_BINDIR="$<TARGET_FILE_DIR:poseidon-clang>"
@@ -45,10 +42,7 @@ if(LLVM_ENABLE_ZLIB AND NOT LLVM_LINK_LLVM_DYLIB)
   target_link_libraries(poseidon-clang PRIVATE ZLIB::ZLIB)
   target_link_options(poseidon-clang PRIVATE LINKER:--no-as-needed)
 endif()
-add_dependencies(poseidon-clang ${POSEIDON_PLUGIN_TARGET})
-if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
-  add_dependencies(poseidon-clang ClangEnzyme-${LLVM_VERSION_MAJOR})
-endif()
+add_dependencies(poseidon-clang ClangEnzyme-${LLVM_VERSION_MAJOR})
 add_custom_command(
   TARGET poseidon-clang
   POST_BUILD
@@ -151,7 +145,7 @@ endif()
 
 set(LLVM_LINK_COMPONENTS Support TargetParser)
 add_llvm_executable(poseidon-calibrate calibrate/poseidon-calibrate.cpp
-                    $<TARGET_OBJECTS:poseidon_costtable>)
+                    ${POSEIDON_SOURCE_DIR}/Model/CostTable.cpp)
 target_include_directories(poseidon-calibrate PRIVATE ${POSEIDON_SOURCE_DIR})
 target_compile_definitions(
   poseidon-calibrate

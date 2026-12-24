@@ -8,8 +8,8 @@
 
 #include "OffloadRuntime.h"
 
-#include "Enzyme/Utils.h"
 #include "Target.h"
+#include "Utils.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"

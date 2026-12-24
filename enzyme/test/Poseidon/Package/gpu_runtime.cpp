@@ -10,22 +10,17 @@
 // The action targets of the package for either GPU runtime, without its
 // toolchain (for HIP, a copy configured as a HIP build would be). Options go
 // through -Xclang; with HIP, profile generation also passes
-// -enzyme-lto-prelink=1, exported as Poseidon::EnzymeOptions and
-// POSEIDON_ENZYME_OPTIONS. Only a CUDA build looks for the CUDA toolkit; the
-// HIP package names the AMD GPU processor of its builds.
+// -enzyme-lto-prelink=1. Only a CUDA build looks for the CUDA toolkit; the HIP
+// package names the AMD GPU processor of its builds.
 
-// HIP: -- HIP Plain: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-ffp-contract=on
-// HIP-NEXT: -- HIP ProfileGenerate: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}SHELL:-Xclang -mllvm -Xclang -poseidon-profile-generate;SHELL:-Xclang -mllvm -Xclang -enzyme-lto-prelink=1;-ffp-contract=on
-// HIP-NEXT: -- HIP ProfileUse: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-ffp-contract=on
-// HIP-NEXT: -- HIP EnzymeOptions: SHELL:-Xclang -mllvm -Xclang -enzyme-lto-prelink=1{{$}}
-// HIP-NEXT: -- HIP POSEIDON_ENZYME_OPTIONS: [SHELL:-Xclang -mllvm -Xclang -enzyme-lto-prelink=1]{{$}}
+// HIP: -- HIP Plain: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on
+// HIP-NEXT: -- HIP ProfileGenerate: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on;SHELL:-Xclang -mllvm -Xclang -poseidon-profile-generate;SHELL:-Xclang -mllvm -Xclang -enzyme-lto-prelink=1
+// HIP-NEXT: -- HIP ProfileUse: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on
 // HIP-NEXT: -- HIP CUDAToolkit: []{{$}}
 // HIP-NEXT: -- HIP POSEIDON_AMDGPU_ARCH: [[[ARCH]]]{{$}}
-// CUDA: -- CUDA Plain: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-ffp-contract=on
-// CUDA-NEXT: -- CUDA ProfileGenerate: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}SHELL:-Xclang -mllvm -Xclang -poseidon-profile-generate;-ffp-contract=on
-// CUDA-NEXT: -- CUDA ProfileUse: -fpass-plugin=$<TARGET_FILE:Poseidon::Poseidon-{{[0-9]+}}>;{{(SHELL:-Xclang -load -Xclang [^;]+;)?}}-ffp-contract=on
-// CUDA-NEXT: -- CUDA EnzymeOptions: options-NOTFOUND
-// CUDA-NEXT: -- CUDA POSEIDON_ENZYME_OPTIONS: []{{$}}
+// CUDA: -- CUDA Plain: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on
+// CUDA-NEXT: -- CUDA ProfileGenerate: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on;SHELL:-Xclang -mllvm -Xclang -poseidon-profile-generate
+// CUDA-NEXT: -- CUDA ProfileUse: -fplugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-fpass-plugin={{[^;]+}}/ClangEnzyme-{{[0-9]+}}.so;-ffp-contract=on
 // CUDATK-NEXT: -- CUDA CUDAToolkit: [TRUE]{{$}}
 // NOCUDATK-NEXT: -- CUDA CUDAToolkit: []{{$}}
 // CUDA-NEXT: -- CUDA POSEIDON_AMDGPU_ARCH: [{{(gfx[0-9a-f]+)?}}]{{$}}
@@ -35,14 +30,10 @@ cmake_minimum_required(VERSION 3.18)
 project(PoseidonPackageOptions NONE)
 
 find_package(Poseidon CONFIG REQUIRED)
-foreach(action Plain ProfileGenerate ProfileUse EnzymeOptions)
+foreach(action Plain ProfileGenerate ProfileUse)
   get_target_property(options Poseidon::${action} INTERFACE_COMPILE_OPTIONS)
   message(STATUS "${POSEIDON_GPU_RUNTIME} ${action}: ${options}")
 endforeach()
-message(
-  STATUS
-    "${POSEIDON_GPU_RUNTIME} POSEIDON_ENZYME_OPTIONS: "
-    "[${POSEIDON_ENZYME_OPTIONS}]")
 message(STATUS "${POSEIDON_GPU_RUNTIME} CUDAToolkit: [${CUDAToolkit_FOUND}]")
 message(
   STATUS

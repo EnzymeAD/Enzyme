@@ -1,7 +1,7 @@
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on \
-// RUN:     %loadClangPoseidonEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache \
+// RUN:     %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache \
 // RUN:     -I%poseidon_profile_inc %s -x none %poseidon_profile_cuda_lib %poseidon_profile_lib \
 // RUN:     -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/small %t/exe 1024 | FileCheck --check-prefix=PRIMAL-SMALL %s

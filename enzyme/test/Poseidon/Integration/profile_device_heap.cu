@@ -1,6 +1,6 @@
 // A forall_2D product reduce profiled with nothing prepared for it: the reverse
 // pass needs far more device heap than CUDA's 8 MiB, which the profiler sizes.
-// REQUIRES: enzyme, cuda-device
+// REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/cache %s -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/profile %t/exe | FileCheck --check-prefix=PRIMAL %s

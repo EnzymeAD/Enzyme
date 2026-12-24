@@ -1,10 +1,10 @@
-// REQUIRES: enzyme, nvptx-device-profiler
+// REQUIRES: nvptx-device-profiler
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN %s
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: ls %t/cache | FileCheck --check-prefix=FILE %s
 // RUN: cat %t/cache/launches_*.json | FileCheck --check-prefix=DESC %s
-// RUN: not %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -DSCALE %s -o /dev/null 2>&1 | FileCheck --check-prefix=NODIR %s
-// RUN: %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -mllvm -poseidon-launch-dir=%t/l -DSCALE %s -o /dev/null
+// RUN: not %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -DSCALE %s -o /dev/null 2>&1 | FileCheck --check-prefix=NODIR %s
+// RUN: %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -mllvm -poseidon-launch-dir=%t/l -DSCALE %s -o /dev/null
 // RUN: ls %t/l | FileCheck --check-prefix=FILE %s
 
 // A kernel name longer than a file name may be is kept whole in the unit's

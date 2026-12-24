@@ -1,4 +1,3 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir -p %t/h && printf '%%s\n' 'r1.json | :precision binary32 | :name "1" (fma v3 (* v0 v1) (* (+ v0 v1) (* v0 v1)))' none > %t/h/answers
 // RUN: printf '%%s\n' '{"tests":[{"bits":32,"name":"1","status":"ex-start","time":1.0,"start":0.5,"end":0.25,"output":"(*.f32 (*.f32 v0 v1) (+.f32 v3 (+.f32 v0 v1)))","cost-accuracy":[[1.0,0.5],[0.75,0.25],[]]}]}' > %t/h/r1.json
 // RUN: %poseidon_clang -O2 -poseidon-profile-generate -poseidon-cache=%t/cg %s -o %t/gen

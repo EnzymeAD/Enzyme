@@ -1,9 +1,9 @@
 @PACKAGE_INIT@
 
-# find_package(Poseidon) configuration: the plugin, runtimes and tools as
-# Poseidon:: targets; per-action interface targets Poseidon::Plain,
-# ::ProfileGenerate, ::ProfileUse and Poseidon::EnzymeOptions; and the
-# POSEIDON_* variables below. Usage: the CMake section of README.md.
+# find_package(Poseidon) configuration: the runtimes and tools as Poseidon::
+# targets; per-action interface targets Poseidon::Plain, ::ProfileGenerate and
+# ::ProfileUse; and the POSEIDON_* variables below. Usage: the CMake section of
+# README.md.
 
 include(CMakeFindDependencyMacro)
 set(POSEIDON_HAS_CUDA @POSEIDON_HAS_CUDA@)
@@ -34,10 +34,6 @@ if(POSEIDON_GPU_RUNTIME STREQUAL "HIP")
         "POSEIDON_GPU_RUNTIME is HIP, but this Poseidon was "
         "built without POSEIDON_ROCM_PATH")
   endif()
-  set(POSEIDON_ENZYME_OPTIONS
-      "SHELL:-Xclang -mllvm -Xclang @POSEIDON_ENZYME_HIP_OPTION@")
-else()
-  set(POSEIDON_ENZYME_OPTIONS "")
 endif()
 set(POSEIDON_MLLVM "-Xclang -mllvm -Xclang")
 # The CUDA runtimes link the toolkit's libraries, the HIP runtimes hipBLAS and
@@ -79,49 +75,40 @@ include("${CMAKE_CURRENT_LIST_DIR}/PoseidonTargets.cmake")
 set(POSEIDON_LLVM_VERSION_MAJOR @LLVM_VERSION_MAJOR@)
 set(POSEIDON_CLANG "@LLVM_TOOLS_BINARY_DIR@/clang")
 set(POSEIDON_CLANGXX "@LLVM_TOOLS_BINARY_DIR@/clang++")
-set(POSEIDON_PLUGIN "$<TARGET_FILE:Poseidon::Poseidon-@LLVM_VERSION_MAJOR@>")
-set_and_check(POSEIDON_ENZYME_PLUGIN "@PACKAGE_POSEIDON_CONFIG_ENZYME_PLUGIN@")
+set_and_check(POSEIDON_PLUGIN "@PACKAGE_POSEIDON_CONFIG_PLUGIN@")
 set_and_check(POSEIDON_INCLUDE_DIR "@PACKAGE_POSEIDON_CONFIG_INCLUDE_DIR@")
 
 if(NOT TARGET Poseidon::Plain)
-  # Poseidon's plugin in every action, and Enzyme's after it to generate a
-  # profile, where it differentiates the probes. A project whose own code asks
-  # for derivatives (the body of a deferred site among them) loads Enzyme in
-  # every action itself, as it would without Poseidon. Before LLVM 22 clang
-  # parses -mllvm before it loads -fpass-plugin, so a plugin's options exist
-  # only if it is also loaded with -load.
-  set(_poseidon_load "-fpass-plugin=${POSEIDON_PLUGIN}")
-  set(_enzyme_load "-fpass-plugin=${POSEIDON_ENZYME_PLUGIN}")
-  if(POSEIDON_LLVM_VERSION_MAJOR LESS 22)
-    list(APPEND _poseidon_load "SHELL:-Xclang -load -Xclang ${POSEIDON_PLUGIN}")
-    list(APPEND _enzyme_load
-         "SHELL:-Xclang -load -Xclang ${POSEIDON_ENZYME_PLUGIN}")
-  endif()
-
+  # clang runs a clang plugin on source alone; -fpass-plugin serves an IR
+  # input, that of the last step of a -save-temps compile among them.
+  # poseidon.h links the device math a rewrite or a derivative may call under
+  # POSEIDON_DEVICE_MATH, and error-free transformations survive only if the
+  # compiler contracts within a statement and never across one.
   foreach(_action Plain ProfileGenerate ProfileUse)
     add_library(Poseidon::${_action} INTERFACE IMPORTED)
-    target_compile_options(Poseidon::${_action} INTERFACE ${_poseidon_load})
+    target_compile_options(
+      Poseidon::${_action}
+      INTERFACE
+        "-fplugin=${POSEIDON_PLUGIN}" "-fpass-plugin=${POSEIDON_PLUGIN}"
+        -ffp-contract=on)
     target_include_directories(
       Poseidon::${_action}
       INTERFACE "${POSEIDON_INCLUDE_DIR}")
-    # poseidon.h then links the device math a rewrite or a derivative may call.
     target_compile_definitions(
       Poseidon::${_action}
       INTERFACE POSEIDON_DEVICE_MATH)
   endforeach()
 
-  add_library(Poseidon::EnzymeOptions INTERFACE IMPORTED)
-  if(POSEIDON_ENZYME_OPTIONS)
-    target_compile_options(
-      Poseidon::EnzymeOptions
-      INTERFACE ${POSEIDON_ENZYME_OPTIONS})
-  endif()
-
   target_compile_options(
     Poseidon::ProfileGenerate
-    INTERFACE
-      ${_enzyme_load} "SHELL:${POSEIDON_MLLVM} -poseidon-profile-generate"
-      ${POSEIDON_ENZYME_OPTIONS})
+    INTERFACE "SHELL:${POSEIDON_MLLVM} -poseidon-profile-generate")
+  if(POSEIDON_GPU_RUNTIME STREQUAL "HIP")
+    # A HIP device compile is an LTO pre-link compile, where Enzyme leaves
+    # derivatives to a device link that loads no plugin.
+    target_compile_options(
+      Poseidon::ProfileGenerate
+      INTERFACE "SHELL:${POSEIDON_MLLVM} -enzyme-lto-prelink=1")
+  endif()
   target_link_libraries(
     Poseidon::ProfileGenerate
     INTERFACE Poseidon::poseidon_profile_shadows)
@@ -143,16 +130,11 @@ if(NOT TARGET Poseidon::Plain)
       INTERFACE Poseidon::poseidon_gemm_cuda)
   endif()
 
-  # Error-free transformations survive only if the compiler contracts within a
-  # statement and never across one.
   foreach(_action Plain ProfileGenerate ProfileUse)
-    target_compile_options(Poseidon::${_action} INTERFACE -ffp-contract=on)
     target_link_libraries(
       Poseidon::${_action}
       INTERFACE Poseidon::poseidon_profile)
   endforeach()
-  unset(_poseidon_load)
-  unset(_enzyme_load)
   unset(_action)
 endif()
 

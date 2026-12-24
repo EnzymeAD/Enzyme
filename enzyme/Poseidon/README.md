@@ -1,14 +1,13 @@
 # Poseidon
 
-Poseidon is a profile-guided numerical optimizer, built as an LLVM pass plugin
-next to Enzyme. Given an accuracy target, it rewrites the floating-point code a
-program marks to run as fast as the target allows: algebraic rewrites found by
-Herbie, precision changes, floating-point expansions, and on GPUs matrix
-products raised to tensor cores or emulated with Ozaki-II. It judges every
-candidate on the values a profiling run of the program recorded, with Enzyme
-differentiating the probes. It optimizes host code in C and C++ and GPU code
-in CUDA and HIP; what each target has is listed under
-[How it works](#how-it-works).
+Poseidon is a profile-guided numerical optimizer, built into Enzyme's plugins.
+Given an accuracy target, it rewrites the floating-point code a program marks to
+run as fast as the target allows: algebraic rewrites found by Herbie, precision
+changes, floating-point expansions, and on GPUs matrix products raised to tensor
+cores or emulated with Ozaki-II. It judges every candidate on the values a
+profiling run of the program recorded, with Enzyme differentiating the probes.
+It optimizes host code in C and C++ and GPU code in CUDA and HIP; what each
+target has is listed under [How it works](#how-it-works).
 
 ## Build
 
@@ -37,9 +36,10 @@ ninja -C build
 ninja -C build check-poseidon
 ```
 
-The build installs the drivers `poseidon-clang` and `poseidon-clang++`, the
-tools `poseidon-calibrate`, `poseidon-kappa` and `poseidon-explain`, the header
-`poseidon/poseidon.h`, the runtimes and a CMake package.
+The build adds Poseidon to Enzyme's plugins, and installs the drivers
+`poseidon-clang` and `poseidon-clang++`, the tools `poseidon-calibrate`,
+`poseidon-kappa` and `poseidon-explain`, the header `poseidon/poseidon.h`, the
+runtimes and a CMake package.
 
 ## Use
 
@@ -143,11 +143,11 @@ reports the decisions as compiler remarks.
 
 ### CMake
 
-A project that does not compile through `poseidon-clang` links the interface
-target of an action after `find_package(Poseidon CONFIG)`:
-`Poseidon::ProfileGenerate`, `Poseidon::ProfileUse` or `Poseidon::Plain`. Each
-loads the plugins and links the runtimes of the action; a profile-use build
-names its profile and target through `POSEIDON_MLLVM`:
+A project links the interface target of an action after
+`find_package(Poseidon CONFIG)`: `Poseidon::ProfileGenerate`,
+`Poseidon::ProfileUse` or `Poseidon::Plain`. Each loads the plugin and links the
+runtimes of the action; a profile-use build names its profile and target through
+`POSEIDON_MLLVM`:
 
 ```cmake
 find_package(Poseidon CONFIG REQUIRED)
@@ -159,9 +159,7 @@ target_compile_options(app PRIVATE
 
 `POSEIDON_GPU_RUNTIME`, set before `find_package`, names the GPU runtime the
 targets link: `CUDA`, `HIP`, or `NONE` for a project of host code alone; by
-default the one this Poseidon was built for. A project that loads Enzyme's
-plugin in its own options links `Poseidon::EnzymeOptions` where it does, or
-adds `POSEIDON_ENZYME_OPTIONS`: the options a HIP compile passes Enzyme.
+default the one this Poseidon was built for.
 
 ## How it works
 
@@ -213,30 +211,27 @@ every kind of candidate has.
 
 ### Passes
 
-The plugin adds its passes at five extension points of the new pass manager.
-At PipelineStart, before the inliner can fold a site into its callers, a
-`POSEIDON_OPTIMIZE` host function is outlined as a site, a device function's
-site is handed to the kernels that call it, and the launch stubs of the host
-half of a CUDA or HIP compile are rewritten from the launch manifest (below).
-At OptimizerEarly, in a module with a site, the canonical prefix runs first:
-the start of Enzyme's own pipeline, so that the profile-generate and the
-profile-use compile number a site's instructions alike. Its loop
-canonicalization is Enzyme's code: the plugin calls into the Enzyme plugin
-the compile loaded, and in a compile that loaded none opens Enzyme's LLVM
-plugin, which adds no pass. The site pass follows
-(profile generation instruments each site; profile use builds its units,
-prices and models them, solves, and rewrites), then the always-inliner, since
-nothing later folds the outlined bodies and the rewritten clones back. At
-OptimizerLast a deferred site, whose body is a derivative Enzyme produces, is
-handled once Enzyme has lowered that request. Under profile generation Enzyme
-then runs once more, by its pipeline name, to lower the derivative request the
-instrumented site emits; in both compiles the function simplification pipeline
-runs again over the kernels that carried the site's marker, which kept its
-arguments in memory until then. The finalizing pass then checks that no
-derivative request is left, links the device profiler, writes the launch
-manifest, and builds the output from the module as written. An LTO link runs
-the same passes at the full-LTO extension points. For `opt`, the pipeline names
-are `poseidon`, `poseidon-deferred-sites` and `poseidon-finalize`.
+Poseidon adds its passes ahead of Enzyme's, at five extension points of the new
+pass manager. At PipelineStart, before the inliner can fold a site into its
+callers, a `POSEIDON_OPTIMIZE` host function is outlined as a site, a device
+function's site is handed to the kernels that call it, and the launch stubs of
+the host half of a CUDA or HIP compile are rewritten from the launch manifest
+(below). At OptimizerEarly, in a module with a site, the canonical prefix runs
+first: the start of Enzyme's own pipeline, so that the profile-generate and the
+profile-use compile number a site's instructions alike. The site pass follows
+(profile generation instruments each site; profile use builds its units, prices
+and models them, solves, and rewrites), then the always-inliner, since nothing
+later folds the outlined bodies and the rewritten clones back. At OptimizerLast
+a deferred site, whose body is a derivative Enzyme produces, is handled once
+Enzyme has lowered that request. Under profile generation Enzyme then runs once
+more, by its pipeline name, to lower the derivative request the instrumented
+site emits; in both compiles the function simplification pipeline runs again
+over the kernels that carried the site's marker, which kept its arguments in
+memory until then. The finalizing pass then checks that no derivative request is
+left, links the device profiler, writes the launch manifest, and builds the
+output from the module as written. An LTO link runs the same passes at the
+full-LTO extension points. For `opt`, the pipeline names are `poseidon`,
+`poseidon-deferred-sites` and `poseidon-finalize`.
 
 The module as written is a copy of the module taken at PipelineStart in a
 profile-use compile with a site. The canonical prefix, the outlined site bodies
@@ -244,7 +239,7 @@ and, on a GPU, math kept out of line change the code of every function of the
 module, not only of those a rewrite reached. The copy is compiled with the
 default pipeline as a compile without a profile, and only the functions a
 rewrite reached are taken from the rewritten module into it, so every other
-function is the code a compile without Poseidon emits. There is no such copy
+function is the code a compile without a profile emits. There is no such copy
 under profile generation, in the host half of a GPU compile, in a joint solve
 (`-poseidon-solve-jointly`), or at an LTO link.
 
@@ -291,7 +286,7 @@ serves only a compile that gets the same answers.
 | `POSEIDON_KAPPA_SITE`, `POSEIDON_KAPPA_EPS`, `POSEIDON_KAPPA_SITES` | profiler runtime | Set by `poseidon-kappa`: the site a run of the measurement perturbs and by how much, and the file a profiling run lists its profile directory and sites in |
 | `POSEIDON_COST_MODEL` | plugin | The cost model when no `-poseidon-cost-model` names one |
 | `XDG_CACHE_HOME`, `HOME` | plugin, `poseidon-calibrate` | The user cache of cost models, `$XDG_CACHE_HOME/poseidon` or `~/.cache/poseidon` |
-| `POSEIDON_PLUGIN`, `POSEIDON_ENZYME_PLUGIN` | `poseidon-clang` | The plugins to load in place of those of the build |
+| `POSEIDON_PLUGIN` | `poseidon-clang` | The plugin to load in place of the one of the build |
 | `POSEIDON_ECHO` | `poseidon-clang` | Set to any value, prints the clang command it runs |
 | `HIP_PATH`, `ROCM_PATH` | `poseidon-clang` | The ROCm installation of a HIP compile without `--hip-path` or `--rocm-path` |
 | `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` | `poseidon-calibrate` | The GPU to measure without `--gpu` |
@@ -353,8 +348,8 @@ implementation named.
 
 | Dependency | License | Used for | Needed |
 | --- | --- | --- | --- |
-| LLVM and Clang | Apache-2.0 WITH LLVM-exception | The pass plugin's IR and the drivers | Always |
-| Enzyme | Apache-2.0 WITH LLVM-exception | Differentiating the profiling probes, as a co-loaded plugin; the loop canonicalization of a site | Always |
+| LLVM and Clang | Apache-2.0 WITH LLVM-exception | The passes' IR and the drivers | Always |
+| Enzyme | Apache-2.0 WITH LLVM-exception | Differentiating the profiling probes; the loop canonicalization of a site | Always |
 | MPFR | LGPL-3.0-or-later | The accuracy model's high-precision reference; linked into the plugin | Always |
 | GMP | LGPL-3.0-or-later or GPL-2.0-or-later | MPFR's arithmetic; linked into the plugin | Always |
 | Herbie | MIT | Algebraic rewrites; run as a separate process, with FPCore in and out | Optional: without it, no algebraic rewrites |

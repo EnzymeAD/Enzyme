@@ -1,4 +1,4 @@
-// An opt pass plugin for the tests of Model/, loaded after the Poseidon plugin,
+// An opt pass plugin for the tests of Model/, loaded after the Enzyme plugin,
 // whose functions it calls.
 //
 // evaluate-fpcore parses each string of the module's !poseidon.test.fpcore
@@ -10,7 +10,7 @@
 // @fpcore.<n>(double %x, double %y) of the module that returns it, its
 // symbols x and y the two arguments.
 #include "Core/FPNode.h"
-#include "Enzyme/PassUtils.h"
+#include "PassUtils.h"
 #include "Model/Evaluators.h"
 #include "Support/Utils.h"
 #include "Techniques/Algebraic/HerbieAnswers.h"

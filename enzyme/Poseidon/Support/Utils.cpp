@@ -8,7 +8,7 @@
 
 #include "Utils.h"
 
-#include "Enzyme/FunctionUtils.h"
+#include "FunctionUtils.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"

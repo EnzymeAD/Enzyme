@@ -1,6 +1,5 @@
-// REQUIRES: enzyme
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x c++ -O1 -S -emit-llvm -I%poseidon_profile_inc %loadClangPoseidonEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache %s -o %t/gen.ll 2>&1 | FileCheck --implicit-check-not='warning:' %s
+// RUN: %clang -x c++ -O1 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache %s -o %t/gen.ll 2>&1 | FileCheck --implicit-check-not='warning:' %s
 // RUN: %clang -x c++ -O1 -S -emit-llvm -I%poseidon_profile_inc %s -o %t/plain.ll
 // RUN: sed 's/ "poseidon-not-a-site"//' %t/gen.ll | diff %t/plain.ll -
 

@@ -78,9 +78,9 @@ add_custom_command(
   COMMENT "Writing the cost models of the Poseidon tests")
 add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
 
-# Programs tests run: drivers of pass sources, and opt plugins that call the
-# Poseidon plugin's functions, which they find in the opt process that loaded
-# both. What they print is checked against what clang computes from them by
+# Programs tests run: drivers of pass sources, and opt plugins that call
+# Poseidon's functions, which they find in the opt process that loaded Enzyme's
+# plugin. What they print is checked against what clang computes from them by
 # default, so assertions stay on in every build type and floating-point
 # contraction is clang's default with any compiler. They are built for the
 # tests only (poseidon-test-programs), not with the compiler.
@@ -93,7 +93,8 @@ set(POSEIDON_TEST_PROGRAM_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
 function(poseidon_configure_test_program name)
   target_include_directories(
     ${name}
-    PRIVATE ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
+    PRIVATE
+      ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/Enzyme ${POSEIDON_INCLUDE_DIR})
   target_compile_options(${name} PRIVATE ${POSEIDON_TEST_PROGRAM_OPTIONS})
   set_target_properties(
     ${name}
@@ -134,11 +135,6 @@ set(POSEIDON_TEST_PROGRAMS
     poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 
-# The Enzyme plugin comes in two builds: ClangEnzyme for -fpass-plugin and
-# LLVMEnzyme for opt's -load-pass-plugin.
-set(POSEIDON_ENZYME_OPT_PLUGIN
-    "${ENZYME_BINARY_DIR}/Enzyme/LLVMEnzyme-${LLVM_VERSION_MAJOR}${LLVM_SHLIBEXT}")
-
 # The CUDA libraries the integration tests link, from the toolkit the build
 # found.
 find_package(CUDAToolkit QUIET)
@@ -163,7 +159,6 @@ configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py)
 
 set(POSEIDON_TEST_DEPS
-    Poseidon-${LLVM_VERSION_MAJOR}
     poseidon_profile
     poseidon_profile_shadows
     poseidon-clang
@@ -171,10 +166,8 @@ set(POSEIDON_TEST_DEPS
     poseidon-kappa
     poseidon-test-cost-models
     poseidon-test-programs
-    LLVMEnzyme-${LLVM_VERSION_MAJOR})
-if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
-  list(APPEND POSEIDON_TEST_DEPS ClangEnzyme-${LLVM_VERSION_MAJOR})
-endif()
+    ClangEnzyme-${LLVM_VERSION_MAJOR}
+    ${ENZYME_TEST_DEPS})
 if(TARGET poseidon_gemm_cuda)
   list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda poseidon_profile_cuda)
 endif()
