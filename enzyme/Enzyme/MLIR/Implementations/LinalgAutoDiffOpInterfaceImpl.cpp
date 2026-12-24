@@ -404,11 +404,259 @@ public:
   }
 };
 
+// The derivative rules below cover linalg.matmul with any indexing maps its
+// verifier accepts, on tensors with one floating-point element type shared by
+// all operands, at vector width 1.
+
+// Buffer semantics are checked first: a matmul on buffers has no result, so
+// its activity is that of its operands.
+LogicalResult checkMatmulBufferSemantics(linalg::LinalgOp op,
+                                         MGradientUtils *gutils) {
+  if (op.hasPureTensorSemantics() ||
+      llvm::all_of(op->getOperands(),
+                   [&](Value v) { return gutils->isConstantValue(v); }))
+    return success();
+  return op->emitError() << "differentiating " << op->getName()
+                         << " with buffer semantics is not yet supported";
+}
+
+LogicalResult checkMatmulSupported(linalg::LinalgOp op,
+                                   MGradientUtils *gutils) {
+  if (gutils->width != 1)
+    return op->emitError() << "differentiating " << op->getName()
+                           << " in vector mode is not yet supported";
+  Type elementType = getElementTypeOrSelf(op.getDpsInits()[0].getType());
+  if (!isa<FloatType>(elementType))
+    return op->emitError() << "differentiating " << op->getName()
+                           << " needs a floating-point result";
+  for (Value v : op.getDpsInputs())
+    if (getElementTypeOrSelf(v.getType()) != elementType)
+      return op->emitError() << "differentiating " << op->getName()
+                             << " with mixed element types is not yet "
+                                "supported";
+  return success();
+}
+
+// R = C + A B is linear in each operand, so its tangent dR = dC + dA B + A dB
+// is the op itself with one operand replaced by its tangent. Chaining the
+// terms through outs keeps every one a linalg.matmul with the original
+// indexing maps.
+struct MatmulOpFwd
+    : public AutoDiffOpInterface::ExternalModel<MatmulOpFwd, linalg::MatmulOp> {
+  LogicalResult createForwardModeTangent(Operation *orig, OpBuilder &builder,
+                                         MGradientUtils *gutils) const {
+    auto op = cast<linalg::LinalgOp>(orig);
+    if (failed(checkMatmulBufferSemantics(op, gutils)))
+      return failure();
+    if (!op.hasPureTensorSemantics())
+      return success();
+    if (gutils->isConstantValue(orig->getResult(0)))
+      return success();
+    if (failed(checkMatmulSupported(op, gutils)))
+      return failure();
+
+    Value lhs = op.getDpsInputs()[0], rhs = op.getDpsInputs()[1];
+    Value init = op.getDpsInits()[0];
+    Value acc;
+    if (gutils->isConstantValue(init)) {
+      auto iface =
+          cast<AutoDiffTypeInterface>(gutils->getShadowType(init.getType()));
+      acc = iface.createNullValue(builder, orig->getLoc());
+    } else {
+      acc = gutils->invertPointerM(init, builder);
+    }
+
+    // The cloned op's body has been given shadow arguments for a body
+    // differentiation this rule doesn't do, so rebuild the primal from the
+    // original instead.
+    Operation *newOp = gutils->getNewFromOriginal(orig);
+    IRMapping mapping;
+    for (Value operand : orig->getOperands())
+      mapping.map(operand, gutils->getNewFromOriginal(operand));
+    Operation *primal = builder.clone(*orig, mapping);
+
+    auto addTerm = [&](Value termLhs, Value termRhs) {
+      Operation *term = builder.clone(*primal);
+      term->setOperands({termLhs, termRhs, acc});
+      acc = term->getResult(0);
+    };
+    if (!gutils->isConstantValue(lhs))
+      addTerm(gutils->invertPointerM(lhs, builder),
+              gutils->getNewFromOriginal(rhs));
+    if (!gutils->isConstantValue(rhs))
+      addTerm(gutils->getNewFromOriginal(lhs),
+              gutils->invertPointerM(rhs, builder));
+
+    gutils->setDiffe(orig->getResult(0), acc, builder);
+    gutils->replaceOrigOpWith(orig, primal->getResults());
+    gutils->erase(newOp);
+    gutils->originalToNewFn.map(orig, primal);
+    return success();
+  }
+};
+
+// The loop dims `map` returns, in order.
+SmallVector<unsigned> resultDims(AffineMap map) {
+  SmallVector<unsigned> dims;
+  for (AffineExpr expr : map.getResults())
+    dims.push_back(cast<AffineDimExpr>(expr).getPosition());
+  return dims;
+}
+
+// An input map linalg.matmul's verifier accepts, with loop dims m, n, k as
+// d0, d1, d2: a matrix over `own` (m for the lhs, n for the rhs) and k, in
+// either order, or a vector over k.
+bool isMatmulInputMap(AffineMap map, unsigned own) {
+  SmallVector<unsigned> dims = resultDims(map);
+  if (dims.size() == 1)
+    return dims[0] == 2;
+  return dims.size() == 2 && llvm::is_contained(dims, own) &&
+         llvm::is_contained(dims, 2u);
+}
+
+// Renames loop dim d of `map` to perm[d].
+AffineMap renameDims(AffineMap map, ArrayRef<unsigned> perm) {
+  SmallVector<AffineExpr> dims;
+  for (unsigned p : perm)
+    dims.push_back(getAffineDimExpr(p, map.getContext()));
+  return map.replaceDimsAndSymbols(dims, {}, map.getNumDims(), 0);
+}
+
+// Emits acc + a b summed over the loop dim `outMap` lacks, where (aMap, bMap,
+// outMap) share one loop space, as a linalg.matmul whose verifier accepts the
+// maps as they are, under some renaming of the loop dims and with the
+// operands in either order. No operand is transposed first. Returns null if
+// there is no such matmul.
+Value createMatmulAdjoint(OpBuilder &builder, Location loc, Type type, Value a,
+                          AffineMap aMap, Value b, AffineMap bMap,
+                          AffineMap outMap, Value acc) {
+  auto accepts = [](AffineMap l, AffineMap r, AffineMap o) {
+    return isMatmulInputMap(l, 0) && isMatmulInputMap(r, 1) &&
+           ArrayRef<unsigned>(resultDims(o)) == ArrayRef<unsigned>{0, 1};
+  };
+  auto create = [&](Value lhs, Value rhs, ArrayRef<AffineMap> maps) {
+    auto op = linalg::MatmulOp::create(builder, loc, TypeRange{type},
+                                       ValueRange{lhs, rhs}, ValueRange{acc});
+    op.setIndexingMapsAttr(builder.getAffineMapArrayAttr(maps));
+    return op->getResult(0);
+  };
+  SmallVector<unsigned> perm = {0, 1, 2};
+  do {
+    AffineMap l = renameDims(aMap, perm), r = renameDims(bMap, perm);
+    AffineMap o = renameDims(outMap, perm);
+    if (accepts(l, r, o))
+      return create(a, b, {l, r, o});
+    if (accepts(r, l, o))
+      return create(b, a, {r, l, o});
+  } while (std::next_permutation(perm.begin(), perm.end()));
+  return Value();
+}
+
+// The adjoints of R = C + A B are dA += dR B^T, dB += A^T dR and dC += dR:
+// the adjoint of an input is the same contraction with that input and the
+// output trading places, summed over the loop dim the input lacks. Each is a
+// linalg.matmul accumulating into the existing adjoint through outs, with
+// maps chosen so that no operand is transposed first.
+//
+// A vector input broadcasts over a dim only the output uses, so the other
+// input's adjoint would sum dR over it first. That is not supported yet.
+struct MatmulOpRev
+    : public ReverseAutoDiffOpInterface::ExternalModel<MatmulOpRev,
+                                                       linalg::MatmulOp> {
+  LogicalResult createReverseModeAdjoint(Operation *orig, OpBuilder &builder,
+                                         MGradientUtilsReverse *gutils,
+                                         SmallVector<Value> caches) const {
+    auto op = cast<linalg::LinalgOp>(orig);
+    if (failed(checkMatmulBufferSemantics(op, gutils)))
+      return failure();
+    if (!op.hasPureTensorSemantics())
+      return success();
+    Value result = orig->getResult(0);
+    if (gutils->isConstantValue(result))
+      return success();
+    if (failed(checkMatmulSupported(op, gutils)))
+      return failure();
+    SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+    if (maps[0].getNumResults() == 1 || maps[1].getNumResults() == 1)
+      return op->emitError() << "differentiating " << op->getName()
+                             << " with a broadcast vector operand is not yet "
+                                "supported";
+
+    Value lhs = op.getDpsInputs()[0], rhs = op.getDpsInputs()[1];
+    Value init = op.getDpsInits()[0];
+    bool lhsActive = !gutils->isConstantValue(lhs);
+    bool rhsActive = !gutils->isConstantValue(rhs);
+    Location loc = orig->getLoc();
+
+    Value dResult = gutils->diffe(result, builder);
+    gutils->zeroDiffe(result, builder);
+
+    // cacheValues pushes rhs for the lhs adjoint, then lhs for the rhs one.
+    unsigned cacheIdx = 0;
+    Value primalRhs =
+        lhsActive ? gutils->popCache(caches[cacheIdx++], builder) : Value();
+    Value primalLhs =
+        rhsActive ? gutils->popCache(caches[cacheIdx++], builder) : Value();
+
+    auto addAdjoint = [&](Value target, AffineMap targetMap, Value a,
+                          AffineMap aMap, Value b, AffineMap bMap) {
+      Value dTarget = gutils->diffe(target, builder);
+      Value term = createMatmulAdjoint(builder, loc, dTarget.getType(), a, aMap,
+                                       b, bMap, targetMap, dTarget);
+      if (!term)
+        return failure();
+      gutils->setDiffe(target, term, builder);
+      return success();
+    };
+    if (lhsActive &&
+        failed(addAdjoint(lhs, maps[0], dResult, maps[2], primalRhs, maps[1])))
+      return op->emitError() << "no linalg.matmul expresses the lhs adjoint";
+    if (rhsActive &&
+        failed(addAdjoint(rhs, maps[1], primalLhs, maps[0], dResult, maps[2])))
+      return op->emitError() << "no linalg.matmul expresses the rhs adjoint";
+    if (!gutils->isConstantValue(init))
+      gutils->addToDiffe(init, dResult, builder);
+    return success();
+  }
+
+  SmallVector<Value> cacheValues(Operation *orig,
+                                 MGradientUtilsReverse *gutils) const {
+    auto op = cast<linalg::LinalgOp>(orig);
+    SmallVector<Value> caches;
+    if (!op.hasPureTensorSemantics() ||
+        gutils->isConstantValue(orig->getResult(0)))
+      return caches;
+    Value lhs = op.getDpsInputs()[0], rhs = op.getDpsInputs()[1];
+    OpBuilder cacheBuilder(gutils->getNewFromOriginal(orig));
+    if (!gutils->isConstantValue(lhs))
+      caches.push_back(gutils->initAndPushCache(gutils->getNewFromOriginal(rhs),
+                                                cacheBuilder));
+    if (!gutils->isConstantValue(rhs))
+      caches.push_back(gutils->initAndPushCache(gutils->getNewFromOriginal(lhs),
+                                                cacheBuilder));
+    return caches;
+  }
+
+  LogicalResult createShadowValues(Operation *op, OpBuilder &builder,
+                                   MGradientUtilsReverse *gutils) const {
+    return success();
+  }
+};
+
 #include "Implementations/LinalgDerivatives.inc"
 } // namespace
 
+// linalg.matmul is routed to its own reverse rule here: an op takes only the
+// first model attached for an interface.
+template <typename T> void attachReverseInterface(MLIRContext *context) {
+  if constexpr (std::is_same_v<T, linalg::MatmulOp>)
+    T::template attachInterface<MatmulOpRev>(*context);
+  else
+    T::template attachInterface<GenericOpInterfaceReverse<T>>(*context);
+}
+
 template <typename... Ts> void attachAllInterfaces(MLIRContext *context) {
-  (Ts::template attachInterface<GenericOpInterfaceReverse<Ts>>(*context), ...);
+  (attachReverseInterface<Ts>(context), ...);
 }
 
 void mlir::enzyme::registerLinalgDialectAutoDiffInterface(
@@ -416,6 +664,7 @@ void mlir::enzyme::registerLinalgDialectAutoDiffInterface(
   registry.addExtension(+[](MLIRContext *context, linalg::LinalgDialect *) {
     registerInterfaces(context);
     linalg::GenericOp::attachInterface<GenericFwd>(*context);
+    linalg::MatmulOp::attachInterface<MatmulOpFwd>(*context);
     attachAllInterfaces<
 #define GET_OP_LIST
 #include "mlir/Dialect/Linalg/IR/LinalgStructuredOps.cpp.inc"
