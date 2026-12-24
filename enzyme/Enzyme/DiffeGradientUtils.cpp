@@ -886,8 +886,6 @@ CallInst *DiffeGradientUtils::freeCache(BasicBlock *forwardPreheader,
                                         AllocaInst *alloc, llvm::Type *T,
                                         ConstantInt *byteSizeOfType,
                                         Value *storeInto, MDNode *InvariantMD) {
-  if (!FreeMemory)
-    return nullptr;
   assert(reverseBlocks.find(forwardPreheader) != reverseBlocks.end());
   assert(reverseBlocks[forwardPreheader].size());
   IRBuilder<> tbuild(reverseBlocks[forwardPreheader].back());
