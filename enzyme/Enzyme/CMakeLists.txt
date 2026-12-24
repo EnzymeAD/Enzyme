@@ -60,7 +60,7 @@ list(APPEND ENZYME_SRC TypeAnalysis/TypeTree.cpp TypeAnalysis/TypeAnalysis.cpp
 
 if(ENZYME_POSEIDON)
   list(APPEND ENZYME_SRC ../Poseidon/Pass/Pipeline.cpp)
-  add_definitions(-DENZYME_POSEIDON)
+  add_definitions(-DENZYME_POSEIDON=1)
 endif()
 
 if(ENZYME_ENABLE_PLUGINS)

@@ -1,5 +1,7 @@
 //===- Pipeline.cpp - Poseidon passes -------------------------------------===//
 //
+//                             Enzyme Project
+//
 // Part of the Enzyme Project, under the Apache License v2.0 with LLVM
 // Exceptions. See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -12,23 +14,31 @@
 
 using namespace llvm;
 
-namespace {
+class PoseidonNewPM final : public PassParent<PoseidonNewPM> {
+  friend PassParent<PoseidonNewPM>;
 
-struct PoseidonPass : PassParent<PoseidonPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  PoseidonNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     return PreservedAnalyses::all();
   }
+
   static bool isRequired() { return true; }
 };
 
-} // namespace
+AnalysisKey PoseidonNewPM::Key;
 
 void registerPoseidon(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [](StringRef Name, ModulePassManager &MPM,
          ArrayRef<PassBuilder::PipelineElement>) {
         if (Name == "poseidon") {
-          MPM.addPass(PoseidonPass());
+          MPM.addPass(PoseidonNewPM());
           return true;
         }
         return false;
