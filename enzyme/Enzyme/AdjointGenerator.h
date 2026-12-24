@@ -27,6 +27,7 @@
 #ifndef ENZYME_ADJOINT_GENERATOR_H
 #define ENZYME_ADJOINT_GENERATOR_H
 
+#include <set>
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
@@ -1464,6 +1465,55 @@ public:
       eraseIfUnused(SI);
   }
 
+
+  // ENZYME_REPORT_INACTIVE_STORES=1: report active floating-point data
+  // written into memory that activity analysis considers inactive (e.g. an
+  // unmarked global under -enzyme-globals-default-inactive). Such writes
+  // drop their derivative silently. One line per (function, destination
+  // root), with the chain of loads that leads to the root.
+  static std::string inactiveDestRoot(llvm::Value *ptr, int depth = 0) {
+    using namespace llvm;
+    Value *obj = getUnderlyingObject(ptr, 100);
+    std::string str;
+    raw_string_ostream ss(str);
+    if (auto GV = dyn_cast<GlobalVariable>(obj))
+      ss << "@" << GV->getName();
+    else if (auto A = dyn_cast<Argument>(obj))
+      ss << "arg" << A->getArgNo() << "(" << A->getParent()->getName() << ")";
+    else if (isa<AllocaInst>(obj))
+      ss << "alloca";
+    else if (auto LI = dyn_cast<LoadInst>(obj)) {
+      if (depth < 8)
+        ss << "*" << inactiveDestRoot(LI->getPointerOperand(), depth + 1);
+      else
+        ss << "*...";
+    } else if (auto CI = dyn_cast<CallBase>(obj)) {
+      auto F = CI->getCalledFunction();
+      ss << "call(" << (F ? F->getName() : StringRef("?")) << ")";
+    } else if (isa<PHINode>(obj) || isa<SelectInst>(obj))
+      ss << "phi/select";
+    else
+      ss << "other";
+    return ss.str();
+  }
+  void reportInactiveDest(llvm::Instruction &I, llvm::Value *orig_ptr,
+                          const char *what) {
+    using namespace llvm;
+    static bool on = getenv("ENZYME_REPORT_INACTIVE_STORES") != nullptr;
+    if (!on)
+      return;
+    static std::set<std::string> seen;
+    std::string root = inactiveDestRoot(orig_ptr);
+    std::string key = I.getFunction()->getName().str() + " " + root;
+    if (!seen.insert(key).second)
+      return;
+    std::string loc = "?";
+    if (auto &DL = I.getDebugLoc()) {
+      loc = DL->getFilename().str() + ":" + std::to_string(DL.getLine());
+    }
+    errs() << "EnzymeInactiveStore: " << what << " " << loc << " "
+           << I.getFunction()->getName() << " dest " << root << "\n";
+  }
   void visitCommonStore(llvm::Instruction &I, llvm::Value *orig_ptr,
                         llvm::Value *orig_val, llvm::MaybeAlign prevalign,
                         bool isVolatile, llvm::AtomicOrdering ordering,
@@ -1480,6 +1530,11 @@ public:
     }
 
     if (gutils->isConstantValue(orig_ptr)) {
+      if (!gutils->isConstantValue(orig_val) &&
+          (valType->isFPOrFPVectorTy() ||
+           TR.query(orig_val)[{-1}].isFloat() ||
+           TR.query(orig_val)[{0}].isFloat()))
+        reportInactiveDest(I, orig_ptr, "store");
       return;
     }
 
@@ -4200,6 +4255,8 @@ public:
     using namespace llvm;
 
     if (gutils->isConstantValue(MTI.getOperand(0))) {
+      if (!gutils->isConstantValue(MTI.getOperand(1)))
+        reportInactiveDest(MTI, MTI.getOperand(0), "memcpy");
       eraseIfUnused(MTI);
       return;
     }

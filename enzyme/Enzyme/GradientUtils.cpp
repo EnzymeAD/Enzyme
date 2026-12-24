@@ -6011,6 +6011,8 @@ bool pairGlobalsWithNamedShadows(Module &M) {
     GV->setMetadata(
         "enzyme_shadow",
         MDTuple::get(M.getContext(), {ConstantAsMetadata::get(&Shadow)}));
+    if (getenv("ENZYME_REPORT_INACTIVE_STORES"))
+      llvm::errs() << "EnzymeShadowPair: " << GV->getName() << "\n";
     Changed = true;
   }
   return Changed;
