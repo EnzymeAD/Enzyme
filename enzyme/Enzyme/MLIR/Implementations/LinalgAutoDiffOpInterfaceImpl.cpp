@@ -404,9 +404,12 @@ public:
   }
 };
 
-// The derivative rules below cover linalg.matmul with any indexing maps its
-// verifier accepts, on tensors with one floating-point element type shared by
-// all operands, at vector width 1.
+// The derivative rules below cover linalg.matmul and linalg.batch_matmul with
+// any indexing maps their verifiers accept, on tensors with one floating-point
+// element type shared by all operands, at vector width 1.
+template <typename OpTy> constexpr bool isMatmulOp() {
+  return llvm::is_one_of<OpTy, linalg::MatmulOp, linalg::BatchMatmulOp>::value;
+}
 
 // Buffer semantics are checked first: a matmul on buffers has no result, so
 // its activity is that of its operands.
@@ -439,10 +442,11 @@ LogicalResult checkMatmulSupported(linalg::LinalgOp op,
 
 // R = C + A B is linear in each operand, so its tangent dR = dC + dA B + A dB
 // is the op itself with one operand replaced by its tangent. Chaining the
-// terms through outs keeps every one a linalg.matmul with the original
-// indexing maps.
+// terms through outs keeps every one the same op with the original indexing
+// maps.
+template <typename OpTy>
 struct MatmulOpFwd
-    : public AutoDiffOpInterface::ExternalModel<MatmulOpFwd, linalg::MatmulOp> {
+    : public AutoDiffOpInterface::ExternalModel<MatmulOpFwd<OpTy>, OpTy> {
   LogicalResult createForwardModeTangent(Operation *orig, OpBuilder &builder,
                                          MGradientUtils *gutils) const {
     auto op = cast<linalg::LinalgOp>(orig);
@@ -514,6 +518,28 @@ bool isMatmulInputMap(AffineMap map, unsigned own) {
          llvm::is_contained(dims, 2u);
 }
 
+// An input map linalg.batch_matmul's verifier accepts, with loop dims b, m, n,
+// k as d0..d3, for a matrix per batch: b first, then `own` (m for the lhs, n
+// for the rhs) and k in either order. The verifier also accepts a matrix or
+// vector shared across the batch, which these rules don't emit.
+bool isBatchMatmulInputMap(AffineMap map, unsigned own) {
+  SmallVector<unsigned> dims = resultDims(map);
+  return dims.size() == 3 && dims[0] == 0 && llvm::is_contained(dims, own) &&
+         llvm::is_contained(dims, 3u);
+}
+
+// Whether OpTy's verifier accepts these lhs, rhs and output maps, over its
+// loop dims numbered as in its default maps.
+template <typename OpTy>
+bool acceptsMaps(AffineMap lhs, AffineMap rhs, AffineMap out) {
+  if constexpr (std::is_same_v<OpTy, linalg::MatmulOp>)
+    return isMatmulInputMap(lhs, 0) && isMatmulInputMap(rhs, 1) &&
+           ArrayRef<unsigned>(resultDims(out)) == ArrayRef<unsigned>{0, 1};
+  else
+    return isBatchMatmulInputMap(lhs, 1) && isBatchMatmulInputMap(rhs, 2) &&
+           ArrayRef<unsigned>(resultDims(out)) == ArrayRef<unsigned>{0, 1, 2};
+}
+
 // Renames loop dim d of `map` to perm[d].
 AffineMap renameDims(AffineMap map, ArrayRef<unsigned> perm) {
   SmallVector<AffineExpr> dims;
@@ -523,30 +549,28 @@ AffineMap renameDims(AffineMap map, ArrayRef<unsigned> perm) {
 }
 
 // Emits acc + a b summed over the loop dim `outMap` lacks, where (aMap, bMap,
-// outMap) share one loop space, as a linalg.matmul whose verifier accepts the
-// maps as they are, under some renaming of the loop dims and with the
-// operands in either order. No operand is transposed first. Returns null if
-// there is no such matmul.
+// outMap) share one loop space, as an OpTy whose verifier accepts the maps as
+// they are, under some renaming of the loop dims and with the operands in
+// either order. No operand is transposed first. Returns null if there is no
+// such op.
+template <typename OpTy>
 Value createMatmulAdjoint(OpBuilder &builder, Location loc, Type type, Value a,
                           AffineMap aMap, Value b, AffineMap bMap,
                           AffineMap outMap, Value acc) {
-  auto accepts = [](AffineMap l, AffineMap r, AffineMap o) {
-    return isMatmulInputMap(l, 0) && isMatmulInputMap(r, 1) &&
-           ArrayRef<unsigned>(resultDims(o)) == ArrayRef<unsigned>{0, 1};
-  };
   auto create = [&](Value lhs, Value rhs, ArrayRef<AffineMap> maps) {
-    auto op = linalg::MatmulOp::create(builder, loc, TypeRange{type},
-                                       ValueRange{lhs, rhs}, ValueRange{acc});
+    auto op = OpTy::create(builder, loc, TypeRange{type}, ValueRange{lhs, rhs},
+                           ValueRange{acc});
     op.setIndexingMapsAttr(builder.getAffineMapArrayAttr(maps));
     return op->getResult(0);
   };
-  SmallVector<unsigned> perm = {0, 1, 2};
+  SmallVector<unsigned> perm =
+      llvm::to_vector(llvm::seq(0u, outMap.getNumDims()));
   do {
     AffineMap l = renameDims(aMap, perm), r = renameDims(bMap, perm);
     AffineMap o = renameDims(outMap, perm);
-    if (accepts(l, r, o))
+    if (acceptsMaps<OpTy>(l, r, o))
       return create(a, b, {l, r, o});
-    if (accepts(r, l, o))
+    if (acceptsMaps<OpTy>(r, l, o))
       return create(b, a, {r, l, o});
   } while (std::next_permutation(perm.begin(), perm.end()));
   return Value();
@@ -554,15 +578,18 @@ Value createMatmulAdjoint(OpBuilder &builder, Location loc, Type type, Value a,
 
 // The adjoints of R = C + A B are dA += dR B^T, dB += A^T dR and dC += dR:
 // the adjoint of an input is the same contraction with that input and the
-// output trading places, summed over the loop dim the input lacks. Each is a
-// linalg.matmul accumulating into the existing adjoint through outs, with
-// maps chosen so that no operand is transposed first.
+// output trading places, summed over the loop dim the input lacks. Each is
+// the same op, accumulating into the existing adjoint through outs, with maps
+// chosen so that no operand is transposed first.
 //
-// A vector input broadcasts over a dim only the output uses, so the other
-// input's adjoint would sum dR over it first. That is not supported yet.
+// Each input must use every loop dim but one. A matmul's vector input
+// broadcasts over a dim only the output uses, so the other input's adjoint
+// would sum dR over it first; a batch_matmul's operand shared across the
+// batch has an adjoint that sums over the batch. Neither is supported yet.
+template <typename OpTy>
 struct MatmulOpRev
-    : public ReverseAutoDiffOpInterface::ExternalModel<MatmulOpRev,
-                                                       linalg::MatmulOp> {
+    : public ReverseAutoDiffOpInterface::ExternalModel<MatmulOpRev<OpTy>,
+                                                       OpTy> {
   LogicalResult createReverseModeAdjoint(Operation *orig, OpBuilder &builder,
                                          MGradientUtilsReverse *gutils,
                                          SmallVector<Value> caches) const {
@@ -577,10 +604,18 @@ struct MatmulOpRev
     if (failed(checkMatmulSupported(op, gutils)))
       return failure();
     SmallVector<AffineMap> maps = op.getIndexingMapsArray();
-    if (maps[0].getNumResults() == 1 || maps[1].getNumResults() == 1)
-      return op->emitError() << "differentiating " << op->getName()
-                             << " with a broadcast vector operand is not yet "
-                                "supported";
+    unsigned inputRank = op.getNumLoops() - 1;
+    if (maps[0].getNumResults() != inputRank ||
+        maps[1].getNumResults() != inputRank) {
+      if constexpr (std::is_same_v<OpTy, linalg::MatmulOp>)
+        return op->emitError() << "differentiating " << op->getName()
+                               << " with a broadcast vector operand is not "
+                                  "yet supported";
+      else
+        return op->emitError() << "differentiating " << op->getName()
+                               << " with an operand shared across the batch "
+                                  "is not yet supported";
+    }
 
     Value lhs = op.getDpsInputs()[0], rhs = op.getDpsInputs()[1];
     Value init = op.getDpsInits()[0];
@@ -601,8 +636,8 @@ struct MatmulOpRev
     auto addAdjoint = [&](Value target, AffineMap targetMap, Value a,
                           AffineMap aMap, Value b, AffineMap bMap) {
       Value dTarget = gutils->diffe(target, builder);
-      Value term = createMatmulAdjoint(builder, loc, dTarget.getType(), a, aMap,
-                                       b, bMap, targetMap, dTarget);
+      Value term = createMatmulAdjoint<OpTy>(builder, loc, dTarget.getType(), a,
+                                             aMap, b, bMap, targetMap, dTarget);
       if (!term)
         return failure();
       gutils->setDiffe(target, term, builder);
@@ -610,10 +645,12 @@ struct MatmulOpRev
     };
     if (lhsActive &&
         failed(addAdjoint(lhs, maps[0], dResult, maps[2], primalRhs, maps[1])))
-      return op->emitError() << "no linalg.matmul expresses the lhs adjoint";
+      return op->emitError()
+             << "no " << op->getName() << " expresses the lhs adjoint";
     if (rhsActive &&
         failed(addAdjoint(rhs, maps[1], primalLhs, maps[0], dResult, maps[2])))
-      return op->emitError() << "no linalg.matmul expresses the rhs adjoint";
+      return op->emitError()
+             << "no " << op->getName() << " expresses the rhs adjoint";
     if (!gutils->isConstantValue(init))
       gutils->addToDiffe(init, dResult, builder);
     return success();
@@ -646,11 +683,11 @@ struct MatmulOpRev
 #include "Implementations/LinalgDerivatives.inc"
 } // namespace
 
-// linalg.matmul is routed to its own reverse rule here: an op takes only the
-// first model attached for an interface.
+// linalg.matmul and linalg.batch_matmul are routed to their own reverse rule
+// here: an op takes only the first model attached for an interface.
 template <typename T> void attachReverseInterface(MLIRContext *context) {
-  if constexpr (std::is_same_v<T, linalg::MatmulOp>)
-    T::template attachInterface<MatmulOpRev>(*context);
+  if constexpr (isMatmulOp<T>())
+    T::template attachInterface<MatmulOpRev<T>>(*context);
   else
     T::template attachInterface<GenericOpInterfaceReverse<T>>(*context);
 }
@@ -664,7 +701,9 @@ void mlir::enzyme::registerLinalgDialectAutoDiffInterface(
   registry.addExtension(+[](MLIRContext *context, linalg::LinalgDialect *) {
     registerInterfaces(context);
     linalg::GenericOp::attachInterface<GenericFwd>(*context);
-    linalg::MatmulOp::attachInterface<MatmulOpFwd>(*context);
+    linalg::MatmulOp::attachInterface<MatmulOpFwd<linalg::MatmulOp>>(*context);
+    linalg::BatchMatmulOp::attachInterface<MatmulOpFwd<linalg::BatchMatmulOp>>(
+        *context);
     attachAllInterfaces<
 #define GET_OP_LIST
 #include "mlir/Dialect/Linalg/IR/LinalgStructuredOps.cpp.inc"

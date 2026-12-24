@@ -47,3 +47,19 @@ func.func @dmm_vector(%a: tensor<4xf64>, %B: tensor<4x5xf64>, %C: tensor<3x5xf64
   %r = enzyme.autodiff @mm_vector(%a, %B, %C, %dR) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_const>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (tensor<4xf64>, tensor<4x5xf64>, tensor<3x5xf64>, tensor<3x5xf64>) -> tensor<4xf64>
   return %r : tensor<4xf64>
 }
+
+// -----
+
+// A batch_matmul whose weight is shared across the batch has a weight
+// adjoint that sums over the batch.
+
+func.func @bmm_shared(%A: tensor<2x3x4xf64>, %W: tensor<4x5xf64>, %C: tensor<2x3x5xf64>) -> tensor<2x3x5xf64> {
+  // expected-error @below {{differentiating linalg.batch_matmul with an operand shared across the batch is not yet supported}}
+  %R = linalg.batch_matmul indexing_maps = [affine_map<(d0, d1, d2, d3) -> (d0, d1, d3)>, affine_map<(d0, d1, d2, d3) -> (d3, d2)>, affine_map<(d0, d1, d2, d3) -> (d0, d1, d2)>] ins(%A, %W : tensor<2x3x4xf64>, tensor<4x5xf64>) outs(%C : tensor<2x3x5xf64>) -> tensor<2x3x5xf64>
+  return %R : tensor<2x3x5xf64>
+}
+
+func.func @dbmm_shared(%A: tensor<2x3x4xf64>, %W: tensor<4x5xf64>, %C: tensor<2x3x5xf64>, %dR: tensor<2x3x5xf64>) -> tensor<4x5xf64> {
+  %r = enzyme.autodiff @bmm_shared(%A, %W, %C, %dR) <{ activity=[#enzyme.activity<enzyme_const>, #enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (tensor<2x3x4xf64>, tensor<4x5xf64>, tensor<2x3x5xf64>, tensor<2x3x5xf64>) -> tensor<4x5xf64>
+  return %r : tensor<4x5xf64>
+}
