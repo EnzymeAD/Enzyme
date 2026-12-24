@@ -10,17 +10,15 @@
 //
 // One row per libm function the pass knows, with a column for each question a
 // part of the pass asks about it, so that every list of names is read off one
-// table. include/poseidon/poseidon.h keeps its own literal lists, being a
-// public header: the functions it links on NVPTX are the Device column, those
-// on AMDGPU the Device column without ceil, copysign, fabs, floor, fma, fmax,
-// fmin, powi, rint, round, sqrt and trunc.
+// table.
 //
 // A device module whose sites are profiled or rewritten keeps the libdevice
 // (NVPTX) or ocml (AMDGPU) math functions Poseidon models as calls through the
 // inliner, so that both actions see a site's math as the same operations and
-// Enzyme differentiates them by name, and keeps defined the ones poseidon.h
-// links for a rewrite or a derivative to call. Every other device module drops
-// what poseidon.h added and compiles as it does without the plugin.
+// Enzyme differentiates them by name. It has every function of the Device
+// column to call, but those ocml has none for or clang spells as operations on
+// AMDGPU: ceil, copysign, fabs, floor, fma, fmax, fmin, powi, rint, round, sqrt
+// and trunc.
 //
 //===----------------------------------------------------------------------===//
 
@@ -41,6 +39,7 @@ class CallInst;
 class Function;
 class IRBuilderBase;
 class Module;
+class Triple;
 class Type;
 class Value;
 } // namespace llvm
@@ -161,13 +160,14 @@ std::string getLibmFunctionForPrecision(llvm::StringRef funcName,
 /// generation or use.
 bool keepDeviceMath(llvm::Module &M);
 
-/// A device module with a site under a profile action is an error unless it
-/// includes poseidon/poseidon.h under POSEIDON_DEVICE_MATH.
-llvm::Error requireDeviceMathMacro(llvm::Module &M);
+/// Source that makes a device compile for `T` link the functions of the Device
+/// column that Enzyme's clang plugin does not: it keeps the functions of
+/// clang's device math headers, and what they call.
+llvm::StringRef deviceMathKeeper(const llvm::Triple &T);
 
 /// In any other device module before the inliner, and in a kept one once its
 /// sites are done: the math functions inline again where an inliner still runs,
-/// and poseidon.h's references go, with what was linked only for them.
+/// and deviceMathKeeper's function goes, with what was linked only for it.
 bool releaseDeviceMath(llvm::Module &M);
 
 /// In a function a rewrite reached, once the kept math is released: its calls
@@ -186,7 +186,7 @@ llvm::CallInst *createMathCall(llvm::IRBuilderBase &B, llvm::FunctionCallee F,
 /// module later: a marked call to a function the module still does not define,
 /// or under profile generation a transcendental intrinsic the target cannot
 /// select (what Enzyme writes a derivative with when the library's function is
-/// missing), is an error saying what to include.
+/// missing), is an error saying how to compile.
 llvm::Error requireDeviceCallees(llvm::Module &M, bool profileGenerate);
 
 } // namespace poseidon

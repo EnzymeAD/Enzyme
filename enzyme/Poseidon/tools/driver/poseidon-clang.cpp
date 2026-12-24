@@ -576,11 +576,10 @@ int main(int argc, char **argv) {
                            "-poseidon-profile-use are the two halves of the "
                            "workflow; pass one");
 
-  // What clang will do with the rest, with the floating-point contract
-  // Poseidon gives it ahead of the user's arguments.
+  // What clang will do with the rest.
   std::string ClangFor =
       Prog.contains("++") ? POSEIDON_DRIVER_CLANGXX : POSEIDON_DRIVER_CLANG;
-  SmallVector<const char *, 64> Probe = {ClangFor.c_str(), "-ffp-contract=on"};
+  SmallVector<const char *, 64> Probe = {ClangFor.c_str()};
   for (const std::string &A : R.User)
     Probe.push_back(A.c_str());
   Invocation Inv = analyze(ClangFor, Probe);
@@ -628,18 +627,10 @@ int main(int argc, char **argv) {
     // clang runs a clang plugin on source alone; -fpass-plugin serves an IR
     // input, that of the last step of a -save-temps compile among them.
     Cmd.append({"-fplugin=" + In.Plugin, "-fpass-plugin=" + In.Plugin});
-    // A HIP device compile is an LTO pre-link compile, where Enzyme leaves
-    // derivatives to a device link that loads no plugin. Ahead of the user's
-    // arguments, so that their -enzyme-lto-prelink wins.
-    if (Inv.HIP && R.ProfileGenerate)
-      Cmd.append({"-Xclang", "-mllvm", "-Xclang", "-enzyme-lto-prelink=1"});
-    // A system directory, as the CMake package gives it.
-    Cmd.append({"-isystem", In.Include});
-    // Error-free transformations survive only if the compiler contracts within
-    // a statement and never across one.
-    Cmd.push_back("-ffp-contract=on");
-    // poseidon.h then keeps the device math a rewrite or a derivative calls.
-    Cmd.push_back("-DPOSEIDON_DEVICE_MATH");
+    // Ahead of the plugin's own copy of poseidon.h, which a depfile names by a
+    // path that does not exist and a compile that only preprocesses does not
+    // have.
+    Cmd.push_back("-I" + In.Include);
   }
   // The device half of a CUDA or HIP unit hands the launches of its sites to
   // the host half in a manifest. When this invocation compiles both halves,

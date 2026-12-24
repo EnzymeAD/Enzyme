@@ -31,17 +31,16 @@
 // RUN: not %t/inst/bin/poseidon-clang++ -c %S/../Inputs/package/host.cpp -o %t/none.o 2>&1 | FileCheck --check-prefix=NOPLUGIN -DPREFIX=%t/inst %s
 
 // find_package(Poseidon) from the build tree and an installation: one target
-// per action carries the plugin, the header and POSEIDON_DEVICE_MATH,
-// statement-only contraction and the runtimes; the project's MPFR_FOUND is left
-// alone.
+// per action carries the plugin, the header and the runtimes; the project's
+// MPFR_FOUND is left alone.
 
 // TREE: -- Poseidon 0.1 from [[DIR]]
 // TREE-NEXT: -- Poseidon plugin {{.*}}/Enzyme/ClangEnzyme-{{[0-9]+}}.so
 // TREE-NEXT: -- Poseidon include {{.*}}/include
-// PLAINCMD: clang++ -DPOSEIDON_DEVICE_MATH {{.*}}-fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on
+// PLAINCMD: clang++ {{.*}}-fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include
 // OUT: wave 348.384
 // PROF: {{^}}_Z4wavePKdPdi.fpprofile{{$}}
-// USE: clang++ {{.*}}-Xclang -mllvm -Xclang -poseidon-profile-use={{[^ ]+}}/prof -Xclang -mllvm -Xclang -poseidon-tau=1e-6 -Xclang -mllvm -Xclang -poseidon-cost-model={{[^ ]+}}/cm_cpu_host.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-print -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on {{.*}}-c {{[^ ]+}}/host.cpp{{$}}
+// USE: clang++ {{.*}}-Xclang -mllvm -Xclang -poseidon-profile-use={{[^ ]+}}/prof -Xclang -mllvm -Xclang -poseidon-tau=1e-6 -Xclang -mllvm -Xclang -poseidon-cost-model={{[^ ]+}}/cm_cpu_host.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-print -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include {{.*}}-c {{[^ ]+}}/host.cpp{{$}}
 // USE: [poseidon] preprocess__Z4wavePKdPdi_poseidon_body: tau=1.000000e-06 S=
 // USE: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
 // USE: [poseidon] pin: _Z4wavePKdPdi:P0=All FP64(0%) + FP32(100%)
@@ -51,12 +50,12 @@
 // INST: -- Poseidon 0.1 from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
 // INST-NEXT: -- Poseidon plugin [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
 // INST-NEXT: -- Poseidon include [[PREFIX]]/include
-// INSTCMD: clang++ -DPOSEIDON_DEVICE_MATH {{.*}}-fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on -Xclang -mllvm -Xclang -poseidon-profile-generate
+// INSTCMD: clang++ {{.*}}-fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -I[[PREFIX]]/include -Xclang -mllvm -Xclang -poseidon-profile-generate
 // INSTCMD: libposeidon_profile_shadows.a
 // The installed driver takes all from its installation and stops when the
 // plugin is missing.
 // INSTDRV: clang{{.*}} -fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
-// INSTDRV-SAME: -isystem [[PREFIX]]/include
+// INSTDRV-SAME: -I[[PREFIX]]/include
 // INSTDRV-SAME: -L[[PREFIX]]/[[LIBDIR]] -lposeidon_profile_shadows
 // NOPLUGIN: poseidon-clang++: error: Poseidon: Enzyme's plugin not found at [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so; set POSEIDON_PLUGIN{{$}}
 // A project of host code alone links no GPU runtime of a GPU build.

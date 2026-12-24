@@ -938,7 +938,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC: {{^}}4 warnings generated when compiling for {{.+}}.{{$}}
 // LOC-IR-NVPTX-LABEL: define {{.*}}ptx_kernel void @_Z1kPd(
 // LOC-IR-AMDGPU-LABEL: define {{.*}}amdgpu_kernel void @_Z1kPd(
-// LOC-IR-NOT: call
+// LOC-IR-NOT: call {{.*}}@_
 // LOC-IR: ret void
 // LOC-IR-NOT: __poseidon_fp_optimize
 // LOC-IR-NOT: __poseidon_site

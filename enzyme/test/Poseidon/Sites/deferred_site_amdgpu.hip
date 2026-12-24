@@ -123,7 +123,7 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy,
 // GENIR: call void @__poseidon_device_log_block_dims(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess_jvp_body to ptr))
 // GENIR-NEXT: call void @__poseidon_device_publish_static(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess_jvp_body to ptr), ptr addrspacecast (ptr addrspace(1) @poseidon.static.preprocess_jvp_body to ptr))
 // GENIR: call {{.*}}ptr @malloc(i64 {{%[0-9]+}}), !enzyme_cache_alloc
-// GENIR: [[V:%[0-9]+]] = call contract double @llvm.fmuladd.f64(double [[XI:%[0-9]+]], double [[XI]], double {{%[0-9]+}}){{.*}}, !poseidon.slot
+// GENIR: [[V:%[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double [[XI:%[0-9]+]], double [[XI]], double {{%[0-9]+}}){{.*}}, !poseidon.slot
 // GENIR-NEXT: [[P:%[0-9]+]] = call {{.*}}double @__poseidon_probe_preprocess_jvp_body_0_aug(double [[V]])
 // GENIR: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess_jvp_body to ptr), i64 0, double [[P]], i64 3, ptr {{%[0-9]+}})
 // GENIR: {{^}}}

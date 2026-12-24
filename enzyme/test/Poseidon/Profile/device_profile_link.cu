@@ -1,5 +1,5 @@
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
-// DEFINE: %{nvptx} = %clang -x cuda -nocudainc -nocudalib -S -emit-llvm \
+// DEFINE: %{nvptx} = %clang -x cuda -ffp-contract=on -nocudainc -nocudalib -S -emit-llvm \
 // DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
 // DEFINE: %{amdgpu} = %clang -x hip --rocm-path=%rocm_path -cuid=0 -I%poseidon_profile_inc \
 // DEFINE:   %loadClangEnzyme %s

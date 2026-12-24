@@ -57,14 +57,11 @@ config.substitutions += [
     # The plugin, as in Enzyme's suite. From LLVM 24 opt loads
     # -load-pass-plugin only after parsing its command line, so -load gives it
     # the plugin's options; and clang runs a clang plugin on source alone, so an
-    # IR input takes -fpass-plugin as well. A compile defines
-    # POSEIDON_DEVICE_MATH, as poseidon-clang does.
+    # IR input takes -fpass-plugin as well.
     ('%newLoadEnzyme', '-load-pass-plugin=' + opt_plugin + ' -load=' + opt_plugin),
     ('%loadClangEnzymeIR',
-     '-fplugin=' + clang_plugin + ' -fpass-plugin=' + clang_plugin +
-     ' -DPOSEIDON_DEVICE_MATH'),
-    ('%loadClangEnzyme',
-     '-fplugin=' + clang_plugin + ' -DPOSEIDON_DEVICE_MATH'),
+     '-fplugin=' + clang_plugin + ' -fpass-plugin=' + clang_plugin),
+    ('%loadClangEnzyme', '-fplugin=' + clang_plugin),
     # The tools.
     ('%poseidon_clangxx', os.path.join(poseidon_bin, 'poseidon-clang++')),
     ('%poseidon_clang', os.path.join(poseidon_bin, 'poseidon-clang')),

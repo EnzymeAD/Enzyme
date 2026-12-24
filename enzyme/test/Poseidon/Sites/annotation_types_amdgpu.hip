@@ -26,8 +26,8 @@ __attribute__((annotate("kept", 1))) __global__ void shift(double *x) {
 
 // CHECK: define protected amdgpu_kernel void @_Z5scalePdd(ptr addrspace(1) {{.*}}[[X:%[0-9]+]], double {{.*}}[[A:%[0-9]+]])
 // CHECK-NEXT: [[XV:%[0-9]+]] = load double, ptr addrspace(1) [[X]]
-// CHECK-NEXT: [[AX:%[0-9]+]] = fmul contract double [[A]], [[XV]]
-// CHECK-NEXT: [[S:%[0-9]+]] = tail call contract {{.*}}double @llvm.sqrt.f64(double [[AX]])
-// CHECK-NEXT: [[R:%[0-9]+]] = fadd contract double [[S]], 1.000000e+00
+// CHECK-NEXT: [[AX:%[0-9]+]] = fmul double [[A]], [[XV]]
+// CHECK-NEXT: [[S:%[0-9]+]] = tail call {{.*}}double @llvm.sqrt.f64(double [[AX]])
+// CHECK-NEXT: [[R:%[0-9]+]] = fadd double [[S]], 1.000000e+00
 // CHECK-NEXT: store double [[R]], ptr addrspace(1) [[X]]
 // CHECK-NEXT: ret void

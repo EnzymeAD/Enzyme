@@ -25,6 +25,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <optional>
@@ -33,10 +34,8 @@ using namespace llvm;
 
 namespace poseidon {
 
-/// Defined by poseidon.h in device code under POSEIDON_DEVICE_MATH: the keeper
-/// of the math functions, and the mark of the macro.
+/// The function deviceMathKeeper defines.
 static constexpr StringLiteral kKeepalive = "__poseidon_device_math";
-static constexpr StringLiteral kMacroMark = "__poseidon_device_math_defined";
 
 /// What keepDeviceMath changed, for releaseDeviceMath to undo.
 static constexpr StringLiteral kKeptCall = "poseidon-kept-call";
@@ -45,13 +44,11 @@ static constexpr StringLiteral kKeptAlwaysInline =
 
 static constexpr StringLiteral kUndefinedCallee = "poseidon.undefined.callee";
 
-static std::string includeAdvice(const Target &T) {
-  return (" poseidon/poseidon.h links the " + T.mathLibrary() +
-          " functions a rewrite or a site's derivative may call when "
-          "POSEIDON_DEVICE_MATH is defined: include it in this translation "
-          "unit (with -poseidon-kernels, pass -include poseidon/poseidon.h) "
-          "and define the macro, as poseidon-clang and the Poseidon CMake "
-          "targets do.")
+static std::string compileAdvice(const Target &T) {
+  return (" A device compile from source links the " + T.mathLibrary() +
+          " functions a rewrite or a site's derivative may call when it loads "
+          "Enzyme's plugin with -fplugin and has clang's device headers and "
+          "the device library (no -nogpuinc or -nogpulib).")
       .str();
 }
 
@@ -141,28 +138,54 @@ bool keepDeviceMath(Module &M) {
   return changed;
 }
 
-Error requireDeviceMathMacro(Module &M) {
-  const Target &T = Target::of(M);
-  if (!T.isDevice() || M.getFunction(kMacroMark))
-    return Error::success();
-  return userError("this device compile has Poseidon sites and does not "
-                   "include poseidon/poseidon.h under POSEIDON_DEVICE_MATH, "
-                   "which keeps the " +
-                   T.mathLibrary() +
-                   " functions a rewrite or a site's derivative calls; "
-                   "include the header and define POSEIDON_DEVICE_MATH");
+// Taking their addresses keeps them in the C calling convention; one only ever
+// called directly may become fastcc.
+StringRef deviceMathKeeper(const Triple &T) {
+  if (T.isNVPTX())
+    return R"(
+# 1 "<built-in>" 3
+extern "C" {
+__attribute__((device)) double __nv_rint(double);
+__attribute__((device)) float __nv_rintf(float);
+__attribute__((device)) float __nv_sqrtf(float);
+inline __attribute__((device, used)) void
+__poseidon_device_math(double (*volatile *f64)(double),
+                       float (*volatile *f32)(float)) {
+  *f64 = __nv_rint;
+  *f32 = __nv_rintf;
+  *f32 = __nv_sqrtf;
+}
+}
+)";
+  if (T.isAMDGCN())
+    return R"(
+# 1 "<built-in>" 3
+extern "C" {
+__attribute__((device, const)) double __ocml_exp_f64(double);
+__attribute__((device, const)) double __ocml_exp2_f64(double);
+__attribute__((device, const)) float __ocml_exp_f32(float);
+__attribute__((device, const)) float __ocml_exp2_f32(float);
+__attribute__((device, const)) float __ocml_log_f32(float);
+__attribute__((device, const)) float __ocml_log2_f32(float);
+__attribute__((device, const)) float __ocml_log10_f32(float);
+inline __attribute__((device, used)) void
+__poseidon_device_math(double (*volatile *f64)(double),
+                       float (*volatile *f32)(float)) {
+  *f64 = __ocml_exp_f64;
+  *f64 = __ocml_exp2_f64;
+  *f32 = __ocml_exp_f32;
+  *f32 = __ocml_exp2_f32;
+  *f32 = __ocml_log_f32;
+  *f32 = __ocml_log2_f32;
+  *f32 = __ocml_log10_f32;
+}
+}
+)";
+  return "";
 }
 
 bool releaseDeviceMath(Module &M) {
   bool changed = false;
-  if (Function *mark = M.getFunction(kMacroMark)) {
-    removeFromUsedLists(M, [&](Constant *C) { return C == mark; });
-    mark->removeDeadConstantUsers();
-    if (mark->use_empty()) {
-      mark->eraseFromParent();
-      changed = true;
-    }
-  }
   for (Function &F : M) {
     if (!F.hasFnAttribute(kKeptCall))
       continue;
@@ -219,7 +242,7 @@ Error requireDeviceCallees(Module &M, bool profileGenerate) {
       if (CI->getMetadata(kUndefinedCallee)) {
         msg = (Twine("a rewrite in ") + demangle(F.getName()) + " calls " +
                callee->getName() +
-               ", which this device module does not define." + includeAdvice(T))
+               ", which this device module does not define." + compileAdvice(T))
                   .str();
       } else if (profileGenerate &&
                  T.needsMathLibrary(callee->getIntrinsicID(), CI->getType())) {
@@ -227,7 +250,7 @@ Error requireDeviceCallees(Module &M, bool profileGenerate) {
                demangle(F.getName()) + " calls " + callee->getName() +
                ", which " + T.name() + " lowers only through " +
                T.mathLibrary() + ", and this module does not define " +
-               T.mathLibrary() + "'s function for it." + includeAdvice(T))
+               T.mathLibrary() + "'s function for it." + compileAdvice(T))
                   .str();
       }
       if (!msg.empty())

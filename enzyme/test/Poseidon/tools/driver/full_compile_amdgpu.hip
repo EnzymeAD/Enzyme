@@ -111,12 +111,12 @@ void launch_site(const double *x, double *y, int n) {
 // DEV: define internal void @__poseidon_device_log_value(
 // DEV: define internal void @__poseidon_device_log_grad(
 
-// PKGGEN-DAG: {{ }}-x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on -Xclang -mllvm -Xclang -poseidon-profile-generate -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 -MD -MT CMakeFiles/k.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
-// PKGGEN-DAG: {{ }}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on -Xclang -mllvm -Xclang -poseidon-profile-generate -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
+// PKGGEN-DAG: {{ }}-x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include -Xclang -mllvm -Xclang -poseidon-profile-generate -MD -MT CMakeFiles/k.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
+// PKGGEN-DAG: {{ }}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include -Xclang -mllvm -Xclang -poseidon-profile-generate -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
 
 // The project's own pre-link lowering.
-// PKGDEFERRED-DAG: {{ }}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 {{.*}}-x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on -MD -MT CMakeFiles/k.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
-// PKGDEFERRED-DAG: {{ }}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 {{.*}}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -ffp-contract=on -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
+// PKGDEFERRED-DAG: {{ }}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 {{.*}}-x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include -MD -MT CMakeFiles/k.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
+// PKGDEFERRED-DAG: {{ }}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 {{.*}}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
 
 // DEFERRED-PKG: FAILED: {{(\[code=[0-9]+\] )?}}CMakeFiles/{{k|k_rdc}}.dir/k.cpp.o
 // DEFERRED-PKG: k.cpp:[[@LINE-80]]:28: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1)

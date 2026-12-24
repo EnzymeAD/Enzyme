@@ -80,35 +80,21 @@ set_and_check(POSEIDON_INCLUDE_DIR "@PACKAGE_POSEIDON_CONFIG_INCLUDE_DIR@")
 
 if(NOT TARGET Poseidon::Plain)
   # clang runs a clang plugin on source alone; -fpass-plugin serves an IR
-  # input, that of the last step of a -save-temps compile among them.
-  # poseidon.h links the device math a rewrite or a derivative may call under
-  # POSEIDON_DEVICE_MATH, and error-free transformations survive only if the
-  # compiler contracts within a statement and never across one.
+  # input, that of the last step of a -save-temps compile among them. -I puts
+  # the header ahead of the plugin's own copy, which a depfile names by a path
+  # that does not exist.
   foreach(_action Plain ProfileGenerate ProfileUse)
     add_library(Poseidon::${_action} INTERFACE IMPORTED)
     target_compile_options(
       Poseidon::${_action}
       INTERFACE
         "-fplugin=${POSEIDON_PLUGIN}" "-fpass-plugin=${POSEIDON_PLUGIN}"
-        -ffp-contract=on)
-    target_include_directories(
-      Poseidon::${_action}
-      INTERFACE "${POSEIDON_INCLUDE_DIR}")
-    target_compile_definitions(
-      Poseidon::${_action}
-      INTERFACE POSEIDON_DEVICE_MATH)
+        "-I${POSEIDON_INCLUDE_DIR}")
   endforeach()
 
   target_compile_options(
     Poseidon::ProfileGenerate
     INTERFACE "SHELL:${POSEIDON_MLLVM} -poseidon-profile-generate")
-  if(POSEIDON_GPU_RUNTIME STREQUAL "HIP")
-    # A HIP device compile is an LTO pre-link compile, where Enzyme leaves
-    # derivatives to a device link that loads no plugin.
-    target_compile_options(
-      Poseidon::ProfileGenerate
-      INTERFACE "SHELL:${POSEIDON_MLLVM} -enzyme-lto-prelink=1")
-  endif()
   target_link_libraries(
     Poseidon::ProfileGenerate
     INTERFACE Poseidon::poseidon_profile_shadows)

@@ -238,6 +238,7 @@ set(POSEIDON_SRC
     Sites/CallSites.cpp
     Profile/InstrumentSite.cpp
     Pass/AsWritten.cpp
+    Pass/Clang.cpp
     Pass/Pipeline.cpp
     Model/Evaluators.cpp
     Techniques/Precision/Expansion.cpp

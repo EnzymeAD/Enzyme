@@ -2,7 +2,7 @@
 // Without a CUDA installation clang emits the old cudaLaunch API in the host
 // half of a CUDA compile.
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %s
-// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -cuid=0 -O2 -S -emit-llvm -I%poseidon_profile_inc %s
+// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -cuid=0 -ffp-contract=on -O2 -S -emit-llvm -I%poseidon_profile_inc %s
 // DEFINE: %{nvptx_body} = sed -e '/__poseidon_profile_init_device/d' -e '/^; Function Attrs/d' \
 // DEFINE:   -e '/^attributes #/d' -e '/^$/d' -e 's/ #[0-9][0-9]*//g'
 // DEFINE: %{amdgpu_body} = sed -e '/^define internal void @__poseidon_profile_register_module_table/,/^}/d' \

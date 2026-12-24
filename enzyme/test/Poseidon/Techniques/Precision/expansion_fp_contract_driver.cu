@@ -14,10 +14,11 @@
 // RUN: sed -n '/\.entry .*fms_kernel/,/^}/p' %t/fastmath.ptx | FileCheck --check-prefix=FMA --implicit-check-not=fma.rn.f32 %s
 // UNSUPPORTED: global-fp-contract
 
-// The driver's -ffp-contract=on, and a user's -ffp-contract=fast or -ffast-math
-// after it: from LLVM 24 the 'contract' mark reaches only the operations that
-// carry it, so the site of Inputs/expansion_two_components gets its expansion
-// in all three modes and the kernel's FP32 FMAs are the expansion's own 15.
+// No contraction mode, which the plugin makes -ffp-contract=on, and a user's
+// -ffp-contract=fast, in CUDA the same as none, or -ffast-math: from LLVM 24 the
+// 'contract' mark reaches only the operations that carry it, so the site of
+// Inputs/expansion_two_components gets its expansion in all three modes and the
+// kernel's FP32 FMAs are the expansion's own 15.
 
 #include "poseidon/poseidon.h"
 

@@ -426,9 +426,6 @@ public:
     bool changed = false;
     if (Target::of(M).isDevice()) {
       const bool active = O.Profiling.profileAction() && hasSite(O, M);
-      if (active)
-        if (Error E = requireDeviceMathMacro(M))
-          return stopOnError(S, M, std::move(E));
       changed = active ? keepDeviceMath(M) : releaseDeviceMath(M);
     }
     Expected<bool> perCall = lowerAnnotatedSites(S, M);

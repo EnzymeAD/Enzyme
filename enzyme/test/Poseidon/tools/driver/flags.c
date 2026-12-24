@@ -1,6 +1,5 @@
-// The driver's translation: the plugin, the include directory,
-// -ffp-contract=on, POSEIDON_DEVICE_MATH, each -poseidon-<flag> through -Xclang,
-// and the runtimes the action needs.
+// The driver's translation: the plugin, the include directory, each
+// -poseidon-<flag> through -Xclang, and the runtimes the action needs.
 // DEFINE: %{echo} = env POSEIDON_ECHO=1 %poseidon_clangxx
 // DEFINE: %{cuda} = -x cuda --cuda-gpu-arch=%gpu_arch --target=x86_64-unknown-linux-gnu --cuda-path=%t.cuda -nocudainc -nocudalib
 // DEFINE: %{hip} = -x hip --offload-arch=gfx942 --target=x86_64-unknown-linux-gnu --rocm-path=%t.rocm -nogpuinc -nogpulib
@@ -59,7 +58,7 @@
 #endif
 int main(void) { return 0; }
 
-// USE: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -isystem {{[^ ]*}}/include -ffp-contract=on -DPOSEIDON_DEVICE_MATH
+// USE: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]*}}/include
 // USE-SAME: -Xclang -mllvm -Xclang -poseidon-profile-use -Xclang -mllvm -Xclang -poseidon-tau=1e-7 -Xclang -mllvm -Xclang -poseidon-cache=
 // USE-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.cuda/lib64 -lcudart -L{{[^ ]+}} -lposeidon_profile -lposeidon_gemm_cuda -Wl,--push-state,--as-needed -lcublas -Wl,--pop-state{{( -Xlinker [^ ]+/libcumpsgemm.so -Xlinker -rpath -Xlinker [^ ]+)?}}{{ ?$}}
 // USE: "-cc1" "-triple" "nvptx64-nvidia-cuda"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-use" "-mllvm" "-poseidon-tau=1e-7" "-mllvm" "-poseidon-cache={{[^"]+}}.cache"
@@ -77,8 +76,7 @@ int main(void) { return 0; }
 // GEN-NOT: {{[="]}}-poseidon-
 // GEN: "-lcudart" "-lposeidon_profile_shadows"{{( "-lposeidon_profile_cuda")?}} "-lposeidon_profile"
 
-// XHIP: clang{{.*}} -Xclang -mllvm -Xclang -enzyme-lto-prelink=1
-// XHIP-SAME: -xhip --cuda-gpu-arch=gfx90a
+// XHIP: clang{{.*}} -xhip --cuda-gpu-arch=gfx90a
 // XHIP-SAME: -Xclang -mllvm -Xclang -poseidon-tau=1e-12
 // XHIP-SAME: -lamdhip64
 // XHIP: "-cc1" {{.*}}"-fcuda-is-device"{{.*}} "-mllvm" "-poseidon-tau=1e-12"
@@ -139,7 +137,7 @@ int main(void) { return 0; }
 // HIPUSE-NOT: {{[="]}}-poseidon-
 // HIPUSE: "-lamdhip64" "-lposeidon_profile" "-lposeidon_gemm_hip" "--push-state" "--as-needed" "-lhipblas" "--pop-state"
 
-// HIPGEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 -isystem {{[^ ]*}}/include -ffp-contract=on -DPOSEIDON_DEVICE_MATH
+// HIPGEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]*}}/include
 // HIPGEN-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
 // HIPGEN-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.rocm/lib -lamdhip64 -L{{[^ ]+}} -lposeidon_profile_shadows{{( -lposeidon_profile_hip)?}} -lposeidon_profile{{ ?$}}
 // HIPGEN: "-cc1" {{.*}}"-fcuda-is-device"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-generate"

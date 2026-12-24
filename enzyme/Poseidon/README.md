@@ -141,6 +141,21 @@ reports the decisions as compiler remarks.
 `poseidon-clang -poseidon-help` lists the common flags, and
 `poseidon-clang -mllvm -help-hidden -c -x c /dev/null` every `-poseidon-<flag>`.
 
+### With Enzyme's plugin
+
+A compile that loads Enzyme's clang plugin (`-fplugin`, or the CMake target
+`ClangEnzymeFlags`) takes the same flags behind `-mllvm`, in HIP behind
+`-Xclang -mllvm -Xclang`, and nothing else: the plugin carries
+`poseidon/poseidon.h`, and under a profile action it has CUDA and HIP code
+contract floating-point operations within a statement only.
+
+```sh
+clang -O2 -fplugin=ClangEnzyme-<version>.so -mllvm -poseidon-profile-generate -c app.c
+```
+
+The link names the runtimes `poseidon-clang` adds to it, which `POSEIDON_ECHO`
+prints.
+
 ### CMake
 
 A project links the interface target of an action after

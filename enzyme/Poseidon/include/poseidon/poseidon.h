@@ -20,6 +20,9 @@
 #ifndef POSEIDON_POSEIDON_H
 #define POSEIDON_POSEIDON_H
 
+// No warnings of a program's own compile flags in here.
+#pragma GCC system_header
+
 /// Marks the function it precedes as a site: a host or device function, a CUDA
 /// or HIP kernel, or a lambda. POSEIDON_OPTIMIZE_TAU(t) also gives the site
 /// the relative accuracy target t, a constant.
@@ -152,122 +155,6 @@ POSEIDON_SITE_TARGETS auto calleeOf(long, Ret (*)(Params...), Args...)
 } // namespace detail
 } // namespace poseidon
 }
-#endif
-
-/// Under POSEIDON_DEVICE_MATH, which a compile that loads the Poseidon plugin
-/// defines, a device module keeps the libdevice (CUDA) or ocml (HIP) functions
-/// a rewrite or a derivative of a device site may call.
-//
-// Taking their addresses keeps them in the C calling convention; one only ever
-// called directly may become fastcc. Each address is stored by a statement of
-// its own: C++20 deprecates using the value of an assignment to a volatile
-// object.
-#if defined(POSEIDON_DEVICE_MATH) && defined(__CUDA_ARCH__) &&                 \
-    defined(__CLANG_CUDA_LIBDEVICE_DECLARES_H__)
-#define POSEIDON_KEEP(fn)                                                      \
-  keep = (void *)&__nv_##fn;                                                   \
-  keep = (void *)&__nv_##fn##f
-extern "C" inline __device__ __attribute__((used)) void
-__poseidon_device_math(void) {
-  void *volatile keep;
-  POSEIDON_KEEP(sin);
-  POSEIDON_KEEP(cos);
-  POSEIDON_KEEP(tan);
-  POSEIDON_KEEP(asin);
-  POSEIDON_KEEP(acos);
-  POSEIDON_KEEP(atan);
-  POSEIDON_KEEP(atan2);
-  POSEIDON_KEEP(sinh);
-  POSEIDON_KEEP(cosh);
-  POSEIDON_KEEP(tanh);
-  POSEIDON_KEEP(asinh);
-  POSEIDON_KEEP(acosh);
-  POSEIDON_KEEP(atanh);
-  POSEIDON_KEEP(exp);
-  POSEIDON_KEEP(exp2);
-  POSEIDON_KEEP(expm1);
-  POSEIDON_KEEP(log);
-  POSEIDON_KEEP(log2);
-  POSEIDON_KEEP(log10);
-  POSEIDON_KEEP(log1p);
-  POSEIDON_KEEP(sqrt);
-  POSEIDON_KEEP(cbrt);
-  POSEIDON_KEEP(pow);
-  POSEIDON_KEEP(powi);
-  POSEIDON_KEEP(hypot);
-  POSEIDON_KEEP(erf);
-  POSEIDON_KEEP(lgamma);
-  POSEIDON_KEEP(tgamma);
-  POSEIDON_KEEP(fabs);
-  POSEIDON_KEEP(fma);
-  POSEIDON_KEEP(ceil);
-  POSEIDON_KEEP(floor);
-  POSEIDON_KEEP(rint);
-  POSEIDON_KEEP(round);
-  POSEIDON_KEEP(trunc);
-  POSEIDON_KEEP(copysign);
-  POSEIDON_KEEP(fdim);
-  POSEIDON_KEEP(fmod);
-  POSEIDON_KEEP(remainder);
-  POSEIDON_KEEP(fmin);
-  POSEIDON_KEEP(fmax);
-  (void)keep;
-}
-#undef POSEIDON_KEEP
-#elif defined(POSEIDON_DEVICE_MATH) && defined(__HIP_DEVICE_COMPILE__) &&      \
-    defined(__CLANG_HIP_LIBDEVICE_DECLARES_H__)
-/// HIP spells these as LLVM intrinsics, so its header does not declare them.
-extern "C" __device__ float __ocml_exp_f32(float);
-extern "C" __device__ float __ocml_exp2_f32(float);
-extern "C" __device__ float __ocml_log_f32(float);
-extern "C" __device__ float __ocml_log2_f32(float);
-extern "C" __device__ float __ocml_log10_f32(float);
-#define POSEIDON_KEEP(fn)                                                      \
-  keep = (void *)&__ocml_##fn##_f64;                                           \
-  keep = (void *)&__ocml_##fn##_f32
-extern "C" inline __device__ __attribute__((used)) void
-__poseidon_device_math(void) {
-  void *volatile keep;
-  POSEIDON_KEEP(sin);
-  POSEIDON_KEEP(cos);
-  POSEIDON_KEEP(tan);
-  POSEIDON_KEEP(asin);
-  POSEIDON_KEEP(acos);
-  POSEIDON_KEEP(atan);
-  POSEIDON_KEEP(atan2);
-  POSEIDON_KEEP(sinh);
-  POSEIDON_KEEP(cosh);
-  POSEIDON_KEEP(tanh);
-  POSEIDON_KEEP(asinh);
-  POSEIDON_KEEP(acosh);
-  POSEIDON_KEEP(atanh);
-  POSEIDON_KEEP(exp);
-  POSEIDON_KEEP(exp2);
-  POSEIDON_KEEP(expm1);
-  POSEIDON_KEEP(log);
-  POSEIDON_KEEP(log2);
-  POSEIDON_KEEP(log10);
-  POSEIDON_KEEP(log1p);
-  POSEIDON_KEEP(cbrt);
-  POSEIDON_KEEP(pow);
-  POSEIDON_KEEP(hypot);
-  POSEIDON_KEEP(erf);
-  POSEIDON_KEEP(lgamma);
-  POSEIDON_KEEP(tgamma);
-  POSEIDON_KEEP(fdim);
-  POSEIDON_KEEP(fmod);
-  POSEIDON_KEEP(remainder);
-  (void)keep;
-}
-#undef POSEIDON_KEEP
-#endif
-
-/// Tells the plugin that this device compile defines POSEIDON_DEVICE_MATH,
-/// which it requires of a device module with a site under a profile action.
-#if defined(POSEIDON_DEVICE_MATH) &&                                           \
-    (defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__))
-extern "C" inline __attribute__((device, used)) void
-__poseidon_device_math_defined(void) {}
 #endif
 
 #undef POSEIDON_SITE_HELPER
