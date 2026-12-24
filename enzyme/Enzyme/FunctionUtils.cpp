@@ -40,6 +40,7 @@
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/Compiler.h"
 
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMapInfo.h"
@@ -8877,7 +8878,7 @@ return true;
     }
 */
   }
-  __attribute__((noinline)) void dump() const { llvm::errs() << *this << "\n"; }
+  LLVM_ATTRIBUTE_NOINLINE void dump() const { llvm::errs() << *this << '\n'; }
   InnerTy notB(const ConstraintContext &ctx) const {
     switch (ty) {
     case Type::None:
