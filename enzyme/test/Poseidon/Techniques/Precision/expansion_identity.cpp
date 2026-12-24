@@ -1,12 +1,12 @@
 // DEFINE: %{match} = %opt %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-expansion-match%shlibext
 // RUN: rm -rf %t && mkdir -p %t/again
-// RUN: %{match} -passes=expansion-match-raw -S -o %t/raw.ll < /dev/null
+// RUN: %{match} -passes="expansion-match-raw" -S -o %t/raw.ll < /dev/null
 // RUN: %clang++ -O2 -c %t/raw.ll -o %t/raw.o
 // RUN: %clang++ -std=c++17 -O2 -ffp-contract=off %S/../../Inputs/expansion_match/reference_harness.cpp %t/raw.o -o %t/ref
 // RUN: %t/ref | FileCheck --check-prefix=REF %s
-// RUN: echo 'target triple = "nvptx64-nvidia-cuda"' | %{match} -passes=expansion-match-raw -S | FileCheck --check-prefix=NVPTX --implicit-check-not=nvvm.sqrt.approx %s
-// RUN: env EXPANSION_MATCH_OUT=%t %{match} -passes=expansion-match-model -S -o %t/model.ll < /dev/null
-// RUN: env EXPANSION_MATCH_OUT=%t/again %{match} -passes=expansion-match-model -S -o %t/again/model.ll < /dev/null
+// RUN: echo 'target triple = "nvptx64-nvidia-cuda"' | %{match} -passes="expansion-match-raw" -S | FileCheck --check-prefix=NVPTX --implicit-check-not=nvvm.sqrt.approx %s
+// RUN: env EXPANSION_MATCH_OUT=%t %{match} -passes="expansion-match-model" -S -o %t/model.ll < /dev/null
+// RUN: env EXPANSION_MATCH_OUT=%t/again %{match} -passes="expansion-match-model" -S -o %t/again/model.ll < /dev/null
 // RUN: diff %t/model.ll %t/again/model.ll
 // RUN: %clang++ -O0 -c %t/model.ll -o %t/model.o
 // RUN: %clang++ -std=c++17 -O2 -ffp-contract=off -I%t %S/../../Inputs/expansion_match/model_harness.cpp %t/model.o -o %t/model

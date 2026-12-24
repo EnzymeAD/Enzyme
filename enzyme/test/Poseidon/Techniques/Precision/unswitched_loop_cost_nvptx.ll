@@ -15,7 +15,7 @@
 ; RUN: %{opt} -poseidon-cache=%t/f -enable-nontrivial-unswitch -o /dev/null 2> %t/forced.log
 ; RUN: grep '^\[poseidon\] precision candidate' %t/forced.log | sed 's/ [^ ]*acc=.*//' > %t/priced-forced
 ; RUN: diff %t/priced %t/priced-forced
-; RUN: %opt %s -passes='default<O3>' -S \
+; RUN: %opt %s -passes="default<O3>" -S \
 ; RUN:   | FileCheck --check-prefix=KEPT --implicit-check-not=.us %s
 
 ; CHECK-NOT: cand=0.000000e+00

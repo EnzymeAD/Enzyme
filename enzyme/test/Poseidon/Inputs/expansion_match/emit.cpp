@@ -8,8 +8,8 @@
 // apply-expansion materializes every FP64 instruction of each ex<n>_* function.
 #include "Core/FPCore.h"
 #include "Core/FPNode.h"
-#include "PassUtils.h"
 #include "Model/Evaluators.h"
+#include "PassUtils.h"
 #include "Support/Utils.h"
 #include "Techniques/Precision/Expansion.h"
 #include "Techniques/Precision/ExpansionModel.h"
@@ -418,15 +418,37 @@ void materialize(std::vector<AppFn> &fns) {
       expand(a.n, ch);
 }
 
-struct EmitRaw : PassParent<EmitRaw> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+} // namespace
+
+class EmitRawNewPM final : public PassParent<EmitRawNewPM> {
+  friend PassParent<EmitRawNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  EmitRawNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
     emitAllRaw(M);
     return PreservedAnalyses::none();
   }
 };
 
-struct EmitModel : PassParent<EmitModel> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+AnalysisKey EmitRawNewPM::Key;
+
+class EmitModelNewPM final : public PassParent<EmitModelNewPM> {
+  friend PassParent<EmitModelNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  EmitModelNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
     emitAllRaw(M);
     modelRaw();
     std::vector<AppFn> fns = emitApplied(M);
@@ -436,8 +458,19 @@ struct EmitModel : PassParent<EmitModel> {
   }
 };
 
-struct ApplyExpansion : PassParent<ApplyExpansion> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+AnalysisKey EmitModelNewPM::Key;
+
+class ApplyExpansionNewPM final : public PassParent<ApplyExpansionNewPM> {
+  friend PassParent<ApplyExpansionNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  ApplyExpansionNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
     for (Function &F : M) {
       StringRef name = F.getName();
       if (F.isDeclaration() || !name.starts_with("ex") || name.size() < 4 ||
@@ -453,7 +486,7 @@ struct ApplyExpansion : PassParent<ApplyExpansion> {
   }
 };
 
-} // namespace
+AnalysisKey ApplyExpansionNewPM::Key;
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
   return {LLVM_PLUGIN_API_VERSION, "ExpansionMatch", "0", [](PassBuilder &PB) {
@@ -461,15 +494,15 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                 [](StringRef name, ModulePassManager &MPM,
                    ArrayRef<PassBuilder::PipelineElement>) {
                   if (name == "expansion-match-raw") {
-                    MPM.addPass(EmitRaw());
+                    MPM.addPass(EmitRawNewPM());
                     return true;
                   }
                   if (name == "expansion-match-model") {
-                    MPM.addPass(EmitModel());
+                    MPM.addPass(EmitModelNewPM());
                     return true;
                   }
                   if (name == "apply-expansion") {
-                    MPM.addPass(ApplyExpansion());
+                    MPM.addPass(ApplyExpansionNewPM());
                     return true;
                   }
                   return false;

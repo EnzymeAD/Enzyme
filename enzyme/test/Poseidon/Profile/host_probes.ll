@@ -1,6 +1,6 @@
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %opt < %t/probes.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-generate -S | FileCheck %s
-; RUN: %opt < %t/fixed.ll %newLoadEnzyme -passes=poseidon -poseidon-profile-generate -S | FileCheck --check-prefix=FIXED-REQ %s
+; RUN: %opt < %t/fixed.ll %newLoadEnzyme -passes="poseidon" -poseidon-profile-generate -S | FileCheck --check-prefix=FIXED-REQ %s
 ; RUN: %opt < %t/fixed.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck --check-prefix=FIXED %s
 
 ; Host profile generation: probes, their gradients and the logged operands

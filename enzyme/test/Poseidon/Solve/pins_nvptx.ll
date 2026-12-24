@@ -1,5 +1,5 @@
 ; DEFINE: %{reprice} = env FAKE_HERBIE_DIR=%S/../Inputs/no_early_prune/reprice_herbie \
-; DEFINE:   %opt %S/../Inputs/no_early_prune/reprice.ll %newLoadEnzyme -passes=poseidon \
+; DEFINE:   %opt %S/../Inputs/no_early_prune/reprice.ll %newLoadEnzyme -passes="poseidon" \
 ; DEFINE:   -poseidon-profile-use=%S/../Inputs/no_early_prune/reprice -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-herbie-processes=1 \
 ; DEFINE:   -poseidon-enable-precision=true -poseidon-enable-matmul -poseidon-matmul-library-calls=false \

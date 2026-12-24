@@ -7,7 +7,7 @@
 ; RUN: not %clang -O0 -x ir -Wno-override-module %t/host.ll %loadClangEnzymeIR -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/g -S -emit-llvm -o /dev/null 2>&1 | FileCheck --check-prefix=ERR --implicit-check-not=error: %s
 ; RUN: %clang -O0 -x ir -Wno-override-module %t/host.ll %loadClangEnzymeIR -mllvm -enzyme-enable=0 -S -emit-llvm -o %t/off.ll 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not=warning: %s
 ; RUN: FileCheck --check-prefix=OFFIR %s < %t/off.ll
-; RUN: not %opt %t/invoke_nvptx.ll %newLoadEnzyme -passes=poseidon -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=INVOKE --implicit-check-not=error: %s
+; RUN: not %opt %t/invoke_nvptx.ll %newLoadEnzyme -passes="poseidon" -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=INVOKE --implicit-check-not=error: %s
 ; A call through __poseidon_optimize that cannot be a site (no function, a
 ; variadic one, no body, another signature, an identity used twice, an invoke)
 ; is an error under a profile action and runs as written with a warning

@@ -24,12 +24,12 @@
 ; RUN: printf 'wmma_mma_m8n8k4,f64_f64,1024\nlibrary_direct_rel,f32_f32,1\n' >> %t/rows.csv
 ; RUN: printf 'inkernel_rel,%%s,1\n' f16_f16 bf16_f32 tf32_f32 f64_f64 tcec_n5_f16_f32 tcec_n2_bf16_f32 tcec_n2_tf32_f32 tcec_n3_tf32_f32 tcec_n5_tf32_f32 >> %t/rows.csv
 ; RUN: sed -n 'p; s/^\(inkernel_rel,[a-z0-9_]*\),/\1_m16n16k16_browmajor,/p' %t/rows.csv > %t/complete.csv
-; RUN: %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes=poseidon,poseidon-finalize -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-cost-model=%t/complete.csv -poseidon-cache=%t/quiet -poseidon-compilation-id=tcec -poseidon-tau=1e-12 -S -o %t/quiet.ll 2> %t/quiet.err
+; RUN: %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-cost-model=%t/complete.csv -poseidon-cache=%t/quiet -poseidon-compilation-id=tcec -poseidon-tau=1e-12 -S -o %t/quiet.ll 2> %t/quiet.err
 ; RUN: %if nvptx-registered-target %{ count 0 < %t/quiet.err %}
 ; RUN: ls %t/quiet/launches_*.json
 ; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/host.ll %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/quiet -mllvm -poseidon-compilation-id=tcec -S -emit-llvm -o %t/quiet_host.ll 2>&1 | count 0
 ; RUN: grep -q __poseidon_ozakiii_dgemm %t/quiet_host.ll
-; RUN: %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes=poseidon,poseidon-finalize -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-matmul-library-calls=false -poseidon-cost-model=%t/complete.csv -poseidon-cache=%t/quiet_raise -poseidon-tau=1e-6 -poseidon-explain=%t/quiet_raise -S -o %t/quiet_raise.ll 2> %t/quiet_raise.err
+; RUN: %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-matmul-library-calls=false -poseidon-cost-model=%t/complete.csv -poseidon-cache=%t/quiet_raise -poseidon-tau=1e-6 -poseidon-explain=%t/quiet_raise -S -o %t/quiet_raise.ll 2> %t/quiet_raise.err
 ; RUN: %if nvptx-registered-target %{ count 0 < %t/quiet_raise.err %}
 ; RUN: grep -q llvm.nvvm.wmma %t/quiet_raise.ll
 ; RUN: FileCheck --check-prefix=CLASS %s < %t/quiet_raise/matmul_body.explain.json

@@ -10,8 +10,8 @@
 // @fpcore.<n>(double %x, double %y) of the module that returns it, its
 // symbols x and y the two arguments.
 #include "Core/FPNode.h"
-#include "PassUtils.h"
 #include "Model/Evaluators.h"
+#include "PassUtils.h"
 #include "Support/Utils.h"
 #include "Techniques/Algebraic/HerbieAnswers.h"
 
@@ -31,10 +31,17 @@
 using namespace llvm;
 using namespace poseidon;
 
-namespace {
+class EvaluateFPCoreNewPM final : public PassParent<EvaluateFPCoreNewPM> {
+  friend PassParent<EvaluateFPCoreNewPM>;
 
-struct EvaluateFPCore : PassParent<EvaluateFPCore> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  EvaluateFPCoreNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
     NamedMDNode *Exprs = M.getNamedMetadata("poseidon.test.fpcore");
     if (!Exprs)
       report_fatal_error("evaluate-fpcore: no !poseidon.test.fpcore");
@@ -53,8 +60,19 @@ struct EvaluateFPCore : PassParent<EvaluateFPCore> {
   }
 };
 
-struct LowerFPCore : PassParent<LowerFPCore> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+AnalysisKey EvaluateFPCoreNewPM::Key;
+
+class LowerFPCoreNewPM final : public PassParent<LowerFPCoreNewPM> {
+  friend PassParent<LowerFPCoreNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  LowerFPCoreNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
     NamedMDNode *Exprs = M.getNamedMetadata("poseidon.test.fpcore");
     if (!Exprs)
       report_fatal_error("lower-fpcore: no !poseidon.test.fpcore");
@@ -95,7 +113,7 @@ struct LowerFPCore : PassParent<LowerFPCore> {
   }
 };
 
-} // namespace
+AnalysisKey LowerFPCoreNewPM::Key;
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
   return {LLVM_PLUGIN_API_VERSION, "PoseidonTestModel", "0",
@@ -104,11 +122,11 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                 [](StringRef Name, ModulePassManager &MPM,
                    ArrayRef<PassBuilder::PipelineElement>) {
                   if (Name == "evaluate-fpcore") {
-                    MPM.addPass(EvaluateFPCore());
+                    MPM.addPass(EvaluateFPCoreNewPM());
                     return true;
                   }
                   if (Name == "lower-fpcore") {
-                    MPM.addPass(LowerFPCore());
+                    MPM.addPass(LowerFPCoreNewPM());
                     return true;
                   }
                   return false;

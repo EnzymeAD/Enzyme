@@ -1,5 +1,7 @@
 //===- Pipeline.cpp - the Poseidon passes and where they run --------------===//
 //
+//                             Enzyme Project
+//
 // Part of the Enzyme Project, under the Apache License v2.0 with LLVM
 // Exceptions. See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -145,13 +147,20 @@ static Expected<bool> lowerAnnotatedSites(Session &S, Module &M) {
   return *perCall;
 }
 
-namespace {
-
 // One module pass for both phases, at OptimizerEarly so that profile
 // generation hands Enzyme the derivative requests it lowers later in the same
 // extension point.
-struct OptimizePass : PassParent<OptimizePass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+class PoseidonNewPM final : public PassParent<PoseidonNewPM> {
+  friend PassParent<PoseidonNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  PoseidonNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
       return PreservedAnalyses::all();
@@ -199,10 +208,11 @@ struct OptimizePass : PassParent<OptimizePass> {
     }
     return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
+
   static bool isRequired() { return true; }
 };
 
-} // namespace
+AnalysisKey PoseidonNewPM::Key;
 
 // Whether Enzyme's pass left the module's derivative requests to the LTO
 // post-link run: in these phases it does unless -enzyme-lto-prelink is given.
@@ -231,19 +241,23 @@ unloweredRequestReason(std::optional<ThinOrFullLTOPhase> Phase,
   return "";
 }
 
-namespace {
-
 // The site handler for deferred sites, at OptimizerLast, where the derivative
 // request a deferred body was made of has been lowered. A module without a
 // deferred site is left untouched.
-struct DeferredSitePass : PassParent<DeferredSitePass> {
+class DeferredSiteNewPM final : public PassParent<DeferredSiteNewPM> {
+  friend PassParent<DeferredSiteNewPM>;
+
+private:
   PassBuilder *PB;
   OptimizationLevel Level;
   // None when run by pipeline name, which does not say the phase.
   std::optional<ThinOrFullLTOPhase> Phase;
+  static AnalysisKey Key;
 
-  DeferredSitePass(PassBuilder *PB, OptimizationLevel Level,
-                   std::optional<ThinOrFullLTOPhase> Phase = std::nullopt)
+public:
+  using Result = PreservedAnalyses;
+  DeferredSiteNewPM(PassBuilder *PB, OptimizationLevel Level,
+                    std::optional<ThinOrFullLTOPhase> Phase = std::nullopt)
       : PB(PB), Level(Level), Phase(Phase) {}
 
   // The canonical prefix, over the deferred bodies only: nothing follows this
@@ -294,7 +308,7 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
     MPM.run(M, AMs.MAM);
   }
 
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     SmallVector<Site, 4> markers = collectDeferredSites(M);
     if (markers.empty())
       return PreservedAnalyses::all();
@@ -385,14 +399,26 @@ struct DeferredSitePass : PassParent<DeferredSitePass> {
 
     return PreservedAnalyses::none();
   }
+
   static bool isRequired() { return true; }
 };
+
+AnalysisKey DeferredSiteNewPM::Key;
 
 // POSEIDON_OPTIMIZE on a host function is lowered at PipelineStart, before the
 // inliner can fold the function into its callers, and on a device function it
 // is handed to the kernels that call it while those calls still exist.
-struct LowerSitesPass : PassParent<LowerSitesPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+class LowerSitesNewPM final : public PassParent<LowerSitesNewPM> {
+  friend PassParent<LowerSitesNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  LowerSitesNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
       return PreservedAnalyses::all();
@@ -426,18 +452,30 @@ struct LowerSitesPass : PassParent<LowerSitesPass> {
       changed |= leaveSitesAsWritten(O, S.get<SiteRecords>(), M);
     return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
+
   static bool isRequired() { return true; }
 };
 
+AnalysisKey LowerSitesNewPM::Key;
+
 // Clones a module with a site in a profile-use compile, at PipelineStart and
-// before LowerSitesPass, so that every function no rewrite reaches is emitted
+// before LowerSitesNewPM, so that every function no rewrite reaches is emitted
 // from a compile as written: the canonical prefix, site bodies kept out of
 // line and, on a device, libdevice math kept out of line change the code of
 // every function of the module. The host half of a CUDA or HIP compilation
 // holds no site, and its launch stubs are rewritten at PipelineStart, where no
 // rewrite is recorded.
-struct AsWrittenSnapshotPass : PassParent<AsWrittenSnapshotPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+class AsWrittenSnapshotNewPM final : public PassParent<AsWrittenSnapshotNewPM> {
+  friend PassParent<AsWrittenSnapshotNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  AsWrittenSnapshotNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     const Options &O = S.Opts;
     if (S.Stopped || S.IsAsWritten || isOffloadHostHalf(M) || !hasSite(O, M))
@@ -447,21 +485,30 @@ struct AsWrittenSnapshotPass : PassParent<AsWrittenSnapshotPass> {
       S.AsWritten = snapshotAsWritten(M);
     return PreservedAnalyses::all();
   }
+
   static bool isRequired() { return true; }
 };
 
-struct FinalizePass : PassParent<FinalizePass> {
+AnalysisKey AsWrittenSnapshotNewPM::Key;
+
+class FinalizeNewPM final : public PassParent<FinalizeNewPM> {
+  friend PassParent<FinalizeNewPM>;
+
+private:
   PassBuilder *PB = nullptr;
   OptimizationLevel Level = OptimizationLevel::O3;
   // None when run by pipeline name, which does not say the phase.
   std::optional<ThinOrFullLTOPhase> Phase;
+  static AnalysisKey Key;
 
-  FinalizePass() = default;
-  FinalizePass(PassBuilder *PB, OptimizationLevel Level,
-               ThinOrFullLTOPhase Phase)
+public:
+  using Result = PreservedAnalyses;
+  FinalizeNewPM() = default;
+  FinalizeNewPM(PassBuilder *PB, OptimizationLevel Level,
+                ThinOrFullLTOPhase Phase)
       : PB(PB), Level(Level), Phase(Phase) {}
 
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
       return PreservedAnalyses::all();
@@ -512,20 +559,29 @@ struct FinalizePass : PassParent<FinalizePass> {
                              rewritten.getArrayRef());
     return PreservedAnalyses::none();
   }
+
   static bool isRequired() { return true; }
 };
+
+AnalysisKey FinalizeNewPM::Key;
 
 // A module without a site compiles as it does without the plugin, but that
 // profile generation binds the profiler from main, wherever main is. The
 // canonical prefix runs first in a compile that generates or uses a profile.
-struct SiteGatePass : PassParent<SiteGatePass> {
+class SiteGateNewPM final : public PassParent<SiteGateNewPM> {
+  friend PassParent<SiteGateNewPM>;
+
+private:
   ModulePassManager Prefix;
   ModulePassManager Pipeline;
+  static AnalysisKey Key;
 
-  SiteGatePass(ModulePassManager Prefix, ModulePassManager Pipeline)
+public:
+  using Result = PreservedAnalyses;
+  SiteGateNewPM(ModulePassManager Prefix, ModulePassManager Pipeline)
       : Prefix(std::move(Prefix)), Pipeline(std::move(Pipeline)) {}
 
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
       return PreservedAnalyses::all();
@@ -541,16 +597,28 @@ struct SiteGatePass : PassParent<SiteGatePass> {
     PA.intersect(Pipeline.run(M, MAM));
     return PA;
   }
+
   static bool isRequired() { return true; }
 };
+
+AnalysisKey SiteGateNewPM::Key;
 
 // Rewrites, on the host module and before inlining, each __device_stub__
 // launch stub that a descriptor in the module's manifest matches: for profile
 // generation into a launch that supplies the profiling kernel's shadows, and
 // for host library call. Nothing in a device module or a compile that hands no
 // launch over.
-struct HostStubPass : PassParent<HostStubPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+class HostStubNewPM final : public PassParent<HostStubNewPM> {
+  friend PassParent<HostStubNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  HostStubNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     const Options &O = S.Opts;
     if (S.Stopped || Target::of(M).isDevice() || !handsOverLaunches(O))
@@ -579,7 +647,7 @@ struct HostStubPass : PassParent<HostStubPass> {
   }
 };
 
-} // namespace
+AnalysisKey HostStubNewPM::Key;
 
 // The canonical prefix, which brings a site body to the form the profile is
 // numbered against. It matches the start of Enzyme's OptimizerEarly pipeline,
@@ -610,15 +678,15 @@ static void registerPasses(PassBuilder &PB, bool augment) {
       [&PB](StringRef Name, ModulePassManager &MPM,
             ArrayRef<PassBuilder::PipelineElement>) {
         if (Name == "poseidon") {
-          MPM.addPass(OptimizePass());
+          MPM.addPass(PoseidonNewPM());
           return true;
         }
         if (Name == "poseidon-finalize") {
-          MPM.addPass(FinalizePass());
+          MPM.addPass(FinalizeNewPM());
           return true;
         }
         if (Name == "poseidon-deferred-sites") {
-          MPM.addPass(DeferredSitePass(&PB, OptimizationLevel::O3));
+          MPM.addPass(DeferredSiteNewPM(&PB, OptimizationLevel::O3));
           return true;
         }
         return false;
@@ -627,13 +695,13 @@ static void registerPasses(PassBuilder &PB, bool augment) {
     return;
 
   auto loadHostStub = [](ModulePassManager &MPM, OptimizationLevel) {
-    MPM.addPass(LowerSitesPass());
+    MPM.addPass(LowerSitesNewPM());
     // Host-side library call rewrites the launch stub before inlining.
-    MPM.addPass(HostStubPass());
+    MPM.addPass(HostStubNewPM());
   };
   PB.registerPipelineStartEPCallback(
       [loadHostStub](ModulePassManager &MPM, OptimizationLevel Level) {
-        MPM.addPass(AsWrittenSnapshotPass());
+        MPM.addPass(AsWrittenSnapshotNewPM());
         loadHostStub(MPM, Level);
       });
 
@@ -641,14 +709,14 @@ static void registerPasses(PassBuilder &PB, bool augment) {
     ModulePassManager Prefix;
     addCanonicalPrefix(Prefix, Level);
     ModulePassManager Sites;
-    Sites.addPass(OptimizePass());
+    Sites.addPass(PoseidonNewPM());
     // Nothing later in the pipeline folds the outlined site bodies and the
     // materialized clones back into their kernels.
     Sites.addPass(AlwaysInlinerPass());
-    MPM.addPass(SiteGatePass(std::move(Prefix), std::move(Sites)));
+    MPM.addPass(SiteGateNewPM(std::move(Prefix), std::move(Sites)));
   };
   PassBuilder *PBp = &PB;
-  // DeferredSitePass precedes FinalizePass so that FinalizePass's check for
+  // DeferredSiteNewPM precedes FinalizeNewPM so that FinalizeNewPM's check for
   // unlowered requests sees the second Enzyme run of a deferred site. The
   // module as written is compiled with the default pipeline of the phase the
   // module is in: a compile from source, also one that writes LTO bitcode. An
@@ -658,8 +726,8 @@ static void registerPasses(PassBuilder &PB, bool augment) {
     const bool fromSource = Phase == ThinOrFullLTOPhase::None ||
                             Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
                             Phase == ThinOrFullLTOPhase::FullLTOPreLink;
-    MPM.addPass(DeferredSitePass(PBp, Level, Phase));
-    MPM.addPass(FinalizePass(fromSource ? PBp : nullptr, Level, Phase));
+    MPM.addPass(DeferredSiteNewPM(PBp, Level, Phase));
+    MPM.addPass(FinalizeNewPM(fromSource ? PBp : nullptr, Level, Phase));
   };
 
   PB.registerOptimizerEarlyEPCallback(

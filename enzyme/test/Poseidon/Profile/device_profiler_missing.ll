@@ -2,9 +2,9 @@
 ; for that GPU, naming what it lacks; a module without a probe compiles.
 ; UNSUPPORTED: nvptx-device-profiler && amdgpu-device-profiler
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: %if !nvptx-device-profiler %{ not %opt %t/nvptx.ll %newLoadEnzyme -passes=poseidon-finalize -poseidon-profile-generate -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=NVPTX --implicit-check-not=PLEASE %s %}
-; RUN: %if !nvptx-device-profiler %{ %opt %t/nvptx_noprobe.ll %newLoadEnzyme -passes=poseidon-finalize -poseidon-profile-generate -poseidon-cache=%t/c -disable-output %}
-; RUN: %if !amdgpu-device-profiler %{ not %opt %t/amdgpu.ll %newLoadEnzyme -passes=poseidon-finalize -poseidon-profile-generate -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=AMDGPU --implicit-check-not=PLEASE %s %}
+; RUN: %if !nvptx-device-profiler %{ not %opt %t/nvptx.ll %newLoadEnzyme -passes="poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=NVPTX --implicit-check-not=PLEASE %s %}
+; RUN: %if !nvptx-device-profiler %{ %opt %t/nvptx_noprobe.ll %newLoadEnzyme -passes="poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/c -disable-output %}
+; RUN: %if !amdgpu-device-profiler %{ not %opt %t/amdgpu.ll %newLoadEnzyme -passes="poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=AMDGPU --implicit-check-not=PLEASE %s %}
 
 ; NVPTX: error: {{.*}}k{{.*}}Poseidon: this build of Poseidon has no NVPTX device profiler
 ; AMDGPU: error: {{.*}}k{{.*}}Poseidon: this build of Poseidon has no AMDGPU device profiler

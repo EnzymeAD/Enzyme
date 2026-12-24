@@ -1,4 +1,4 @@
-// DEFINE: %{expand} = %opt %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-expansion-match%shlibext -passes=apply-expansion -S
+// DEFINE: %{expand} = %opt %newLoadEnzyme -load-pass-plugin=%poseidon_test_programs/poseidon-test-expansion-match%shlibext -passes="apply-expansion" -S
 // DEFINE: %{harness} = %clang++ -std=c++17 -O2 -ffp-contract=off -I%S/../../Inputs/expansion_match %t/harness.cpp
 // RUN: rm -rf %t && split-file %s %t
 // RUN: sed -e 's/^\(define .*)\) {$/\1 #0 {/' -e '$a attributes #0 = { "unsafe-fp-math"="true" "no-nans-fp-math"="true" "no-infs-fp-math"="true" "approx-func-fp-math"="true" "no-signed-zeros-fp-math"="true" }' %t/fast.ll > %t/fast_attributes.ll

@@ -3,8 +3,8 @@
 ; unless -poseidon-threads asks for more (0: every hardware thread).
 ; RUN: %opt %newLoadEnzyme -help | FileCheck %s
 ; RUN: %opt %newLoadEnzyme -help-hidden | FileCheck --check-prefix=HIDDEN %s
-; RUN: %opt %s %newLoadEnzyme -passes=verify --print-all-options -disable-output | FileCheck --check-prefix=THREADS %s
-; RUN: %opt %s %newLoadEnzyme -passes=verify -poseidon-threads=0 --print-all-options -disable-output | FileCheck --check-prefix=THREADS-ALL %s
+; RUN: %opt %s %newLoadEnzyme -passes="verify" --print-all-options -disable-output | FileCheck --check-prefix=THREADS %s
+; RUN: %opt %s %newLoadEnzyme -passes="verify" -poseidon-threads=0 --print-all-options -disable-output | FileCheck --check-prefix=THREADS-ALL %s
 
 ; CHECK-LABEL: Poseidon options:
 ; CHECK-NOT: -poseidon-{{[a-z-]+}}

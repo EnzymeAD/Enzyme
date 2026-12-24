@@ -15,7 +15,7 @@
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/fused_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/two_store_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/unmapped_body.fpprofile
-; RUN: %opt %s %newLoadEnzyme -passes=poseidon,poseidon-finalize -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cache=%t/c -poseidon-compilation-id=layout \
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cache=%t/c -poseidon-compilation-id=layout \
 ; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-tau=1e-12 -poseidon-print -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv \
 ; RUN:   -S -o %t/out.ll 2> %t/err
 ; RUN: FileCheck %s < %t/err
@@ -25,7 +25,7 @@
 ; RUN: cat %t/c/launches_*.json | FileCheck --check-prefix=DESC %s
 ; RUN: not grep -E '%{refused}' %t/c/launches_*.json
 ; RUN: FileCheck --check-prefix=FISSION %s < %t/out.ll
-; RUN: %opt %s %newLoadEnzyme -passes=poseidon,poseidon-finalize -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cache=%t/q -poseidon-compilation-id=layout \
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cache=%t/q -poseidon-compilation-id=layout \
 ; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-tau=1e-12 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv \
 ; RUN:   -S -o %t/quiet.ll 2> %t/quiet.err
 ; RUN: diff %t/out.ll %t/quiet.ll
