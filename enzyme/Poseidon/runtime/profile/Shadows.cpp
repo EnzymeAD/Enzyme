@@ -13,7 +13,7 @@
 // The host has no cuMemGetAddressRange, so this runtime keeps the extents
 // itself: every heap allocation of the process (malloc and its family are
 // replaced here), and the globals and stack objects the instrumented
-// translation units register.
+// translation units register. It uses the C library only.
 //
 //===----------------------------------------------------------------------===//
 
@@ -21,16 +21,18 @@
 #include "ProfileFormat.h"
 #include "ShadowTable.h"
 
+#include <algorithm>
+#include <alloca.h>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
-#include <mutex>
-#include <new>
+#include <pthread.h>
+#include <search.h>
 #include <unistd.h>
-#include <vector>
+
+using namespace poseidon;
 
 // Defined by every translation unit that has a host site: without one the
 // hooks below pass straight through.
@@ -47,21 +49,12 @@ struct Extent {
   }
 };
 
-struct Registry {
-  std::mutex lock;
-  std::map<uintptr_t, size_t> heap;
-  std::map<uintptr_t, size_t> globals;
-};
-
 } // namespace
 
-// Never destroyed: allocations are freed during exit, after static destructors
-// would have run.
-static Registry &registry() {
-  alignas(Registry) static unsigned char storage[sizeof(Registry)];
-  static Registry *r = new (storage) Registry();
-  return *r;
-}
+// The heap allocations and globals of the process: a tree (tsearch) of extents,
+// none of which overlap.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static void *extents = nullptr;
 
 // Set while the registry itself allocates, so that its own nodes are not
 // recorded through the hooks below.
@@ -69,57 +62,75 @@ static __thread bool inRegistry __attribute__((tls_model("initial-exec")));
 
 // The stack objects the calls in flight on this thread were passed, innermost
 // last.
-static __thread std::vector<Extent> *stackArrays
+static __thread Array<Extent> stackArrays
     __attribute__((tls_model("initial-exec")));
 
-static bool findIn(const std::map<uintptr_t, size_t> &m, uintptr_t a,
-                   Extent &out) {
-  auto it = m.upper_bound(a);
-  if (it == m.begin())
-    return false;
-  --it;
-  Extent e{it->first, it->second};
-  if (!e.contains(a))
-    return false;
-  out = e;
-  return true;
+static int byBase(const void *a, const void *b) {
+  const uintptr_t x = ((const Extent *)a)->base, y = ((const Extent *)b)->base;
+  return x < y ? -1 : x > y;
+}
+
+// As byBase, but an extent that holds the address `a` equals it.
+static int holds(const void *a, const void *extent) {
+  return ((const Extent *)extent)->contains(((const Extent *)a)->base)
+             ? 0
+             : byBase(a, extent);
 }
 
 static bool findExtent(const void *p, Extent &out) {
-  uintptr_t a = (uintptr_t)p;
-  if (stackArrays)
-    for (auto it = stackArrays->rbegin(); it != stackArrays->rend(); ++it)
-      if (it->contains(a)) {
-        out = *it;
-        return true;
-      }
-  Registry &r = registry();
-  std::lock_guard<std::mutex> g(r.lock);
-  return findIn(r.globals, a, out) || findIn(r.heap, a, out);
+  const Extent key{(uintptr_t)p, 0};
+  for (const Extent *e = stackArrays.end(); e-- != stackArrays.begin();)
+    if (e->contains(key.base)) {
+      out = *e;
+      return true;
+    }
+  Guard guard(lock);
+  void *found = tfind(&key, &extents, holds);
+  if (found)
+    out = **(Extent **)found;
+  return found;
 }
 
-static void noteHeap(void *p, size_t bytes) {
+static void note(void *p, size_t bytes) {
   if (!p || inRegistry || !&__poseidon_host_sites_present)
     return;
   inRegistry = true;
+  auto *e = (Extent *)malloc(sizeof(Extent));
+  if (!e)
+    profileFail("out of memory.");
+  *e = {(uintptr_t)p, bytes};
   {
-    Registry &r = registry();
-    std::lock_guard<std::mutex> g(r.lock);
-    r.heap[(uintptr_t)p] = bytes;
+    Guard guard(lock);
+    auto **at = (Extent **)tsearch(e, &extents, byBase);
+    if (!at)
+      profileFail("out of memory.");
+    if (*at != e) {
+      **at = *e;
+      free(e);
+    }
   }
   inRegistry = false;
 }
 
-static void forgetHeap(void *p) {
+// Returns the size the extent at `p` had, 0 for none.
+static size_t forget(void *p) {
   if (!p || inRegistry || !&__poseidon_host_sites_present)
-    return;
+    return 0;
   inRegistry = true;
+  Extent key{(uintptr_t)p, 0};
+  Extent *e = nullptr;
   {
-    Registry &r = registry();
-    std::lock_guard<std::mutex> g(r.lock);
-    r.heap.erase((uintptr_t)p);
+    Guard guard(lock);
+    if (void *found = tfind(&key, &extents, byBase)) {
+      e = *(Extent **)found;
+      tdelete(e, &extents, byBase);
+    }
   }
+  if (e)
+    key = *e;
+  free(e);
   inRegistry = false;
+  return key.bytes;
 }
 
 // A profiling run that runs out of memory says so once, before whatever the
@@ -149,7 +160,7 @@ void *malloc(size_t bytes) {
   void *p = __libc_malloc(bytes);
   if (!p)
     noteFailure(bytes);
-  noteHeap(p, bytes);
+  note(p, bytes);
   return p;
 }
 
@@ -157,22 +168,24 @@ void *calloc(size_t n, size_t size) {
   void *p = __libc_calloc(n, size);
   if (!p)
     noteFailure(n * size);
-  noteHeap(p, n * size);
+  note(p, n * size);
   return p;
 }
 
 void *realloc(void *old, size_t bytes) {
+  // Forgotten first: once freed, the block can be another thread's.
+  const size_t was = forget(old);
   void *p = __libc_realloc(old, bytes);
-  if (p || bytes == 0)
-    forgetHeap(old);
-  else
+  if (!p && bytes) {
     noteFailure(bytes);
-  noteHeap(p, bytes);
+    note(old, was);
+  }
+  note(p, bytes);
   return p;
 }
 
 void free(void *p) {
-  forgetHeap(p);
+  forget(p);
   __libc_free(p);
 }
 
@@ -180,7 +193,7 @@ void *memalign(size_t align, size_t bytes) {
   void *p = __libc_memalign(align, bytes);
   if (!p)
     noteFailure(bytes);
-  noteHeap(p, bytes);
+  note(p, bytes);
   return p;
 }
 
@@ -196,7 +209,7 @@ int posix_memalign(void **out, size_t align, size_t bytes) {
     noteFailure(bytes);
     return ENOMEM;
   }
-  noteHeap(p, bytes);
+  note(p, bytes);
   *out = p;
   return 0;
 }
@@ -212,32 +225,25 @@ struct HostShadowOps {
   static void *allocZeroed(size_t bytes, const char *site, void *) {
     void *p = calloc(bytes ? bytes : 1, 1);
     if (!p)
-      poseidon::fatal("cannot allocate a %zu-byte shadow for %s.", bytes, site);
+      fatal("cannot allocate a %zu-byte shadow for %s.", bytes, site);
     return p;
   }
   static void free(void *p) { ::free(p); }
-  static void freeAtExit(void *p) { ::free(p); }
   template <typename T> static void fillSeed(T *p, size_t n, void *) {
     for (size_t i = 0; i < n; ++i)
-      p[i] = T(poseidon::outputSeed(i));
+      p[i] = T(outputSeed(i));
   }
 };
 } // namespace
 
 extern "C" void POSEIDON_STACK_PUSH(void *base, uint64_t bytes) {
-  if (!stackArrays) {
-    inRegistry = true;
-    stackArrays = new std::vector<Extent>();
-    inRegistry = false;
-  }
   inRegistry = true;
-  stackArrays->push_back({(uintptr_t)base, (size_t)bytes});
+  stackArrays.push({(uintptr_t)base, (size_t)bytes});
   inRegistry = false;
 }
 
 extern "C" void POSEIDON_STACK_POP(uint32_t n) {
-  if (stackArrays)
-    stackArrays->resize(stackArrays->size() > n ? stackArrays->size() - n : 0);
+  stackArrays.size -= std::min<size_t>(n, stackArrays.size);
 }
 
 extern "C" void POSEIDON_REGISTER_GLOBALS(const void *table, uint64_t n) {
@@ -246,14 +252,8 @@ extern "C" void POSEIDON_REGISTER_GLOBALS(const void *table, uint64_t n) {
     uint64_t bytes;
   };
   const Entry *e = (const Entry *)table;
-  inRegistry = true;
-  {
-    Registry &r = registry();
-    std::lock_guard<std::mutex> g(r.lock);
-    for (uint64_t i = 0; i < n; ++i)
-      r.globals[(uintptr_t)e[i].p] = e[i].bytes;
-  }
-  inRegistry = false;
+  for (uint64_t i = 0; i < n; ++i)
+    note(e[i].p, e[i].bytes);
 }
 
 // One call of a host site: the shadow of each pointer argument (ShadowTable).
@@ -262,14 +262,15 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
                                       const int *seedWidth,
                                       const char *const *paramName,
                                       void **out) {
-  using Shadows = poseidon::ShadowTable<HostShadowOps>;
-  std::vector<Shadows::Pointer> at((size_t)nptr);
+  using Shadows = ShadowTable<HostShadowOps>;
+  auto *at = (Shadows::Pointer *)alloca(nptr * sizeof(Shadows::Pointer));
   for (int k = 0; k < nptr; ++k) {
+    at[k] = {};
     if (!ptrs[k])
       continue;
     Extent ext{0, 0};
     if (!findExtent(ptrs[k], ext))
-      poseidon::fatal(
+      fatal(
           "argument %d%s%s%s of %s points to %p, which the profiler did not "
           "see allocated. It sizes a site's shadows from heap allocations, and "
           "from the globals and the stack objects passed directly to a call in "
@@ -281,5 +282,5 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           paramName[k][0] ? "')" : "", fn, ptrs[k]);
     at[k] = {ext.base, ext.bytes, (uintptr_t)ptrs[k] - ext.base, seedWidth[k]};
   }
-  Shadows::get().shadowsOf(at.data(), at.size(), site, fn, nullptr, out);
+  Shadows::get().shadowsOf(at, (size_t)nptr, site, fn, nullptr, out);
 }

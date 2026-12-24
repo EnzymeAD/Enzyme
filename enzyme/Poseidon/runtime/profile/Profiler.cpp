@@ -5,64 +5,52 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+//
+// What a profiling run records of its sites and writes at exit. It uses the C
+// library only, and what it holds is
+// constant initialized and never destroyed: sites register from constructors
+// that may run before its own, and are read by an exit handler that may run
+// after any destructor.
+//
+//===----------------------------------------------------------------------===//
 
 #include "DeviceProfiler.h"
 #include "ProfileFormat.h"
-#include "poseidon/poseidon.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
-#include <fstream>
-#include <iterator>
-#include <limits>
-#include <map>
-#include <memory>
-#include <mutex>
-#include <set>
-#include <sstream>
-#include <string>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 
-class ProfileInfo : public poseidon::ProfileRecord {
-public:
-  ProfileInfo()
-      : ProfileRecord{std::numeric_limits<double>::max(),
-                      std::numeric_limits<double>::lowest(),
-                      0.0,
-                      0.0,
-                      0.0,
-                      0.0,
-                      0.0,
-                      0,
-                      {},
-                      {},
-                      {}} {}
+using namespace poseidon;
 
-  void updateValue(double value, const double *operands, size_t numOperands) {
+namespace {
+
+struct Instruction : ProfileRecord {
+  bool recorded = false;
+
+  void updateValue(double value, const double *values, size_t count) {
+    recorded = true;
     ++exec;
 
-    if (minOperands.empty()) {
-      minOperands.resize(numOperands, std::numeric_limits<double>::max());
-      maxOperands.resize(numOperands, std::numeric_limits<double>::lowest());
-      minMagOperands.resize(numOperands, 0.0);
+    if (!numOperands && count) {
+      operands = (Operand *)malloc(count * sizeof(Operand));
+      if (!operands)
+        profileFail("out of memory.");
+      numOperands = count;
+      std::fill_n(operands, count, Operand());
     }
-    for (size_t i = 0; i < numOperands; ++i) {
-      double op = operands[i];
+    for (size_t i = 0; i < count; ++i) {
+      double op = values[i];
       if (std::isnan(op))
         continue;
-      minOperands[i] = std::min(minOperands[i], op);
-      maxOperands[i] = std::max(maxOperands[i], op);
+      Operand &o = operands[i];
+      o.min = std::min(o.min, op);
+      o.max = std::max(o.max, op);
       if (op != 0.0)
-        minMagOperands[i] = minMagOperands[i] == 0.0
-                                ? std::fabs(op)
-                                : std::min(minMagOperands[i], std::fabs(op));
+        o.minMag =
+            o.minMag == 0.0 ? std::fabs(op) : std::min(o.minMag, std::fabs(op));
     }
 
     if (!std::isnan(value)) {
@@ -72,6 +60,7 @@ public:
   }
 
   void updateGradient(double value, double grad) {
+    recorded = true;
     if (!std::isnan(grad) && !std::isnan(value) && !std::isinf(grad) &&
         !std::isinf(value)) {
       sumGrad += grad;
@@ -83,121 +72,109 @@ public:
   }
 };
 
-using namespace poseidon;
+struct Site {
+  Site *next = nullptr;
+  const char *name = nullptr;
+  // The static data its compile registered; null for none.
+  const char *header = nullptr;
+  // By slot index, the order the records are written in: the profile's bytes
+  // key the site's cached DP table.
+  Array<Instruction> instructions;
+  // Whether this file, or the device profiler of this process, wrote its
+  // profile.
+  bool written = false, writtenByDevice = false;
+};
 
-// Compile-time static data of each site, registered before main. Built on
-// first use, as a namespace-scope map could be constructed after the
-// constructor that registers into it runs, and never destroyed, as the exit
-// handler that reads it can run after a destructor registered later.
-static std::unordered_map<std::string, std::string> &staticHeaders() {
-  static auto *m = new std::unordered_map<std::string, std::string>();
-  return *m;
-}
+// A site whose condition number may be measured.
+struct KappaSite {
+  int id;
+  char *path;
+};
 
-// The declared quantity of interest, latest value wins. Never destroyed: it is
-// first set in main, after the exit handler that reads it was registered.
-static std::string &metricName() {
-  static auto *n = new std::string();
-  return *n;
-}
-static double g_metricValue = 0.0;
-static bool g_metricSet = false;
+} // namespace
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+// The one used last first.
+static Site *sites = nullptr;
+
+static const char *outputDir = nullptr;
+
+// The declared quantity of interest, latest value wins; no name for none.
+static char *metricName = nullptr;
+static double metricValue = 0.0;
 
 // A run of the condition-number measurement: its parent reads back only the
 // metric, so it records and writes nothing else.
-static bool g_metricOnly = false;
+static bool metricOnly = false;
 
 // The site this kappa run perturbs and by how much.
-static KappaPerturbation g_kappa;
+static KappaPerturbation kappa;
 
-// The file names of the profiles this process wrote, the sites of this run
-// the condition-number measurement may perturb. Never destroyed: the exit
-// handler that reads it is registered before it is first used.
-static std::set<std::string> &writtenThisRun() {
-  static auto *s = new std::set<std::string>();
-  return *s;
+// The command line, quoted for a POSIX shell, that the notice tells the user to
+// run again.
+static char *command = nullptr;
+
+static char *copyOf(const char *text) {
+  char *copy = strdup(text);
+  if (!copy)
+    profileFail("out of memory.");
+  return copy;
 }
 
-class FunctionProfile {
-private:
-  std::string functionName;
-  // By slot index, the order the records are written in: the profile's bytes
-  // key the site's cached DP table.
-  std::map<size_t, ProfileInfo> profileInfo;
-  static std::string dir;
-
-public:
-  FunctionProfile(const std::string &funcName) : functionName(funcName) {}
-
-  static void setOutputDir(const std::string &dir_) { dir = dir_; }
-
-  static const std::string &outputDir() { return dir; }
-
-  std::string getOutputPath() const {
-    return dir + "/" + profileFileName(functionName);
+// The site `name`, made on its first use. Called with the lock held.
+static Site &siteNamed(const char *name) {
+  Site **at = &sites;
+  while (*at && strcmp((*at)->name, name))
+    at = &(*at)->next;
+  Site *site = *at;
+  if (site) {
+    *at = site->next;
+  } else {
+    site = (Site *)malloc(sizeof(Site));
+    if (!site)
+      profileFail("out of memory.");
+    *site = Site();
+    site->name = copyOf(name);
   }
-
-  void updateValue(size_t idx, double res, size_t numOperands,
-                   const double *operands) {
-    auto it = profileInfo.try_emplace(idx).first;
-    it->second.updateValue(res, operands, numOperands);
-  }
-
-  void updateGradient(size_t idx, double value, double grad) {
-    auto it = profileInfo.try_emplace(idx).first;
-    it->second.updateGradient(value, grad);
-  }
-
-  void write() const {
-    profileMkdirP(dir);
-    std::ostringstream out;
-    auto hdr = staticHeaders().find(functionName);
-    if (hdr != staticHeaders().end())
-      out << hdr->second;
-    // Lets profile use tell a site this run never executed from one the
-    // profiled program did not contain, which leaves no file at all.
-    if (profileInfo.empty())
-      out << kProfileNeverExecuted << "\n";
-
-    for (const auto &[slot, info] : profileInfo)
-      writeProfileRecord(out, slot, info);
-
-    out << "\n";
-    profileWriteFile(getOutputPath(), out.str(), functionName.c_str());
-    writtenThisRun().insert(profileFileName(functionName));
-  }
-};
-
-std::string FunctionProfile::dir;
-
-static std::unordered_map<std::string, std::unique_ptr<FunctionProfile>>
-    profilerRegistry;
-static std::mutex registryMutex;
-
-// The profiler of the function funcName, created on its first record. Called
-// with registryMutex held.
-static FunctionProfile &profilerFor(const char *funcName) {
-  std::unique_ptr<FunctionProfile> &p = profilerRegistry[funcName];
-  if (!p)
-    p = std::make_unique<FunctionProfile>(funcName);
-  return *p;
+  site->next = sites;
+  sites = site;
+  return *site;
 }
 
-// The registered sites whose profile the device profiler of this process
-// wrote. Never destroyed: that writer first uses it during exit, and a
-// destructor registered then would run before this file's exit handler reads
-// it.
-static std::set<std::string> &writtenElsewhere() {
-  static auto *s = new std::set<std::string>();
-  return *s;
+// The instruction at `slot` of the site `name`.
+static Instruction &instructionAt(const char *name, size_t slot) {
+  Array<Instruction> &all = siteNamed(name).instructions;
+  while (all.size <= slot)
+    all.push(Instruction());
+  return all.data[slot];
+}
+
+static Text profilePath(const Site &site) {
+  return Text("%s/%s%s", outputDir, site.name, kProfileFileSuffix);
+}
+
+static void writeSite(Site &site) {
+  ProfileOutput out(profilePath(site), site.name);
+  if (site.header)
+    fputs(site.header, out);
+  // Lets profile use tell a site this run never executed from one the
+  // profiled program did not contain, which leaves no file at all.
+  if (!site.instructions.size)
+    fprintf(out, "%s\n", kProfileNeverExecuted);
+  for (size_t slot = 0; slot < site.instructions.size; ++slot)
+    if (site.instructions.data[slot].recorded)
+      writeProfileRecord(out, slot, site.instructions.data[slot]);
+  fputc('\n', out);
+  site.written = true;
 }
 
 static void writeMetric() {
-  if (!g_metricSet)
+  if (!metricName)
     return;
-  const std::string &dir = FunctionProfile::outputDir();
-  profileMkdirP(dir);
-  profileWriteMetric(dir, metricName(), g_metricValue);
+  ProfileOutput out(Text("%s/%s", outputDir, kProfileMetricFile),
+                    "the declared quantity of interest");
+  fprintf(out, "%s %.17g\n", metricName, metricValue);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,188 +194,151 @@ static void writeMetric() {
 //            POSEIDON_KAPPA_EPS and records the metric alone.
 // ---------------------------------------------------------------------------
 
-static std::vector<std::string> &kappaArgv() {
-  static std::vector<std::string> a;
-  return a;
-}
-
-// Captured before main so that a workload which rewrites its own argv (MPI
-// launchers do) is named with the arguments it was given.
-static void captureKappaArgv() {
-  std::ifstream in("/proc/self/cmdline", std::ios::binary);
-  if (!in.is_open())
-    return;
-  std::string all((std::istreambuf_iterator<char>(in)),
-                  std::istreambuf_iterator<char>());
-  size_t at = 0;
-  while (at < all.size()) {
-    size_t end = all.find('\0', at);
-    if (end == std::string::npos)
-      end = all.size();
-    kappaArgv().push_back(all.substr(at, end - at));
-    at = end + 1;
-  }
-}
-
-// The command line, quoted for a POSIX shell, that the notice tells the user to
-// run again.
-static std::string kappaCommand() {
-  std::string cmd;
-  for (const std::string &a : kappaArgv()) {
-    if (!cmd.empty())
-      cmd += ' ';
-    if (!a.empty() &&
-        a.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
-                            "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                            "0123456789@%_+=:,./-") == std::string::npos) {
-      cmd += a;
-      continue;
+static char *quotedCommandLine() {
+  char *text = nullptr, *arg = nullptr;
+  size_t size = 0, capacity = 0;
+  FILE *out = open_memstream(&text, &size);
+  if (!out)
+    profileFail("out of memory.");
+  if (FILE *in = fopen("/proc/self/cmdline", "r")) {
+    for (const char *space = ""; getdelim(&arg, &capacity, '\0', in) > 0;
+         space = " ") {
+      fputs(space, out);
+      if (*arg && !arg[strspn(arg, "abcdefghijklmnopqrstuvwxyz"
+                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                   "0123456789@%_+=:,./-")]) {
+        fputs(arg, out);
+        continue;
+      }
+      fputc('\'', out);
+      for (const char *c = arg; *c; ++c)
+        if (*c == '\'')
+          fputs("'\\''", out);
+        else
+          fputc(*c, out);
+      fputc('\'', out);
     }
-    cmd += '\'';
-    for (char c : a)
-      cmd += c == '\'' ? std::string("'\\''") : std::string(1, c);
-    cmd += '\'';
+    free(arg);
+    fclose(in);
   }
-  return cmd;
+  fclose(out);
+  return text;
 }
 
-// The sites this run wrote and executed, by site id, with their profile paths:
-// a profile this run did not write is another program's, and a site this run
+// The sites this run wrote and executed, in the order of their site ids: a
+// profile this run did not write is another program's, and a site this run
 // never executed cannot move the metric (perturbing it would cost a run of the
-// workload per ladder step).
-static std::map<int, std::string> kappaSites(const std::string &pdir) {
-  // The device profiler's profiles are this run's too.
-  for (const std::string &name : writtenElsewhere())
-    writtenThisRun().insert(profileFileName(name));
-  std::map<int, std::string> sites;
-  DIR *d = opendir(pdir.c_str());
-  if (!d)
-    return sites;
-  std::vector<std::string> names;
-  while (struct dirent *e = readdir(d))
-    names.push_back(e->d_name);
-  closedir(d);
-  std::sort(names.begin(), names.end());
-  const std::string siteIdFormat =
-      std::string(" ") + kProfileKeySiteId + " = %d";
-  for (const std::string &n : names) {
-    if (!writtenThisRun().count(n))
+// workload per ladder step). Of two sites of one id, the first by path.
+static Array<KappaSite> kappaSites() {
+  const Text idFormat(" %s = %%d", kProfileKeySiteId);
+  Array<KappaSite> found;
+  for (const Site *site = sites; site; site = site->next) {
+    if (!site->written && !site->writtenByDevice)
       continue;
-    std::ifstream in(pdir + "/" + n);
-    std::string line;
+    const Text path = profilePath(*site);
     int id = -1;
     bool executed = true;
-    while (std::getline(in, line)) {
+    profileReadLines(path, [&](const char *line) {
       if (profileIsSlotLine(line))
-        break;
-      executed &= line != kProfileNeverExecuted;
-      std::sscanf(line.c_str(), siteIdFormat.c_str(), &id);
-    }
+        return false;
+      executed &= strcmp(line, kProfileNeverExecuted) != 0;
+      sscanf(line, idFormat, &id);
+      return true;
+    });
     if (id >= 0 && executed)
-      sites.emplace(id, pdir + "/" + n);
+      found.push({id, copyOf(path)});
   }
-  return sites;
+  if (!found.size)
+    return found;
+  qsort(found.data, found.size, sizeof(KappaSite),
+        [](const void *l, const void *r) {
+          const auto &a = *(const KappaSite *)l, &b = *(const KappaSite *)r;
+          return a.id != b.id ? (a.id < b.id ? -1 : 1) : strcmp(a.path, b.path);
+        });
+  found.size = std::unique(found.begin(), found.end(),
+                           [](const KappaSite &a, const KappaSite &b) {
+                             return a.id == b.id;
+                           }) -
+               found.begin();
+  return found;
 }
 
 // At exit of a profiling run that declared a metric and executed two sites or
 // more: what POSEIDON_KAPPA asks of it (above).
 static void answerKappaRequest() {
+  if (metricOnly || !metricName)
+    return;
+  const Array<KappaSite> measured = kappaSites();
+  if (measured.size < 2)
+    return;
   const char *request = getenv("POSEIDON_KAPPA");
-  if (profileIsKappaChild() || !g_metricSet)
-    return;
-  const std::string &dir = FunctionProfile::outputDir();
-  const std::map<int, std::string> sites = kappaSites(dir);
-  if (sites.size() < 2)
-    return;
   if (request && !strcmp(request, "0")) {
     report("metric \"%s\" was declared and its condition numbers at %zu "
            "sites are not measured (POSEIDON_KAPPA=0): each site is solved "
            "against its own target",
-           metricName().c_str(), sites.size());
+           metricName, measured.size);
     return;
   }
   // Until a measurement replaces it, so that profile use can tell a declared
   // metric left unmeasured from none.
-  for (const auto &kv : sites)
-    profileReplaceKappa(kv.second, {std::string(kProfileKeyKappaMark) + " = " +
-                                    kProfileKappaUnmeasured});
+  const Text mark("%s = %s\n", kProfileKeyKappaMark, kProfileKappaUnmeasured);
+  for (const KappaSite &site : measured)
+    profileReplaceKappa(site.path, mark);
   if (const char *list = getenv("POSEIDON_KAPPA_SITES")) {
-    profileWriteKappaSites(list, {dir, sites});
+    ProfileOutput out(list, "the sites to measure");
+    fprintf(out, "%s\n", outputDir);
+    for (const KappaSite &site : measured)
+      fprintf(out, "%d %s\n", site.id, site.path);
     return;
   }
-  const std::vector<double> ladder = profileKappaLadder();
+  size_t steps = 0;
+  profileKappaLadder([&](double) { ++steps; });
   report("metric \"%s\" was declared but its condition numbers at %zu sites "
          "were not measured, and profile use needs them (POSEIDON_KAPPA=0 on "
          "this run solves each site against its own target instead); "
          "measuring takes %zu more runs of this program: poseidon-kappa -- %s",
-         metricName().c_str(), sites.size(), 1 + sites.size() * ladder.size(),
-         kappaCommand().c_str());
+         metricName, measured.size, 1 + measured.size * steps, command);
 }
 
 // Whether the profile at `path` holds a record, which only a run that executed
 // its site writes: a line that is a slot index.
-static bool holdsRecords(const std::string &path) {
-  std::ifstream in(path);
-  std::string line;
-  while (std::getline(in, line))
-    if (profileIsSlotLine(line))
-      return true;
-  return false;
+static bool holdsRecords(const char *path) {
+  bool found = false;
+  profileReadLines(path, [&](const char *line) {
+    found = profileIsSlotLine(line);
+    return !found;
+  });
+  return found;
 }
 
-// A site that logged nothing has no profiler; it is written from its
-// registered header alone, unless the directory already holds a profile of
-// its executions, which another program sharing the site and the directory
-// wrote. The device profiler's exit handler may run before or after this one:
-// before, the kernels it wrote are skipped here; after, it replaces what was
-// written here for them.
-static void writeAllProfiles() {
-  if (g_metricOnly) {
-    writeMetric();
+// A site that logged nothing is written from its registered header alone,
+// unless the directory already holds a profile of its executions, which
+// another program sharing the site and the directory wrote. The device
+// profiler's exit handler may run before or after this one: before, the
+// kernels it wrote are skipped here; after, it replaces what was written here
+// for them.
+static void writeProfilesAtExit() {
+  Guard guard(lock);
+  if (!metricOnly && !sites)
     return;
-  }
-  for (auto &pair : profilerRegistry)
-    pair.second->write();
-  for (const auto &pair : staticHeaders())
-    if (!profilerRegistry.count(pair.first) &&
-        !writtenElsewhere().count(pair.first)) {
-      FunctionProfile neverExecuted(pair.first);
-      if (!holdsRecords(neverExecuted.getOutputPath()))
-        neverExecuted.write();
-    }
+  profileMkdirP(outputDir);
+  if (!metricOnly)
+    for (Site *site = sites; site; site = site->next)
+      if (site->instructions.size || (site->header && !site->writtenByDevice &&
+                                      !holdsRecords(profilePath(*site))))
+        writeSite(*site);
   writeMetric();
-}
-
-// Whether this program was built for profile generation: a site registered
-// here, or the device profiler wrote a profile. A profile-use build links this
-// runtime for poseidon_metric and has none.
-static bool profilesSites() {
-  return !staticHeaders().empty() || !profilerRegistry.empty() ||
-         !writtenElsewhere().empty();
-}
-
-static void writeAllProfilesAtExit() {
-  std::lock_guard<std::mutex> lock(registryMutex);
-  if (!g_metricOnly && !profilesSites())
-    return;
-  writeAllProfiles();
-  profilerRegistry.clear();
   answerKappaRequest();
 }
 
-static int registerProfiler() {
-  g_metricOnly = profileIsKappaChild();
-  g_kappa = profileKappaPerturbation();
-  FunctionProfile::setOutputDir(profileDirectory());
-
-  captureKappaArgv();
-  std::atexit(writeAllProfilesAtExit);
-
-  return 0;
-}
-
-extern "C" {
-int __poseidon_profile_runtime = registerProfiler();
+// Before main, as a program may rewrite its arguments (MPI launchers do) and
+// its environment.
+__attribute__((constructor)) static void startProfiler() {
+  metricOnly = profileIsKappaChild();
+  kappa = profileKappaPerturbation();
+  outputDir = copyOf(profileDirectory());
+  command = quotedCommandLine();
+  atexit(writeProfilesAtExit);
 }
 
 // An entry called with a null name would drop what the name keys without a
@@ -410,27 +350,30 @@ static void requireNonNull(const char *p, const char *entry, const char *what) {
 
 extern "C" {
 
+// What the plugin refers to, so that a link takes this file.
+int __poseidon_profile_runtime = 0;
+
 void poseidon_metric(const char *name, double value) {
   requireNonNull(name, "poseidon_metric", "name");
-  std::lock_guard<std::mutex> lock(registryMutex);
-  metricName() = name;
-  g_metricValue = value;
-  g_metricSet = true;
+  Guard guard(lock);
+  free(metricName);
+  metricName = copyOf(name);
+  metricValue = value;
 }
 
 void __poseidon_register_static(const char *funcName, const char *text) {
   requireNonNull(funcName, "__poseidon_register_static", "function name");
   requireNonNull(text, "__poseidon_register_static", "header");
-  std::lock_guard<std::mutex> lock(registryMutex);
-  staticHeaders()[funcName] = text;
+  Guard guard(lock);
+  siteNamed(funcName).header = copyOf(text);
 }
 
 // The kappa run's perturbation of a value of the host site
 // `site` (DeviceProfiler.h poseidonPerturbed); the identity unless this run
 // perturbs that site.
 double __poseidon_perturb(int site, double v) {
-  return site == g_kappa.site && g_kappa.eps != 0.0
-             ? poseidonPerturbed(v, g_kappa.eps)
+  return site == kappa.site && kappa.eps != 0.0
+             ? poseidonPerturbed(v, kappa.eps)
              : v;
 }
 
@@ -440,28 +383,28 @@ float __poseidon_perturbf(int site, float v) {
 
 void __poseidon_profile_written(const char *funcName) {
   requireNonNull(funcName, "__poseidon_profile_written", "function name");
-  std::lock_guard<std::mutex> lock(registryMutex);
-  writtenElsewhere().insert(funcName);
+  Guard guard(lock);
+  siteNamed(funcName).writtenByDevice = true;
 }
 
 void __poseidon_log_grad(const char *funcName, size_t idx, double value,
                          double grad) {
-  if (g_metricOnly)
+  if (metricOnly)
     return;
   requireNonNull(funcName, "__poseidon_log_grad", "function name");
 
-  std::lock_guard<std::mutex> lock(registryMutex);
-  profilerFor(funcName).updateGradient(idx, value, grad);
+  Guard guard(lock);
+  instructionAt(funcName, idx).updateGradient(value, grad);
 }
 
 void __poseidon_log_value(const char *funcName, size_t idx, double res,
                           size_t numOperands, double *operands) {
-  if (g_metricOnly)
+  if (metricOnly)
     return;
   requireNonNull(funcName, "__poseidon_log_value", "function name");
 
-  std::lock_guard<std::mutex> lock(registryMutex);
-  profilerFor(funcName).updateValue(idx, res, numOperands, operands);
+  Guard guard(lock);
+  instructionAt(funcName, idx).updateValue(res, operands, numOperands);
 }
 
 } // extern "C"

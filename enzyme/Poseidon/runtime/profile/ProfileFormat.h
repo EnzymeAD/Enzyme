@@ -12,7 +12,8 @@
 //
 // Also the format both sides spell, the file handling the runtime halves and
 // poseidon-kappa share, and how every runtime reports an error. Free of LLVM:
-// included by the pass, the runtimes and poseidon-kappa.
+// included by the pass, the runtimes and poseidon-kappa. What the host profiler
+// uses of it needs the C library only, as C programs link that profiler.
 //
 // A profile is a header, lines "<key> = <value>", then one record per profiled
 // instruction executed: its slot index alone on a line, then, each on a line
@@ -41,6 +42,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cfloat>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -48,15 +50,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iomanip>
-#include <limits>
-#include <map>
-#include <ostream>
-#include <string>
+#include <locale.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <vector>
 
 namespace poseidon {
 
@@ -111,15 +108,66 @@ profileFail(const char *format, ...) {
 }
 
 //===----------------------------------------------------------------------===//
+// Text, arrays and locks
+//===----------------------------------------------------------------------===//
+
+// What printf writes, as a string that is freed with this object.
+class Text {
+public:
+  __attribute__((format(printf, 2, 3))) explicit Text(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    if (vasprintf(&text, format, args) < 0)
+      profileFail("out of memory.");
+    va_end(args);
+  }
+  Text(const Text &) = delete;
+  Text &operator=(const Text &) = delete;
+  ~Text() { free(text); }
+  operator const char *() const { return text; }
+  char *data() { return text; }
+
+private:
+  char *text;
+};
+
+// An array of trivially copyable elements that grows and is never freed, so
+// that one of static storage outlives every exit handler.
+template <typename T> struct Array {
+  T *data = nullptr;
+  size_t size = 0, capacity = 0;
+
+  T &push(const T &value) {
+    if (size == capacity) {
+      capacity = capacity ? 2 * capacity : 8;
+      data = (T *)realloc((void *)data, capacity * sizeof(T));
+      if (!data)
+        profileFail("out of memory.");
+    }
+    return data[size++] = value;
+  }
+  T *begin() const { return data; }
+  T *end() const { return data + size; }
+};
+
+class Guard {
+public:
+  explicit Guard(pthread_mutex_t &lock) : lock(lock) {
+    pthread_mutex_lock(&lock);
+  }
+  Guard(const Guard &) = delete;
+  Guard &operator=(const Guard &) = delete;
+  ~Guard() { pthread_mutex_unlock(&lock); }
+
+private:
+  pthread_mutex_t &lock;
+};
+
+//===----------------------------------------------------------------------===//
 // Files
 //===----------------------------------------------------------------------===//
 
 inline constexpr char kProfileFileSuffix[] = ".fpprofile";
-
-// The file the profile of the site the compile named `name` is written to.
-inline std::string profileFileName(const std::string &name) {
-  return name + kProfileFileSuffix;
-}
 
 // Header keys.
 inline constexpr char kProfileKeySiteId[] = "SiteId";
@@ -144,35 +192,34 @@ inline constexpr char kProfileNeverExecuted[] = "Executed = 0";
 
 // What a profile records about one instruction.
 struct ProfileRecord {
-  double minRes, maxRes, sumSens, sumGrad, sumAbsGrad, sumSqGrad, sumSqSens;
-  uint64_t exec;
-  std::vector<double> minOperands, maxOperands, minMagOperands;
+  struct Operand {
+    double min = DBL_MAX, max = -DBL_MAX, minMag = 0.0;
+  };
+  double minRes = DBL_MAX, maxRes = -DBL_MAX;
+  double sumSens = 0.0, sumGrad = 0.0, sumAbsGrad = 0.0;
+  double sumSqGrad = 0.0, sumSqSens = 0.0;
+  uint64_t exec = 0;
+  size_t numOperands = 0;
+  Operand *operands = nullptr;
 };
 
-// Whether `line` of a profile starts a record: the slot index alone.
-inline bool profileIsSlotLine(const std::string &line) {
-  return !line.empty() &&
-         line.find_first_not_of("0123456789") == std::string::npos;
+// Whether `line` of a profile, without its newline, starts a record: the slot
+// index alone.
+inline bool profileIsSlotLine(const char *line) {
+  return *line && !line[strspn(line, "0123456789")];
 }
 
 // Writes the record of the instruction at `slot`.
-inline void writeProfileRecord(std::ostream &out, size_t slot,
-                               const ProfileRecord &r) {
-  out << std::scientific
-      << std::setprecision(std::numeric_limits<double>::max_digits10);
-  out << slot << "\n";
-  out << "\tMinRes = " << r.minRes << "\n";
-  out << "\tMaxRes = " << r.maxRes << "\n";
-  out << "\tSumSens = " << r.sumSens << "\n";
-  out << "\tSumGrad = " << r.sumGrad << "\n";
-  out << "\tSumAbsGrad = " << r.sumAbsGrad << "\n";
-  out << "\tSumSqGrad = " << r.sumSqGrad << "\n";
-  out << "\tSumSqSens = " << r.sumSqSens << "\n";
-  out << "\tExec = " << r.exec << "\n";
-  out << "\tNumOperands = " << r.minOperands.size() << "\n";
-  for (size_t i = 0; i < r.minOperands.size(); ++i)
-    out << "\tOperand[" << i << "] = [" << r.minOperands[i] << ", "
-        << r.maxOperands[i] << ", " << r.minMagOperands[i] << "]\n";
+inline void writeProfileRecord(FILE *out, size_t slot, const ProfileRecord &r) {
+  fprintf(out,
+          "%zu\n\tMinRes = %.17e\n\tMaxRes = %.17e\n\tSumSens = %.17e\n"
+          "\tSumGrad = %.17e\n\tSumAbsGrad = %.17e\n\tSumSqGrad = %.17e\n"
+          "\tSumSqSens = %.17e\n\tExec = %llu\n\tNumOperands = %zu\n",
+          slot, r.minRes, r.maxRes, r.sumSens, r.sumGrad, r.sumAbsGrad,
+          r.sumSqGrad, r.sumSqSens, (unsigned long long)r.exec, r.numOperands);
+  for (size_t i = 0; i < r.numOperands; ++i)
+    fprintf(out, "\tOperand[%zu] = [%.17e, %.17e, %.17e]\n", i,
+            r.operands[i].min, r.operands[i].max, r.operands[i].minMag);
 }
 
 // The directory -poseidon-profile-generate=<dir> named, defined by each unit
@@ -181,7 +228,7 @@ extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
 
 // The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
 // the program was built with, else the default.
-inline std::string profileDirectory() {
+inline const char *profileDirectory() {
   if (const char *dir = getenv("POSEIDON_PROFILE_DIR"))
     return dir;
   if (__poseidon_profile_dir)
@@ -198,58 +245,78 @@ inline bool profileIsKappaChild() {
 
 // Creates each missing component of `dir`; a component that cannot be
 // created fails the open of a file in it.
-inline void profileMkdirP(const std::string &dir) {
-  if (dir.empty())
-    return;
-  std::string acc;
-  size_t i = 0;
-  if (dir[0] == '/') {
-    acc = "/";
-    i = 1;
-  }
-  while (i <= dir.size()) {
-    size_t j = dir.find('/', i);
-    if (j == std::string::npos)
-      j = dir.size();
-    if (j > i) {
-      acc += dir.substr(i, j - i);
-      struct stat st = {};
-      if (stat(acc.c_str(), &st) == -1)
-        mkdir(acc.c_str(), 0755);
-      acc += "/";
-    }
-    i = j + 1;
+inline void profileMkdirP(const char *dir) {
+  Text path("%s/", dir);
+  for (char *at = path.data(); (at = strchr(at + 1, '/'));) {
+    *at = '\0';
+    mkdir(path, 0755);
+    *at = '/';
   }
 }
 
 // A profile that cannot be written is a profile the solve will not find, so
 // the run stops. Called with errno from the failed open.
-[[noreturn]] inline void profileOpenFatal(const std::string &path,
+[[noreturn]] inline void profileOpenFatal(const char *path,
                                           const char *funcName) {
+  const char *slash = strrchr(path, '/');
   profileFail("could not open profile file for writing:\n"
               "  %s\n"
               "  (%s; path component is %zu bytes)\n"
               "  function: %s\n"
               "The profile is LOST, and a solve run against this directory "
               "would silently skip the site. Aborting.",
-              path.c_str(), strerror(errno),
-              path.size() - path.find_last_of('/') - 1, funcName);
+              path, strerror(errno), strlen(slash ? slash + 1 : path),
+              funcName);
 }
 
-// Writes `text` to `path` whole or not at all: through a file of this
-// process that replaces `path` by rename, so that processes writing the same
-// profile concurrently (the ranks of an MPI job) leave one of their files, not
-// an interleaving of several. A file that cannot be written stops the run.
-inline void profileWriteFile(const std::string &path, const std::string &text,
-                             const char *what) {
-  const std::string tmp = path + "." + std::to_string(getpid()) + ".tmp";
-  errno = 0;
-  FILE *f = fopen(tmp.c_str(), "w");
-  if (!f)
-    profileOpenFatal(tmp, what);
-  const bool written = fwrite(text.data(), 1, text.size(), f) == text.size();
-  if (fclose(f) != 0 || !written || rename(tmp.c_str(), path.c_str()) != 0)
-    profileOpenFatal(path, what);
+// The file `path`, written whole or not at all: through a file of this process
+// that replaces it by rename once this object goes, so that processes writing
+// the same profile concurrently (the ranks of an MPI job) leave one of their
+// files, not an interleaving of several. A file that cannot be written stops
+// the run. Its numbers are spelled as in C, whatever locale the program set.
+class ProfileOutput {
+public:
+  ProfileOutput(const char *name, const char *what)
+      : path("%s", name), tmp("%s.%d.tmp", name, (int)getpid()), what(what),
+        locale(uselocale(newlocale(LC_ALL_MASK, "C", nullptr))) {
+    errno = 0;
+    file = fopen(tmp, "w");
+    if (!file)
+      profileOpenFatal(tmp, what);
+  }
+  ProfileOutput(const ProfileOutput &) = delete;
+  ProfileOutput &operator=(const ProfileOutput &) = delete;
+  ~ProfileOutput() {
+    const bool written = !ferror(file);
+    if (fclose(file) != 0 || !written || rename(tmp, path) != 0)
+      profileOpenFatal(path, what);
+    uselocale(locale);
+  }
+  operator FILE *() const { return file; }
+
+private:
+  const Text path, tmp;
+  const char *what;
+  const locale_t locale;
+  FILE *file;
+};
+
+// Hands `use` each line of the file `path`, without its newline, until it
+// returns false; whether the file could be read.
+template <typename F> bool profileReadLines(const char *path, F use) {
+  FILE *in = fopen(path, "r");
+  if (!in)
+    return false;
+  char *line = nullptr;
+  size_t capacity = 0;
+  while (getline(&line, &capacity, in) > 0) {
+    line[strcspn(line, "\n")] = '\0';
+    if (!use(line))
+      break;
+  }
+  free(line);
+  fclose(in);
+  return true;
 }
 
 // The environment variable `name` as a strict decimal integer; `dflt` when it
@@ -282,30 +349,29 @@ inline unsigned long long profileEnvPositive(const char *name,
 
 // Replaces the Kappa lines of the profile at `path` with `lines`, kept in the
 // header block the profile-use compile reads before the first slot.
-inline void profileReplaceKappa(const std::string &path,
-                                const std::vector<std::string> &lines) {
-  std::vector<std::string> kept;
-  {
-    std::ifstream in(path);
-    std::string l;
-    while (std::getline(in, l))
-      if (l.compare(0, strlen(kProfileKeyKappa), kProfileKeyKappa) != 0)
-        kept.push_back(l);
-  }
-  size_t at = 0;
-  for (size_t i = 0; i < kept.size(); ++i) {
-    if (profileIsSlotLine(kept[i]))
-      break;
-    at = i + 1;
-    if (kept[i].compare(0, strlen(kProfileKeyCanonicalHash),
-                        kProfileKeyCanonicalHash) == 0)
-      break;
-  }
-  kept.insert(kept.begin() + at, lines.begin(), lines.end());
-  std::string text;
-  for (const std::string &l : kept)
-    text += l + "\n";
-  profileWriteFile(path, text, "the condition number");
+inline void profileReplaceKappa(const char *path, const char *lines) {
+  ProfileOutput out(path, "the condition number");
+  auto starts = [](const char *line, const char *key) {
+    return !strncmp(line, key, strlen(key));
+  };
+  bool placed = false;
+  profileReadLines(path, [&](const char *line) {
+    if (starts(line, kProfileKeyKappa))
+      return true;
+    const bool after = starts(line, kProfileKeyCanonicalHash);
+    if (!placed && !after && profileIsSlotLine(line)) {
+      fputs(lines, out);
+      placed = true;
+    }
+    fprintf(out, "%s\n", line);
+    if (!placed && after) {
+      fputs(lines, out);
+      placed = true;
+    }
+    return true;
+  });
+  if (!placed)
+    fputs(lines, out);
 }
 
 // A positive finite number.
@@ -326,30 +392,23 @@ inline double profileEnvPositiveReal(const char *name, double dflt) {
   return out;
 }
 
-// A comma-separated list of positive finite numbers.
-inline std::vector<double> profileEnvPositiveList(const char *name,
-                                                  std::vector<double> dflt) {
+// Hands `use` each relative perturbation the condition-number measurement runs
+// a site at: POSEIDON_KAPPA_LADDER, a comma-separated list.
+template <typename F> void profileKappaLadder(F use) {
+  constexpr char name[] = "POSEIDON_KAPPA_LADDER";
   const char *v = getenv(name);
   if (!v || !*v)
-    return dflt;
-  std::vector<double> out;
-  for (const char *p = v;;) {
-    const char *comma = strchr(p, ',');
-    const char *stop = comma ? comma : p + strlen(p);
-    double x;
-    if (!profileParsePositive(p, stop, x))
+    v = "1e-8,1e-6,1e-4";
+  for (const char *p = v;; ++p) {
+    const char *stop = p + strcspn(p, ",");
+    double eps;
+    if (!profileParsePositive(p, stop, eps))
       profileBadEnv(name, v, "a comma-separated list of positive numbers");
-    out.push_back(x);
-    if (!comma)
-      return out;
-    p = comma + 1;
+    use(eps);
+    if (!*stop)
+      return;
+    p = stop;
   }
-}
-
-// The relative perturbations the condition-number measurement runs each site
-// at, POSEIDON_KAPPA_LADDER.
-inline std::vector<double> profileKappaLadder() {
-  return profileEnvPositiveList("POSEIDON_KAPPA_LADDER", {1e-8, 1e-6, 1e-4});
 }
 
 // The site a run of the condition-number measurement perturbs,
@@ -379,60 +438,6 @@ inline KappaPerturbation profileKappaPerturbation() {
 // line "<name> <value>", and poseidon-kappa reads back. The value is the last
 // field: the name may hold spaces.
 inline constexpr char kProfileMetricFile[] = "metric.txt";
-
-inline void profileWriteMetric(const std::string &dir, const std::string &name,
-                               double value) {
-  char buf[64];
-  snprintf(buf, sizeof(buf), "%.17g", value);
-  profileWriteFile(dir + "/" + kProfileMetricFile, name + " " + buf + "\n",
-                   "the declared quantity of interest");
-}
-
-// False when `dir` holds no metric or one that does not parse.
-inline bool profileReadMetric(const std::string &dir, std::string &name,
-                              double &value) {
-  std::ifstream in(dir + "/" + kProfileMetricFile);
-  std::string line;
-  if (!in.is_open() || !std::getline(in, line))
-    return false;
-  size_t at = line.rfind(' ');
-  if (at == std::string::npos)
-    return false;
-  const char *field = line.c_str() + at + 1;
-  char *end = nullptr;
-  value = strtod(field, &end);
-  name = line.substr(0, at);
-  return end != field && *end == '\0';
-}
-
-// The sites a profiling run lists for poseidon-kappa in the file
-// POSEIDON_KAPPA_SITES names: the directory the run wrote its profiles and
-// metric to on the first line, then "<site id> <profile path>" per site.
-struct KappaSiteList {
-  std::string dir;
-  std::map<int, std::string> sites;
-};
-
-inline void profileWriteKappaSites(const std::string &path,
-                                   const KappaSiteList &list) {
-  std::string text = list.dir + "\n";
-  for (const auto &[site, profile] : list.sites)
-    text += std::to_string(site) + " " + profile + "\n";
-  profileWriteFile(path, text, "the sites to measure");
-}
-
-// False when the run wrote no list to `path`.
-inline bool profileReadKappaSites(const std::string &path,
-                                  KappaSiteList &list) {
-  std::ifstream in(path);
-  if (!in.is_open() || !std::getline(in, list.dir))
-    return false;
-  int site;
-  std::string profile;
-  while (in >> site && std::getline(in >> std::ws, profile))
-    list.sites.emplace(site, profile);
-  return true;
-}
 
 //===----------------------------------------------------------------------===//
 // Stream rows

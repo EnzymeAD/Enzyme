@@ -22,9 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <map>
-#include <mutex>
-#include <set>
+#include <pthread.h>
+#include <search.h>
 
 namespace poseidon {
 
@@ -53,19 +52,14 @@ POSEIDON_HD inline double outputSeed(uint64_t i) {
 // for a site that reads its own output. Memory is Ops', each operation ordered
 // on `stream`, an opaque handle of the launch that takes the shadow:
 //   void *allocZeroed(size_t bytes, const char *site, void *stream);
-//   void free(void *p);         // a shadow being replaced
-//   void freeAtExit(void *p);
+//   void free(void *p);
 //   void fillSeed<T>(T *p, size_t n, void *stream); // p[i] = outputSeed(i)
 template <class Ops> class ShadowTable {
 public:
-  // The table of the process, never destroyed: its buffers are freed at exit
-  // by a handler registered on its first use, after which nothing reads it.
+  // The table of the process, whose buffers live as long as it does.
   static ShadowTable &get() {
-    static ShadowTable *table = [] {
-      std::atexit([] { get().freeAll(); });
-      return new ShadowTable();
-    }();
-    return *table;
+    static ShadowTable table;
+    return table;
   }
 
   // A pointer of a call: the allocation [base, base + bytes) it points into,
@@ -83,19 +77,18 @@ public:
   // share the table.
   void shadowsOf(const Pointer *ptrs, size_t n, int site, const char *siteName,
                  void *stream, void **out) {
-    std::map<uintptr_t, int> width;
-    for (size_t k = 0; k < n; ++k)
-      if (ptrs[k].base) {
-        int &w = width[ptrs[k].base];
-        w = std::max(w, ptrs[k].seedWidth);
-      }
-    std::lock_guard<std::mutex> g(lock);
-    for (size_t k = 0; k < n; ++k)
-      out[k] = ptrs[k].base
-                   ? (char *)shadowOf(ptrs[k].base, ptrs[k].bytes, site,
-                                      width[ptrs[k].base], siteName, stream) +
-                         ptrs[k].offset
-                   : nullptr;
+    Guard guard(lock);
+    for (size_t k = 0; k < n; ++k) {
+      const Pointer &p = ptrs[k];
+      int width = 0;
+      for (size_t j = 0; j < n; ++j)
+        if (ptrs[j].base == p.base)
+          width = std::max(width, ptrs[j].seedWidth);
+      out[k] = p.base ? (char *)shadowOf(p.base, p.bytes, site, width, siteName,
+                                         stream) +
+                            p.offset
+                      : nullptr;
+    }
   }
 
 private:
@@ -108,24 +101,49 @@ private:
   // zero behind for the sites that write it later.
   void *shadowOf(uintptr_t base, size_t bytes, int site, int width,
                  const char *siteName, void *stream) {
-    Shadow &sb = shadows[base];
+    Shadow &sb = shadowAt(base);
     if (!sb.p || sb.bytes != bytes) {
       if (sb.p)
         Ops::free(sb.p);
       sb.p = Ops::allocZeroed(bytes, siteName, stream);
       sb.bytes = bytes;
-      sb.seeded.clear();
+      sb.seeded.size = 0;
     }
-    if (width && sb.seeded.insert(site).second)
+    if (width && std::find(sb.seeded.begin(), sb.seeded.end(), site) ==
+                     sb.seeded.end()) {
+      sb.seeded.push(site);
       seed(sb.p, bytes, width, stream);
+    }
     return sb.p;
   }
 
   struct Shadow {
-    void *p = nullptr;
+    uintptr_t base = 0;
     size_t bytes = 0;
-    std::set<int> seeded;
+    void *p = nullptr;
+    // The sites that have written the buffer.
+    Array<int> seeded;
   };
+
+  static int byBase(const void *a, const void *b) {
+    const uintptr_t x = ((const Shadow *)a)->base;
+    const uintptr_t y = ((const Shadow *)b)->base;
+    return x < y ? -1 : x > y;
+  }
+
+  Shadow &shadowAt(uintptr_t base) {
+    Shadow key;
+    key.base = base;
+    if (void *found = tfind(&key, &shadows, byBase))
+      return **(Shadow **)found;
+    auto *made = (Shadow *)malloc(sizeof(Shadow));
+    if (!made)
+      profileFail("out of memory.");
+    *made = key;
+    if (!tsearch(made, &shadows, byBase))
+      profileFail("out of memory.");
+    return *made;
+  }
 
   static void seed(void *p, size_t bytes, int width, void *stream) {
     if (width == 8)
@@ -136,15 +154,8 @@ private:
       fatal("no seed rule for a %d-byte output element.", width);
   }
 
-  void freeAll() {
-    for (auto &kv : shadows)
-      if (kv.second.p)
-        Ops::freeAtExit(kv.second.p);
-    shadows.clear();
-  }
-
-  std::map<uintptr_t, Shadow> shadows;
-  std::mutex lock;
+  void *shadows = nullptr; // tsearch's tree
+  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 };
 
 } // namespace poseidon

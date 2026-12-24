@@ -23,9 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <map>
-#include <sstream>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -38,7 +36,7 @@
 
 using namespace poseidon;
 
-static std::string profileDir;
+static const char *profileDir;
 static GPUProfileSlot *g_devSlots = nullptr;
 static size_t g_slotCount = 0;
 // Host-side handles on the device-allocated registry, read back at exit.
@@ -230,18 +228,20 @@ static void mergeModuleCopies(ProfileTables &t) {
   }
 }
 
-// The profile of row `fi`: its launch geometry, its static header lines and
-// the record of every slot that executed.
-static std::string profileOf(ProfileTables &t, int fi) {
+// Writes the profile of row `fi`: its launch geometry, its static header lines
+// and the record of every slot that executed.
+static void writeRow(ProfileTables &t, int fi) {
   const char *funcName = t.name(fi);
-  std::ostringstream out;
-  out << "MaxBlockDims = " << t.block[fi * 3 + 0] << " " << t.block[fi * 3 + 1]
-      << " " << t.block[fi * 3 + 2] << "\n";
-  out << "MaxGridDims = " << t.grid[fi * 3 + 0] << " " << t.grid[fi * 3 + 1]
-      << " " << t.grid[fi * 3 + 2] << "\n";
-  out << "LaunchCount = " << t.launches[fi] << "\n";
+  ProfileOutput out(Text("%s/%s%s", profileDir, funcName, kProfileFileSuffix),
+                    funcName);
+  const uint32_t *block = &t.block[fi * 3], *grid = &t.grid[fi * 3];
+  fprintf(out,
+          "MaxBlockDims = %u %u %u\nMaxGridDims = %u %u %u\n"
+          "LaunchCount = %llu\n",
+          block[0], block[1], block[2], grid[0], grid[1], grid[2],
+          t.launches[fi]);
   // Compile-time static data, already newline-terminated header lines.
-  out << t.header(fi);
+  fputs(t.header(fi), out);
   auto traffic = t.traffic.find(fi);
   if (traffic != t.traffic.end())
     for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {
@@ -250,9 +250,8 @@ static std::string profileOf(ProfileTables &t, int fi) {
         continue;
       unsigned width =
           __builtin_popcount(a.widths) == 1 ? 1u << __builtin_ctz(a.widths) : 0;
-      out << kProfileKeyTraffic << " = " << r << " " << width << " " << a.loads
-          << " " << a.stores << " " << a.loadBytes << " " << a.storeBytes
-          << "\n";
+      fprintf(out, "%s = %d %u %llu %llu %llu %llu\n", kProfileKeyTraffic, r,
+              width, a.loads, a.stores, a.loadBytes, a.storeBytes);
     }
   for (size_t i = 0; i < g_slotCount; i++) {
     const GPUProfileSlot &slot = t.slotsOf(fi)[i];
@@ -263,29 +262,29 @@ static std::string profileOf(ProfileTables &t, int fi) {
                   "device profile holds (POSEIDON_MAX_OPERANDS). The profile "
                   "is NOT written.",
                   i, funcName, slot.numOperands, POSEIDON_MAX_OPERANDS);
-    ProfileRecord r{orderedUint64ToDoubleMin(slot.minRes),
-                    orderedUint64ToDouble(slot.maxRes),
-                    slot.sumSens,
-                    slot.sumGrad,
-                    slot.sumAbsGrad,
-                    slot.sumSqGrad,
-                    slot.sumSqSens,
-                    slot.exec,
-                    {},
-                    {},
-                    {}};
+    ProfileRecord r;
+    r.minRes = orderedUint64ToDoubleMin(slot.minRes);
+    r.maxRes = orderedUint64ToDouble(slot.maxRes);
+    r.sumSens = slot.sumSens;
+    r.sumGrad = slot.sumGrad;
+    r.sumAbsGrad = slot.sumAbsGrad;
+    r.sumSqGrad = slot.sumSqGrad;
+    r.sumSqSens = slot.sumSqSens;
+    r.exec = slot.exec;
+    ProfileRecord::Operand operands[POSEIDON_MAX_OPERANDS];
+    r.numOperands = slot.numOperands;
+    r.operands = operands;
     for (uint32_t j = 0; j < slot.numOperands; j++) {
-      r.minOperands.push_back(orderedUint64ToDoubleMin(slot.minOperands[j]));
-      r.maxOperands.push_back(orderedUint64ToDouble(slot.maxOperands[j]));
+      operands[j].min = orderedUint64ToDoubleMin(slot.minOperands[j]);
+      operands[j].max = orderedUint64ToDouble(slot.maxOperands[j]);
       // Stored 0 is never written (doubleToOrderedUint64Min).
-      r.minMagOperands.push_back(
+      operands[j].minMag =
           slot.minMagOperands[j] == 0
               ? 0.0
-              : orderedUint64ToDoubleMin(slot.minMagOperands[j]));
+              : orderedUint64ToDoubleMin(slot.minMagOperands[j]);
     }
     writeProfileRecord(out, i, r);
   }
-  return out.str();
 }
 
 static void writeDeviceProfiles() {
@@ -300,8 +299,7 @@ static void writeDeviceProfiles() {
     const char *funcName = t.name(fi);
     if (funcName[0] == '\0')
       continue;
-    profileWriteFile(profileDir + "/" + profileFileName(funcName),
-                     profileOf(t, fi), funcName);
+    writeRow(t, fi);
     if (__poseidon_profile_written)
       __poseidon_profile_written(funcName);
   }
@@ -413,7 +411,7 @@ extern "C" void __poseidon_profile_init_device() {
     return;
   g_deviceInitDone = true;
 
-  profileDir = profileDirectory();
+  profileDir = strdup(profileDirectory());
   POSEIDON_GPU_CHECK(gpuGetDevice(&g_device));
 
   // A profiled kernel's reverse pass caches what it cannot recompute in the
@@ -480,9 +478,6 @@ struct DeviceShadowOps {
     return p;
   }
   static void free(void *p) { POSEIDON_GPU_CHECK(gpuFree(p)); }
-  // A run that ended with a device error exits from the profile writer, which
-  // runs after this, with the message that names it.
-  static void freeAtExit(void *p) { (void)gpuFree(p); }
   // A zero adjoint propagates zero through the whole reverse pass, so the
   // site's outputs carry the seed.
   template <typename T> static void fillSeed(T *p, size_t n, void *stream) {

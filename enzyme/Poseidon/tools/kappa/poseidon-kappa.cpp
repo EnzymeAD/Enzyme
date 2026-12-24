@@ -108,10 +108,40 @@ int runProgram(const std::vector<std::string> &extra, const std::string &log) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-// The metric a run wrote into `dir`.
-bool readMetric(const std::string &dir, double &value) {
-  std::string name;
-  return profileReadMetric(dir, name, value);
+// The metric a run wrote into `dir`; false for none or one that does not parse.
+bool readMetric(const std::string &dir, std::string &name, double &value) {
+  std::ifstream in(dir + "/" + kProfileMetricFile);
+  std::string line;
+  if (!std::getline(in, line))
+    return false;
+  const size_t at = line.rfind(' ');
+  if (at == std::string::npos)
+    return false;
+  const char *field = line.c_str() + at + 1;
+  char *end = nullptr;
+  value = strtod(field, &end);
+  name = line.substr(0, at);
+  return end != field && *end == '\0';
+}
+
+// The sites the profiling run listed to measure in the file
+// POSEIDON_KAPPA_SITES names: the directory it wrote its profiles and metric to
+// on the first line, then "<site id> <profile path>" per site.
+struct KappaSiteList {
+  std::string dir;
+  std::map<int, std::string> sites;
+};
+
+// False when the run wrote no list to `path`.
+bool readKappaSites(const std::string &path, KappaSiteList &list) {
+  std::ifstream in(path);
+  if (!std::getline(in, list.dir))
+    return false;
+  int site;
+  std::string profile;
+  while (in >> site && std::getline(in >> std::ws, profile))
+    list.sites.emplace(site, profile);
+  return true;
 }
 
 // A scratch directory, removed with everything in it when it goes out of
@@ -200,15 +230,16 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
   responded = false;
   for (double eps : ladder) {
     const std::string d = runDir(tmp, site, eps);
-    profileMkdirP(d);
+    profileMkdirP(d.c_str());
     std::vector<std::string> env = childEnv(d);
     env.push_back("POSEIDON_KAPPA_SITE=" + std::to_string(site));
     char epsVar[64];
     std::snprintf(epsVar, sizeof(epsVar), "POSEIDON_KAPPA_EPS=%.17g", eps);
     env.push_back(epsVar);
     const int rc = runProgram(env, d + "/run.log");
+    std::string metric;
     double mk = 0.0;
-    if (rc != 0 || !readMetric(d, mk) || !std::isfinite(mk)) {
+    if (rc != 0 || !readMetric(d, metric, mk) || !std::isfinite(mk)) {
       fprintf(stderr, "    eps=%-8g DIVERGED (exit %d)\n", eps, rc);
       steps.push_back({eps, 0.0, true});
       continue;
@@ -227,10 +258,9 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
 
 void writeKappa(const std::string &path, double kappa,
                 const std::string &mark) {
-  char line[128];
-  std::snprintf(line, sizeof(line), "%s = %.17g", kProfileKeyKappa, kappa);
-  profileReplaceKappa(path,
-                      {line, std::string(kProfileKeyKappaMark) + " = " + mark});
+  profileReplaceKappa(path.c_str(),
+                      Text("%s = %.17g\n%s = %s\n", kProfileKeyKappa, kappa,
+                           kProfileKeyKappaMark, mark.c_str()));
 }
 
 // The condition numbers of the metric m0 named `metric` at `sites`, written
@@ -240,11 +270,12 @@ bool measure(const std::string &tmp, const std::map<int, std::string> &sites,
              const std::vector<double> &ladder, const std::string &metric,
              double m0) {
   const std::string base2 = tmp + "/baseline2";
-  profileMkdirP(base2);
+  profileMkdirP(base2.c_str());
   fprintf(stderr, "[poseidon] baseline run 2 -> noise floor\n");
+  std::string metric2;
   double m2 = 0.0;
   const int rc = runProgram(childEnv(base2), base2 + "/run.log");
-  if (rc != 0 || !readMetric(base2, m2)) {
+  if (rc != 0 || !readMetric(base2, metric2, m2)) {
     fprintf(stderr,
             "poseidon-kappa: error: the second unperturbed run (exit %d) wrote "
             "no metric; its output follows\n",
@@ -300,7 +331,8 @@ int main(int argc, char **argv) {
     return 2;
   }
   Program.assign(argv + First, argv + argc);
-  const std::vector<double> ladder = profileKappaLadder();
+  std::vector<double> ladder;
+  profileKappaLadder([&](double eps) { ladder.push_back(eps); });
 
   const char *tmpdir = getenv("TMPDIR");
   std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
@@ -323,12 +355,12 @@ int main(int argc, char **argv) {
   // A program that failed has nothing to measure, and one that declared no
   // metric or executed fewer than two sites lists none.
   KappaSiteList list;
-  if (status != 0 || !profileReadKappaSites(siteList, list))
+  if (status != 0 || !readKappaSites(siteList, list))
     return status;
   const std::map<int, std::string> &sites = list.sites;
   double m0 = 0.0;
   std::string metric;
-  if (!profileReadMetric(list.dir, metric, m0)) {
+  if (!readMetric(list.dir, metric, m0)) {
     fprintf(stderr,
             "poseidon-kappa: error: the profiling run listed %zu sites to "
             "measure and wrote no readable metric to %s/%s\n",
