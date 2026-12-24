@@ -8,7 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "../../Enzyme/PassUtils.h"
+#include "PassUtils.h"
 
 #include "llvm/Passes/PassBuilder.h"
 

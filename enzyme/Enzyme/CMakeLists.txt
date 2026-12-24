@@ -58,11 +58,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 list(APPEND ENZYME_SRC TypeAnalysis/TypeTree.cpp TypeAnalysis/TypeAnalysis.cpp
      TypeAnalysis/TypeAnalysisPrinter.cpp)
 
-if(ENZYME_POSEIDON)
-  list(APPEND ENZYME_SRC ../Poseidon/Pass/Pipeline.cpp)
-  add_definitions(-DENZYME_POSEIDON=1)
-endif()
-
 if(ENZYME_ENABLE_PLUGINS)
   # on windows `PLUGIN_TOOL` doesn't link against LLVM.dll
   if((WIN32 OR CYGWIN) AND LLVM_LINK_LLVM_DYLIB)
