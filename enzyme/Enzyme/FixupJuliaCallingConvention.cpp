@@ -1530,6 +1530,17 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
   auto FT = F->getFunctionType();
   auto Attrs = F->getAttributes();
 
+  bool canRewriteLocal = F->hasLocalLinkage() && !F->use_empty();
+  if (canRewriteLocal) {
+    for (const Use &U : F->uses()) {
+      auto *CI = dyn_cast<CallInst>(U.getUser());
+      if (!CI || !CI->isCallee(&U)) {
+        canRewriteLocal = false;
+        break;
+      }
+    }
+  }
+
   AttributeList NewAttrs;
   SmallVector<Type *, 1> types;
   SmallSet<size_t, 1> changed;
@@ -1563,7 +1574,8 @@ void EnzymeFixupBatchedJuliaCallingConvention(Function *F) {
     if (auto AT = dyn_cast<ArrayType>(T)) {
       if (auto PT = dyn_cast<PointerType>(AT->getElementType())) {
         auto AS = PT->getAddressSpace();
-        if (AS == 11 || AS == 12 || AS == 13 || sretv) {
+        if (AS == 11 || AS == 12 || AS == 13 || sretv ||
+            (AS == 0 && canRewriteLocal && AT->getNumElements() > 0)) {
           for (unsigned i = 0; i < AT->getNumElements(); i++) {
             if (sretv) {
               NewAttrs = NewAttrs.addAttribute(
