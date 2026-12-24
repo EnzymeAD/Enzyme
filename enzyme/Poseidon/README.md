@@ -79,9 +79,18 @@ describes the model and every measurement.
 ### 3. Profile
 
 ```sh
-poseidon-clang -O2 -poseidon-profile-generate app.c -o app
+clang -O2 -fplugin=ClangEnzyme-<version>.so \
+    -mllvm -poseidon-profile-generate app.c -o app
+clang++ -O2 -x cuda --cuda-gpu-arch=<arch> -fplugin=ClangEnzyme-<version>.so \
+    -mllvm -poseidon-profile-generate app.cu -L<cuda>/lib64 -lcudart -o app
 ./app small-input
 ```
+
+Enzyme's clang plugin is all a compile adds, by `-fplugin` or by the CMake
+target `ClangEnzymeFlags`: it carries `poseidon/poseidon.h` and the profiler,
+and under a profile action it has CUDA and HIP code contract floating-point
+operations within a statement only. In HIP every flag goes behind
+`-Xclang -mllvm -Xclang` instead of `-mllvm`.
 
 The run writes the profile of each site to `./poseidon.profile`, to the
 directory `-poseidon-profile-generate=<dir>` names, or to the one
@@ -95,8 +104,11 @@ host code needs glibc.
 ### 4. Optimize
 
 ```sh
-poseidon-clang -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.c -o app_opt
-poseidon-clang++ -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.cu -o app_opt
+clang -O2 -fplugin=ClangEnzyme-<version>.so \
+    -mllvm -poseidon-profile-use -mllvm -poseidon-tau=1e-8 app.c -o app_opt
+clang++ -O2 -x cuda --cuda-gpu-arch=<arch> -fplugin=ClangEnzyme-<version>.so \
+    -mllvm -poseidon-profile-use -mllvm -poseidon-tau=1e-8 \
+    app.cu -L<cuda>/lib64 -lcudart -o app_opt
 ```
 
 `-poseidon-tau` is the relative accuracy target of every site without its own.
@@ -141,20 +153,16 @@ reports the decisions as compiler remarks.
 `poseidon-clang -poseidon-help` lists the common flags, and
 `poseidon-clang -mllvm -help-hidden -c -x c /dev/null` every `-poseidon-<flag>`.
 
-### With Enzyme's plugin
+### With poseidon-clang
 
-A compile that loads Enzyme's clang plugin (`-fplugin`, or the CMake target
-`ClangEnzymeFlags`) takes the same flags behind `-mllvm`, in HIP behind
-`-Xclang -mllvm -Xclang`, and nothing else: the plugin carries
-`poseidon/poseidon.h`, and under a profile action it has CUDA and HIP code
-contract floating-point operations within a statement only.
+`poseidon-clang` and `poseidon-clang++` run the clang Poseidon was built with
+and load the plugin. They take a flag without `-mllvm`, in every language, link
+the runtime of the GPU toolkit, and take every other argument as clang does:
 
 ```sh
-clang -O2 -fplugin=ClangEnzyme-<version>.so -mllvm -poseidon-profile-generate -c app.c
+poseidon-clang -O2 -poseidon-profile-generate app.c -o app
+poseidon-clang++ -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.cu -o app_opt
 ```
-
-The link names the runtimes `poseidon-clang` adds to it, which `POSEIDON_ECHO`
-prints.
 
 ### CMake
 
@@ -171,7 +179,6 @@ target_compile_options(app PRIVATE
   "SHELL:${POSEIDON_MLLVM} -poseidon-profile-use=${PROFILE_DIR}"
   "SHELL:${POSEIDON_MLLVM} -poseidon-tau=1e-8")
 ```
-
 
 ## How it works
 
@@ -267,10 +274,9 @@ Where the host half has to change a kernel launch (under profile generation, to
 launch a profiled kernel with the shadows of its pointer arguments; under
 profile use, to replace a matrix product's launch with a library call), the
 device half hands the launches of its sites to the host half in a small
-manifest. `poseidon-clang` keeps it in a temporary directory that lives as
-long as the compile. A build that compiles the two halves in separate
-invocations finds it in the `-poseidon-cache` directory, or in the one
-`-poseidon-launch-dir` names; both invocations then run on one machine.
+manifest, in the `-poseidon-cache` directory or in the one
+`-poseidon-launch-dir` names, so that both halves are compiled on one machine.
+`poseidon-clang` names a temporary directory that lives as long as the compile.
 
 ### The cache directory
 
@@ -332,6 +338,8 @@ declared a metric names the command to measure it from `/proc/self/cmdline`,
 and `poseidon-kappa` runs the program with POSIX `fork` and `exec`. The GPU
 runtimes and profilers take CUDA or ROCm; a HIP build is for one processor. A
 program that calls the GEMM runtime links `-ldl` where glibc is older than 2.34.
+A C program links `-lm` when a rewrite calls a math function; on a CPU without
+FMA instructions a fused multiply-add is such a call.
 
 ## Third-party code and references
 
