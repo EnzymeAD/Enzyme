@@ -273,6 +273,7 @@ set(POSEIDON_SRC
     Core/FPNode.cpp
     Support/Utils.cpp
     Support/Diagnostics.cpp
+    Support/HostRuntime.cpp
     Techniques/Matmul/Accuracy.cpp
     Techniques/Matmul/Matmul.cpp
     Techniques/Matmul/Simulation.cpp

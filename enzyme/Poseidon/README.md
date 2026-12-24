@@ -194,8 +194,9 @@ kernel on separate loops, the compile stops with an error that names the
 kernel.
 
 Profiling records host sites with the host profiler and device sites with the
-device profiler, whose probes the plugin links into each device module it
-compiles for profile generation.
+device profiler. The plugin links the profiler into each module it compiles for
+profile generation, and the program's link keeps one copy, so that the program
+links as it does without Poseidon.
 
 ### Source layout
 
@@ -322,12 +323,12 @@ serves only a compile that gets the same answers.
 
 ### Platform
 
-Poseidon is built and tested on Linux. Profiling host code links a library
-that replaces `malloc` and its family for the whole process, to know the
-extent of every allocation a site's pointer reaches; it calls glibc's own
-allocator underneath, so it takes glibc. A profiling run that declared a
-metric names the command to measure it from `/proc/self/cmdline`, and
-`poseidon-kappa` runs the program with POSIX `fork` and `exec`. The GPU
+Poseidon is built and tested on Linux. A program profiled at host sites
+replaces `malloc` and its family for the whole process, to know the extent of
+every allocation a site's pointer reaches; it calls glibc's own allocator
+underneath, so it takes glibc, linked dynamically. A profiling run that
+declared a metric names the command to measure it from `/proc/self/cmdline`,
+and `poseidon-kappa` runs the program with POSIX `fork` and `exec`. The GPU
 runtimes and profilers take CUDA or ROCm; a HIP build is for one processor.
 
 ## Third-party code and references

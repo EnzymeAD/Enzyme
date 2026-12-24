@@ -236,12 +236,6 @@ size_t instrumentForProfiling(Function &clone, unsigned siteId,
   if (targets.empty())
     return 0;
 
-  if (!P.RuntimeAnchor.empty()) {
-    // Referenced so that the build links the archive member that writes the
-    // dumps out at exit.
-    M.getOrInsertGlobal(P.RuntimeAnchor, Int32Ty);
-  }
-
   ProbeBuilder PB{
       M,      Ctx,   P,
       siteId, clone, getProfileNamePointer(M, clone.getName(), profileName)};

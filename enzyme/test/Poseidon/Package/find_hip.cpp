@@ -19,7 +19,7 @@
 // (hipBLAS of the project's ROCm, ROCM_PATH else /opt/rocm, once installed).
 
 // GEN: -Xclang -mllvm -Xclang -poseidon-profile-generate
-// GEN: libposeidon_profile_shadows.a {{.*}}libposeidon_profile_hip.a
+// GEN: libposeidon_profile_hip.a
 // OUT: wave 348.384
 // USE: -Xclang -mllvm -Xclang -poseidon-profile-use={{[^ ]+}}/prof -Xclang -mllvm -Xclang -poseidon-tau=1e-6
 // USE: libposeidon_gemm_hip.a {{.*}}libhipblas.so {{.*}}libamdhip64.so

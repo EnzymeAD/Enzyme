@@ -1,3 +1,4 @@
+; REQUIRES: x86_64-linux
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: %opt %s %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/gen -poseidon-print -S -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN-ERR %s
 ; RUN: FileCheck --check-prefix=GEN %s < %t/gen.ll
@@ -23,7 +24,7 @@
 ; GEN-NEXT: [[DW:@[^ ]+]] = private unnamed_addr constant [1 x i32] zeroinitializer
 ; GEN-NEXT: [[DNAMES:@[^ ]+]] = private unnamed_addr constant [1 x ptr] [ptr [[DXN]]]
 ; GEN-NEXT: [[TABLE:@[^ ]+]] = private unnamed_addr constant [1 x { ptr, i64 }] [{ ptr, i64 } { ptr @table, i64 32 }]
-; GEN-NEXT: @llvm.global_ctors = appending global [3 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_scale_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_dot_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr [[GLOBALS:@[^ ]+]], ptr null }]
+; GEN-NEXT: @llvm.global_ctors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_scale_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_dot_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr [[GLOBALS:@[^ ]+]], ptr null }, { i32, ptr, ptr } { i32 65535, ptr @{{.*}}startProfiler{{.*}}, ptr @__poseidon_metric }]
 
 ; GEN-LABEL: define void @scale(ptr %x, ptr %out)
 ; GEN-NEXT: entry:

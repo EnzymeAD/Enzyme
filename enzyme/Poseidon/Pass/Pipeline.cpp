@@ -22,6 +22,7 @@
 #include "Sites/SiteIdentity.h"
 #include "Solve/Solve.h"
 #include "Support/Diagnostics.h"
+#include "Support/HostRuntime.h"
 #include "Support/Utils.h"
 #include "Targets/MathLibrary.h"
 #include "Targets/OffloadRuntime.h"
@@ -527,6 +528,8 @@ public:
       dropSiteAnnotations(M);
     if (Error E =
             linkDeviceProfiler(M, O.Profiling.generatesProfile()).takeError())
+      return stopOnError(S, M, std::move(E));
+    if (Error E = linkHostRuntime(M))
       return stopOnError(S, M, std::move(E));
     if (Error E = requireDeviceCallees(M, O.Profiling.generatesProfile()))
       return stopOnError(S, M, std::move(E));

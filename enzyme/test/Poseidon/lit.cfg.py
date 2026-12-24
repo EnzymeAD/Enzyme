@@ -97,8 +97,6 @@ config.substitutions += [
     # The runtimes, for tests that link them themselves: the profiler, and the
     # GEMM runtimes for tests that call an entry point instead of having the
     # pass emit the call.
-    ('%poseidon_profile_lib',
-     os.path.join(poseidon_lib, 'libposeidon_profile.a')),
     ('%poseidon_profile_inc', os.path.join(poseidon_runtime, 'profile') +
      ' -I' + os.path.join(config.poseidon_src_root, 'include')),
     ('%poseidon_runtime_inc', poseidon_runtime),
@@ -133,6 +131,10 @@ if int(config.llvm_ver) >= 24:
 # information, as Enzyme's suites name them.
 for arch in config.llvm_targets_to_build.split(';'):
     config.available_features.add(arch.lower() + '-registered-target')
+# Tests whose module is x86-64 host code that the plugin links its runtime into,
+# which it carries for the host alone.
+if platform.system() == 'Linux' and platform.machine() == 'x86_64':
+    config.available_features.add('x86_64-linux')
 if os.path.isfile(config.poseidon_herbie_binary) and os.access(
         config.poseidon_herbie_binary, os.X_OK):
     config.available_features.add('herbie')

@@ -51,7 +51,7 @@ namespace {
 #ifdef POSEIDON_DEVICE_PROFILER
 // runtime/profile/DeviceProfilerDevice.cu, compiled by the build to NVPTX
 // bitcode.
-#include "DeviceProfilerDevice.inc"
+#include "DeviceProfiler.inc"
 #endif
 
 class NVPTXTarget final : public Target {

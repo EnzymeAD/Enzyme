@@ -6,11 +6,11 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// What a profiling run records of its sites and writes at exit. It uses the C
-// library only, and what it holds is
-// constant initialized and never destroyed: sites register from constructors
-// that may run before its own, and are read by an exit handler that may run
-// after any destructor.
+// What a profiling run records of its sites and writes at exit. Bitcode the
+// plugin links into each module that uses it (Support/HostRuntime.h), it uses
+// the C library only, and what it holds is constant initialized and never
+// destroyed: sites register from constructors that may run before its own, and
+// are read by an exit handler that may run after any destructor.
 //
 //===----------------------------------------------------------------------===//
 
@@ -350,10 +350,8 @@ static void requireNonNull(const char *p, const char *entry, const char *what) {
 
 extern "C" {
 
-// What the plugin refers to, so that a link takes this file.
-int __poseidon_profile_runtime = 0;
-
-void poseidon_metric(const char *name, double value) {
+__attribute__((nothrow)) void __poseidon_metric(const char *name,
+                                                double value) {
   requireNonNull(name, "poseidon_metric", "name");
   Guard guard(lock);
   free(metricName);

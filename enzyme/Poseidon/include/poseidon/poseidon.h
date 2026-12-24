@@ -112,10 +112,17 @@
 extern "C" {
 #endif
 
+/// The profiler's, which only a program compiled to generate a profile has.
+__attribute__((weak, nothrow)) void __poseidon_metric(const char *name,
+                                                      double value);
+
 /// Declares the quantity of interest of a profiling run, the program's result,
 /// as `name` = `value`; the last call counts. poseidon-kappa measures each
-/// site's condition number against it.
-void poseidon_metric(const char *name, double value);
+/// site's condition number against it. In any other build it does nothing.
+POSEIDON_SITE_HELPER void poseidon_metric(const char *name, double value) {
+  if (__poseidon_metric)
+    __poseidon_metric(name, value);
+}
 
 POSEIDON_SITE_HELPER POSEIDON_SITE_TARGETS void *__poseidon_site(void *fn) {
   return fn;

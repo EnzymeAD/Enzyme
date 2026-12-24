@@ -8,8 +8,8 @@
 // RUN: cat %t/c/launches_*.json | FileCheck --check-prefix=MANIFEST %s
 // RUN: %{host} -mllvm -poseidon-profile-generate -mllvm -poseidon-compilation-id=u -o %t/host.ll
 // RUN: FileCheck --check-prefix=HOST %s < %t/host.ll
-// RUN: grep -o 'c"SiteId[^"]*"' %t/dev.ll | sort > %t/dev.headers
-// RUN: grep -o 'c"SiteId[^"]*"' %t/host.ll | sort > %t/host.headers
+// RUN: grep -o 'c"SiteId = [^"]*"' %t/dev.ll | sort > %t/dev.headers
+// RUN: grep -o 'c"SiteId = [^"]*"' %t/host.ll | sort > %t/host.headers
 // RUN: count 2 < %t/dev.headers
 // RUN: diff %t/dev.headers %t/host.headers
 // RUN: %{host} -mllvm -poseidon-profile-generate -mllvm -poseidon-compilation-id=other -o %t/other.ll
@@ -132,7 +132,7 @@ POSEIDON_OPTIMIZE __global__ void norm2(const double *a, double *y) {
 // MANIFEST-NEXT: "_Z5scalePdd": {
 // MANIFEST-NEXT: "header": "SiteId = {{[0-9]+}}\nCanonicalHash = {{[0-9a-f]+}}\nTrafficArray = 0 0 -1\n",
 // MANIFEST-NEXT: "profile": "_Z5scalePdd"
-// HOST: @llvm.global_ctors = {{.*}}{ i32 0, ptr @poseidon.register_static._Z5norm2PKdPd, ptr null }, { i32, ptr, ptr } { i32 0, ptr @poseidon.register_static._Z5scalePdd, ptr null }]
+// HOST: @llvm.global_ctors = {{.*}}{ i32 0, ptr @poseidon.register_static._Z5norm2PKdPd, ptr null }, { i32, ptr, ptr } { i32 0, ptr @poseidon.register_static._Z5scalePdd, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @{{.*}}startProfiler{{.*}}, ptr @__poseidon_metric }]
 // HOST-LABEL: define internal void @poseidon.register_static._Z5norm2PKdPd()
 // HOST-NEXT: call void @__poseidon_register_static(ptr @poseidon.site._Z5norm2PKdPd, ptr @poseidon.static._Z5norm2PKdPd)
 // HOST-LABEL: define internal void @poseidon.register_static._Z5scalePdd()

@@ -72,7 +72,7 @@
 
 ; GEN: @poseidon.site.preprocess_tester = private unnamed_addr constant [7 x i8] c"tester\00"
 ; GEN: @poseidon.static.preprocess_tester = private unnamed_addr constant [45 x i8] c"SiteId = 0\0ACanonicalHash = f9f2bd660c90d989\0A\00"
-; GEN: @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_tester, ptr null }]
+; GEN: @llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_tester, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @{{.*}}startProfiler{{.*}}, ptr @__poseidon_metric }]
 ; GEN-LABEL: define internal void @poseidon.register_static.preprocess_tester()
 ; GEN-NEXT: entry:
 ; GEN-NEXT: call void @__poseidon_register_static(ptr @poseidon.site.preprocess_tester, ptr @poseidon.static.preprocess_tester)

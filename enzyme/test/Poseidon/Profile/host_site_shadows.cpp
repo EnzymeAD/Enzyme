@@ -1,12 +1,12 @@
 // RUN: rm -rf %t && mkdir %t
 // RUN: %poseidon_clangxx -O2 -g -poseidon-profile-generate -poseidon-cache=%t/c -poseidon-print %s -o %t/gen 2>&1 | FileCheck --check-prefix=GEN %s
-// RUN: llvm-nm %t/gen | FileCheck --check-prefix=SYM %s
+// RUN: llvm-nm --defined-only %t/gen | FileCheck --check-prefix=SYM %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen | FileCheck --check-prefix=OUT %s
 // RUN: FileCheck --check-prefix=PROF %s < %t/prof/_Z5scalePKdPdi.fpprofile
 // RUN: %poseidon_clangxx -O2 -g -poseidon-profile-generate -poseidon-cache=%t/c2 -DUNKNOWN %s -o %t/unknown
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof2 not --crash %t/unknown 2>&1 | FileCheck --check-prefix=UNKNOWN %s
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c3 -DMARKER_ONLY %s -o %t/marker
-// RUN: llvm-nm %t/marker | FileCheck --check-prefix=MARKER %s
+// RUN: llvm-nm --defined-only %t/marker | FileCheck --check-prefix=MARKER --implicit-check-not=malloc %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof3 %t/marker
 // RUN: ls %t/prof3/_Z5scalePKdPdi.fpprofile
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c4 -DFLUX %s -o %t/flux
@@ -18,9 +18,9 @@
 // is not inlined), interior pointers; each element written counts once, with
 // the seed of its index in its allocation (outputSeed). A pointer into memory
 // the profiler did not see allocated stops the run. A build with marker sites
-// only (MARKER_ONLY) links the allocator, which then only passes allocations
-// through. A flux added to one output and subtracted from the next (FLUX), which
-// the sum of the outputs does not depend on, has a sensitivity under the seed.
+// only (MARKER_ONLY) keeps the C library's allocator. A flux added to one
+// output and subtracted from the next (FLUX), which the sum of the outputs does
+// not depend on, has a sensitivity under the seed.
 
 #include <cstdlib>
 
@@ -127,7 +127,7 @@ int main() {
 #endif
 
 // GEN: [poseidon] scale(double const*, double*, int): site 0, 2 shadow buffer(s), output(s) 1
-// SYM: {{[VvDdRr]}} __poseidon_host_sites_present
+// SYM: W malloc{{$}}
 // OUT: 0.0416 0.0416 0.0416 0.0416 0.0832 0.11
 // One record (y = x * x + x, x in [0.01, 0.64]) over 12 calls of 64 elements,
 // one of 1 and one of 56 from the ninth element on; each element's gradient is
@@ -146,8 +146,7 @@ int main() {
 // PROF-NEXT: Operand[2] = [1.00000000000000002e-02, 6.40000000000000013e-01, 1.00000000000000002e-02]
 // UNKNOWN: [poseidon] argument 2 ('y') of scale(double const*, double*, int) points to 0x{{[0-9a-f]+}}, which the profiler did not see allocated.
 // UNKNOWN-SAME: Allocate this array on the heap, or give its shadow in an explicit list of __poseidon_optimize: enzyme_dup before the pointer and the shadow after it.
-// MARKER: {{^ +}}w __poseidon_host_sites_present
-// MARKER: T malloc
+// MARKER: W __poseidon_log_value
 // FLUX-OUT: {{^}}0.5 -0.7325{{$}}
 // The flux, then the two updates.
 // FLUX: SiteId = 0

@@ -22,8 +22,8 @@
 // A site the run never executed still gets a profile (header and
 // Executed = 0), left as written by profile use with a note, and is no site
 // for a kappa run. Records are in slot order (the profile's bytes key the DP
-// cache). The optimized program links the runtime for poseidon_metric and
-// writes no profile.
+// cache). The optimized program, whose poseidon_metric does nothing, writes no
+// profile.
 
 #include "poseidon/poseidon.h"
 #include <cmath>
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
 
 // DIR-DAG: _Z3ranPKdPdi.fpprofile
 // DIR-DAG: _Z7skippedPKdPdi.fpprofile
-// DEFAULT-NOT: __poseidon_profile_dir
+// DEFAULT: @__poseidon_profile_dir = extern_weak constant
 // NEVER: SiteId = {{[0-9]+}}
 // NEVER: CanonicalHash = {{[0-9a-f]+}}
 // NEVER-NEXT: Executed = 0

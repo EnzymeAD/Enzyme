@@ -532,13 +532,6 @@ Expected<bool> prepareModule(Session &S, Module &M) {
   if (anyHostBody) {
     registerStackArrays(S, M);
     registerGlobals(M);
-    // The profiling runtime records allocations only in a program that links
-    // a host site; this definition is what it looks for.
-    auto *present = new GlobalVariable(
-        M, Type::getInt8Ty(M.getContext()), true, GlobalValue::WeakAnyLinkage,
-        ConstantInt::get(Type::getInt8Ty(M.getContext()), 1),
-        "__poseidon_host_sites_present");
-    present->setVisibility(GlobalValue::HiddenVisibility);
   }
   return changed || anyHostBody || *profiled;
 }

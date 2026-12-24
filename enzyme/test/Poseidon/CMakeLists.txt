@@ -159,8 +159,6 @@ configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py)
 
 set(POSEIDON_TEST_DEPS
-    poseidon_profile
-    poseidon_profile_shadows
     poseidon-clang
     poseidon-calibrate
     poseidon-kappa

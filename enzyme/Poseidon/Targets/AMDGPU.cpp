@@ -43,7 +43,7 @@ namespace {
 
 #ifdef POSEIDON_DEVICE_PROFILER_AMDGPU
 // runtime/profile/DeviceProfilerDevice.cu, compiled as HIP to AMDGPU bitcode.
-#include "DeviceProfilerDeviceAMDGPU.inc"
+#include "DeviceProfilerAMDGPU.inc"
 #endif
 
 class AMDGPUTarget final : public Target {

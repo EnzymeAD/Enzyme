@@ -61,66 +61,39 @@ function(poseidon_add_gpu_runtime cuda_target hip_target)
   endif()
 endfunction()
 
-# --- The profiler
-
-# The host profiler, poseidon_metric, and the condition-number run: linked by
-# every profile-generate build and, for poseidon_metric, by profile use.
-add_library(poseidon_profile STATIC profile/Profiler.cpp)
-target_include_directories(poseidon_profile PRIVATE ${POSEIDON_INCLUDE_DIR})
-# Linked into profile-generate builds only: it replaces malloc for the process.
-add_library(poseidon_profile_shadows STATIC profile/Shadows.cpp)
-target_include_directories(
-  poseidon_profile_shadows
-  PRIVATE ${POSEIDON_INCLUDE_DIR})
-install(
-  TARGETS poseidon_profile poseidon_profile_shadows
-  EXPORT PoseidonTargets
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-
-# The host half of the device profiler, linked by every profile-generate build
-# of GPU code. It links no GPU runtime: it takes the program's own, the one the
-# program's device modules are registered with.
-poseidon_add_gpu_runtime(poseidon_profile_cuda poseidon_profile_hip SOURCES
-                         profile/DeviceProfilerHost.cu)
-if(POSEIDON_HAS_CUDA)
-  target_include_directories(
-    poseidon_profile_cuda
-    PRIVATE ${POSEIDON_INCLUDE_DIR})
-endif()
-
-# poseidon_embed_device_profiler(<suffix> <consumer> COMPILE <command>...
-#                                DEFINES <definition>...)
-# The device half of the profiler as bitcode the plugin carries and links into
-# each device module it compiles for profile generation:
-# DeviceProfilerDevice<suffix>.bc compiled by COMPILE, embedded as the array
-# kDeviceProfiler<suffix> that the plugin source <consumer> includes, compiled
-# with DEFINES.
-function(poseidon_embed_device_profiler suffix consumer)
-  cmake_parse_arguments(PARSE_ARGV 2 _arg "" "" "COMPILE;DEFINES")
-  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/profile/DeviceProfilerDevice.cu)
-  set(_bc ${POSEIDON_BINARY_DIR}/DeviceProfilerDevice${suffix}.bc)
-  set(_inc ${POSEIDON_BINARY_DIR}/DeviceProfilerDevice${suffix}.inc)
+# poseidon_embed_runtime(<name> <source> <consumer> COMPILE <command>...
+#                        [DEFINES <definition>...])
+# <source> as bitcode the plugin carries and links into the modules it
+# compiles: compiled by COMPILE and embedded as the array k<name> of
+# <name>.inc, which the plugin source <consumer> includes, compiled with
+# DEFINES.
+function(poseidon_embed_runtime name source consumer)
+  cmake_parse_arguments(PARSE_ARGV 3 _arg "" "" "COMPILE;DEFINES")
+  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/${source})
+  set(_bc ${POSEIDON_BINARY_DIR}/${name}.bc)
+  set(_inc ${POSEIDON_BINARY_DIR}/${name}.inc)
   add_custom_command(
     OUTPUT ${_bc}
-    COMMAND ${_arg_COMPILE} -emit-llvm -c ${_src} -o ${_bc}
-    DEPENDS
-      ${_src} ${CMAKE_CURRENT_SOURCE_DIR}/profile/DeviceProfiler.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/DeviceApi.h
+    COMMAND
+      ${_arg_COMPILE}
+      -I${POSEIDON_INCLUDE_DIR}
+      -emit-llvm
+      -c
+      ${_src}
+      -o
+      ${_bc}
+    DEPENDS ${_src} ${POSEIDON_RUNTIME_HEADERS}
     WORKING_DIRECTORY ${POSEIDON_BINARY_DIR}
     VERBATIM)
   add_custom_command(
     OUTPUT ${_inc}
     COMMAND
-      ${CMAKE_COMMAND} -DIN=${_bc} -DOUT=${_inc} -DNAME=kDeviceProfiler${suffix}
-      -P ${POSEIDON_SOURCE_DIR}/cmake/EmbedFile.cmake
+      ${CMAKE_COMMAND} -DIN=${_bc} -DOUT=${_inc} -DNAME=k${name} -P
+      ${POSEIDON_SOURCE_DIR}/cmake/EmbedFile.cmake
     DEPENDS ${_bc} ${POSEIDON_SOURCE_DIR}/cmake/EmbedFile.cmake
     VERBATIM)
-  string(TOLOWER "${suffix}" _target)
-  if(_target)
-    set(_target _${_target})
-  endif()
-  add_custom_target(poseidon_device_profiler${_target} DEPENDS ${_inc})
-  add_dependencies(PoseidonObjects poseidon_device_profiler${_target})
+  add_custom_target(poseidon_embed_${name} DEPENDS ${_inc})
+  add_dependencies(PoseidonObjects poseidon_embed_${name})
   target_include_directories(PoseidonObjects PRIVATE ${POSEIDON_BINARY_DIR})
   set_property(
     SOURCE ${consumer}
@@ -134,11 +107,45 @@ function(poseidon_embed_device_profiler suffix consumer)
     PROPERTY OBJECT_DEPENDS ${_inc})
 endfunction()
 
+# --- The profiler
+
+# The host profiler, and the shadows of host sites, which replace malloc: to
+# the compiler, the calls of it there are calls like any other. Both are linked
+# into code of every language and relocation model.
+set(_host_compile
+    ${LLVM_TOOLS_BINARY_DIR}/clang++
+    -std=c++17
+    -O2
+    -fPIC
+    -ffp-contract=off
+    -fno-exceptions
+    -fno-rtti)
+poseidon_embed_runtime(
+  HostProfiler profile/Profiler.cpp
+  ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp COMPILE ${_host_compile})
+poseidon_embed_runtime(
+  HostShadows profile/Shadows.cpp ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
+  COMPILE ${_host_compile} -fno-builtin)
+
+# The host half of the device profiler, linked by every profile-generate build
+# of GPU code. It links no GPU runtime: it takes the program's own, the one the
+# program's device modules are registered with.
+poseidon_add_gpu_runtime(poseidon_profile_cuda poseidon_profile_hip SOURCES
+                         profile/DeviceProfilerHost.cu)
+if(POSEIDON_HAS_CUDA)
+  target_include_directories(
+    poseidon_profile_cuda
+    PRIVATE ${POSEIDON_INCLUDE_DIR})
+endif()
+
+# The device half, linked into each device module compiled for profile
+# generation.
 # The NVPTX architecture only admits the atomics the source uses; the code is
 # generated for the GPU of the module the bitcode is linked into.
 if(POSEIDON_HAS_CUDA)
-  poseidon_embed_device_profiler(
-    ""
+  poseidon_embed_runtime(
+    DeviceProfiler
+    profile/DeviceProfilerDevice.cu
     ${POSEIDON_SOURCE_DIR}/Targets/NVPTX.cpp
     COMPILE
     ${LLVM_TOOLS_BINARY_DIR}/clang++
@@ -156,8 +163,9 @@ endif()
 # which differ per ISA, so the plugin links it only into modules for that
 # processor.
 if(POSEIDON_HAS_HIP)
-  poseidon_embed_device_profiler(
-    AMDGPU
+  poseidon_embed_runtime(
+    DeviceProfilerAMDGPU
+    profile/DeviceProfilerDevice.cu
     ${POSEIDON_SOURCE_DIR}/Targets/AMDGPU.cpp
     COMPILE
     ${POSEIDON_HIP_CXX}

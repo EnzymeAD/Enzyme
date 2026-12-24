@@ -95,9 +95,6 @@ if(NOT TARGET Poseidon::Plain)
   target_compile_options(
     Poseidon::ProfileGenerate
     INTERFACE "SHELL:${POSEIDON_MLLVM} -poseidon-profile-generate")
-  target_link_libraries(
-    Poseidon::ProfileGenerate
-    INTERFACE Poseidon::poseidon_profile_shadows)
   if(POSEIDON_GPU_RUNTIME STREQUAL "HIP")
     target_link_libraries(
       Poseidon::ProfileGenerate
@@ -115,12 +112,6 @@ if(NOT TARGET Poseidon::Plain)
       Poseidon::ProfileUse
       INTERFACE Poseidon::poseidon_gemm_cuda)
   endif()
-
-  foreach(_action Plain ProfileGenerate ProfileUse)
-    target_link_libraries(
-      Poseidon::${_action}
-      INTERFACE Poseidon::poseidon_profile)
-  endforeach()
   unset(_action)
 endif()
 

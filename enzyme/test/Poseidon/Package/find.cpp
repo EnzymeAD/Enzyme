@@ -44,20 +44,20 @@
 // USE: [poseidon] preprocess__Z4wavePKdPdi_poseidon_body: tau=1.000000e-06 S=
 // USE: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
 // USE: [poseidon] pin: _Z4wavePKdPdi:P0=All FP64(0%) + FP32(100%)
-// USE: clang++ {{.*}}CMakeFiles/host.dir/host.cpp.o -o host {{.*}}libposeidon_profile.a && :{{$}}
+// USE: clang++ {{.*}}CMakeFiles/host.dir/host.cpp.o -o host {{.*}}&& :{{$}}
 // NEWER: Could not find a configuration file for package "Poseidon" that is
 // NEWER: compatible with requested version "99"
 // INST: -- Poseidon 0.1 from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
 // INST-NEXT: -- Poseidon plugin [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
 // INST-NEXT: -- Poseidon include [[PREFIX]]/include
 // INSTCMD: clang++ {{.*}}-fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -I[[PREFIX]]/include -Xclang -mllvm -Xclang -poseidon-profile-generate
-// INSTCMD: libposeidon_profile_shadows.a
+// INSTCMD: CMakeFiles/host.dir/host.cpp.o -o host
 // The installed driver takes all from its installation and stops when the
 // plugin is missing.
 // INSTDRV: clang{{.*}} -fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
 // INSTDRV-SAME: -I[[PREFIX]]/include
-// INSTDRV-SAME: -L[[PREFIX]]/[[LIBDIR]] -lposeidon_profile_shadows
+// INSTDRV-SAME: -o {{[^ ]+}}inst.exe{{ ?$}}
 // NOPLUGIN: poseidon-clang++: error: Poseidon: Enzyme's plugin not found at [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so; set POSEIDON_PLUGIN{{$}}
 // A project of host code alone links no GPU runtime of a GPU build.
-// NONE: libposeidon_profile.a
+// NONE: CMakeFiles/host.dir/host.cpp.o -o host && :{{$}}
 // BADRT: POSEIDON_GPU_RUNTIME is OpenCL; it takes CUDA, HIP or NONE

@@ -64,8 +64,6 @@ struct ProbeABI {
   /// A site's static profile header: published by the site's kernel on the
   /// device, registered by a constructor on the host.
   llvm::StringRef PublishStatic, RegisterStatic;
-  /// The variable that links the host runtime's writer into the program.
-  llvm::StringRef RuntimeAnchor;
   /// (site name, argument, argument): stops the profiling run at a device call
   /// site whose arguments reach overlapping memory the pass gave separate
   /// shadows.

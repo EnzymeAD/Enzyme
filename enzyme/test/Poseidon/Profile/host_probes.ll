@@ -7,7 +7,6 @@
 ; (probes.ll); a marker with a fixed parameter list whose poseidon_tau and
 ; target the request leaves out, which takes a variadic type (fixed.ll).
 
-; CHECK: @__poseidon_profile_runtime = external global i32
 ; CHECK: @poseidon.site.preprocess_test_maxnum_zero = private unnamed_addr constant [17 x i8] c"test_maxnum_zero\00", align 1
 ; CHECK: @poseidon.site.preprocess_test_maxnum_zero_reversed = private unnamed_addr constant [26 x i8] c"test_maxnum_zero_reversed\00", align 1
 ; CHECK: @poseidon.site.preprocess_test_maxnum_general = private unnamed_addr constant [20 x i8] c"test_maxnum_general\00", align 1

@@ -13,7 +13,8 @@
 // The host has no cuMemGetAddressRange, so this runtime keeps the extents
 // itself: every heap allocation of the process (malloc and its family are
 // replaced here), and the globals and stack objects the instrumented
-// translation units register. It uses the C library only.
+// translation units register. Bitcode the plugin links into each module with a
+// host site (Support/HostRuntime.h), it uses the C library only.
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,10 +34,6 @@
 #include <unistd.h>
 
 using namespace poseidon;
-
-// Defined by every translation unit that has a host site: without one the
-// hooks below pass straight through.
-extern "C" __attribute__((weak)) const char __poseidon_host_sites_present;
 
 namespace {
 
@@ -92,7 +89,7 @@ static bool findExtent(const void *p, Extent &out) {
 }
 
 static void note(void *p, size_t bytes) {
-  if (!p || inRegistry || !&__poseidon_host_sites_present)
+  if (!p || inRegistry)
     return;
   inRegistry = true;
   auto *e = (Extent *)malloc(sizeof(Extent));
@@ -114,7 +111,7 @@ static void note(void *p, size_t bytes) {
 
 // Returns the size the extent at `p` had, 0 for none.
 static size_t forget(void *p) {
-  if (!p || inRegistry || !&__poseidon_host_sites_present)
+  if (!p || inRegistry)
     return 0;
   inRegistry = true;
   Extent key{(uintptr_t)p, 0};
