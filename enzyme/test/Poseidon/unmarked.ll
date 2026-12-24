@@ -1,6 +1,4 @@
-; RUN: %opt < %s %loadPoseidon -passes=verify -S | FileCheck %s
-
-; The plugin loads into opt, and code comes through unchanged.
+; RUN: %opt < %s %newLoadEnzyme -passes=poseidon -S | FileCheck %s
 
 define double @square(double %x) {
   %y = fmul double %x, %x

@@ -4,7 +4,7 @@ add_lit_testsuite(
   "Running Poseidon regression tests"
   ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS
-  Poseidon-${LLVM_VERSION_MAJOR}
+  LLVMEnzyme-${LLVM_VERSION_MAJOR}
   ARGS
   -v)
 
