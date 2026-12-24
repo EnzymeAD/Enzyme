@@ -5485,7 +5485,7 @@ public:
                 .shadowReturnUsed = false,
                 .mode = DerivativeMode::ReverseModeGradient,
                 .width = gutils->getWidth(),
-                .freeMemory = true,
+                .freeMemory = shouldFree(),
                 .AtomicAdd = true,
                 .additionalType = tape ? getUnqual(tape->getType()) : nullptr,
                 .forceAnonymousTape = false,
@@ -6951,8 +6951,7 @@ public:
       if (fnandtapetype && fnandtapetype->tapeType &&
           (Mode == DerivativeMode::ReverseModeCombined ||
            Mode == DerivativeMode::ReverseModeGradient ||
-           Mode == DerivativeMode::ForwardModeSplit) &&
-          shouldFree()) {
+           Mode == DerivativeMode::ForwardModeSplit)) {
         assert(tape);
         // A large tape stays in memory: the reverse pass of the subcall
         // loads and frees it, so that it is never passed by value.
@@ -6973,13 +6972,15 @@ public:
               truetape->setMetadata("enzyme_truetype",
                                     fnandtapetype->tapeTrueType);
 
-            CreateDealloc(BuilderZ, tape);
+            if (shouldFree())
+              CreateDealloc(BuilderZ, tape);
             tape = truetape;
           } else {
-            // Defer loading and freeing the heap-allocated tape until the
-            // reverse call site (Builder2) so that only the tape pointer is
-            // carried across the forward-to-reverse boundary, avoiding caching
-            // or spilling the full tape struct value.
+            // Defer loading (and freeing, when shouldFree()) the
+            // heap-allocated tape until the reverse call site (Builder2) so
+            // that only the tape pointer is carried across the
+            // forward-to-reverse boundary, avoiding caching or spilling the
+            // full tape struct value.
             deferredTapeType = fnandtapetype->tapeType;
           }
         }
@@ -7068,7 +7069,7 @@ public:
               .shadowReturnUsed = shadowReturnUsed && replaceFunction,
               .mode = subMode,
               .width = gutils->getWidth(),
-              .freeMemory = true,
+              .freeMemory = isCombined || shouldFree(),
               .AtomicAdd = gutils->AtomicAdd,
               .additionalType =
                   tape ? (deferredTapeType ? deferredTapeType : tape->getType())
@@ -7135,7 +7136,8 @@ public:
         auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
         if (subdata->tapeTrueType)
           truetape->setMetadata("enzyme_truetype", subdata->tapeTrueType);
-        CreateDealloc(Builder2, ntape);
+        if (shouldFree())
+          CreateDealloc(Builder2, ntape);
         ntape = truetape;
       }
       args.push_back(ntape);
