@@ -67,10 +67,10 @@ if(POSEIDON_HAS_CUDA)
     PRIVATE POSEIDON_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>)
   target_include_directories(
     poseidon-calibrate-ops-cuda
-    PRIVATE ${POSEIDON_INCLUDE_DIR})
+    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
   target_include_directories(
     poseidon-calibrate-stream-cuda
-    PRIVATE ${POSEIDON_INCLUDE_DIR})
+    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
   target_include_directories(
     poseidon-calibrate-library-cuda
     PRIVATE

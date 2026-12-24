@@ -28,9 +28,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "../../runtime/DeviceApi.h"
-#include "../../runtime/profile/ProfileFormat.h"
 #include "gpu_timing.h"
+#include "runtime/DeviceApi.h"
+#include "runtime/profile/ProfileFormat.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

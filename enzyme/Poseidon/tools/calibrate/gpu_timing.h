@@ -17,8 +17,8 @@
 #ifndef POSEIDON_TOOLS_CALIBRATE_GPU_TIMING_H
 #define POSEIDON_TOOLS_CALIBRATE_GPU_TIMING_H
 
-#include "../../runtime/DeviceApi.h"
-#include "../../runtime/profile/ProfileFormat.h"
+#include "runtime/DeviceApi.h"
+#include "runtime/profile/ProfileFormat.h"
 
 #include <algorithm>
 #include <cmath>
