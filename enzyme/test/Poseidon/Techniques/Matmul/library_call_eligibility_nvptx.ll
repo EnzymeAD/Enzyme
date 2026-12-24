@@ -1,3 +1,4 @@
+; REQUIRES: x86_64-linux
 ; DEFINE: %{host} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %loadClangEnzymeIR -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm \
 ; DEFINE:   -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=layout -S -emit-llvm -o -
 ; DEFINE: %{refused} = _Z([0-9]+(tri|short|offset|shifted|fused)_kernel|13matmul_kernfc|8unmapped)

@@ -1,3 +1,4 @@
+; REQUIRES: x86_64-linux
 ; DEFINE: %{dev} = %S/../Inputs/stale_cache/matmul_device.ll
 ; DEFINE: %{pass} = %newLoadEnzyme -passes="poseidon,poseidon-finalize"
 ; DEFINE: %{flags} = -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune \

@@ -12,4 +12,4 @@ define void @f(ptr %name) {
   ret void
 }
 
-; CHECK: error: Poseidon: the profiling runtime of this build of Poseidon is for {{[^ ]+}}, and the program is compiled for x86_64-unknown-linux-musl; build Poseidon for that target
+; CHECK: error: Poseidon: the runtime this build of Poseidon carries is for {{[^ ]+}}, and the program is compiled for x86_64-unknown-linux-musl; build Poseidon for that target

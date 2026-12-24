@@ -1,16 +1,14 @@
 // The driver's translation: the plugin, the include directory, each
-// -poseidon-<flag> through -Xclang, and the runtimes the action needs.
+// -poseidon-<flag> through -Xclang, and the GPU toolkit's runtime.
 // DEFINE: %{echo} = env POSEIDON_ECHO=1 %poseidon_clangxx
 // DEFINE: %{cuda} = -x cuda --cuda-gpu-arch=%gpu_arch --target=x86_64-unknown-linux-gnu --cuda-path=%t.cuda -nocudainc -nocudalib
 // DEFINE: %{hip} = -x hip --offload-arch=gfx942 --target=x86_64-unknown-linux-gnu --rocm-path=%t.rocm -nogpuinc -nogpulib
 // RUN: rm -rf %t && mkdir -p %t/tmp && echo > %t.link.o && cp %s %t.cxx.cu
 // -x c++ takes no CUDA runtime; a flag in the driver's own form still loads
-// Enzyme; host code takes no library; objects alone take the GPU runtimes as
+// Enzyme; host code takes no library; objects alone take the GPU runtime as
 // needed.
 // RUN: %{echo} -poseidon-profile-use -x c++ %t.cxx.cu -### -o %t.exe 2>&1 | FileCheck --check-prefix=XCXX %s
 // RUN: env POSEIDON_ECHO=1 %poseidon_clang -Xclang -mllvm -Xclang -poseidon-profile-generate -x c %s -### -o %t.exe 2>&1 | FileCheck --check-prefix=XCLANG %s
-// RUN: env POSEIDON_ECHO=1 %poseidon_clang -poseidon-profile-use %t.link.o -### -o %t.exe 2>&1 | FileCheck --check-prefix=CLINK %s
-// RUN: env POSEIDON_ECHO=1 %poseidon_clang -poseidon-profile-use -stdlib=libc++ %t.link.o -### -o %t.exe 2>&1 | FileCheck --check-prefix=CLINKCXX %s
 // RUN: %if cuda-toolkit %{ %{echo} -poseidon-profile-use %t.link.o -### -o %t.exe 2>&1 | FileCheck --check-prefix=OBJCUDA %s %}
 // RUN: %{echo} -poseidon-profile-use -poseidon-tau=1e-7 -poseidon-cache=%t.cache %{cuda} -### %s -o %t.o 2>&1 | FileCheck --check-prefix=USE %s
 // RUN: %{echo} -poseidon-profile-generate %{cuda} -### %s -o %t.o 2>&1 | FileCheck --check-prefix=GEN %s
@@ -22,8 +20,8 @@
 // A separate value of a clang option stays, also one that spells a Poseidon
 // flag or a CUDA source.
 // RUN: %{echo} -MT -poseidon-tau=1 -MD -MF %t.dep.cu -I -poseidon-include %t.link.o -### -o %t.exe 2>&1 | FileCheck --check-prefix=VALUES %s
-// The runtimes go to a line that links: not to one that writes dependencies, a
-// module or an AST, nor to one without an input.
+// The GPU runtime goes to a line that links: not to one that writes
+// dependencies, a module or an AST, nor to one without an input.
 // RUN: %poseidon_clangxx -Werror -poseidon-profile-generate -MM -MT %t.o -x c %s | FileCheck --check-prefix=DEPS %s
 // RUN: %{echo} -Werror -poseidon-profile-use -emit-ast -x c %s -### -o %t.ast 2>&1 | FileCheck --check-prefix=NOLINK %s
 // RUN: %{echo} -Werror -poseidon-profile-use --precompile -x c++-header %s -### -o %t.pcm 2>&1 | FileCheck --check-prefix=NOLINK %s
@@ -60,12 +58,12 @@ int main(void) { return 0; }
 
 // USE: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]*}}/include
 // USE-SAME: -Xclang -mllvm -Xclang -poseidon-profile-use -Xclang -mllvm -Xclang -poseidon-tau=1e-7 -Xclang -mllvm -Xclang -poseidon-cache=
-// USE-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.cuda/lib64 -lcudart -L{{[^ ]+}} -lposeidon_gemm_cuda -Wl,--push-state,--as-needed -lcublas -Wl,--pop-state{{( -Xlinker [^ ]+/libcumpsgemm.so -Xlinker -rpath -Xlinker [^ ]+)?}}{{ ?$}}
+// USE-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.cuda/lib64 -lcudart{{ ?$}}
 // USE: "-cc1" "-triple" "nvptx64-nvidia-cuda"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-use" "-mllvm" "-poseidon-tau=1e-7" "-mllvm" "-poseidon-cache={{[^"]+}}.cache"
 // USE-NOT: {{[="]}}-poseidon-
 // USE: "-cc1" "-triple" "x86_64-{{[^"]+}}"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-use" "-mllvm" "-poseidon-tau=1e-7" "-mllvm" "-poseidon-cache={{[^"]+}}.cache"
 // USE-NOT: {{[="]}}-poseidon-
-// USE: "-lcudart" "-lposeidon_gemm_cuda" "--push-state" "--as-needed" "-lcublas" "--pop-state"
+// USE: "-lcudart"
 
 // GEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so
 // GEN-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
@@ -98,7 +96,7 @@ int main(void) { return 0; }
 // DEPS-NEXT: {{.*}}flags.c
 
 // NOLINK: clang{{.*}} -Xclang -mllvm -Xclang -poseidon-profile-
-// NOLINK-NOT: -lposeidon
+// NOLINK-NOT: -lcudart
 // NOLINK-NOT: argument unused
 // NOLINK-NOT: "{{[^"]*}}ld{{(\.lld)?}}"
 
@@ -127,15 +125,14 @@ int main(void) { return 0; }
 
 // HIPUSE: clang{{.*}} -Xclang -mllvm -Xclang -poseidon-profile-use -Xclang -mllvm -Xclang -poseidon-tau=1e-7
 // HIPUSE-NOT: -mllvm -poseidon-
-// HIPUSE-SAME: -L{{[^ ]+}}.rocm/lib -lamdhip64
-// HIPUSE-SAME: -lposeidon_gemm_hip -Wl,--push-state,--as-needed -lhipblas -Wl,--pop-state{{ ?$}}
+// HIPUSE-SAME: -L{{[^ ]+}}.rocm/lib -lamdhip64{{ ?$}}
 // HIPUSE: "-cc1" {{.*}}"-fcuda-is-device"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-use" "-mllvm" "-poseidon-tau=1e-7"
 // HIPUSE-NOT: {{[="]}}-poseidon-
 // HIPUSE: {{(clang-linker-wrapper|[/"]lld)}}"
 // HIPUSE-NOT: {{[="]}}-poseidon-
 // HIPUSE: "-cc1" "-triple" "x86_64-{{[^"]+}}"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-use" "-mllvm" "-poseidon-tau=1e-7"
 // HIPUSE-NOT: {{[="]}}-poseidon-
-// HIPUSE: "-lamdhip64" "-lposeidon_gemm_hip" "--push-state" "--as-needed" "-lhipblas" "--pop-state"
+// HIPUSE: "-lamdhip64"
 
 // HIPGEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]*}}/include
 // HIPGEN-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
@@ -158,10 +155,7 @@ int main(void) { return 0; }
 // XCLANG-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
 // XCLANG-SAME: -### -o {{[^ ]+}}{{ ?$}}
 
-// CLINK: clang {{.*}}.link.o -### -o {{[^ ]+}}{{( .*-lstdc\+\+ -lm)? ?$}}
-// CLINKCXX: clang {{.*}}.link.o -### -o {{[^ ]+}}{{( .*-lc\+\+ -lm)? ?$}}
-
-// OBJCUDA: clang++ {{.*}}.link.o -### -o {{[^ ]+}} -L{{[^ ]+}}/lib64 -Wl,--push-state,--as-needed -lcudart -Wl,--pop-state -L{{[^ ]+}} -lposeidon_gemm_cuda -Wl,--push-state,--as-needed -lcublas -Wl,--pop-state
+// OBJCUDA: clang++ {{.*}}.link.o -### -o {{[^ ]+}} -L{{[^ ]+}}/lib64 -Wl,--push-state,--as-needed -lcudart -Wl,--pop-state{{ ?$}}
 
 // ONCE: {{^}}1{{$}}
 

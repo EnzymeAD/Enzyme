@@ -5,7 +5,7 @@
 //   ordinary: square row-major (with the fused epilogue) and general calls
 //             within 2^-21 of FP64 relative to |alpha||A||B| + |beta C|.
 // REQUIRES: cuda-device, tcec-cumpsgemm
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -I%poseidon_runtime_inc %s -x none %poseidon_gemm_cuda_lib -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t.exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -I%poseidon_runtime_inc %loadClangEnzyme %s -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
 #include <algorithm>

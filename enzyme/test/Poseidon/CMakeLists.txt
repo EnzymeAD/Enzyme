@@ -138,14 +138,6 @@ add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 # The CUDA libraries the integration tests link, from the toolkit the build
 # found.
 find_package(CUDAToolkit QUIET)
-# A test that links poseidon_gemm_cuda links what the runtime links, in its
-# order.
-set(POSEIDON_TEST_GEMM_LINK "")
-poseidon_gemm_cuda_link_files(_rt_libs TOOLKIT)
-foreach(_lib ${_rt_libs})
-  get_filename_component(_dir ${_lib} DIRECTORY)
-  string(APPEND POSEIDON_TEST_GEMM_LINK " ${_lib} -Wl,-rpath,${_dir}")
-endforeach()
 # What the build has, for the features of the lit configuration.
 set(POSEIDON_TEST_HAS_CUDA ${POSEIDON_HAS_CUDA})
 set(POSEIDON_TEST_HAS_HIP ${POSEIDON_HAS_HIP})

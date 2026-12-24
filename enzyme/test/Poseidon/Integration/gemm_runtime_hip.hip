@@ -1,7 +1,7 @@
 // The library call runtimes on hipBLAS (Inputs/gemm_runtime.cpp); HIP has no
 // TF32 mode.
 // REQUIRES: hip-device
-// RUN: %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -O2 -I%poseidon_runtime_inc %S/../Inputs/gemm_runtime.cpp -x none %poseidon_gemm_hip_lib -L%rocm_path/lib -lhipblas -lamdhip64 -lstdc++ -lm -o %t.exe
+// RUN: %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path -O2 -I%poseidon_runtime_inc %loadClangEnzyme %S/../Inputs/gemm_runtime.cpp -L%rocm_path/lib -lhipblas -lamdhip64 -lstdc++ -lm -o %t.exe
 // RUN: %t.exe ozaki | FileCheck --check-prefix=OZAKI %S/../Inputs/gemm_runtime.cpp
 // RUN: %poseidon_calibrate_library_hip operand-min 256 1 f16_f32 bf16_f32 > %t.floors
 // RUN: %t.exe direct %t.floors | FileCheck --check-prefix=DIRECT %S/../Inputs/gemm_runtime.cpp

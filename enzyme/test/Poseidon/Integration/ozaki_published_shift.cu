@@ -4,7 +4,7 @@
 //   row 1 = 16 x (1 + 2^-36): C = 1 + 2^-36 (a max-based shift drops the bit);
 //   row 2 = 0: C = 0.
 // REQUIRES: cuda-device
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -I%poseidon_runtime_inc %s -x none %poseidon_gemm_cuda_lib -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t.exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -I%poseidon_runtime_inc %loadClangEnzyme %s -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
 #include "DeviceApi.h"

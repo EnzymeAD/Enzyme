@@ -5,7 +5,7 @@
 // REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang++ -std=c++17 -O2 -ffp-contract=off -frounding-math -I%S/../../../Poseidon -c %S/../../../Poseidon/Techniques/Matmul/Simulation.cpp -o %t/sim.o
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -ffp-contract=off -I%S/../../../Poseidon/Techniques/Matmul -I%poseidon_runtime_inc %s -x none %t/sim.o %poseidon_gemm_cuda_lib -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t/exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 -ffp-contract=off -I%S/../../../Poseidon/Techniques/Matmul -I%poseidon_runtime_inc %loadClangEnzyme %s -x none %t/sim.o -L%cuda_lib_dir -lcublas -lcudart -lstdc++ -lm -o %t/exe
 // RUN: %t/exe | FileCheck --match-full-lines %s
 
 // CHECK: ozaki 37x50x61: 8 layouts, 177600 products, 0 differ

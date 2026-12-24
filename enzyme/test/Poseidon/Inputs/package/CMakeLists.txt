@@ -15,6 +15,7 @@ find_package(Poseidon ${POSEIDON_MIN_VERSION} CONFIG REQUIRED)
 message(STATUS "Poseidon ${Poseidon_VERSION} from ${Poseidon_DIR}")
 message(STATUS "Poseidon plugin ${POSEIDON_PLUGIN}")
 message(STATUS "Poseidon include ${POSEIDON_INCLUDE_DIR}")
+message(STATUS "Poseidon HIP ${POSEIDON_HAS_HIP} ${POSEIDON_AMDGPU_ARCH}")
 
 if(POSEIDON_MODE STREQUAL "plain")
   set(action Poseidon::Plain)

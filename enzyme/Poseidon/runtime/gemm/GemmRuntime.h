@@ -17,9 +17,9 @@
 #ifndef POSEIDON_RUNTIME_GEMM_GEMM_RUNTIME_H
 #define POSEIDON_RUNTIME_GEMM_GEMM_RUNTIME_H
 
-#include "../DeviceApi.h"
-#include "../profile/ProfileFormat.h"
+#include "DeviceApi.h"
 #include "LibraryCalls.h"
+#include "profile/ProfileFormat.h"
 
 #include <algorithm>
 #include <cstddef>

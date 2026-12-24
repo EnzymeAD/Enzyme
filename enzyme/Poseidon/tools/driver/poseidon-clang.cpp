@@ -9,8 +9,8 @@
 //===----------------------------------------------------------------------===//
 //
 // Runs the clang Enzyme's plugin was built against with that plugin, which
-// holds Poseidon's passes, Poseidon's header directory and the runtimes the
-// action links. A -poseidon-<flag> reaches the pass as
+// holds Poseidon's passes, Poseidon's header directory and the runtime of the
+// GPU toolkit. A -poseidon-<flag> reaches the pass as
 // -Xclang -mllvm -Xclang -poseidon-<flag>.
 //
 //===----------------------------------------------------------------------===//
@@ -213,8 +213,8 @@ struct Invocation {
   /// Whether an input is C++ (CUDA and HIP among them), and whether one is not
   /// an object.
   bool CXX = false, Source = false;
-  /// The values of --cuda-path, --rocm-path, --hip-path and -stdlib.
-  std::string CudaPath, RocmPath, HipPath, StdLib;
+  /// The values of --cuda-path, --rocm-path and --hip-path.
+  std::string CudaPath, RocmPath, HipPath;
   /// The first compile-job argument that lets the code generator fuse or
   /// reorder floating-point operations across statements, or empty.
   std::string LooseFP;
@@ -293,7 +293,6 @@ static Invocation analyze(StringRef Clang, ArrayRef<const char *> Argv) {
   I.CudaPath = Args.getLastArgValue(clang_options::OPT_cuda_path_EQ).str();
   I.RocmPath = Args.getLastArgValue(clang_options::OPT_rocm_path_EQ).str();
   I.HipPath = Args.getLastArgValue(clang_options::OPT_hip_path_EQ).str();
-  I.StdLib = Args.getLastArgValue(clang_options::OPT_stdlib_EQ).str();
   for (const Command &Job : C->getJobs())
     for (StringRef A : Job.getArguments())
       if (I.LooseFP.empty() &&
@@ -378,17 +377,15 @@ static std::string unitName(ArrayRef<const char *> Args) {
                                                  /*Width=*/16);
 }
 
-/// The arguments that link the runtimes `R` needs, Poseidon's from `LibDir`
-/// and the GPU toolkit's, and for a C link (`CXX` false) the C++ library.
+/// The arguments that link the runtime of the GPU toolkit.
 static Expected<SmallVector<std::string, 0>>
-linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
-              bool CXX) {
+linkArguments(const Invocation &Inv) {
   SmallVector<std::string, 0> Link;
   auto AsNeeded = [&](StringRef Lib) {
     Link.append({"-Wl,--push-state,--as-needed", Lib.str(), "-Wl,--pop-state"});
   };
-  // A link of objects alone names no language, so it gets the runtimes of the
-  // GPU this build has, as needed, from a toolkit that is installed.
+  // A link of objects alone names no language, so it gets the runtime of the
+  // GPU this build is for, as needed, from a toolkit that is installed.
   bool Objects = !Inv.Source;
   bool CUDA =
       Inv.CUDA || (Objects && !Inv.HIP && POSEIDON_DRIVER_PROFILER_CUDA);
@@ -441,52 +438,26 @@ linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
     else
       Link.push_back("-lamdhip64");
   }
-  if (R.ProfileUse && (CUDA || HIP))
-    Link.push_back(("-L" + LibDir).str());
-  if (R.ProfileUse && CUDA && !CudaRoot.empty()) {
-    // A rewrite may dispatch a matrix product to any of the GEMM runtimes;
-    // they export disjoint symbols and only the chosen one runs.
-    Link.push_back("-lposeidon_gemm_cuda");
-    AsNeeded("-lcublas");
-    // Libraries of the runtime outside the toolkit (cuMpSGEMM, which defines
-    // cuBLAS's GEMM entry points, so after cuBLAS), found again where they
-    // were built. -Xlinker, since after a -x cuda clang compiles a file input.
-    SmallVector<StringRef, 2> RuntimeLibs;
-    StringRef(POSEIDON_DRIVER_GEMM_LIBS).split(RuntimeLibs, ',', -1, false);
-    for (StringRef Lib : RuntimeLibs)
-      Link.append({"-Xlinker", Lib.str(), "-Xlinker", "-rpath", "-Xlinker",
-                   sys::path::parent_path(Lib).str()});
-  }
-  if (R.ProfileUse && HIP && !RocmRoot.empty()) {
-    // Ozaki-II and the direct products on hipBLAS; TCEC has no HIP build.
-    Link.push_back("-lposeidon_gemm_hip");
-    AsNeeded("-lhipblas");
-  }
-  // The archives are C++; the C driver links no C++ library of its own.
-  if (!CXX && R.ProfileUse && (CUDA || HIP))
-    Link.append({Inv.StdLib == "libc++" ? "-lc++" : "-lstdc++", "-lm"});
   return Link;
 }
 
 namespace {
-/// The plugin, header directory and runtime directory a compile uses.
+/// The plugin and the header directory a compile uses.
 struct Installation {
-  std::string Plugin, Include, LibDir;
+  std::string Plugin, Include;
 };
 } // namespace
 
 /// Those of the build tree the driver `Exe` runs from or of its installation,
 /// never some of each.
 static Expected<Installation> locate(StringRef Exe) {
-  Installation In = {POSEIDON_DRIVER_PLUGIN, POSEIDON_DRIVER_INCLUDE,
-                     POSEIDON_DRIVER_LIBDIR};
+  Installation In = {POSEIDON_DRIVER_PLUGIN, POSEIDON_DRIVER_INCLUDE};
   if (!sys::fs::equivalent(sys::path::parent_path(Exe),
                            POSEIDON_DRIVER_BINDIR)) {
     StringRef Prefix = sys::path::parent_path(sys::path::parent_path(Exe));
     // Enzyme installs its plugins to lib/.
     In.Plugin = underPrefix(Prefix, "lib/" + sys::path::filename(In.Plugin));
     In.Include = underPrefix(Prefix, POSEIDON_DRIVER_INSTALL_INCLUDEDIR);
-    In.LibDir = underPrefix(Prefix, POSEIDON_DRIVER_INSTALL_LIBDIR);
   }
   In.Plugin = envOr("POSEIDON_PLUGIN", In.Plugin);
   if (!sys::fs::exists(In.Plugin))
@@ -639,8 +610,7 @@ int main(int argc, char **argv) {
   }
   Cmd.append(R.User.begin(), R.User.end());
   if (Inv.Links) {
-    Expected<SmallVector<std::string, 0>> Link =
-        linkArguments(Inv, R, In.LibDir, WantCXX);
+    Expected<SmallVector<std::string, 0>> Link = linkArguments(Inv);
     if (!Link)
       return userError(Prog, toString(Link.takeError()));
     Cmd.append(Link->begin(), Link->end());

@@ -7,10 +7,6 @@ include(Herbie)
 
 # --- poseidon-clang
 
-poseidon_gemm_cuda_link_files(_rt_libs)
-# Comma-separated: a compile definition is no CMake list.
-string(JOIN "," POSEIDON_DRIVER_GEMM_LIBS ${_rt_libs})
-
 # One binary, two names: the C or the C++ clang, chosen from argv[0].
 set(LLVM_LINK_COMPONENTS Option Support TargetParser)
 add_llvm_executable(poseidon-clang driver/poseidon-clang.cpp)
@@ -24,13 +20,10 @@ target_compile_definitions(
     POSEIDON_DRIVER_CLANGXX="${LLVM_TOOLS_BINARY_DIR}/clang++"
     POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:ClangEnzyme-${LLVM_VERSION_MAJOR}>"
     POSEIDON_DRIVER_INCLUDE="${POSEIDON_INCLUDE_DIR}"
-    POSEIDON_DRIVER_LIBDIR="${POSEIDON_BINARY_DIR}/lib"
     POSEIDON_DRIVER_BINDIR="$<TARGET_FILE_DIR:poseidon-clang>"
-    POSEIDON_DRIVER_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
     POSEIDON_DRIVER_INSTALL_INCLUDEDIR="${CMAKE_INSTALL_INCLUDEDIR}"
     POSEIDON_DRIVER_PROFILER_CUDA=$<BOOL:${POSEIDON_HAS_CUDA}>
     POSEIDON_DRIVER_PROFILER_HIP=$<BOOL:${POSEIDON_HAS_HIP}>
-    POSEIDON_DRIVER_GEMM_LIBS="${POSEIDON_DRIVER_GEMM_LIBS}"
     POSEIDON_DRIVER_CUDA_ROOT="${POSEIDON_CUDA_ROOT}"
     POSEIDON_DRIVER_ROCM_ROOT="${POSEIDON_ROCM_PATH}")
 clang_target_link_libraries(poseidon-clang PRIVATE clangDriver)
@@ -80,17 +73,15 @@ if(POSEIDON_HAS_CUDA)
     PRIVATE ${POSEIDON_INCLUDE_DIR})
   target_include_directories(
     poseidon-calibrate-library-cuda
-    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
+    PRIVATE
+      ${POSEIDON_SOURCE_DIR} ${POSEIDON_SOURCE_DIR}/runtime
+      ${POSEIDON_INCLUDE_DIR})
   target_link_libraries(
     poseidon-calibrate-library-cuda
-    PRIVATE poseidon_gemm_cuda CUDA::cublas)
-  # Installed, it still finds cuMpSGEMM where it was built, as the programs
-  # poseidon-clang links do.
-  if(POSEIDON_HAS_TCEC)
-    set_target_properties(
-      poseidon-calibrate-library-cuda
-      PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
-  endif()
+    PRIVATE poseidon_gemm_cuda CUDA::cublas CUDA::cudart)
+  set_target_properties(
+    poseidon-calibrate-library-cuda
+    PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
   install(
     TARGETS poseidon-calibrate-ops-cuda poseidon-calibrate-stream-cuda
     poseidon-calibrate-library-cuda
@@ -101,8 +92,9 @@ if(POSEIDON_HAS_CUDA)
 endif()
 # poseidon_add_hip_tool(<name> <source> [<library>...])
 # The program <name> compiled from <source> as HIP by the plugin's clang and
-# linked with the libraries. The HIP runtime's own dependencies (the HSA
-# runtime) resolve when a calibrator runs, so a host without the GPU stack
+# linked with the libraries, of which the GEMM library is found in lib/ of an
+# installation or where it was built. The HIP runtime's own dependencies (the
+# HSA runtime) resolve when a calibrator runs, so a host without the GPU stack
 # links them too.
 function(poseidon_add_hip_tool name src)
   set(_exe ${POSEIDON_BINARY_DIR}/bin/${name})
@@ -115,12 +107,15 @@ function(poseidon_add_hip_tool name src)
     COMMAND
       ${POSEIDON_HIP_CXX}
       -I${POSEIDON_SOURCE_DIR}
+      -I${POSEIDON_SOURCE_DIR}/runtime
       -I${POSEIDON_INCLUDE_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR}/${src}
       ${_libs}
       -L${POSEIDON_ROCM_PATH}/lib
       -lamdhip64
       -Wl,-rpath,${POSEIDON_ROCM_PATH}/lib
+      -Wl,-rpath,$ORIGIN/../lib
+      -Wl,-rpath,${ENZYME_BINARY_DIR}/Enzyme
       -Wl,--allow-shlib-undefined
       -o
       ${_exe}

@@ -15,6 +15,7 @@
 #include "Targets/Target.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Bitcode/BitcodeReader.h"
@@ -24,9 +25,12 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Linker/Linker.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBufferRef.h"
+#include "llvm/Support/Path.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include <dlfcn.h>
 #include <memory>
 
 using namespace llvm;
@@ -37,6 +41,7 @@ namespace {
 
 #include "HostProfiler.inc"
 #include "HostShadows.inc"
+#include "LibraryCalls.inc"
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
 #include "DeviceProfilerHostCUDA.inc"
 #endif
@@ -46,8 +51,10 @@ namespace {
 
 struct Part {
   ArrayRef<unsigned char> Bitcode;
-  /// The GPU runtime it calls, whose host modules alone it is for.
-  OffloadRuntime Calls = OffloadRuntime::None;
+  /// The GPU runtime whose host modules alone it is for.
+  OffloadRuntime For = OffloadRuntime::None;
+  /// The library it opens (runtime/gemm/LibraryCalls.cpp).
+  StringLiteral Opens = "";
 };
 
 /// A part comes before those it calls.
@@ -60,6 +67,8 @@ constexpr Part kParts[] = {
 #endif
     {kHostShadows},
     {kHostProfiler},
+    {kLibraryCalls, OffloadRuntime::CUDA, "libposeidon_gemm_cuda.so"},
+    {kLibraryCalls, OffloadRuntime::HIP, "libposeidon_gemm_hip.so"},
 };
 
 } // namespace
@@ -75,6 +84,23 @@ static bool runsOn(const Triple &Runtime, const Triple &T) {
   return T.str().empty() ||
          (Runtime.getArch() == T.getArch() && Runtime.getOS() == T.getOS() &&
           Runtime.getEnvironment() == T.getEnvironment());
+}
+
+/// Tells `L` that the library `Name` is installed beside this plugin.
+static void recordLibrary(Module &L, StringRef Name) {
+  Dl_info Plugin;
+  SmallString<256> Path;
+  if (!dladdr(reinterpret_cast<void *>(&recordLibrary), &Plugin) ||
+      sys::fs::real_path(Plugin.dli_fname, Path))
+    report_fatal_error("Poseidon: cannot find the plugin's own file");
+  sys::path::remove_filename(Path);
+  sys::path::append(Path, Name);
+  GlobalVariable *Declared = L.getNamedGlobal("__poseidon_gemm_library");
+  Constant *Value = ConstantDataArray::getString(L.getContext(), Path);
+  Declared->replaceAllUsesWith(
+      new GlobalVariable(L, Value->getType(), /*isConstant=*/true,
+                         GlobalValue::PrivateLinkage, Value));
+  Declared->eraseFromParent();
 }
 
 /// Makes `L` one COMDAT group, constructors and all, named as the group of a
@@ -113,7 +139,7 @@ Error linkHostRuntime(Module &M) {
     return Error::success();
   const OffloadRuntime Runtime = offloadRuntimeOf(M);
   for (const Part &P : kParts) {
-    if (P.Calls != OffloadRuntime::None && P.Calls != Runtime)
+    if (P.For != OffloadRuntime::None && P.For != Runtime)
       continue;
     if (none_of(M, [](const Function &F) {
           return F.isDeclaration() && F.getName().starts_with("__poseidon_");
@@ -129,9 +155,11 @@ Error linkHostRuntime(Module &M) {
       continue;
     if (!runsOn(L->getTargetTriple(), M.getTargetTriple()))
       return userError(
-          "the profiling runtime of this build of Poseidon is for " +
+          "the runtime this build of Poseidon carries is for " +
           L->getTargetTriple().str() + ", and the program is compiled for " +
           M.getTargetTriple().str() + "; build Poseidon for that target");
+    if (!P.Opens.empty())
+      recordLibrary(*L, P.Opens);
     makeGroup(*L);
     // `M` keeps its own flags.
     L->setTargetTriple(M.getTargetTriple());

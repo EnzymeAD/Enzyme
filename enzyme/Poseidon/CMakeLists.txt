@@ -207,12 +207,10 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 
-# Build-tree layout mirrors an installation (bin/, lib/), which is what the
-# driver resolves its plugin and runtimes against.
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
+# The tools go to bin/, the GEMM libraries beside Enzyme's plugins, where the
+# programs the plugins compile open them.
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${ENZYME_BINARY_DIR}/Enzyme)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/bin)
-set(LLVM_LIBRARY_OUTPUT_INTDIR ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set(LLVM_RUNTIME_OUTPUT_INTDIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
 
 # The tools link LLVM and clang's driver library as LLVM's own tools do
@@ -397,7 +395,6 @@ set(POSEIDON_CONFIG_INCLUDE_DIR ${POSEIDON_INCLUDE_DIR})
 set(_poseidon_plugin
     ClangEnzyme-${LLVM_VERSION_MAJOR}${CMAKE_SHARED_MODULE_SUFFIX})
 set(POSEIDON_CONFIG_PLUGIN ${ENZYME_BINARY_DIR}/Enzyme/${_poseidon_plugin})
-set(POSEIDON_CONFIG_FINDS_ROCM FALSE)
 configure_package_config_file(
   cmake/PoseidonConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfig.cmake
   INSTALL_DESTINATION ${CMAKE_CURRENT_BINARY_DIR}
@@ -406,7 +403,6 @@ configure_package_config_file(
 # Enzyme installs its plugins to lib/.
 set(POSEIDON_CONFIG_INCLUDE_DIR ${CMAKE_INSTALL_INCLUDEDIR})
 set(POSEIDON_CONFIG_PLUGIN lib/${_poseidon_plugin})
-set(POSEIDON_CONFIG_FINDS_ROCM TRUE)
 configure_package_config_file(
   cmake/PoseidonConfig.cmake.in
   ${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PoseidonConfig.cmake

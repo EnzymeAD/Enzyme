@@ -1,8 +1,8 @@
-# The runtime libraries a program Poseidon compiled links, in two families:
-# the profiler (what a profile-generate build records) and the GEMM runtimes
-# (the library calls a matrix product is rewritten into). A GPU library is
-# built for each GPU runtime of the build (POSEIDON_HAS_CUDA, POSEIDON_HAS_HIP)
-# from the same sources.
+# The runtime of a program Poseidon compiled: the profiler, which the plugin
+# carries as bitcode and links into the modules it compiles, and the GEMM
+# runtimes, one shared library for each GPU runtime of the build
+# (POSEIDON_HAS_CUDA, POSEIDON_HAS_HIP) from the same sources, which the program
+# opens at the first library call a matrix product is rewritten into.
 
 # The headers the runtime sources include, for the HIP compiles' dependencies.
 set(POSEIDON_RUNTIME_HEADERS
@@ -16,50 +16,6 @@ set(POSEIDON_RUNTIME_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/gemm/SchemeConstants.h
     ${POSEIDON_INCLUDE_DIR}/poseidon/poseidon.h)
 set(POSEIDON_RUNTIME_HEADERS ${POSEIDON_RUNTIME_HEADERS} PARENT_SCOPE)
-
-# poseidon_add_gpu_runtime(<cuda target> <hip target> SOURCES <source>...)
-# The static library of SOURCES for each GPU runtime of the build: <cuda
-# target> compiled as CUDA, <hip target> as HIP by the plugin's clang
-# (POSEIDON_HIP_CXX). Each source is compiled whole: every kernel is launched
-# from a host function of its own file, so the archive carries complete device
-# code and a program built by any compiler can link it. The HIP objects are
-# compiled in the Poseidon build directory, from which clang derives the CUID
-# in their symbols. The HIP headers define CUDA's directed-rounding intrinsics
-# (the Ozaki-II scaling's __dadd_ru, __fsub_rd, ...) only under
-# OCML_BASIC_ROUNDED_OPERATIONS.
-function(poseidon_add_gpu_runtime cuda_target hip_target)
-  cmake_parse_arguments(PARSE_ARGV 2 _arg "" "" "SOURCES")
-  if(POSEIDON_HAS_CUDA)
-    add_library(${cuda_target} STATIC ${_arg_SOURCES})
-    set_target_properties(
-      ${cuda_target}
-      PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
-  endif()
-  if(POSEIDON_HAS_HIP)
-    set(_objs)
-    foreach(_src ${_arg_SOURCES})
-      get_filename_component(_stem ${_src} NAME_WE)
-      set(_obj ${POSEIDON_BINARY_DIR}/hip/${hip_target}/${_stem}.o)
-      add_custom_command(
-        OUTPUT ${_obj}
-        COMMAND
-          ${POSEIDON_HIP_CXX}
-          -fPIC
-          -DOCML_BASIC_ROUNDED_OPERATIONS
-          -I${POSEIDON_INCLUDE_DIR}
-          -c
-          ${CMAKE_CURRENT_SOURCE_DIR}/${_src}
-          -o
-          ${_obj}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${_src} ${POSEIDON_RUNTIME_HEADERS}
-        WORKING_DIRECTORY ${POSEIDON_BINARY_DIR}
-        VERBATIM)
-      list(APPEND _objs ${_obj})
-    endforeach()
-    add_library(${hip_target} STATIC ${_objs})
-    set_target_properties(${hip_target} PROPERTIES LINKER_LANGUAGE CXX)
-  endif()
-endfunction()
 
 # poseidon_embed_runtime(<name> <source> <consumer> COMPILE <command>...
 #                        [DEFINES <definition>...])
@@ -197,69 +153,83 @@ endif()
 
 # --- The GEMM runtimes
 
+poseidon_embed_runtime(
+  LibraryCalls gemm/LibraryCalls.cpp
+  ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp COMPILE ${_host_compile})
+
 # Native, Ozaki-II and direct for every GPU runtime; TCEC on cuMpSGEMM for
-# CUDA only.
-poseidon_add_gpu_runtime(poseidon_gemm_cuda poseidon_gemm_hip SOURCES
-                         gemm/OzakiII.cu gemm/Direct.cu)
+# CUDA only. Each library is installed beside Enzyme's plugins, to lib/, and
+# finds the libraries it calls where it was linked.
+set(_gemm_sources gemm/OzakiII.cu gemm/Direct.cu)
 if(POSEIDON_HAS_CUDA)
+  add_library(poseidon_gemm_cuda SHARED ${_gemm_sources})
+  set_target_properties(
+    poseidon_gemm_cuda
+    PROPERTIES CUDA_RUNTIME_LIBRARY Shared INSTALL_RPATH_USE_LINK_PATH ON)
+  # CMake leaves the toolkit out of the run path, as a directory nvcc links from
+  # by itself.
+  set_property(
+    TARGET poseidon_gemm_cuda
+    PROPERTY BUILD_RPATH ${CUDAToolkit_LIBRARY_DIR})
+  set_property(
+    TARGET poseidon_gemm_cuda
+    PROPERTY INSTALL_RPATH ${CUDAToolkit_LIBRARY_DIR})
   # Optimized in every build type but Debug, as LLVM's own runtimes are;
   # -Xcompiler, since nvcc warns when its own -O is given twice.
   target_compile_options(
     poseidon_gemm_cuda
     PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Xcompiler=-O3>)
-  # What a program that links poseidon_gemm_cuda links besides it is said here
-  # only (poseidon_gemm_cuda_link_files).
-  target_link_libraries(poseidon_gemm_cuda PUBLIC CUDA::cublas CUDA::cudart)
-  target_include_directories(poseidon_gemm_cuda PRIVATE ${POSEIDON_INCLUDE_DIR})
+  target_include_directories(
+    poseidon_gemm_cuda
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
+  target_link_libraries(poseidon_gemm_cuda PRIVATE CUDA::cublas CUDA::cudart)
   if(POSEIDON_HAS_TCEC)
     target_sources(poseidon_gemm_cuda PRIVATE gemm/Tcec.cu)
     target_include_directories(
       poseidon_gemm_cuda
       PRIVATE ${POSEIDON_CUMPSGEMM_ROOT}/include)
+    # cuMpSGEMM defines cuBLAS's GEMM entry points and comes after cuBLAS, so
+    # that a call of cuBLAS reaches cuBLAS.
     target_link_libraries(
       poseidon_gemm_cuda
-      PUBLIC ${POSEIDON_CUMPSGEMM_ROOT}/build/libcumpsgemm.so)
+      PRIVATE ${POSEIDON_CUMPSGEMM_ROOT}/build/libcumpsgemm.so)
   endif()
-  install(
-    TARGETS poseidon_gemm_cuda
-    EXPORT PoseidonTargets
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(TARGETS poseidon_gemm_cuda LIBRARY DESTINATION lib)
 endif()
 if(POSEIDON_HAS_HIP)
-  # In this build tree, the libraries of POSEIDON_ROCM_PATH; installed, those
-  # of the ROCm installation of the machine the package is used on, which the
-  # package configuration finds.
+  # Compiled in the Poseidon build directory, from which clang derives the CUID
+  # in the objects' symbols. The HIP headers define CUDA's directed-rounding
+  # intrinsics (the Ozaki-II scaling's __dadd_ru, __fsub_rd, ...) only under
+  # OCML_BASIC_ROUNDED_OPERATIONS.
+  set(_objs)
+  foreach(_src ${_gemm_sources})
+    get_filename_component(_stem ${_src} NAME_WE)
+    set(_obj ${POSEIDON_BINARY_DIR}/hip/poseidon_gemm_hip/${_stem}.o)
+    add_custom_command(
+      OUTPUT ${_obj}
+      COMMAND
+        ${POSEIDON_HIP_CXX}
+        -fPIC
+        -DOCML_BASIC_ROUNDED_OPERATIONS
+        -I${CMAKE_CURRENT_SOURCE_DIR}
+        -I${POSEIDON_INCLUDE_DIR}
+        -c
+        ${CMAKE_CURRENT_SOURCE_DIR}/${_src}
+        -o
+        ${_obj}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${_src} ${POSEIDON_RUNTIME_HEADERS}
+      WORKING_DIRECTORY ${POSEIDON_BINARY_DIR}
+      VERBATIM)
+    list(APPEND _objs ${_obj})
+  endforeach()
+  add_library(poseidon_gemm_hip SHARED ${_objs})
+  set_target_properties(
+    poseidon_gemm_hip
+    PROPERTIES LINKER_LANGUAGE CXX INSTALL_RPATH_USE_LINK_PATH ON)
   target_link_libraries(
     poseidon_gemm_hip
-    INTERFACE
-      $<BUILD_INTERFACE:${POSEIDON_ROCM_PATH}/lib/libhipblas.so>
-      $<BUILD_INTERFACE:${POSEIDON_ROCM_PATH}/lib/libamdhip64.so>
-      $<INSTALL_INTERFACE:Poseidon::rocm_hipblas>
-      $<INSTALL_INTERFACE:Poseidon::rocm_amdhip64>)
-  install(
-    TARGETS poseidon_gemm_hip
-    EXPORT PoseidonTargets
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    PRIVATE
+      ${POSEIDON_ROCM_PATH}/lib/libhipblas.so
+      ${POSEIDON_ROCM_PATH}/lib/libamdhip64.so)
+  install(TARGETS poseidon_gemm_hip LIBRARY DESTINATION lib)
 endif()
-
-# poseidon_gemm_cuda_link_files(<out> [TOOLKIT])
-# The libraries poseidon_gemm_cuda links, in its order: cuMpSGEMM defines
-# cuBLAS's GEMM entry points and comes after cuBLAS, so that a call of cuBLAS
-# reaches cuBLAS. Without TOOLKIT only those that are files, which a link adds
-# beyond the CUDA toolkit's libraries; with it every one, as a file.
-function(poseidon_gemm_cuda_link_files out)
-  cmake_parse_arguments(PARSE_ARGV 1 _arg "TOOLKIT" "" "")
-  set(_files "")
-  if(TARGET poseidon_gemm_cuda)
-    get_target_property(_libs poseidon_gemm_cuda INTERFACE_LINK_LIBRARIES)
-    foreach(_lib ${_libs})
-      if(NOT TARGET ${_lib})
-        list(APPEND _files ${_lib})
-      elseif(_arg_TOOLKIT)
-        get_target_property(_file ${_lib} LOCATION)
-        list(APPEND _files ${_file})
-      endif()
-    endforeach()
-  endif()
-  set(${out} ${_files} PARENT_SCOPE)
-endfunction()

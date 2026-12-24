@@ -1,3 +1,4 @@
+; REQUIRES: x86_64-linux
 ; DEFINE: %{opt} = %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" \
 ; DEFINE:   -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-print -S
@@ -79,6 +80,7 @@
 ; HOST16-NEXT: call void @__poseidon_native_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]])
 ; HOST-NEXT: br label
 ; HOST-NOT: cudaLaunchKernel(ptr {{.*}}@_Z28__device_stub__matmul_kernel
+; HOST: define weak {{.*}}void @__poseidon_native_dgemm({{.*}} comdat
 
 ; A per-thread-stream launch's null stream is (cudaStream_t)2 to the library.
 ; PTSZ: [poseidon] replaced the launch in stub _Z28__device_stub__matmul_kernelPKdS0_PdS1_ with __poseidon_ozakiii_dgemm (C=arg2 A=arg0 B=arg1){{$}}

@@ -10,7 +10,6 @@ set(ACTION ProfileGenerate CACHE STRING "Plain, ProfileGenerate or ProfileUse")
 set(PLUGIN_FLAGS "" CACHE STRING "Flags of Poseidon and Enzyme")
 set(DEFINES "" CACHE STRING "Preprocessor definitions")
 
-set(POSEIDON_GPU_RUNTIME HIP)
 find_package(Poseidon CONFIG REQUIRED)
 
 add_library(hip_device INTERFACE)

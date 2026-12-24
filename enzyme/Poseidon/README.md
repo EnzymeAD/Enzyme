@@ -39,7 +39,7 @@ ninja -C build check-poseidon
 The build adds Poseidon to Enzyme's plugins, and installs the drivers
 `poseidon-clang` and `poseidon-clang++`, the tools `poseidon-calibrate`,
 `poseidon-kappa` and `poseidon-explain`, the header `poseidon/poseidon.h`, the
-runtimes and a CMake package.
+GEMM runtimes and a CMake package.
 
 ## Use
 
@@ -160,8 +160,8 @@ prints.
 
 A project links the interface target of an action after
 `find_package(Poseidon CONFIG)`: `Poseidon::ProfileGenerate`,
-`Poseidon::ProfileUse` or `Poseidon::Plain`. Each loads the plugin and links the
-runtimes of the action; a profile-use build names its profile and target through
+`Poseidon::ProfileUse` or `Poseidon::Plain`. Each loads the plugin and links no
+library; a profile-use build names its profile and target through
 `POSEIDON_MLLVM`:
 
 ```cmake
@@ -172,9 +172,6 @@ target_compile_options(app PRIVATE
   "SHELL:${POSEIDON_MLLVM} -poseidon-tau=1e-8")
 ```
 
-`POSEIDON_GPU_RUNTIME`, set before `find_package`, names the GPU runtime the
-targets link: `CUDA`, `HIP`, or `NONE` for a project of host code alone; by
-default the one this Poseidon was built for.
 
 ## How it works
 
@@ -195,8 +192,12 @@ kernel.
 
 Profiling records host sites with the host profiler and device sites with the
 device profiler. The plugin links the profiler into each module it compiles for
-profile generation, and the program's link keeps one copy, so that the program
-links as it does without Poseidon.
+profile generation, and the program's link keeps one copy. A matrix product
+rewritten as a library call opens the GEMM runtime, `libposeidon_gemm_cuda.so`
+or `libposeidon_gemm_hip.so`, at the first call: the one the dynamic linker
+finds by that name (`LD_LIBRARY_PATH`), or else the one installed beside the
+plugin that compiled the program. Either way the program links as it does
+without Poseidon.
 
 ### Source layout
 
@@ -208,7 +209,7 @@ links as it does without Poseidon.
 | `Solve/` | A site's FP subgraphs, the collection and pricing of its units, the DP over them (`Solve.h`), pins, and the explanation of the result |
 | `Sites/`, `Profile/` | Finding and outlining sites, their canonical form and launch manifest; profile generation and the reading of profiles |
 | `Pass/`, `Targets/`, `Support/` | The pass pipeline and its options; what the pass knows of each target; shared helpers |
-| `runtime/`, `tools/` | The libraries a compiled program links (profilers, GEMM runtimes); `poseidon-clang`, `poseidon-calibrate`, `poseidon-explain`, `poseidon-kappa` |
+| `runtime/`, `tools/` | What a compiled program runs (profilers, GEMM runtimes); `poseidon-clang`, `poseidon-calibrate`, `poseidon-explain`, `poseidon-kappa` |
 
 The units are an algebraic unit, a precision unit or a matmul unit, one kind
 per technique; the solver sees each as an optimization unit whose candidates
@@ -329,7 +330,8 @@ every allocation a site's pointer reaches; it calls glibc's own allocator
 underneath, so it takes glibc, linked dynamically. A profiling run that
 declared a metric names the command to measure it from `/proc/self/cmdline`,
 and `poseidon-kappa` runs the program with POSIX `fork` and `exec`. The GPU
-runtimes and profilers take CUDA or ROCm; a HIP build is for one processor.
+runtimes and profilers take CUDA or ROCm; a HIP build is for one processor. A
+program that calls the GEMM runtime links `-ldl` where glibc is older than 2.34.
 
 ## Third-party code and references
 
@@ -369,8 +371,8 @@ implementation named.
 | MPFR | LGPL-3.0-or-later | The accuracy model's high-precision reference; linked into the plugin | Always |
 | GMP | LGPL-3.0-or-later or GPL-2.0-or-later | MPFR's arithmetic; linked into the plugin | Always |
 | Herbie | MIT | Algebraic rewrites; run as a separate process, with FPCore in and out | Optional: without it, no algebraic rewrites |
-| CUDA toolkit: CUDA runtime, cuBLAS | NVIDIA CUDA Toolkit EULA | The CUDA runtimes and profiler, linked | For CUDA targets |
-| ROCm: HIP runtime, hipBLAS | MIT | The HIP runtimes and profiler, linked | For HIP targets |
+| CUDA toolkit: CUDA runtime, cuBLAS | NVIDIA CUDA Toolkit EULA | The CUDA GEMM runtime and profiler, linked | For CUDA targets |
+| ROCm: HIP runtime, hipBLAS | MIT | The HIP GEMM runtime and profiler, linked | For HIP targets |
 | cuMpSGEMM | MIT | The TCEC GEMM runtime, linked | Optional (`POSEIDON_CUMPSGEMM_ROOT`): without it, no TCEC candidate |
 | llvmlite | BSD 2-Clause | `poseidon-calibrate`'s host CPU microbenchmark | For host CPU cost models |
 | Python 3 | PSF-2.0 | `poseidon-calibrate`'s scripts, `poseidon-explain`, the tests | For those tools |

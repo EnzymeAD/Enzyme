@@ -41,7 +41,6 @@ config.environment['XDG_CACHE_HOME'] = os.path.join(config.test_exec_root,
                                                     'xdg-cache')
 
 poseidon_bin = os.path.join(config.poseidon_build_root, 'bin')
-poseidon_lib = os.path.join(config.poseidon_build_root, 'lib')
 poseidon_runtime = os.path.join(config.poseidon_src_root, 'runtime')
 # Enzyme's plugins, which hold Poseidon: ClangEnzyme for clang, LLVMEnzyme for
 # opt.
@@ -94,8 +93,7 @@ config.substitutions += [
     ('%poseidon_package_dir', config.poseidon_build_root),
     ('%install_libdir', config.install_libdir),
     ('%enzyme_binary_dir', config.enzyme_obj_root),
-    # The GEMM runtimes, for tests that call an entry point instead of having the
-    # pass emit the call, and the headers of the runtimes.
+    # The headers of the runtimes.
     ('%poseidon_profile_inc', os.path.join(poseidon_runtime, 'profile') +
      ' -I' + os.path.join(config.poseidon_src_root, 'include')),
     ('%poseidon_runtime_inc', poseidon_runtime),
@@ -104,9 +102,6 @@ config.substitutions += [
     ('%amdgpu_arch', config.amdgpu_arch),
     ('%cuda_lib_dir', config.cuda_lib_dir),
     ('%rocm_path', config.rocm_path),
-    ('%poseidon_gemm_cuda_lib',
-     os.path.join(poseidon_lib, 'libposeidon_gemm_cuda.a') + config.poseidon_rt_link),
-    ('%poseidon_gemm_hip_lib', os.path.join(poseidon_lib, 'libposeidon_gemm_hip.a')),
 ]
 
 # Up to LLVM 23 the code generator of a -ffp-contract=fast unit fuses

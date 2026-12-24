@@ -1,3 +1,4 @@
+; REQUIRES: x86_64-linux
 ; DEFINE: %{body} = sed -e 's/^@enzyme_dup = .*/&\n@hits = dso_local addrspace(1) global i32 0, align 4/' \
 ; DEFINE:   -e 's/^declare double @llvm.fmuladd.f64/declare void @record(ptr)\ndeclare i32 @pure(i32) nounwind willreturn memory(none)\n&/' \
 ; DEFINE:   %S/../../Inputs/stale_cache/matmul_device.ll
