@@ -2096,6 +2096,19 @@ getWriteLocation(const llvm::Instruction *I) {
   return std::nullopt;
 }
 
+// Whether V is allocated by Julia's allocator of GenericMemory objects.
+static inline bool isJuliaMemoryAllocation(const llvm::Value *V) {
+  auto CB = llvm::dyn_cast<llvm::CallBase>(V);
+  if (!CB)
+    return false;
+  auto name = getFuncNameFromCall(CB);
+  return name == "jl_alloc_genericmemory" ||
+         name == "ijl_alloc_genericmemory" ||
+         name == "jl_alloc_genericmemory_unchecked" ||
+         name == "ijl_alloc_genericmemory_unchecked" ||
+         name == "julia.gc_alloc_memory";
+}
+
 static inline llvm::ModRefInfo getModRefInfo(llvm::AAResults &AA,
                                              const llvm::Instruction *I,
                                              const llvm::MemoryLocation &loc) {
