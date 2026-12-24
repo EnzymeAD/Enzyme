@@ -96,7 +96,7 @@ if(POSEIDON_HAS_CUDA)
     -isystem
     ${POSEIDON_CUDA_ROOT}/include
     DEFINES
-    POSEIDON_DEVICE_PROFILER_HOST_CUDA)
+    POSEIDON_DEVICE_PROFILER_HOST_CUDA=1)
 endif()
 if(POSEIDON_HAS_HIP)
   poseidon_embed_runtime(
@@ -109,7 +109,7 @@ if(POSEIDON_HAS_HIP)
     -isystem
     ${POSEIDON_ROCM_PATH}/include
     DEFINES
-    POSEIDON_DEVICE_PROFILER_HOST_HIP)
+    POSEIDON_DEVICE_PROFILER_HOST_HIP=1)
 endif()
 
 # The device half, linked into each device module compiled for profile
@@ -131,7 +131,7 @@ if(POSEIDON_HAS_CUDA)
     -std=c++17
     -O3
     DEFINES
-    POSEIDON_DEVICE_PROFILER)
+    POSEIDON_DEVICE_PROFILER=1)
 endif()
 # It links the ROCm device libraries of that processor (printf's hostcall),
 # which differ per ISA, so the plugin links it only into modules for that
@@ -147,7 +147,7 @@ if(POSEIDON_HAS_HIP)
     --no-gpu-bundle-output
     -fgpu-rdc
     DEFINES
-    POSEIDON_DEVICE_PROFILER_AMDGPU
+    POSEIDON_DEVICE_PROFILER_AMDGPU=1
     POSEIDON_DEVICE_PROFILER_AMDGPU_ARCH="${POSEIDON_AMDGPU_ARCH}")
 endif()
 
