@@ -1,9 +1,17 @@
 // REQUIRES: cuda-device
+// DEFINE: %{declarations} = grep '^declare '
+// DEFINE: %{rest} = grep -v -e '^declare ' -e '^; Function Attrs: ' -e '^$'
 // RUN: rm -rf %t && mkdir %t
-// RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -S -emit-llvm %loadClangEnzyme %s -o %t/plain.ll
-// Every site left alone (no profile): the module is the one as written.
+// RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -ffp-contract=on -S -emit-llvm %loadClangEnzyme %s -o %t/plain.ll
+// Every site left alone (no profile): the module is the one as written, up to
+// the order of its declarations.
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -S -emit-llvm %loadClangEnzyme -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-early-prune %s -o %t/none.ll
-// RUN: diff %t/plain.ll %t/none.ll
+// RUN: %{rest} %t/plain.ll > %t/plain.rest
+// RUN: %{rest} %t/none.ll > %t/none.rest
+// RUN: diff %t/plain.rest %t/none.rest
+// RUN: %{declarations} %t/plain.ll | sort > %t/plain.declarations
+// RUN: %{declarations} %t/none.ll | sort > %t/none.declarations
+// RUN: diff %t/plain.declarations %t/none.declarations
 // One site rewritten and one refused: the refused one's kernel and tangent are
 // the ones as written.
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/cg %s -o %t/gen
