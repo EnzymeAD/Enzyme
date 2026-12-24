@@ -11,17 +11,18 @@
 // name: gpu<Name> for the runtime and device code, gpublas<Name> and
 // GPUBLAS_<NAME> for BLAS, GPU_<NAME> for BLAS element types. Each is the CUDA
 // or the HIP name, given side by side, as the build is a CUDA or a HIP build
-// (__HIP__). HIP and hipBLAS keep CUDA's calling conventions, so the two names
-// of a row take the same arguments. Code for one runtime only uses that
-// runtime's own names. POSEIDON_GPU_CHECK checks the status a call of either
-// runtime returns.
+// (POSEIDON_HIP: compiled as HIP, or as C++ for it). HIP and hipBLAS keep
+// CUDA's calling conventions, so the two names of a row take the same
+// arguments. Code for one runtime only uses that runtime's own names.
+// POSEIDON_GPU_CHECK checks the status a call of either runtime returns.
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef POSEIDON_RUNTIME_DEVICE_API_H
 #define POSEIDON_RUNTIME_DEVICE_API_H
 
-#ifdef __HIP__
+#if defined(__HIP__) || defined(__HIP_PLATFORM_AMD__)
+#define POSEIDON_HIP
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
 #define POSEIDON_CUDA_OR_HIP(Cuda, Hip) Hip
@@ -62,6 +63,7 @@
 #define gpuMalloc POSEIDON_CUDA_OR_HIP(cudaMalloc, hipMalloc)
 #define gpuMemGetInfo POSEIDON_CUDA_OR_HIP(cudaMemGetInfo, hipMemGetInfo)
 #define gpuMemcpy POSEIDON_CUDA_OR_HIP(cudaMemcpy, hipMemcpy)
+#define gpuMemcpyAsync POSEIDON_CUDA_OR_HIP(cudaMemcpyAsync, hipMemcpyAsync)
 #define gpuMemcpyDeviceToHost POSEIDON_CUDA_OR_HIP(cudaMemcpyDeviceToHost, hipMemcpyDeviceToHost)
 #define gpuMemcpyHostToDevice POSEIDON_CUDA_OR_HIP(cudaMemcpyHostToDevice, hipMemcpyHostToDevice)
 #define gpuMemcpyToSymbol POSEIDON_CUDA_OR_HIP(cudaMemcpyToSymbol, hipMemcpyToSymbol)

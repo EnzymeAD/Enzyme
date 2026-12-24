@@ -441,14 +441,8 @@ linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
     else
       Link.push_back("-lamdhip64");
   }
-  if (CUDA || HIP)
+  if (R.ProfileUse && (CUDA || HIP))
     Link.push_back(("-L" + LibDir).str());
-  // The host half of the GPU profiler. The CUDA and HIP ones export the same
-  // names, so a link takes one.
-  if (R.ProfileGenerate && HIP && POSEIDON_DRIVER_PROFILER_HIP)
-    Link.push_back("-lposeidon_profile_hip");
-  else if (R.ProfileGenerate && CUDA && POSEIDON_DRIVER_PROFILER_CUDA)
-    Link.push_back("-lposeidon_profile_cuda");
   if (R.ProfileUse && CUDA && !CudaRoot.empty()) {
     // A rewrite may dispatch a matrix product to any of the GEMM runtimes;
     // they export disjoint symbols and only the chosen one runs.
@@ -469,7 +463,7 @@ linkArguments(const Invocation &Inv, const Request &R, StringRef LibDir,
     AsNeeded("-lhipblas");
   }
   // The archives are C++; the C driver links no C++ library of its own.
-  if (!CXX && (CUDA || HIP))
+  if (!CXX && R.ProfileUse && (CUDA || HIP))
     Link.append({Inv.StdLib == "libc++" ? "-lc++" : "-lstdc++", "-lm"});
   return Link;
 }

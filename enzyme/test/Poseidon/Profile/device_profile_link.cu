@@ -190,11 +190,11 @@ POSEIDON_OPTIMIZE __attribute__((global)) void sum(const double *x,
 // UNIT-DEV: @llvm.compiler.used = appending global [1 x ptr] [ptr addrspacecast (ptr addrspace(4) @__poseidon_profile_table to ptr)], section "llvm.metadata"
 // UNIT-DEV-NEXT: @__poseidon_profile_table = weak_odr dso_local addrspace(4) externally_initialized constant %struct.DeviceProfileTable zeroinitializer, align 8
 // UNIT-HOST: {{^}}+{{.*}}call void @__poseidon_profile_init_device()
-// UNIT-HOST: {{^}}+declare void @__poseidon_profile_init_device()
+// UNIT-HOST: {{^}}+define weak {{.*}}void @__poseidon_profile_init_device()
 // UNIT-HOST-NOT: {{^}}-
 // UNIT-REG: @__poseidon_profile_table = internal global [[[N:[0-9]+]] x i8] zeroinitializer, align 8
 // UNIT-REG-NEXT: @[[NAME:[0-9]+]] = private unnamed_addr constant [25 x i8] c"__poseidon_profile_table\00"
-// UNIT-REG-NEXT: @llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @__cuda_module_ctor, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @__poseidon_profile_register_module_table, ptr null }]
+// UNIT-REG: @llvm.global_ctors = appending global [3 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @__cuda_module_ctor, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @__poseidon_profile_register_module_table, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @{{.*}}startProfiler{{.*}}, ptr @__poseidon_metric }]
 // UNIT-REG-LABEL: define dso_local noundef i32 @main()
 // UNIT-REG-NEXT: call void @__poseidon_profile_init_device()
 // UNIT-REG: define internal {{.*}}void @__cuda_register_globals(ptr %[[H:[0-9]+]])

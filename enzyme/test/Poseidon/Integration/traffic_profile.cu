@@ -2,8 +2,7 @@
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on \
 // RUN:     %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache \
-// RUN:     -I%poseidon_profile_inc %s -x none %poseidon_profile_cuda_lib %poseidon_profile_lib \
-// RUN:     -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
+// RUN:     -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/small %t/exe 1024 | FileCheck --check-prefix=PRIMAL-SMALL %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/large %t/exe 4096 | FileCheck --check-prefix=PRIMAL-LARGE %s
 // RUN: FileCheck --check-prefix=SMALL %s < %t/small/_Z6gatheri5TableiPKiPd.fpprofile

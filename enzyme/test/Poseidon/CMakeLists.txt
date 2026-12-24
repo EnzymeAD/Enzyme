@@ -167,10 +167,10 @@ set(POSEIDON_TEST_DEPS
     ClangEnzyme-${LLVM_VERSION_MAJOR}
     ${ENZYME_TEST_DEPS})
 if(TARGET poseidon_gemm_cuda)
-  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda poseidon_profile_cuda)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda)
 endif()
 if(TARGET poseidon_gemm_hip)
-  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_hip poseidon_profile_hip)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_hip)
 endif()
 if(TARGET herbie)
   list(APPEND POSEIDON_TEST_DEPS herbie)

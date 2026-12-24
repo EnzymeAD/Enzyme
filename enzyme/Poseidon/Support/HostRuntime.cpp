@@ -11,6 +11,7 @@
 #include "HostRuntime.h"
 
 #include "Diagnostics.h"
+#include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -36,9 +37,30 @@ namespace {
 
 #include "HostProfiler.inc"
 #include "HostShadows.inc"
+#ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
+#include "DeviceProfilerHostCUDA.inc"
+#endif
+#ifdef POSEIDON_DEVICE_PROFILER_HOST_HIP
+#include "DeviceProfilerHostHIP.inc"
+#endif
+
+struct Part {
+  ArrayRef<unsigned char> Bitcode;
+  /// The GPU runtime it calls, whose host modules alone it is for.
+  OffloadRuntime Calls = OffloadRuntime::None;
+};
 
 /// A part comes before those it calls.
-constexpr ArrayRef<unsigned char> kParts[] = {kHostShadows, kHostProfiler};
+constexpr Part kParts[] = {
+#ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
+    {kDeviceProfilerHostCUDA, OffloadRuntime::CUDA},
+#endif
+#ifdef POSEIDON_DEVICE_PROFILER_HOST_HIP
+    {kDeviceProfilerHostHIP, OffloadRuntime::HIP},
+#endif
+    {kHostShadows},
+    {kHostProfiler},
+};
 
 } // namespace
 
@@ -89,14 +111,17 @@ static void makeGroup(Module &L) {
 Error linkHostRuntime(Module &M) {
   if (Target::of(M).isDevice())
     return Error::success();
-  for (ArrayRef<unsigned char> Part : kParts) {
+  const OffloadRuntime Runtime = offloadRuntimeOf(M);
+  for (const Part &P : kParts) {
+    if (P.Calls != OffloadRuntime::None && P.Calls != Runtime)
+      continue;
     if (none_of(M, [](const Function &F) {
           return F.isDeclaration() && F.getName().starts_with("__poseidon_");
         }))
       return Error::success();
-    std::unique_ptr<Module> L = cantFail(
-        parseBitcodeFile(MemoryBufferRef(toStringRef(Part), "poseidon-runtime"),
-                         M.getContext()));
+    std::unique_ptr<Module> L = cantFail(parseBitcodeFile(
+        MemoryBufferRef(toStringRef(P.Bitcode), "poseidon-runtime"),
+        M.getContext()));
     if (none_of(entryPoints(*L), [&](const Function &F) {
           const Function *Called = M.getFunction(F.getName());
           return Called && Called->isDeclaration();

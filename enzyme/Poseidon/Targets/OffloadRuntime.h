@@ -114,8 +114,8 @@ void registerDeviceVariable(llvm::Module &M, const VariableRegistration &R,
                             llvm::GlobalVariable *V, llvm::StringRef name,
                             uint64_t size);
 
-/// The device profiler's host library initialization a profile-generation build
-/// calls from the top of main.
+/// The initialization of the device profiler's host half, which a
+/// profile-generation build calls from the top of main.
 llvm::StringRef deviceProfilerInit();
 
 } // namespace poseidon

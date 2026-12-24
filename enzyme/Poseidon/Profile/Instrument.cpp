@@ -754,8 +754,8 @@ void predeclareInactiveProfilerProbes(Module &M) {
 bool injectHostProfilerInit(Module &M, bool print) {
   if (Target::of(M).isDevice())
     return false;
-  // A host-only build links no CUDA profiler runtime, so the call injected
-  // below would be an undefined reference to __poseidon_profile_init_device.
+  // The device profiler calls the GPU runtime, which a host-only build does not
+  // link.
   OffloadRuntime R = offloadRuntimeOf(M);
   if (R == OffloadRuntime::None)
     return false;

@@ -77,6 +77,7 @@ function(poseidon_embed_runtime name source consumer)
     COMMAND
       ${_arg_COMPILE}
       -I${POSEIDON_INCLUDE_DIR}
+      -I${CMAKE_CURRENT_SOURCE_DIR}
       -emit-llvm
       -c
       ${_src}
@@ -127,15 +128,32 @@ poseidon_embed_runtime(
   HostShadows profile/Shadows.cpp ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
   COMPILE ${_host_compile} -fno-builtin)
 
-# The host half of the device profiler, linked by every profile-generate build
-# of GPU code. It links no GPU runtime: it takes the program's own, the one the
-# program's device modules are registered with.
-poseidon_add_gpu_runtime(poseidon_profile_cuda poseidon_profile_hip SOURCES
-                         profile/DeviceProfilerHost.cu)
+# The host half of the device profiler, for the host modules of each GPU runtime
+# of the build.
 if(POSEIDON_HAS_CUDA)
-  target_include_directories(
-    poseidon_profile_cuda
-    PRIVATE ${POSEIDON_INCLUDE_DIR})
+  poseidon_embed_runtime(
+    DeviceProfilerHostCUDA
+    profile/DeviceProfilerHost.cpp
+    ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
+    COMPILE
+    ${_host_compile}
+    -isystem
+    ${POSEIDON_CUDA_ROOT}/include
+    DEFINES
+    POSEIDON_DEVICE_PROFILER_HOST_CUDA)
+endif()
+if(POSEIDON_HAS_HIP)
+  poseidon_embed_runtime(
+    DeviceProfilerHostHIP
+    profile/DeviceProfilerHost.cpp
+    ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
+    COMPILE
+    ${_host_compile}
+    -D__HIP_PLATFORM_AMD__
+    -isystem
+    ${POSEIDON_ROCM_PATH}/include
+    DEFINES
+    POSEIDON_DEVICE_PROFILER_HOST_HIP)
 endif()
 
 # The device half, linked into each device module compiled for profile
@@ -203,7 +221,7 @@ if(POSEIDON_HAS_CUDA)
       PUBLIC ${POSEIDON_CUMPSGEMM_ROOT}/build/libcumpsgemm.so)
   endif()
   install(
-    TARGETS poseidon_gemm_cuda poseidon_profile_cuda
+    TARGETS poseidon_gemm_cuda
     EXPORT PoseidonTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
@@ -219,7 +237,7 @@ if(POSEIDON_HAS_HIP)
       $<INSTALL_INTERFACE:Poseidon::rocm_hipblas>
       $<INSTALL_INTERFACE:Poseidon::rocm_amdhip64>)
   install(
-    TARGETS poseidon_gemm_hip poseidon_profile_hip
+    TARGETS poseidon_gemm_hip
     EXPORT PoseidonTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()

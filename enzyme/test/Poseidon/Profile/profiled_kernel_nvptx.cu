@@ -13,7 +13,7 @@
 // RUN: count 2 < %t/dev.headers
 // RUN: diff %t/dev.headers %t/host.headers
 // RUN: %{host} -mllvm -poseidon-profile-generate -mllvm -poseidon-compilation-id=other -o %t/other.ll
-// RUN: FileCheck --check-prefix=NONE --implicit-check-not=__poseidon_register_static %s < %t/other.ll
+// RUN: FileCheck --check-prefix=NONE --implicit-check-not='call void @__poseidon_register_static' %s < %t/other.ll
 // RUN: %{host} -mllvm -poseidon-compilation-id=u -o %t/plain.ll
 // RUN: FileCheck --check-prefix=PLAIN --implicit-check-not=__poseidon_register_static %s < %t/plain.ll
 // RUN: %{gen} -DBOUNDS -mllvm -poseidon-cache=%t/bounds -o - | FileCheck --check-prefix=BOUNDS %s

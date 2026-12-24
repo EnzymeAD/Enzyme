@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // The state the two halves of the GPU profiler share: the device half
-// (DeviceProfilerDevice.cu) updates it, the host half (DeviceProfilerHost.cu)
+// (DeviceProfilerDevice.cu) updates it, the host half (DeviceProfilerHost.cpp)
 // allocates it and writes the profile from it. Also the names of the host
 // runtime's entry points, which the pass and the runtime share.
 //

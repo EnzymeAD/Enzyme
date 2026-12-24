@@ -1,4 +1,4 @@
-//===- DeviceProfilerHost.cu - host half of the GPU profiler --------------===//
+//===- DeviceProfilerHost.cpp - host half of the GPU profiler -------------===//
 //
 // Part of the Enzyme Project, under the Apache License v2.0 with LLVM
 // Exceptions. See https://llvm.org/LICENSE.txt for license information.
@@ -6,28 +6,22 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The host half of the GPU profiler, a library a profile-generate build links
-// (libposeidon_profile_cuda, and compiled as HIP libposeidon_profile_hip): it
-// allocates the tables the probes of every profiled device module record into
-// (DeviceProfilerDevice.cu), writes each module's handles to them, and writes
-// the profile at exit.
+// The host half of the GPU profiler: it allocates the tables the probes of
+// every profiled device module record into (DeviceProfilerDevice.cu), writes
+// each module's handles to them, and writes the profile at exit. Bitcode the
+// plugin links into the host modules that use it (Support/HostRuntime.h), one
+// for CUDA and one for HIP, it calls the program's own GPU runtime, with which
+// the program's device modules are registered.
 //
 //===----------------------------------------------------------------------===//
 
-#include "../DeviceApi.h"
+#include "DeviceApi.h"
 #include <algorithm>
-#include <array>
-#include <cerrno>
-#include <cmath>
+#include <alloca.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <map>
-#include <string>
-#include <unistd.h>
-#include <utility>
-#include <vector>
 
 #include "DeviceProfiler.h"
 #include "ProfileFormat.h"
@@ -54,9 +48,13 @@ static int *g_devTrafficFunc = nullptr;
 // those tables: one per translation unit, registered by that unit's module
 // constructor, so each names the copy in its own device module.
 static DeviceProfileTable g_table;
-static std::vector<const void *> &poseidonModuleTables() {
-  static auto *v = new std::vector<const void *>();
-  return *v;
+static Array<const void *> moduleTables;
+
+template <typename T> static T *zeroed(size_t n) {
+  T *p = (T *)calloc(n, sizeof(T));
+  if (!p)
+    profileFail("out of memory.");
+  return p;
 }
 
 // A device-side profiler abort (gpuTrap) poisons the context without failing
@@ -71,28 +69,23 @@ static void poseidonProfileExitCheck() {
                 POSEIDON_CUDA_OR_HIP("CUDA", "HIP"), gpuGetErrorString(st));
 }
 
-// Tells the host profiler which kernels this writer wrote a profile for. Weak:
-// a program without the host profiler registers no kernel.
-extern "C" void __poseidon_profile_written(const char *funcName)
-    __attribute__((weak));
+// Tells the host profiler which kernels this writer wrote a profile for.
+extern "C" void __poseidon_profile_written(const char *funcName);
 
-// The canonical form a record was taken against, from its static header lines.
-static std::string poseidonCanonicalHash(const char *text) {
-  const char *p =
-      strstr(text, (std::string(kProfileKeyCanonicalHash) + " = ").c_str());
+// The canonical form a record was taken against, from its static header lines;
+// empty for none.
+static Text canonicalHash(const char *header) {
+  const char *p = strstr(header, Text("%s = ", kProfileKeyCanonicalHash));
   if (!p)
-    return "";
-  const char *e = strchr(p, '\n');
-  return std::string(p, e ? (size_t)(e - p) : strlen(p));
+    p = "";
+  return Text("%.*s", (int)strcspn(p, "\n"), p);
 }
 
 // The n elements at the device address `from`. The tables live until exit,
 // so a copy that finds them gone means the program reset the device first.
-template <typename T>
-static std::vector<T> poseidonReadBack(const T *from, size_t n) {
-  std::vector<T> to(n);
-  gpuError_t e =
-      gpuMemcpy(to.data(), from, n * sizeof(T), gpuMemcpyDeviceToHost);
+template <typename T> static T *poseidonReadBack(const T *from, size_t n) {
+  T *to = zeroed<T>(n);
+  gpuError_t e = gpuMemcpy(to, from, n * sizeof(T), gpuMemcpyDeviceToHost);
   if (e != gpuSuccess)
     profileFail("the profile tables could not be read back at exit (%s). A "
                 "program that resets the device before returning from main "
@@ -122,29 +115,26 @@ struct ArrayTraffic {
 };
 } // namespace
 
-// The traffic of every record of one registry entry.
-using EntryTraffic = std::array<ArrayTraffic, POSEIDON_MAX_TRAFFIC_RECORDS>;
-
-// Per registry entry, per traffic record: what the launches so far moved.
-static std::map<int, EntryTraffic> &launchTraffic() {
-  static auto *m = new std::map<int, EntryTraffic>();
-  return *m;
-}
+// What the launches so far moved: POSEIDON_MAX_TRAFFIC_RECORDS per registry
+// entry.
+static ArrayTraffic *launchTraffic = nullptr;
 
 namespace {
 // The tables read back at exit, a row per registry entry.
 struct ProfileTables {
-  std::vector<char> names, statics;
-  std::vector<GPUProfileSlot> slots;
-  std::vector<uint32_t> grid, block; // three per row
-  std::vector<unsigned long long> launches;
-  std::map<int, EntryTraffic> traffic;
+  char *names, *statics;
+  GPUProfileSlot *slots;
+  uint32_t *grid, *block; // three per row
+  unsigned long long *launches;
 
-  char *name(int fi) { return &names[(size_t)fi * POSEIDON_FUNCNAME_MAXLEN]; }
+  char *name(int fi) { return names + (size_t)fi * POSEIDON_FUNCNAME_MAXLEN; }
   char *header(int fi) {
-    return &statics[(size_t)fi * POSEIDON_PROFILE_STATIC_MAXLEN];
+    return statics + (size_t)fi * POSEIDON_PROFILE_STATIC_MAXLEN;
   }
-  GPUProfileSlot *slotsOf(int fi) { return &slots[(size_t)fi * g_slotCount]; }
+  GPUProfileSlot *slotsOf(int fi) { return slots + (size_t)fi * g_slotCount; }
+  ArrayTraffic *traffic(int fi) {
+    return launchTraffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
+  }
 };
 } // namespace
 
@@ -158,7 +148,6 @@ static ProfileTables readBackTables() {
   t.grid = poseidonReadBack(g_devGridByFunc, n * 3);
   t.block = poseidonReadBack(g_devBlockByFunc, n * 3);
   t.launches = poseidonReadBack(g_devLaunchByFunc, n);
-  t.traffic = launchTraffic();
   return t;
 }
 
@@ -188,13 +177,8 @@ static void mergeRow(ProfileTables &t, int to, int from) {
     t.block[to * 3 + d] = std::max(t.block[to * 3 + d], t.block[from * 3 + d]);
   }
   t.launches[to] += t.launches[from];
-  auto moved = t.traffic.find(from);
-  if (moved != t.traffic.end()) {
-    EntryTraffic &into = t.traffic[to];
-    for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r)
-      into[r] += moved->second[r];
-    t.traffic.erase(from);
-  }
+  for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r)
+    t.traffic(to)[r] += t.traffic(from)[r];
   if (t.header(to)[0] == '\0')
     memcpy(t.header(to), t.header(from), POSEIDON_PROFILE_STATIC_MAXLEN);
 }
@@ -204,25 +188,23 @@ static void mergeRow(ProfileTables &t, int to, int from) {
 // ran it; its record is all of them, as with one device copy. Merged rows lose
 // their name.
 static void mergeModuleCopies(ProfileTables &t) {
-  std::map<std::string, int> firstOf;
   for (int fi = 0; fi < g_maxFuncs; ++fi) {
     char *name = t.name(fi);
-    if (name[0] == '\0')
+    int to = 0;
+    while (strcmp(t.name(to), name))
+      ++to;
+    if (name[0] == '\0' || to == fi)
       continue;
-    auto [it, fresh] = firstOf.emplace(name, fi);
-    if (fresh)
-      continue;
-    const int to = it->second;
     // Two functions of one name (a static kernel, or a lambda of a static
     // function, in two units) cannot share one profile file.
-    std::string ha = poseidonCanonicalHash(t.header(to));
-    std::string hb = poseidonCanonicalHash(t.header(fi));
-    if (!ha.empty() && !hb.empty() && ha != hb)
+    const Text ha = canonicalHash(t.header(to));
+    const Text hb = canonicalHash(t.header(fi));
+    if (*ha && *hb && strcmp(ha, hb))
       profileFail("two different functions were profiled under the name '%s' "
                   "in two device modules (%s, %s), and one profile file "
                   "cannot hold both. Give them distinct names. The profile is "
                   "NOT written.",
-                  name, ha.c_str(), hb.c_str());
+                  name, (const char *)ha, (const char *)hb);
     mergeRow(t, to, fi);
     name[0] = '\0';
   }
@@ -242,17 +224,15 @@ static void writeRow(ProfileTables &t, int fi) {
           t.launches[fi]);
   // Compile-time static data, already newline-terminated header lines.
   fputs(t.header(fi), out);
-  auto traffic = t.traffic.find(fi);
-  if (traffic != t.traffic.end())
-    for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {
-      const ArrayTraffic &a = traffic->second[r];
-      if (!a.loads && !a.stores)
-        continue;
-      unsigned width =
-          __builtin_popcount(a.widths) == 1 ? 1u << __builtin_ctz(a.widths) : 0;
-      fprintf(out, "%s = %d %u %llu %llu %llu %llu\n", kProfileKeyTraffic, r,
-              width, a.loads, a.stores, a.loadBytes, a.storeBytes);
-    }
+  for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {
+    const ArrayTraffic &a = t.traffic(fi)[r];
+    if (!a.loads && !a.stores)
+      continue;
+    unsigned width =
+        __builtin_popcount(a.widths) == 1 ? 1u << __builtin_ctz(a.widths) : 0;
+    fprintf(out, "%s = %d %u %llu %llu %llu %llu\n", kProfileKeyTraffic, r,
+            width, a.loads, a.stores, a.loadBytes, a.storeBytes);
+  }
   for (size_t i = 0; i < g_slotCount; i++) {
     const GPUProfileSlot &slot = t.slotsOf(fi)[i];
     if (slot.exec == 0)
@@ -300,8 +280,7 @@ static void writeDeviceProfiles() {
     if (funcName[0] == '\0')
       continue;
     writeRow(t, fi);
-    if (__poseidon_profile_written)
-      __poseidon_profile_written(funcName);
+    __poseidon_profile_written(funcName);
   }
 }
 
@@ -359,6 +338,7 @@ static void allocateTables(size_t nfuncs, size_t count) {
   POSEIDON_GPU_CHECK(gpuMemset(g_devSlots, 0, slotBytes));
   POSEIDON_GPU_CHECK(gpuMemset(g_devTraffic, 0, trafficBytes));
   POSEIDON_GPU_CHECK(gpuMemset(g_devTrafficFunc, 0, sizeof(int)));
+  launchTraffic = zeroed<ArrayTraffic>(nfuncs * POSEIDON_MAX_TRAFFIC_RECORDS);
   g_maxFuncs = (int)nfuncs;
   g_slotCount = count;
   g_table.maxFuncs = (int)nfuncs;
@@ -387,7 +367,7 @@ static size_t g_registeredSlots = 0;
 extern "C" void POSEIDON_PROFILE_REGISTER_MODULE(const void *table,
                                                  unsigned functions,
                                                  unsigned slots) {
-  poseidonModuleTables().push_back(table);
+  moduleTables.push(table);
   g_registeredFunctions += functions;
   g_registeredSlots = std::max<size_t>(g_registeredSlots, slots);
   if (!g_deviceInitDone)
@@ -445,13 +425,13 @@ extern "C" void __poseidon_profile_init_device() {
   if (kappa.site >= 0)
     report("perturbing site %d (eps=%g)", kappa.site, kappa.eps);
 
-  for (const void *table : poseidonModuleTables())
+  for (const void *table : moduleTables)
     poseidonBindModule(table);
   POSEIDON_GPU_CHECK(gpuDeviceSynchronize());
   // atexit handlers run in reverse registration order, and the CUDA runtime
   // registers its own teardown when it is first initialized above, so the
   // writer runs before the driver shuts down.
-  std::atexit(writeDeviceProfiles);
+  atexit(writeDeviceProfiles);
 }
 
 // ---------------------------------------------------------------------------
@@ -460,12 +440,6 @@ extern "C" void __poseidon_profile_init_device() {
 // A profiled kernel's reverse pass takes one shadow buffer per pointer
 // argument; __poseidon_launch_profiled sizes, allocates and seeds them.
 // ---------------------------------------------------------------------------
-
-template <typename T> __global__ void poseidonSeedShadow(T *p, size_t n) {
-  size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n)
-    p[i] = T(outputSeed(i));
-}
 
 namespace {
 // Shadows are zeroed and seeded on the stream of the launch that takes them,
@@ -481,9 +455,18 @@ struct DeviceShadowOps {
   // A zero adjoint propagates zero through the whole reverse pass, so the
   // site's outputs carry the seed.
   template <typename T> static void fillSeed(T *p, size_t n, void *stream) {
-    if (n)
-      poseidonSeedShadow<<<(unsigned)((n + 255) / 256), 256, 0,
-                           (gpuStream_t)stream>>>(p, n);
+    const size_t part = std::min<size_t>(n, 1 << 20);
+    T *seeds = zeroed<T>(part);
+    for (size_t at = 0; at < n; at += part) {
+      const size_t count = std::min(part, n - at);
+      for (size_t i = 0; i < count; ++i)
+        seeds[i] = T(outputSeed(at + i));
+      POSEIDON_GPU_CHECK(gpuMemcpyAsync(p + at, seeds, count * sizeof(T),
+                                        gpuMemcpyHostToDevice,
+                                        (gpuStream_t)stream));
+      POSEIDON_GPU_CHECK(gpuStreamSynchronize((gpuStream_t)stream));
+    }
+    ::free(seeds);
   }
 };
 } // namespace
@@ -492,7 +475,7 @@ struct DeviceShadowOps {
 // point rather than by linking libcuda, so a profile-generation build needs no
 // extra library on its link line; HIP's runtime answers it itself.
 static void poseidonAllocRange(void *p, void *&base, size_t &size) {
-#ifdef __HIP__
+#ifdef POSEIDON_HIP
   hipError_t e = hipMemGetAddressRange(&base, &size, p);
   if (e != hipSuccess)
     fatal("hipMemGetAddressRange failed (%s) for the device pointer %p "
@@ -544,7 +527,8 @@ static void foldLaunchTraffic() {
       gpuMemcpy(launch, dev, sizeof(launch), gpuMemcpyDeviceToHost));
   POSEIDON_GPU_CHECK(gpuMemset(dev, 0, sizeof(launch)));
   POSEIDON_GPU_CHECK(gpuMemset(g_devTrafficFunc, 0, sizeof(int)));
-  EntryTraffic &total = launchTraffic()[fi];
+  ArrayTraffic *total =
+      launchTraffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
   for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {
     const GPUTrafficSlot &l = launch[r];
     ArrayTraffic a;
@@ -573,11 +557,14 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
                 "were set up on device %d; profile generation supports one "
                 "device per process, so profile on one device.",
                 site, device, g_device);
-  std::vector<void *> full(args, args + nargs);
-  std::vector<void *> shadow((size_t)nptr, nullptr);
   using Shadows = ShadowTable<DeviceShadowOps>;
-  std::vector<Shadows::Pointer> at((size_t)nptr);
+  auto **full = (void **)alloca((nargs + nptr) * sizeof(void *));
+  auto **shadow = (void **)alloca(nptr * sizeof(void *));
+  auto *at = (Shadows::Pointer *)alloca(nptr * sizeof(Shadows::Pointer));
+  std::copy_n(args, nargs, full);
   for (int k = 0; k < nptr; ++k) {
+    at[k] = {};
+    full[nargs + k] = &shadow[k];
     // A pointer argument, or a pointer field of an aggregate argument (the
     // captures of a lambda the kernel takes by value).
     void *p = *(void **)((char *)args[ptrIdx[k]] + ptrOff[k]);
@@ -589,17 +576,15 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
     at[k] = {(uintptr_t)base, size, (uintptr_t)p - (uintptr_t)base,
              seedWidth[k]};
   }
-  Shadows::get().shadowsOf(at.data(), at.size(), site, "a profiled kernel",
-                           stream, shadow.data());
-  for (int k = 0; k < nptr; ++k)
-    full.push_back(&shadow[k]);
+  Shadows::get().shadowsOf(at, (size_t)nptr, site, "a profiled kernel", stream,
+                           shadow);
 
   dim3 g(grid[0], grid[1], grid[2]);
   dim3 b(block[0], block[1], block[2]);
   // The reverse pass needs a shadow of the kernel's dynamic shared memory too,
   // and Enzyme places it directly after the primal block.
   gpuError_t e =
-      gpuLaunchKernel(func, g, b, full.data(), shmem * 2, (gpuStream_t)stream);
+      gpuLaunchKernel(func, g, b, full, shmem * 2, (gpuStream_t)stream);
   if (e == gpuSuccess)
     e = gpuStreamSynchronize((gpuStream_t)stream);
   if (e != gpuSuccess)

@@ -7,8 +7,8 @@
 //===----------------------------------------------------------------------===//
 //
 // The shadow buffers a profiled site's reverse pass takes, one per allocation
-// its pointer arguments reach, for host sites (Shadows.cpp) and
-// kernels (DeviceProfilerHost.cu) alike.
+// its pointer arguments reach, for host sites (Shadows.cpp) and kernels
+// (DeviceProfilerHost.cpp) alike.
 //
 //===----------------------------------------------------------------------===//
 
@@ -36,7 +36,7 @@ namespace poseidon {
 // combination cancels this seed, it is the same in every run, and its
 // magnitude averages to one. splitmix64's finalizer: the sign is the low bit,
 // the magnitude the top 53.
-POSEIDON_HD inline double outputSeed(uint64_t i) {
+inline double outputSeed(uint64_t i) {
   uint64_t h = i + 0x9e3779b97f4a7c15ULL;
   h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
   h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;

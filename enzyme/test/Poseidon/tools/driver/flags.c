@@ -69,12 +69,12 @@ int main(void) { return 0; }
 
 // GEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so
 // GEN-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
-// GEN-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.cuda/lib64 -lcudart -L{{[^ ]+}}{{( -lposeidon_profile_cuda)?}}{{ ?$}}
+// GEN-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.cuda/lib64 -lcudart{{ ?$}}
 // GEN: "-cc1" "-triple" "nvptx64-nvidia-cuda"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-generate"
 // GEN-NOT: {{[="]}}-poseidon-
 // GEN: "-cc1" "-triple" "x86_64-{{[^"]+}}"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-generate"
 // GEN-NOT: {{[="]}}-poseidon-
-// GEN: "-lcudart"{{( "-lposeidon_profile_cuda")?}}
+// GEN: "-lcudart"
 
 // XHIP: clang{{.*}} -xhip --cuda-gpu-arch=gfx90a
 // XHIP-SAME: -Xclang -mllvm -Xclang -poseidon-tau=1e-12
@@ -139,14 +139,14 @@ int main(void) { return 0; }
 
 // HIPGEN: clang{{.*}} -fplugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]*}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]*}}/include
 // HIPGEN-SAME: -Xclang -mllvm -Xclang -poseidon-profile-generate
-// HIPGEN-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.rocm/lib -lamdhip64 -L{{[^ ]+}}{{( -lposeidon_profile_hip)?}}{{ ?$}}
+// HIPGEN-SAME: -### {{[^ ]+}} -o {{[^ ]+}} -L{{[^ ]+}}.rocm/lib -lamdhip64{{ ?$}}
 // HIPGEN: "-cc1" {{.*}}"-fcuda-is-device"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-generate"
 // HIPGEN-NOT: {{[="]}}-poseidon-
 // HIPGEN: {{(clang-linker-wrapper|[/"]lld)}}"
 // HIPGEN-NOT: {{[="]}}-poseidon-
 // HIPGEN: "-cc1" "-triple" "x86_64-{{[^"]+}}"{{.*}} "-fpass-plugin={{[^"]*}}/ClangEnzyme-{{[0-9]+}}.so"{{.*}} "-mllvm" "-poseidon-profile-generate"
 // HIPGEN-NOT: {{[="]}}-poseidon-
-// HIPGEN: "-lamdhip64"{{( "-lposeidon_profile_hip")?}}
+// HIPGEN: "-lamdhip64"
 
 // HIPPATH: clang{{.*}} -L{{[^ ]+}}.hippath/lib -lamdhip64
 

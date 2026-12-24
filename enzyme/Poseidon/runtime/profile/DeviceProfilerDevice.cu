@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "../DeviceApi.h"
+#include "DeviceApi.h"
 
 #ifdef __HIP__
 // The derivative a probed site runs keeps its caches in memory it mallocs and
