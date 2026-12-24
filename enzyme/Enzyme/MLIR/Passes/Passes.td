@@ -325,6 +325,15 @@ def EnzymeOpsToMemRefPass : Pass<"convert-enzyme-to-memref"> {
   ];
 }
 
+def EnzymeOpsToLinalgPass : Pass<"convert-enzyme-to-linalg"> {
+  let summary = "Lower custom Enzyme ops to the Linalg dialect";
+  let dependentDialects = [
+    "arith::ArithDialect",
+    "linalg::LinalgDialect",
+    "tensor::TensorDialect",
+  ];
+}
+
 def MathematicSimplificationPass : Pass<"enzyme-simplify-math"> {
   let summary = "Simplify basic mathematical operations";
 }
