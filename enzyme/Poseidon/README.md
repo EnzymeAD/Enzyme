@@ -329,7 +329,7 @@ serves only a compile that gets the same answers.
 | `POSEIDON_PLUGIN` | `poseidon-clang` | The plugin to load in place of the one of the build |
 | `POSEIDON_ECHO` | `poseidon-clang` | Set to any value, prints the clang command it runs |
 | `HIP_PATH`, `ROCM_PATH` | `poseidon-clang` | The ROCm installation of a HIP compile without `--hip-path` or `--rocm-path` |
-| `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` | `poseidon-calibrate` | The GPU to measure without `--gpu` |
+| `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` | `poseidon-calibrate` | The GPUs `--gpu` counts among; without it, the first is measured |
 | `TMPDIR` | `poseidon-kappa`, `poseidon-clang`, `poseidon-calibrate`, plugin | Where the runs of the measurement keep their scratch directories, `poseidon-clang` its launch directory and response file, `poseidon-calibrate` its temporary files and in-kernel work directory, and a compile the input files and output directories of its Herbie runs; default `/tmp` |
 
 ### File formats

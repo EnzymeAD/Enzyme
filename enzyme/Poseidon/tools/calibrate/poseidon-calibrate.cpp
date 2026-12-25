@@ -46,10 +46,9 @@ using namespace poseidon;
 
 static cl::opt<std::string>
     GpuId("gpu", cl::init(""), cl::value_desc("id"),
-          cl::desc("Device to measure (default: the first of "
-                   "CUDA_VISIBLE_DEVICES, or of "
-                   "HIP_VISIBLE_DEVICES on an AMD GPU, else "
-                   "0)"));
+          cl::desc("Device to measure: a UUID, or a number counted among "
+                   "the devices CUDA_VISIBLE_DEVICES lists, or "
+                   "HIP_VISIBLE_DEVICES on an AMD GPU (default: 0)"));
 static cl::opt<std::string>
     Cpu("cpu", cl::init(""), cl::value_desc("target-cpu"),
         cl::desc("Measure this host for the target-cpu a compile uses: native, "
@@ -308,7 +307,7 @@ static std::string makeWorkDir(StringRef Prefix, StringRef Arm) {
 namespace {
 /// The device a cost model is measured on.
 struct Device {
-  /// A GPU's id among the visible devices.
+  /// A GPU's id, as the vendor's visible-devices variable names it.
   std::string Id;
   /// The name in the model's file name, punctuation stripped.
   std::string Name;
@@ -328,13 +327,13 @@ struct Device {
 /// The exit status of a microbenchmark that finds no device of its vendor.
 constexpr int kExitNoDevice = 2;
 
-/// The GPU --gpu names, else the first the vendor's visible-devices variable
-/// lists, as the microbenchmark of each vendor this build has names it, CUDA's
-/// first. A microbenchmark that finds no device of its vendor passes the
-/// question to the next; one that cannot initialize the device, or cannot be
-/// started, ends the run with its reason.
+/// The GPU --gpu names, else the first, among those the vendor's
+/// visible-devices variable lists, as the microbenchmark of each vendor this
+/// build has names it, CUDA's first. A vendor without that device passes the
+/// question to the next; a microbenchmark that cannot initialize the device, or
+/// cannot be started, ends the run with its reason.
 static Device queryDevice() {
-  // What each microbenchmark said when it found no device.
+  // Why each vendor has no such device.
   std::string Reasons;
   for (bool Hip : {false, true}) {
     const StringRef Vendor = Hip ? "HIP" : "CUDA";
@@ -344,12 +343,18 @@ static Device queryDevice() {
     const char *Visible = Hip ? "HIP_VISIBLE_DEVICES" : "CUDA_VISIBLE_DEVICES";
     Device D;
     D.Hip = Hip;
-    D.Id = GpuId;
-    if (D.Id.empty()) {
-      if (const char *V = ::getenv(Visible))
-        D.Id = StringRef(V).split(',').first.str();
-      if (D.Id.empty())
-        D.Id = "0";
+    D.Id = GpuId.empty() ? "0" : GpuId.getValue();
+    unsigned Index;
+    if (const char *V = ::getenv(Visible);
+        V && !StringRef(D.Id).getAsInteger(10, Index)) {
+      SmallVector<StringRef, 8> Listed;
+      StringRef(V).split(Listed, ',', -1, false);
+      if (Index >= Listed.size()) {
+        Reasons +=
+            formatv("\n  {0}={1} lists no device {2}", Visible, V, Index);
+        continue;
+      }
+      D.Id = Listed[Index].trim().str();
     }
     // The probe, and every child after it, sees that device alone.
     ::setenv(Visible, D.Id.c_str(), 1);
