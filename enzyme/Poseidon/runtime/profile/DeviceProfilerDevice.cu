@@ -40,43 +40,40 @@ __device__ __attribute__((noinline)) bool poseidonFirstFatal() {
   return atomicCAS(&d_fatalReported, 0, 1) == 0;
 }
 
-// Open-addressed pointer-keyed registry for the value table. A full registry is
-// a hard error: reusing slot 0 would silently mix unrelated kernels'
-// statistics.
-__device__ __attribute__((noinline)) int
-poseidonRegisterIdx(const char **reg, char *names, int cap, const char *fn,
-                    const char *which) {
-  if (!reg) {
+// The row of the function named `fn`, claimed at its first probe. A full table
+// is an error: sharing a row would mix two functions' statistics.
+__device__ __attribute__((noinline)) int poseidonFuncIdx(const char *fn) {
+  const DeviceProfileTable &T = __poseidon_profile_table;
+  if (!T.funcReg) {
     if (poseidonFirstFatal())
       printf("[poseidon] the profiler table of the device module "
-             "holding '%s' was never written. The host runtime binds it from "
-             "__poseidon_profile_init_device, which a profile-generate compile "
-             "calls at the top of main; link libposeidon_profile_%s and "
-             "compile main with -poseidon-profile-generate.\n",
-             fn ? fn : "?", POSEIDON_CUDA_OR_HIP("cuda", "hip"));
+             "holding '%s' was never written. __poseidon_profile_init_device "
+             "writes it, which a profile-generate compile calls at the top of "
+             "a main in a CUDA or HIP source file; call it at the top of main "
+             "if main is elsewhere.\n",
+             fn ? fn : "?");
     gpuTrap();
   }
   if (!fn) {
     if (poseidonFirstFatal())
-      printf("[poseidon] null %s function-name key (probe emitted "
-             "without its poseidon.site.<name> global).\n",
-             which);
+      printf("[poseidon] null function-name key (probe emitted "
+             "without its poseidon.site.<name> global).\n");
     gpuTrap();
   }
   unsigned long long key = (unsigned long long)fn;
-  int home = (int)((key >> 4) % (unsigned long long)cap);
-  for (int p = 0; p < cap; ++p) {
+  int home = (int)((key >> 4) % (unsigned long long)T.maxFuncs);
+  for (int p = 0; p < T.maxFuncs; ++p) {
     int i = home + p;
-    if (i >= cap)
-      i -= cap;
-    const char *cur = *(const char *volatile *)&reg[i];
+    if (i >= T.maxFuncs)
+      i -= T.maxFuncs;
+    const char *cur = *(const char *volatile *)&T.funcReg[i];
     if (cur == fn)
       return i;
     if (cur == nullptr) {
       unsigned long long old =
-          atomicCAS((unsigned long long *)&reg[i], 0ull, key);
+          atomicCAS((unsigned long long *)&T.funcReg[i], 0ull, key);
       if (old == 0ull) { // claimed: copy the name for host readback
-        char *dst = names + (size_t)i * POSEIDON_FUNCNAME_MAXLEN;
+        char *dst = T.funcNames + (size_t)i * POSEIDON_FUNCNAME_MAXLEN;
         int k = 0;
         for (; k < POSEIDON_FUNCNAME_MAXLEN - 1 && fn[k]; ++k)
           dst[k] = fn[k];
@@ -84,12 +81,12 @@ poseidonRegisterIdx(const char **reg, char *names, int cap, const char *fn,
         // A clipped name would put the profile where the pass never looks.
         if (fn[k]) {
           if (poseidonFirstFatal())
-            printf("[poseidon] %s function name exceeds "
+            printf("[poseidon] a function name exceeds "
                    "POSEIDON_FUNCNAME_MAXLEN (%d) and would be TRUNCATED. The "
                    "profile would be written under a name the compiler can "
                    "never look up. Raise POSEIDON_FUNCNAME_MAXLEN and rebuild. "
                    "Name starts: '%.128s'\n",
-                   which, (int)POSEIDON_FUNCNAME_MAXLEN, fn);
+                   (int)POSEIDON_FUNCNAME_MAXLEN, fn);
           gpuTrap();
         }
         __threadfence();
@@ -100,19 +97,14 @@ poseidonRegisterIdx(const char **reg, char *names, int cap, const char *fn,
     }
   }
   if (poseidonFirstFatal())
-    printf("[poseidon] %s function registry is FULL (%d entries, "
+    printf("[poseidon] the function registry is FULL (%d entries, "
            "the functions the registered device modules profile) while "
            "registering '%s', whose module registered fewer. Aborting rather "
            "than folding this function's statistics into another function's "
            "slots.\n",
-           which, cap, fn);
+           T.maxFuncs, fn);
   gpuTrap();
   return -1;
-}
-
-__device__ inline int poseidonFuncIdx(const char *fn) {
-  const DeviceProfileTable &T = __poseidon_profile_table;
-  return poseidonRegisterIdx(T.funcReg, T.funcNames, T.maxFuncs, fn, "value");
 }
 
 // The slot of probe idx of the function funcName. A probe index past the
@@ -146,18 +138,6 @@ __poseidon_device_overlapping_arguments(const char *site, int a, int b) {
            site, a, b);
   gpuTrap();
 }
-
-// Probe entry points are inactive and never inlined: they are pure
-// side-effect sinks Enzyme must not differentiate.
-#if defined(__has_attribute)
-#if __has_attribute(enzyme_inactive)
-#define POSEIDON_PROBE_ATTRS                                                   \
-  __attribute__((enzyme_inactive, enzyme_nofree, noinline))
-#endif
-#endif
-#ifndef POSEIDON_PROBE_ATTRS
-#define POSEIDON_PROBE_ATTRS __attribute__((noinline))
-#endif
 
 // Kappa-run perturbation of the value of a store a site makes through its own
 // pointer arguments: perturbs v by a relative eps when site is the kappa run's
@@ -201,7 +181,7 @@ __device__ inline void atomicAddFinite(double *addr, double val) {
 // Block-geometry probe at the entry of a profiled function, keyed by the
 // funcName global its value probes use, so the geometry lands in that
 // function's own record.
-extern "C" __device__ POSEIDON_PROBE_ATTRS void
+extern "C" __device__ __attribute__((noinline)) void
 __poseidon_device_log_block_dims(const char *funcName) {
   if (__poseidon_profile_table.metricOnly)
     return;
@@ -221,7 +201,7 @@ __poseidon_device_log_block_dims(const char *funcName) {
 // Compile-time static data probe at the entry of a site clone, keyed by its
 // funcName global. The text is a constant of the module, so every launch writes
 // the same bytes and the first writer wins.
-extern "C" __device__ POSEIDON_PROBE_ATTRS void
+extern "C" __device__ __attribute__((noinline)) void
 __poseidon_device_publish_static(const char *funcName, const char *text) {
   if (__poseidon_profile_table.metricOnly)
     return;
@@ -249,7 +229,7 @@ __poseidon_device_publish_static(const char *funcName, const char *text) {
   __threadfence();
 }
 
-extern "C" __device__ POSEIDON_PROBE_ATTRS void
+extern "C" __device__ __attribute__((noinline)) void
 __poseidon_device_log_value(const char *funcName, size_t idx, double res,
                             size_t numOperands, double *operands) {
   const DeviceProfileTable &T = __poseidon_profile_table;
@@ -273,7 +253,7 @@ __poseidon_device_log_value(const char *funcName, size_t idx, double res,
 
 // One access of `width` bytes at `address` to the array of traffic record
 // `record` of a kernel site: a load (kind 0), a store (1) or both (2).
-extern "C" __device__ POSEIDON_PROBE_ATTRS void
+extern "C" __device__ __attribute__((noinline)) void
 __poseidon_device_log_access(const char *funcName, int record,
                              unsigned long long address, unsigned width,
                              int kind) {
@@ -305,7 +285,7 @@ __poseidon_device_log_access(const char *funcName, int record,
   *T.trafficFunc = fi + 1;
 }
 
-extern "C" __device__ POSEIDON_PROBE_ATTRS void
+extern "C" __device__ __attribute__((noinline)) void
 __poseidon_device_log_grad(const char *funcName, size_t idx, double value,
                            double grad) {
   const DeviceProfileTable &T = __poseidon_profile_table;

@@ -36,7 +36,7 @@
 
 // Length of the per-function name slot the device registry copies a profiled
 // function's mangled name into. A truncated name would put the profile under a
-// name the pass does not look for, so overflow aborts in poseidonRegisterIdx.
+// name the pass does not look for, so overflow aborts in poseidonFuncIdx.
 #define POSEIDON_FUNCNAME_MAXLEN 2048
 
 // Length of the per-function buffer the compile-time static data (header
@@ -158,7 +158,7 @@ struct DeviceProfileTable {
   // funcName is a distinct device-global string constant, so its pointer is a
   // race-free key (atomicCAS on the 64-bit pointer). Slot block =
   // slots[funcIdx*slotCount + idx]. The capacity is the number of functions
-  // the registered modules profile; overflow aborts in poseidonRegisterIdx
+  // the registered modules profile; overflow aborts in poseidonFuncIdx
   // rather than fold one function's atomics into another's slot block.
   int maxFuncs;
   const char **funcReg; // [maxFuncs]
