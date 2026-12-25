@@ -107,11 +107,11 @@
 ; SIGNED-IR-NEXT: ret double [[R]]
 ; SIGNED-IR-LABEL: define double @preprocess_tester(double %x, double %y, double %z)
 ; SIGNED-IR-NEXT: entry:
-; SIGNED-IR-NEXT: [[X:%.*]] = fptrunc fast double %x to float
-; SIGNED-IR-NEXT: [[Y:%.*]] = fptrunc fast double %y to float
-; SIGNED-IR-NEXT: [[A:%.*]] = fadd fast float [[Y]], [[X]]
-; SIGNED-IR-NEXT: [[Z:%.*]] = fptrunc fast double %z to float
-; SIGNED-IR-NEXT: [[M:%.*]] = fmul fast float [[A]], [[Z]]
+; SIGNED-IR-NEXT: [[X:%.*]] = fptrunc reassoc nsz arcp contract afn double %x to float
+; SIGNED-IR-NEXT: [[Y:%.*]] = fptrunc reassoc nsz arcp contract afn double %y to float
+; SIGNED-IR-NEXT: [[A:%.*]] = fadd reassoc nsz arcp contract afn float [[Y]], [[X]]
+; SIGNED-IR-NEXT: [[Z:%.*]] = fptrunc reassoc nsz arcp contract afn double %z to float
+; SIGNED-IR-NEXT: [[M:%.*]] = fmul reassoc nsz arcp contract afn float [[A]], [[Z]]
 ; SIGNED-IR-NEXT: [[F:%.*]] = fpext float [[M]] to double
 ; SIGNED-IR-NEXT: ret double [[F]]
 ; LADDER-SOLVE: Initial AccuracyCost: 9.771326e-29

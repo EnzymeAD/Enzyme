@@ -156,8 +156,14 @@ static void changePrecision(Instruction *I, FormatChange &change,
          "Trying to tune an instruction is not isOptimizable");
 
   IRBuilder<> Builder(I);
-  Builder.setFastMathFlags(I->getFastMathFlags());
   Type *newType = storageTypeOf(I->getContext(), change.newType);
+  FastMathFlags FMF = I->getFastMathFlags();
+  // A finite value may overflow the narrower format.
+  if (newType->getScalarSizeInBits() < I->getType()->getScalarSizeInBits()) {
+    FMF.setNoInfs(false);
+    FMF.setNoNaNs(false);
+  }
+  Builder.setFastMathFlags(FMF);
 
   // An operand in the new precision: its changed value, or a cast of it.
   auto convert = [&](Value *operand) -> Value * {

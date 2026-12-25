@@ -36,10 +36,10 @@
 ; SITES-BOTH-NEXT: call double @preprocess_tester_b(double %x, double %y)
 ; SITES-BOTH-LABEL: define double @preprocess_tester_a(
 ; SITES-BOTH-NEXT: entry:
-; SITES-BOTH-NEXT: fptrunc fast double %x to float
+; SITES-BOTH-NEXT: fptrunc reassoc nsz arcp contract afn double %x to float
 ; SITES-BOTH-LABEL: define double @preprocess_tester_b(
 ; SITES-BOTH-NEXT: entry:
-; SITES-BOTH-NEXT: fptrunc fast double %y to float
+; SITES-BOTH-NEXT: fptrunc reassoc nsz arcp contract afn double %y to float
 
 ; SITES-BUDGETS: -0.45000000000000001,-0.29999999999999999,-0.050000000000000003,0
 

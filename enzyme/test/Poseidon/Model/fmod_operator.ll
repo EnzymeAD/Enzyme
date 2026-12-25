@@ -57,9 +57,9 @@ attributes #0 = { "target-cpu"="x86-64" }
 ; PT-IR-NEXT: entry:
 ; PT-IR-NEXT: [[XF:%.+]] = fptrunc {{.*}}double %x to float
 ; PT-IR-NEXT: [[YF:%.+]] = fptrunc {{.*}}double %y to float
-; PT-IR-NEXT: [[M:%.+]] = fmul nnan float [[XF]], [[YF]]{{$}}
-; PT-IR-NEXT: [[R:%.+]] = frem nnan float [[M]], 2.500000e+00
-; PT-IR-NEXT: [[S:%.+]] = fadd nnan float [[R]], [[XF]]{{$}}
+; PT-IR-NEXT: [[M:%.+]] = fmul float [[XF]], [[YF]]{{$}}
+; PT-IR-NEXT: [[R:%.+]] = frem float [[M]], 2.500000e+00
+; PT-IR-NEXT: [[S:%.+]] = fadd float [[R]], [[XF]]{{$}}
 ; PT-IR-NEXT: [[SD:%.+]] = fpext float [[S]] to double
 ; PT-IR-NEXT: store double [[SD]], ptr %o,
 ; PT-IR-NEXT: ret void

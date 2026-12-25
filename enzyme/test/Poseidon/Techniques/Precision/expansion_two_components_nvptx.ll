@@ -12,6 +12,7 @@
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../../Inputs/expansion_two_components -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-cost-model=%t/noscalar/cm.csv -poseidon-cache=%t/noscalar -S 2>&1 | FileCheck --check-prefix=NOSCALAR %s
 ; RUN: sed 's/tail call double @llvm.fmuladd/tail call contract double @llvm.fmuladd/' %{ds} > %t/contract.ll
 ; RUN: sed 's/tail call double @llvm.fmuladd/tail call fast double @llvm.fmuladd/; s/= fneg double/= fneg fast double/' %{ds} > %t/fast.ll
+; RUN: %{opt} %t/fast.ll -poseidon-pin=P0_0 -poseidon-cache=%t/fp32 | FileCheck --check-prefix=FP32 %s
 ; RUN: sed 's/^attributes #0 = { /attributes #0 = { "unsafe-fp-math"="true" "no-nans-fp-math"="true" "no-infs-fp-math"="true" "approx-func-fp-math"="true" "no-signed-zeros-fp-math"="true" /' %{ds} > %t/attr.ll
 ; RUN: %if !global-fp-contract %{ %{opt} %{ds} -poseidon-early-prune -poseidon-cache=%t/plain -poseidon-print -o %t/plain.out.ll 2>&1 | FileCheck --check-prefix=APPLIED %s %}
 ; RUN: %if !global-fp-contract %{ %{opt} %t/contract.ll -poseidon-early-prune -poseidon-cache=%t/contract -poseidon-print -o %t/contract.out.ll 2>&1 | FileCheck --check-prefix=APPLIED %s %}
@@ -39,7 +40,8 @@
 ; site still gets its expansion, emitted without flags and identical to the
 ; plain one; up to LLVM 23, whose code generator also fuses flagless pairs in a
 ; -ffp-contract=fast unit, a 'contract' site gets no expansion candidate, with
-; one warning (REFUSED), fatal under strict mode (STRICT).
+; one warning (REFUSED), fatal under strict mode (STRICT). The FP32 form of the
+; fast chain keeps the flags but nnan and ninf, which FP32 may break (FP32).
 
 ; CHECK: Candidates:
 ; CHECK: All FP64(0%) + FP32(100%)
@@ -89,6 +91,9 @@
 ; BODY: fadd double %{{.+}}, %{{.+}}, !poseidon.pair.join
 ; BODY-NOT: {{ (fast|contract|reassoc|nnan|ninf|nsz|arcp|afn) }}
 ; BODY: ret void
+
+; FP32-LABEL: define {{.*}} @preprocess_fms_body(
+; FP32: call reassoc nsz arcp contract afn float @llvm.fmuladd.f32(
 
 ; REFUSED: warning: {{.*}}preprocess_fms_body{{.*}}: Poseidon: floating-point expansions are not proposed: its floating-point operations carry 'contract' (the first llvm.fmuladd.f64), as under -ffp-contract=fast or -ffast-math, with which this LLVM's code generator also fuses multiply-add pairs that carry no flag; compile with -ffp-contract=on or -ffp-contract=off, without -ffast-math{{$}}
 ; REFUSED-NOT: are not proposed
