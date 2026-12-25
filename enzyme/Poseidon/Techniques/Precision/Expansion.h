@@ -79,9 +79,9 @@ restoreOutside(llvm::Instruction *I,
                llvm::function_ref<bool(llvm::Instruction *)> inside,
                llvm::function_ref<llvm::Value *(llvm::IRBuilder<> &)> restore);
 
-/// Makes the tests for zero of the operands `changed`, which computes in `Ty`,
-/// takes from outside it read them in `Ty` too: an operand can round to zero
-/// there, and a test that guards a division by it then has to see the zero.
+/// Makes the tests for zero that guard an operation of `changed`, which
+/// computes in `Ty`, read the operand it takes from outside in `Ty` too: the
+/// operand can round to zero there, and a division by it is then not to run.
 void testOperandsForZeroIn(llvm::ArrayRef<llvm::Instruction *> changed,
                            llvm::Type *Ty);
 

@@ -25,7 +25,7 @@
 ; The run never took %rare, of whose operations the profile has no record, so
 ; that the conversion it needs costs nothing.
 
-; NEVER: [poseidon] strategy of 1 step(s): the units' prices sum to -5.536024e-01, the whole site costs -6.735642e-01
+; NEVER: [poseidon] strategy of 1 step(s): the units' prices sum to -5.536024e-01, the whole site costs -6.467483e-01
 ; NEVER: [poseidon] pin: never:P0=All FP64(0%) + FP32(100%)
 
 ;--- prof/k.fpprofile

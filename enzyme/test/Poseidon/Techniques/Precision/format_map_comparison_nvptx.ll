@@ -5,15 +5,16 @@
 ; RUN:   -poseidon-precision-tier-step=100 -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv \
 ; RUN:   -poseidon-tau=1 -poseidon-cache=%t/c -S -o - | FileCheck %s
 
-; With both operations in FP32, a comparison keeps its result where no operation
-; converts what it compares: %above and %below, of the program's own FP32 value,
-; round their constant to the side that no FP32 value lies on, and %wide stays
-; in FP64, since only the program itself converts %c, for %cf.
+; With both operations in FP32, a comparison whose result is stored keeps it:
+; %above and %below, of the program's own FP32 value, round their constant to
+; the side that no FP32 value lies on, and %wide and %near stay in FP64, though
+; the changes round both operands of %near.
 
 ; CHECK-LABEL: define internal void @preprocess_k_poseidon_body(
 ; CHECK: %above = fcmp ogt float %y, {{f0x3DCCCCCC|0x3FB9999980000000}}
 ; CHECK: %below = fcmp olt float %y, {{1.000000e-01|0x3FB99999A0000000}}
 ; CHECK: %wide = fcmp olt double %c, %yd
+; CHECK: %near = fcmp olt double %a, %b
 ; CHECK: fmul float
 
 ;--- prof/k.fpprofile
@@ -60,11 +61,13 @@ define ptx_kernel void @k(ptr noundef readonly captures(none) %in, ptr noundef w
   %above = fcmp ogt double %yd, 1.000000e-01
   %below = fcmp olt double %yd, 1.000000e-01
   %wide = fcmp olt double %c, %yd
-  %bits = insertelement <3 x i1> poison, i1 %above, i64 0
-  %bits1 = insertelement <3 x i1> %bits, i1 %below, i64 1
-  %bits2 = insertelement <3 x i1> %bits1, i1 %wide, i64 2
+  %near = fcmp olt double %a, %b
+  %bits = insertelement <4 x i1> poison, i1 %above, i64 0
+  %bits1 = insertelement <4 x i1> %bits, i1 %below, i64 1
+  %bits2 = insertelement <4 x i1> %bits1, i1 %wide, i64 2
+  %bits3 = insertelement <4 x i1> %bits2, i1 %near, i64 3
   %pn = getelementptr inbounds nuw [4 x i8], ptr %n, i64 %i
-  store <3 x i1> %bits2, ptr %pn, align 4
+  store <4 x i1> %bits3, ptr %pn, align 4
   %cf = fptrunc double %c to float
   %pf = getelementptr inbounds nuw i8, ptr %pn, i64 65536
   store float %cf, ptr %pf, align 4
