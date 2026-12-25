@@ -46,11 +46,12 @@ inline double outputSeed(uint64_t i) {
   return (h & 1) ? -mag : mag;
 }
 
-// Keyed by the base address of the allocation: the adjoint is a property of
-// the buffer, so every site and call that passes a pointer into it must see
-// the same shadow at the same offset. A shadow starts zeroed and accumulates
-// for the rest of the run: a per-call reseed would report a different gradient
-// for a site that reads its own output. Memory is Ops', each operation ordered
+// The adjoint is a property of the object, a heap allocation, global or stack
+// object: every site and call that passes a pointer into it must see the same
+// shadow at the same offset. A shadow lives as long as its object. It starts
+// zeroed and accumulates: a per-call reseed would report a different gradient
+// for a site that reads its own output. An object that takes the address of one
+// that is gone has a shadow of its own. Memory is Ops', each operation ordered
 // on `stream`, an opaque handle of the launch that takes the shadow:
 //   void *allocZeroed(size_t bytes, const char *site, void *stream);
 //   void free(void *p);
@@ -63,12 +64,15 @@ public:
     return table;
   }
 
-  // A pointer of a call: the allocation [base, base + bytes) it points into,
-  // base 0 for a null pointer, its offset there, and the element size of the
-  // output the call writes through it, 0 for none.
+  // A pointer of a call: the object [base, base + bytes) it points into, base 0
+  // for a null pointer, a number no other object of the run has, its offset
+  // there, and the element size of the output the call writes through it, 0 for
+  // none.
   struct Pointer {
     uintptr_t base = 0;
-    size_t bytes = 0, offset = 0;
+    size_t bytes = 0;
+    uint64_t object = 0;
+    size_t offset = 0;
     int seedWidth = 0;
   };
 
@@ -84,21 +88,19 @@ public:
   }
 
 private:
-  // The shadow of the allocation `at` points into. A base seen with a
-  // different extent is a reused address, not the same buffer: the previous
-  // allocation was freed and its shadow is stale. When `site` writes through
-  // `at`, the shadow carries the seed for that site once: a site's reverse pass
-  // runs right after it, in program order, so the first site that writes a
-  // buffer consumes its adjoint and leaves zero behind for the sites that write
-  // it later.
+  // The shadow of the object `at` points into. When `site` writes through `at`,
+  // the shadow carries the seed for that site once: a site's reverse pass runs
+  // right after it, in program order, so the first site that writes a buffer
+  // consumes its adjoint and leaves zero behind for the sites that write it
+  // later.
   char *shadowOf(const Pointer &at, int site, const char *siteName,
                  void *stream) {
     Shadow &sb = shadowAt(at.base);
-    if (!sb.p || sb.bytes != at.bytes) {
+    if (!sb.p || sb.object != at.object) {
       if (sb.p)
         Ops::free(sb.p);
       sb.p = Ops::allocZeroed(at.bytes, siteName, stream);
-      sb.bytes = at.bytes;
+      sb.object = at.object;
       sb.width = 0;
       sb.seeded.size = 0;
     }
@@ -113,14 +115,14 @@ private:
     if (std::find(sb.seeded.begin(), sb.seeded.end(), site) ==
         sb.seeded.end()) {
       sb.seeded.push(site);
-      seed(sb.p, sb.bytes, sb.width, stream);
+      seed(sb.p, at.bytes, sb.width, stream);
     }
     return (char *)sb.p;
   }
 
   struct Shadow {
     uintptr_t base = 0;
-    size_t bytes = 0;
+    uint64_t object = 0;
     void *p = nullptr;
     // The size of the elements the buffer is written in, 0 before it is, and
     // the sites that have written it.

@@ -4,11 +4,23 @@
 // RUN: FileCheck --check-prefix=APART %s < %t/apart/_Z4bothPKdPdPfi.fpprofile
 // RUN: env POSEIDON_PROFILE_DIR=%t/arena not %t/gen arena 2>&1 | FileCheck --check-prefix=ARENA %s
 // RUN: not ls %t/arena
+// RUN: sh -c 'for m in once kept outer leaked freed called scoped; do POSEIDON_PROFILE_DIR=%t/$m %t/gen $m && grep SumSens %t/$m/_Z7cornersPKdPdi.fpprofile > %t/$m.sum || exit 1; done'
+// RUN: diff %t/once.sum %t/kept.sum
+// RUN: diff %t/once.sum %t/outer.sum
+// RUN: not diff %t/once.sum %t/leaked.sum
+// RUN: diff %t/leaked.sum %t/freed.sum
+// RUN: diff %t/leaked.sum %t/called.sum
+// RUN: diff %t/leaked.sum %t/scoped.sum
 // RUN: env POSEIDON_PROFILE_DIR=%t/thrown not --crash %t/gen thrown 2>&1 | FileCheck --check-prefix=THROWN %s
 
 // A shadow holds the seeds of the one element type its allocation is written
 // in: a call that writes a double and a float array of one allocation is
 // refused.
+//
+// A shadow lives as long as its object. A buffer or local array that several
+// calls write is seeded for the first; one made anew for each call, on the heap
+// or on the stack, is seeded each time, whether or not it takes the address of
+// the one before.
 //
 // A stack object is known to the profiler until its function is left, by an
 // exception too: an array the profiler was not told of, at the address of one
@@ -65,6 +77,11 @@ __attribute__((noinline)) void unseen(const double *x) {
   corners(x, gone, n);
 }
 
+__attribute__((noinline)) void called(const double *x) {
+  double y[n];
+  corners(x, y, n);
+}
+
 int main(int, char **argv) {
   double *x = (double *)malloc(n * sizeof(double));
   for (int i = 0; i < n; ++i)
@@ -75,6 +92,28 @@ int main(int, char **argv) {
     both(x, y, z, n);
   if (!strcmp(argv[1], "arena"))
     both(x, y, (float *)(y + n), n);
+  if (!strcmp(argv[1], "once"))
+    corners(x, y, n);
+  double outer[n];
+  for (int t = 0; t < 4; ++t) {
+    if (!strcmp(argv[1], "kept"))
+      corners(x, y, n);
+    if (!strcmp(argv[1], "outer"))
+      corners(x, outer, n);
+    if (!strcmp(argv[1], "leaked"))
+      corners(x, (double *)malloc(n * sizeof(double)), n);
+    if (!strcmp(argv[1], "freed")) {
+      double *made = (double *)malloc(n * sizeof(double));
+      corners(x, made, n);
+      free(made);
+    }
+    if (!strcmp(argv[1], "called"))
+      called(x);
+    if (!strcmp(argv[1], "scoped")) {
+      double scoped[n];
+      corners(x, scoped, n);
+    }
+  }
   if (!strcmp(argv[1], "thrown")) {
     try {
       leaves(x, n + 1);

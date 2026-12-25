@@ -11,8 +11,8 @@
 // The host half of the device profiler, which the plugin links into the host
 // modules of a CUDA program, on a runtime whose device memory is the host's:
 // the shadows of a launch (an output's carries its seed once, in the element
-// type it is written in, at the pointer's offset), the traffic folded over the
-// launches, and the profile of a function that two device modules hold a copy
+// type it is written in, at the pointer's offset, and so does that of a buffer
+// allocated where another was freed), the traffic folded over the launches, and the profile of a function that two device modules hold a copy
 // of, unless the two were compiled from different code. A program whose main is
 // in a C++ unit sets the tables up at its first launch, and threads that launch
 // at the same time lose no traffic. A child forked by the program exits as it
@@ -35,7 +35,11 @@ struct dim3 {
 };
 
 static std::mutex lock;
-static std::map<char *, size_t> allocations;
+struct Allocation {
+  size_t bytes;
+  unsigned long long id;
+};
+static std::map<char *, Allocation> allocations;
 static DeviceProfileTable modules[2];
 static int launches;
 static bool forked;
@@ -85,8 +89,9 @@ int cudaStreamSynchronize(void *) {
 const char *cudaGetErrorString(int) { return "error"; }
 int cudaMalloc(void **p, size_t bytes) {
   *p = memset(malloc(bytes), 0xab, bytes);
+  static unsigned long long id = 0;
   std::lock_guard<std::mutex> guard(lock);
-  allocations[(char *)*p] = bytes;
+  allocations[(char *)*p] = {bytes, ++id};
   return 0;
 }
 int cudaFree(void *p) {
@@ -120,12 +125,20 @@ static int addressRange(unsigned long long *base, size_t *bytes,
   std::lock_guard<std::mutex> guard(lock);
   auto it = --allocations.upper_bound((char *)p);
   *base = (unsigned long long)it->first;
-  *bytes = it->second;
+  *bytes = it->second.bytes;
   return 0;
 }
-int cudaGetDriverEntryPoint(const char *, void **fn, unsigned long long,
+static int pointerAttribute(void *data, int attribute, unsigned long long p) {
+  std::lock_guard<std::mutex> guard(lock);
+  auto it = --allocations.upper_bound((char *)p);
+  *(unsigned long long *)data = it->second.id;
+  return attribute != 7; // CU_POINTER_ATTRIBUTE_BUFFER_ID
+}
+int cudaGetDriverEntryPoint(const char *name, void **fn, unsigned long long,
                             void *) {
-  *fn = (void *)addressRange;
+  *fn = !strcmp(name, "cuMemGetAddressRange")    ? (void *)addressRange
+        : !strcmp(name, "cuPointerGetAttribute") ? (void *)pointerAttribute
+                                                 : nullptr;
   return 0;
 }
 
@@ -161,9 +174,14 @@ static void launch() {
   void *args[] = {&x, &y, &z};
   const unsigned grid[] = {4, 1, 1}, block[] = {64, 1, 1};
   const int index[] = {0, 1, 2}, offset[] = {0, 0, 0}, width[] = {0, 8, 4};
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 3; ++i) {
+    if (i == 2) {
+      cudaFree(z);
+      cudaMalloc((void **)&z, 64);
+    }
     __poseidon_launch_profiled((void *)launch, 3, grid, block, 16, nullptr, 3,
                                args, 3, index, offset, width);
+  }
 }
 
 int main(int argc, char **) {
@@ -188,7 +206,7 @@ int main(int argc, char **) {
 // LAUNCH: heap 4096 MiB
 // LAUNCH-NEXT: launch 4 x 64, 32 bytes: x 0 y 1.091190 -0.613450 z -1.383311
 // LAUNCH-NEXT: launch 4 x 64, 32 bytes: x 1 y 0.000000 0.000000 z 0.000000
-// LAUNCH-NEXT: launch 4 x 64, 32 bytes: x 2 y 0.000000 0.000000 z 0.000000
+// LAUNCH-NEXT: launch 4 x 64, 32 bytes: x 2 y 0.000000 0.000000 z -1.383311
 // FILES: {{^}}k.fpprofile{{$}}
 // FILES-NOT: {{.}}
 // PROF: MaxBlockDims = 64 0 0

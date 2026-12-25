@@ -448,41 +448,53 @@ struct DeviceShadowOps {
 };
 } // namespace
 
-// The allocation a device pointer points into. Taken through the driver entry
-// point rather than by linking libcuda, so a profile-generation build needs no
-// extra library on its link line; HIP's runtime answers it itself.
-static void poseidonAllocRange(void *p, void *&base, size_t &size) {
+#ifndef POSEIDON_HIP
+// An entry point of the driver, taken this way rather than by linking libcuda,
+// so that a profile-generation build needs no extra library on its link line.
+template <typename F> static void findDriverEntry(F *&entry, const char *name) {
+  if (entry)
+    return;
+  void *fn = nullptr;
+  cudaError_t e = cudaGetDriverEntryPoint(name, &fn, cudaEnableDefault);
+  if (e != cudaSuccess || !fn)
+    fatal("%s is not available (%s); a profiled kernel's buffers cannot be "
+          "determined.",
+          name, cudaGetErrorString(e));
+  entry = (F *)fn;
+}
+#endif
+
+// The allocation a device pointer points into, and the number the driver gives
+// it, which no other allocation of the process has.
+static void poseidonAllocRange(void *p, void *&base, size_t &size,
+                               uint64_t &object) {
+  object = 0;
 #ifdef POSEIDON_HIP
   hipError_t e = hipMemGetAddressRange(&base, &size, p);
+  if (e == hipSuccess)
+    e = hipPointerGetAttribute(&object, HIP_POINTER_ATTRIBUTE_BUFFER_ID, p);
   if (e != hipSuccess)
-    fatal("hipMemGetAddressRange failed (%s) for the device pointer %p "
-          "passed to a profiled kernel. Only allocations the HIP "
+    fatal("the HIP runtime does not know the allocation (%s) of the device "
+          "pointer %p passed to a profiled kernel. Only allocations the HIP "
           "allocator owns can be shadowed.",
           hipGetErrorString(e), p);
 #else
-  typedef int (*PFN_MemGetAddressRange)(unsigned long long *, size_t *,
-                                        unsigned long long);
-  static PFN_MemGetAddressRange getRange = nullptr;
-  if (!getRange) {
-    void *fn = nullptr;
-    cudaError_t e =
-        cudaGetDriverEntryPoint("cuMemGetAddressRange", &fn, cudaEnableDefault);
-    if (e != cudaSuccess || !fn)
-      fatal("cuMemGetAddressRange is not available (%s); the size of a "
-            "profiled kernel's buffers cannot be determined.",
-            cudaGetErrorString(e));
-    getRange = (PFN_MemGetAddressRange)fn;
-  }
+  static int (*getRange)(unsigned long long *, size_t *, unsigned long long);
+  static int (*getAttribute)(void *, int, unsigned long long);
+  findDriverEntry(getRange, "cuMemGetAddressRange");
+  findDriverEntry(getAttribute, "cuPointerGetAttribute");
+  constexpr int bufferId = 7; // CU_POINTER_ATTRIBUTE_BUFFER_ID
+  const auto address = (unsigned long long)(uintptr_t)p;
   unsigned long long b = 0;
-  size_t n = 0;
-  int rc = getRange(&b, &n, (unsigned long long)(uintptr_t)p);
+  int rc = getRange(&b, &size, address);
+  if (rc == 0)
+    rc = getAttribute(&object, bufferId, address);
   if (rc != 0)
-    fatal("cuMemGetAddressRange failed (%d) for the device pointer %p "
-          "passed to a profiled kernel. Only allocations the CUDA "
-          "allocator owns can be shadowed.",
+    fatal("the CUDA driver does not know the allocation (error %d) of the "
+          "device pointer %p passed to a profiled kernel. Only allocations the "
+          "CUDA allocator owns can be shadowed.",
           rc, p);
   base = (void *)(uintptr_t)b;
-  size = n;
 #endif
 }
 
@@ -551,8 +563,9 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
       continue;
     void *base;
     size_t size;
-    poseidonAllocRange(p, base, size);
-    at[k] = {(uintptr_t)base, size, (uintptr_t)p - (uintptr_t)base,
+    uint64_t object;
+    poseidonAllocRange(p, base, size, object);
+    at[k] = {(uintptr_t)base, size, object, (uintptr_t)p - (uintptr_t)base,
              seedWidth[k]};
   }
   Shadows::get().shadowsOf(at, (size_t)nptr, site, "a profiled kernel", stream,

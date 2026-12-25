@@ -42,6 +42,7 @@ namespace {
 struct Extent {
   uintptr_t base;
   size_t bytes;
+  uint64_t object;
 
   bool contains(uintptr_t a) const {
     return a >= base && (a - base < bytes || (bytes == 0 && a == base));
@@ -84,6 +85,12 @@ public:
 static __thread Array<Extent> stackArrays
     __attribute__((tls_model("initial-exec")));
 
+// A number no other object has.
+static uint64_t newObject() {
+  static std::atomic<uint64_t> last{0};
+  return ++last;
+}
+
 static int byBase(const void *a, const void *b) {
   const uintptr_t x = ((const Extent *)a)->base, y = ((const Extent *)b)->base;
   return x < y ? -1 : x > y;
@@ -97,7 +104,7 @@ static int holds(const void *a, const void *extent) {
 }
 
 static bool findExtent(const void *p, Extent &out) {
-  const Extent key{(uintptr_t)p, 0};
+  const Extent key{(uintptr_t)p, 0, 0};
   for (const Extent *e = stackArrays.end(); e-- != stackArrays.begin();)
     if (e->contains(key.base)) {
       out = *e;
@@ -110,8 +117,8 @@ static bool findExtent(const void *p, Extent &out) {
   return found;
 }
 
-static void note(void *p, size_t bytes) {
-  if (!p || inRegistry)
+static void note(const Extent &object) {
+  if (!object.base || inRegistry)
     return;
   // A forked child finds the registry free. Asked for at the first allocation
   // of the process, so that the fork takes this lock last: whoever holds
@@ -127,7 +134,7 @@ static void note(void *p, size_t bytes) {
   auto *e = (Extent *)malloc(sizeof(Extent));
   if (!e)
     profileFail("out of memory.");
-  *e = {(uintptr_t)p, bytes};
+  *e = object;
   auto **at = (Extent **)tsearch(e, &extents, byBase);
   if (!at)
     profileFail("out of memory.");
@@ -137,19 +144,23 @@ static void note(void *p, size_t bytes) {
   }
 }
 
-// Returns the size the extent at `p` had, 0 for none.
-static size_t forget(void *p) {
+static void note(void *p, size_t bytes) {
+  note({(uintptr_t)p, bytes, newObject()});
+}
+
+// Returns the object that was at `p`.
+static Extent forget(void *p) {
+  Extent key{(uintptr_t)p, 0, 0};
   if (!p || inRegistry)
-    return 0;
+    return key;
   Registry registry;
-  Extent key{(uintptr_t)p, 0};
   if (void *found = tfind(&key, &extents, byBase)) {
     Extent *e = *(Extent **)found;
     key = *e;
     tdelete(e, &extents, byBase);
     free(e);
   }
-  return key.bytes;
+  return key;
 }
 
 // A profiling run that runs out of memory says so once, before whatever the
@@ -193,11 +204,12 @@ void *calloc(size_t n, size_t size) {
 
 void *realloc(void *old, size_t bytes) {
   // Forgotten first: once freed, the block can be another thread's.
-  const size_t was = forget(old);
+  const Extent was = forget(old);
   void *p = __libc_realloc(old, bytes);
   if (!p && bytes) {
     noteFailure(bytes);
-    note(old, was);
+    if (was.object)
+      note(was);
   }
   note(p, bytes);
   return p;
@@ -262,7 +274,7 @@ extern "C" uint32_t POSEIDON_STACK_DEPTH() { return stackArrays.size; }
 
 extern "C" void POSEIDON_STACK_PUSH(void *base, uint64_t bytes,
                                     uint32_t depth) {
-  const Extent object{(uintptr_t)base, (size_t)bytes};
+  const Extent object{(uintptr_t)base, (size_t)bytes, newObject()};
   // Those of the function whose place on the stack it takes are gone.
   Extent *kept = std::remove_if(
       stackArrays.begin() + depth, stackArrays.end(), [&](const Extent &e) {
@@ -300,7 +312,7 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
     at[k] = {};
     if (!ptrs[k])
       continue;
-    Extent ext{0, 0};
+    Extent ext{};
     if (!findExtent(ptrs[k], ext))
       fatal(
           "argument %d%s%s%s of %s points to %p, which the profiler did not "
@@ -312,7 +324,8 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           "shadow after it.",
           param[k], paramName[k][0] ? " ('" : "", paramName[k],
           paramName[k][0] ? "')" : "", fn, ptrs[k]);
-    at[k] = {ext.base, ext.bytes, (uintptr_t)ptrs[k] - ext.base, seedWidth[k]};
+    at[k] = {ext.base, ext.bytes, ext.object, (uintptr_t)ptrs[k] - ext.base,
+             seedWidth[k]};
   }
   Registry registry;
   Shadows::get().shadowsOf(at, (size_t)nptr, site, fn, nullptr, out);
