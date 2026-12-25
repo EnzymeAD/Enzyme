@@ -9,13 +9,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "Expansion.h"
+#include "Core/FPCore.h"
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
-#include "Targets/MathLibrary.h"
 #include "Targets/Target.h"
 #include "Techniques/Precision/ExpansionOps.h"
-#include "Utils.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -194,8 +193,7 @@ Value *emitExpansionToFP(IRBuilder<> &B, const ExpansionValue &v,
   Value *joined = ops(B).toF64(v);
   if (v.n() != 2)
     return joined;
-  // Every pair here is normalized, so a Dekker split of this restore returns
-  // the same two components; only tagged restores are folded.
+  // foldExpansionRoundtrip folds only tagged restores.
   if (auto *I = dyn_cast<Instruction>(joined))
     I->setMetadata(kPairJoin, MDNode::get(I->getContext(), {}));
   return joined;
@@ -243,9 +241,8 @@ bool matchDekkerSplits(Value *V, bool allowFCmp,
   return true;
 }
 
-// Exact for a normalized pair, bit for bit, so only joins tagged by
-// emitExpansionToFP are folded. InstCombine does not fold the pair because the
-// split reads the join twice.
+// The fold hands on the components themselves; the roundtrip would first round
+// hi + lo to FP64. Only joins tagged by emitExpansionToFP are folded.
 bool foldExpansionRoundtrip(Function &F,
                             SmallVectorImpl<Value *> *foldedComponents,
                             bool print) {
@@ -291,23 +288,6 @@ bool foldExpansionRoundtrip(Function &F,
   return changed;
 }
 
-// The math function a call to `callee` computes: sqrt, fma or fmuladd for an
-// intrinsic, else mathFunctionOf's answer for its name, the one its enzyme_math
-// attribute gives when it has one.
-static StringRef mathNameOf(Function &callee) {
-  if (callee.isIntrinsic()) {
-    Intrinsic::ID id = callee.getIntrinsicID();
-    if (id == Intrinsic::sqrt)
-      return "sqrt";
-    if (id == Intrinsic::fmuladd)
-      return "fmuladd";
-    if (id == Intrinsic::fma)
-      return "fma";
-    return StringRef();
-  }
-  return mathFunctionOf(getFuncName(&callee));
-}
-
 namespace {
 
 // A loop-carried incoming of the component phis `phis`, resolved once the
@@ -325,27 +305,6 @@ struct DeferredPhiIn {
 // In insertion order: the restores of the replaced values are emitted by
 // iterating it, and several can share one insertion point.
 using ExpansionMap = MapVector<Value *, ExpansionValue>;
-
-// The greedy split of a constant into n FP32 components.
-static ExpansionValue splitConstantFP(IRBuilder<> &B, ConstantFP *CFP,
-                                      unsigned n) {
-  double val = CFP->getValueAPF().convertToDouble();
-  ExpansionValue r;
-  double rem = val;
-  for (unsigned i = 0; i < n; ++i) {
-    float component = static_cast<float>(rem);
-    r.x.push_back(ConstantFP::get(B.getFloatTy(), component));
-    rem -= static_cast<double>(component);
-  }
-  return r;
-}
-
-// Any scalar f32/f64 value has an expansion (materialized op, split constant,
-// carried phi, or boundary emitToExpansion).
-static bool hasExpansion(Value *op) {
-  Type *T = op->getType();
-  return T->isFloatTy() || T->isDoubleTy();
-}
 
 // The name of component c of a carried phi of n components.
 static const char *componentPhiName(unsigned n, unsigned c) {
@@ -376,8 +335,8 @@ static ExpansionValue expandPhi(IRBuilder<> &B, PHINode *phi, unsigned n,
     if (auto jt = expansionMap.find(in); jt != expansionMap.end()) {
       for (unsigned c = 0; c < n; ++c)
         phis[c]->addIncoming(jt->second.x[c], inBB);
-    } else if (auto *CFP = dyn_cast<ConstantFP>(in)) {
-      ExpansionValue inExpansion = splitConstantFP(B, CFP, n);
+    } else if (isa<ConstantFP>(in)) {
+      ExpansionValue inExpansion = emitToExpansion(B, in, n);
       for (unsigned c = 0; c < n; ++c)
         phis[c]->addIncoming(inExpansion.x[c], inBB);
     } else {
@@ -387,18 +346,15 @@ static ExpansionValue expandPhi(IRBuilder<> &B, PHINode *phi, unsigned n,
   return result;
 }
 
-// The expansion of `op`: its converted value, a split constant, a carried
-// phi, or the conversion of a value from outside the subgraph.
+// The expansion of `op`: its converted value, a carried phi, or the split of a
+// constant or of a value from outside the subgraph.
 static ExpansionValue
 getOrSplitOperand(IRBuilder<> &B, Value *op, unsigned n,
                   ExpansionMap &expansionMap,
                   SmallVectorImpl<DeferredPhiIn> &deferred) {
   if (auto it = expansionMap.find(op); it != expansionMap.end())
     return it->second;
-  if (auto *CFP = dyn_cast<ConstantFP>(op))
-    return splitConstantFP(B, CFP, n);
-  if (auto *phi = dyn_cast<PHINode>(op);
-      phi && hasExpansion(phi) && all_of(phi->incoming_values(), hasExpansion))
+  if (auto *phi = dyn_cast<PHINode>(op))
     return expandPhi(B, phi, n, expansionMap, deferred);
   return emitToExpansion(B, op, n);
 }
@@ -442,17 +398,16 @@ emitExpansionForInstruction(IRBuilder<> &B, Instruction *I, unsigned n,
   }
 
   if (auto *CI = dyn_cast<CallInst>(I)) {
-    Function *callee = CI->getCalledFunction();
-    if (!callee)
+    if (!CI->getCalledFunction())
       return ExpansionValue{};
 
-    StringRef mathName = mathNameOf(*callee);
+    const std::string name = fpcoreName(*CI);
 
-    if (mathName == "sqrt") {
+    if (name == "sqrt") {
       ExpansionValue x = operand(CI->getArgOperand(0));
       return emitExpansionSqrt(B, x);
     }
-    if (mathName == "fmuladd" || mathName == "fma") {
+    if (name == "fma") {
       const bool sameFactor =
           shareRepeated && CI->getArgOperand(0) == CI->getArgOperand(1);
       ExpansionValue a = operand(CI->getArgOperand(0));
