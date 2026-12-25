@@ -54,6 +54,18 @@
 ; SPLIT-NEXT: Computation cost budget used: -5.555556e-02
 ; SPLIT: Applying solution for precision change All FP64(60%) + FP32(40%) (#3)
 
+; A split leaves %p in the subgraph of %r, and the subgraph of the square root
+; reads it: it stays when %r, the only output, is rewritten as 1 + sqrt(x * y).
+; Profile: host profiler, x and y as above.
+; RUN: env FAKE_HERBIE_DIR=%t/shared_answers %opt %t/shared.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/shared_operation -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-enable-precision=false -poseidon-cost-budget=-0.1 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/shared -poseidon-subgraph-split-calls=sqrt -S | FileCheck --check-prefix=SHARED %s
+
+; SHARED-LABEL: define double @preprocess_tester(
+; SHARED-NEXT: entry:
+; SHARED-NEXT: [[P:%.+]] = fmul double %x, %y
+; SHARED-NEXT: [[Q:%.+]] = {{.*}}call double @llvm.sqrt.f64(double [[P]])
+; SHARED-NEXT: [[R:%.+]] = fadd double [[Q]], 1.000000e+00
+; SHARED-NEXT: ret double [[R]]
+
 ; An operation with an operand the accuracy model has no node for (undef, a
 ; constant expression, a non-FP argument) is left out of the FP subgraph and
 ; its result is an input. Profiles: host profiler, x = 0.5 + i/4, y = 0.5 +
@@ -139,6 +151,29 @@ entry:
 
 declare void @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
+
+;--- shared.ll
+define double @tester(double %x, double %y) #0 {
+entry:
+  %p = fmul double %x, %y
+  %q = call double @llvm.sqrt.f64(double %p)
+  %s = fadd double %q, %p
+  %r = fdiv double %s, %q
+  ret double %r
+}
+
+define double @site(double %x, double %y) #0 {
+entry:
+  %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, double %x, double %y)
+  ret double %0
+}
+
+declare double @llvm.sqrt.f64(double)
+declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- shared_answers/results.json
+{"tests":[{"bits":64,"name":"0","status":"imp-start","prec":"binary64","output":"(+.f64 #s(literal 1 binary64) (sqrt.f64 (*.f64 v1 v2)))","cost-accuracy":[[1.0,30.0],[1.0,0.5,"(+.f64 #s(literal 1 binary64) (sqrt.f64 (*.f64 v1 v2)))"],[]]}]}
 
 ;--- unmodelled.ll
 @g = global i64 0

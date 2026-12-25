@@ -23,6 +23,7 @@
 #include "Targets/Target.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -475,16 +476,17 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
     llvm::errs() << "[poseidon] Finished optimizing " << F.getName() << '\n';
 
   if (changed) {
-    for (Subgraph &subgraph : st.subgraphs) {
-      // Intermediate operations cannot be erased safely.
-      if (subgraph.outputsRewritten != subgraph.outputs.size())
-        continue;
-      for (Instruction *I : subgraph.operations) {
-        if (!I->use_empty())
-          I->replaceAllUsesWith(PoisonValue::get(I->getType()));
+    // Intermediate operations cannot be erased safely.
+    SetVector<Instruction *> replaced;
+    for (const Subgraph &subgraph : st.subgraphs)
+      if (subgraph.outputsRewritten == subgraph.outputs.size())
+        replaced.insert(subgraph.operations.begin(), subgraph.operations.end());
+    SmallVector<Instruction *, 8> sorted;
+    topoSort(replaced, sorted);
+    // One that another subgraph reads is still used, and stays.
+    for (Instruction *I : reverse(sorted))
+      if (I->use_empty())
         I->eraseFromParent();
-      }
-    }
     for (const Technique *T : techniques())
       T->siteApplied(S, F);
   }
