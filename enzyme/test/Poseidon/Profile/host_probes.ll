@@ -37,12 +37,12 @@
 ; The probe leaves the reverse pass through its custom gradient.
 ; CHECK: define internal double @__poseidon_probe_preprocess_test_fadd_0(double %{{.+}}) #{{[0-9]+}} !enzyme_augment !{{[0-9]+}} !enzyme_gradient !{{[0-9]+}} {
 
-; fcmp+select becomes maxnum/minnum, whichever way the comparison is written,
-; and a constant operand is recorded as such.
+; fcmp+select without NaN and signed zero becomes maxnum or minnum, whichever way
+; the comparison is written, and a constant operand is recorded as such.
 ; CHECK: define internal { double, double } @diffepreprocess_test_maxnum_zero(double %x, double %[[differet:.+]]) #{{[0-9]+}} {
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %[[alloca:.+]] = alloca [2 x double], align 8
-; CHECK-NEXT:   %[[maxnum:.+]] = call double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0:[0-9]+]]
+; CHECK-NEXT:   %[[maxnum:.+]] = call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0:[0-9]+]]
 ; CHECK-NEXT:   %[[probed:.+]] = call fast double @__poseidon_probe_preprocess_test_maxnum_zero_0_aug(double %[[maxnum]])
 ; CHECK-NEXT:   store double %x, ptr %[[alloca]], align 8
 ; CHECK-NEXT:   %[[gep:.+]] = getelementptr {{\[2 x double\]|i8}}, ptr %[[alloca]], {{i32 0, i32 1|i64 8}}
@@ -51,15 +51,15 @@
 ; CHECK: define internal { double, double } @diffepreprocess_test_maxnum_zero_reversed(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   alloca [2 x double], align 8
-; CHECK-NEXT:   call double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
+; CHECK-NEXT:   call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK: define internal { double, double, double } @diffepreprocess_test_maxnum_general(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   alloca [2 x double], align 8
-; CHECK-NEXT:   call double @llvm.maxnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
+; CHECK-NEXT:   call {{.*}}double @llvm.maxnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK: define internal { double, double, double } @diffepreprocess_test_minnum_general(
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   alloca [2 x double], align 8
-; CHECK-NEXT:   call double @llvm.minnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
+; CHECK-NEXT:   call {{.*}}double @llvm.minnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 
 ; Three profiled values in one site: each is logged under its own slot and each
 ; operand array records the probed (not the raw) value of its producer.
@@ -68,13 +68,13 @@
 ; CHECK-NEXT:   %[[alloca0:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[alloca1:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[alloca2:.+]] = alloca [2 x double], align 8
-; CHECK-NEXT:   %[[maxnum:.+]] = call double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
+; CHECK-NEXT:   %[[maxnum:.+]] = call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK-NEXT:   %[[probed0:.+]] = call fast double @__poseidon_probe_preprocess_test_combined_0_aug(double %[[maxnum]])
 ; CHECK-NEXT:   store double %x, ptr %[[alloca0]], align 8
 ; CHECK-NEXT:   %[[gep0:.+]] = getelementptr {{\[2 x double\]|i8}}, ptr %[[alloca0]], {{i32 0, i32 1|i64 8}}
 ; CHECK-NEXT:   store double 0.000000e+00, ptr %[[gep0]], align 8
 ; CHECK-NEXT:   call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_combined, i64 0, double %[[probed0]], i64 2, ptr %[[alloca0]])
-; CHECK-NEXT:   %[[minnum:.+]] = call double @llvm.minnum.f64(double %[[probed0]], double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx1:[0-9]+]]
+; CHECK-NEXT:   %[[minnum:.+]] = call {{.*}}double @llvm.minnum.f64(double %[[probed0]], double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx1:[0-9]+]]
 ; CHECK-NEXT:   %[[probed1:.+]] = call fast double @__poseidon_probe_preprocess_test_combined_1_aug(double %[[minnum]])
 ; CHECK-NEXT:   store double %[[probed0]], ptr %[[alloca1]], align 8
 ; CHECK-NEXT:   %[[gep1:.+]] = getelementptr {{\[2 x double\]|i8}}, ptr %[[alloca1]], {{i32 0, i32 1|i64 8}}
@@ -147,34 +147,34 @@
 %struct.Gradients = type { double, double }
 define double @test_maxnum_zero(double %x) {
 entry:
-  %cmp = fcmp ogt double %x, 0.0
-  %result = select i1 %cmp, double %x, double 0.0
+  %cmp = fcmp nnan ogt double %x, 0.0
+  %result = select nsz i1 %cmp, double %x, double 0.0
   ret double %result
 }
 define double @test_maxnum_zero_reversed(double %x) {
 entry:
-  %cmp = fcmp olt double %x, 0.0
-  %result = select i1 %cmp, double 0.0, double %x
+  %cmp = fcmp nnan olt double %x, 0.0
+  %result = select nsz i1 %cmp, double 0.0, double %x
   ret double %result
 }
 define double @test_maxnum_general(double %x, double %y) {
 entry:
-  %cmp = fcmp ogt double %x, %y
-  %result = select i1 %cmp, double %x, double %y
+  %cmp = fcmp nnan ogt double %x, %y
+  %result = select nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_minnum_general(double %x, double %y) {
 entry:
-  %cmp = fcmp olt double %x, %y
-  %result = select i1 %cmp, double %x, double %y
+  %cmp = fcmp nnan olt double %x, %y
+  %result = select nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_combined(double %x, double %y, double %z) {
 entry:
-  %cmp1 = fcmp ogt double %x, 0.0
-  %max_x = select i1 %cmp1, double %x, double 0.0
-  %cmp2 = fcmp olt double %max_x, %y
-  %min_xy = select i1 %cmp2, double %max_x, double %y
+  %cmp1 = fcmp nnan ogt double %x, 0.0
+  %max_x = select nsz i1 %cmp1, double %x, double 0.0
+  %cmp2 = fcmp nnan olt double %max_x, %y
+  %min_xy = select nsz i1 %cmp2, double %max_x, double %y
   %result = fadd fast double %min_xy, %z
   ret double %result
 }

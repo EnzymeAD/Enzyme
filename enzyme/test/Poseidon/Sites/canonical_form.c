@@ -31,6 +31,12 @@ __attribute__((poseidon_optimize, noinline)) double rounded(double x,
   return floor(x * 1.5) * y + ceil(x) + trunc(x) + rint(x) + round(x);
 }
 
+// The larger of two values as written: the second one if either is NaN.
+__attribute__((poseidon_optimize, noinline)) double larger(double x, double y) {
+  double a = x * 1.5, b = y * 2.0;
+  return a > b ? a : b;
+}
+
 // The division stays behind the guard that ends the program.
 // GUARD: no parts
 __attribute__((noinline)) void check(int parts) {
@@ -70,5 +76,7 @@ int main(int argc, char **argv) {
   printf("%.5g %.5g %d %d\n", y[3], z[3], k[3], m[3]);
   // FLOW-NEXT: 31
   printf("%g\n", rounded(2.5, 7.0));
+  // FLOW-NEXT: 3 nan
+  printf("%g %g\n", larger(2.0, 1.0), larger(2.0, NAN));
   return 0;
 }

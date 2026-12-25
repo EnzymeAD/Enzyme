@@ -163,68 +163,24 @@ static void fuseMulAdd(BinaryOperator *I, Value *X, Value *Y, Value *Z,
   I->eraseFromParent();
 }
 
-/// fmul+fadd and fmul+fsub where contraction is allowed become fmuladd, and an
-/// fcmp+select that picks the larger or the smaller operand becomes
-/// maxnum/minnum.
-static void preprocess(Function *F) {
+/// fmul+fadd and fmul+fsub where contraction is allowed become fmuladd.
+static void fuseMulAdds(Function &F) {
   using namespace llvm::PatternMatch;
 
-  for (auto &BB : *F) {
-    for (auto &I : make_early_inc_range(BB)) {
-      Value *X, *Y, *Z;
-      if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
-        // `contract` alone licenses fusing a*b+c into one rounded fmuladd.
-        if (!isa<FPMathOperator>(BO) || !BO->hasAllowContract())
-          continue;
-        if (match(BO, m_FAdd(m_OneUse(m_FMul(m_Value(X), m_Value(Y))),
-                             m_Value(Z))) ||
-            match(BO,
-                  m_FAdd(m_Value(Z), m_OneUse(m_FMul(m_Value(X), m_Value(Y))))))
-          fuseMulAdd(BO, X, Y, Z, Negate::None);
-        else if (match(BO, m_FSub(m_OneUse(m_FMul(m_Value(X), m_Value(Y))),
-                                  m_Value(Z))))
-          fuseMulAdd(BO, X, Y, Z, Negate::Z);
-        else if (match(BO, m_FSub(m_Value(Z),
-                                  m_OneUse(m_FMul(m_Value(X), m_Value(Y))))))
-          fuseMulAdd(BO, X, Y, Z, Negate::X);
-        continue;
-      }
-
-      auto *Select = dyn_cast<SelectInst>(&I);
-      if (!Select || !Select->getType()->isFloatingPointTy())
-        continue;
-      Value *Cond = Select->getCondition();
-      Value *TrueVal = Select->getTrueValue();
-      Value *FalseVal = Select->getFalseValue();
-      CmpPredicate Pred;
-      Value *CmpLHS, *CmpRHS;
-      if (!match(Cond, m_FCmp(Pred, m_Value(CmpLHS), m_Value(CmpRHS))))
-        continue;
-      IRBuilder<> B(Select);
-      Value *Result = nullptr;
-      if ((Pred == FCmpInst::FCMP_OGT && match(CmpRHS, m_AnyZeroFP()) &&
-           CmpLHS == TrueVal && match(FalseVal, m_AnyZeroFP())) ||
-          (Pred == FCmpInst::FCMP_OLT && match(CmpRHS, m_AnyZeroFP()) &&
-           CmpLHS == FalseVal && match(TrueVal, m_AnyZeroFP()))) {
-        Result = B.CreateIntrinsic(
-            Intrinsic::maxnum, CmpLHS->getType(),
-            {CmpLHS, ConstantFP::get(CmpLHS->getType(), 0.0)});
-      } else if (Pred == FCmpInst::FCMP_OGT && CmpLHS == TrueVal &&
-                 CmpRHS == FalseVal) {
-        Result = B.CreateIntrinsic(Intrinsic::maxnum, CmpLHS->getType(),
-                                   {CmpLHS, CmpRHS});
-      } else if (Pred == FCmpInst::FCMP_OLT && CmpLHS == TrueVal &&
-                 CmpRHS == FalseVal) {
-        Result = B.CreateIntrinsic(Intrinsic::minnum, CmpLHS->getType(),
-                                   {CmpLHS, CmpRHS});
-      }
-      if (!Result)
-        continue;
-      Select->replaceAllUsesWith(Result);
-      Select->eraseFromParent();
-      if (auto *FCmp = dyn_cast<FCmpInst>(Cond); FCmp && FCmp->use_empty())
-        FCmp->eraseFromParent();
-    }
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    // `contract` alone licenses fusing a*b+c into one rounded fmuladd.
+    auto *BO = dyn_cast<BinaryOperator>(&I);
+    if (!BO || !isa<FPMathOperator>(BO) || !BO->hasAllowContract())
+      continue;
+    Value *X, *Y, *Z;
+    auto product = m_OneUse(m_FMul(m_Value(X), m_Value(Y)));
+    if (match(BO, m_FAdd(product, m_Value(Z))) ||
+        match(BO, m_FAdd(m_Value(Z), product)))
+      fuseMulAdd(BO, X, Y, Z, Negate::None);
+    else if (match(BO, m_FSub(product, m_Value(Z))))
+      fuseMulAdd(BO, X, Y, Z, Negate::Z);
+    else if (match(BO, m_FSub(m_Value(Z), product)))
+      fuseMulAdd(BO, X, Y, Z, Negate::X);
   }
 }
 
@@ -269,7 +225,7 @@ Function *canonicalize(Function &F) {
   SplitPHIs(*NewF);
   FAM.invalidate(*NewF, PreservedAnalyses::none());
 
-  preprocess(NewF);
+  fuseMulAdds(*NewF);
   run(InstCombinePass());
   run(EarlyCSEPass());
   run(GVNPass());
