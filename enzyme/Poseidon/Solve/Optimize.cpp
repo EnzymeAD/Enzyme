@@ -267,8 +267,6 @@ void sealUnits(Session &S, SiteState &st) {
 // the site's own axis: an error at the site for one the axis cannot hold. A
 // joint solve's axis is no finer, its profiled cost being at least the site's.
 static Error requireCostsOnAxis(SiteState &st, ArrayRef<SiteUnit *> units) {
-  if (st.profiledCost == 0.0)
-    return Error::success();
   const CostScale scale(st.profiledCost);
   for (SiteUnit *unit : units)
     for (size_t i = 0; i < unit->numCandidates(); ++i) {
@@ -278,6 +276,9 @@ static Error requireCostsOnAxis(SiteState &st, ArrayRef<SiteUnit *> units) {
       const double delta = *priced;
       if (scale.toDPCost(delta))
         continue;
+      if (st.profiledCost == 0.0)
+        return userError(*st.F, "the cost model prices every operation of " +
+                                    st.F->getName() + " at 0");
       std::string Text;
       raw_string_ostream(Text) << delta;
       return userError(*st.F,

@@ -61,8 +61,8 @@ std::optional<DPCost> CostScale::toDPCost(double delta) const {
   // A solve the profile never reached costs nothing and saves nothing.
   if (delta == 0.0)
     return 0;
-  assert(ProfiledCost != 0.0 &&
-         "a cost change in a solve whose profiled run spent nothing");
+  if (ProfiledCost == 0.0)
+    return std::nullopt;
   return onAxis(delta, Exponent);
 }
 

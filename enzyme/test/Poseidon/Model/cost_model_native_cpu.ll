@@ -28,6 +28,8 @@
 ; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/repeated.csv -poseidon-cache=%t/repeated 2>&1 | FileCheck --check-prefix=REPEATED @%t/repeated.rsp %s
 ; RUN: sed 's/^fadd,float,1$/fadd,float,1e12/' %cost_models/cm_cpu_native.csv > %t/axis.csv
 ; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/axis.csv -poseidon-cache=%t/axis 2>&1 | FileCheck --check-prefix=AXIS %s
+; RUN: sed -E 's/^(fadd|fmul),double,.*/\1,double,0/' %cost_models/cm_cpu_native.csv > %t/zero.csv
+; RUN: not %{opt} -passes="poseidon,poseidon-finalize" -poseidon-cost-model=%t/zero.csv -poseidon-cache=%t/zero 2>&1 | FileCheck --check-prefix=ZERO %s
 ; The measured CSV is the only price source: a model whose native_arch matches
 ; the target-cpu is used as is (2 FP64 ops at 4 = 8); every malformed model is an
 ; error naming the file, line and row.
@@ -87,3 +89,5 @@ attributes #0 = { "target-cpu"="x86-64" }
 
 ; AXIS: error: {{.*}}in function preprocess_tester_a {{.*}}: Poseidon: precision change All FP64(0%) + FP32(100%) (#0) changes the cost of preprocess_tester_a by 6.400000e+13, which does not fit the DP's cost axis; a cost-model row prices it beyond 2^30 times the profiled cost{{$}}
 ; AXIS-NOT: [poseidon] Finished Optimization
+
+; ZERO: error: {{.*}}in function preprocess_tester_a {{.*}}: Poseidon: the cost model prices every operation of preprocess_tester_a at 0{{$}}
