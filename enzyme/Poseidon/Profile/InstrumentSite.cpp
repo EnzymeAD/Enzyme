@@ -150,6 +150,8 @@ static InstrumentedSite instrumentSite(Session &S, Function &F,
   for (const Technique *T : techniques())
     if (T->enabled(S.Opts))
       T->writeProfileHeader(S.Opts, *clone, techniqueOS);
+  // The probes take the place of the operands the digest names.
+  const std::string hash = canonicalFormHash(*clone);
   if (!Target::of(*F.getParent()).isDevice())
     keepCallsThatMayNotReturn(*clone);
   InstrumentedSite site;
@@ -163,8 +165,7 @@ static InstrumentedSite instrumentSite(Session &S, Function &F,
   {
     raw_string_ostream os(site.header);
     os << kProfileKeySiteId << " = " << site.id << '\n' << techniqueHeader;
-    os << kProfileKeyCanonicalHash << " = " << canonicalFormHash(*clone)
-       << '\n';
+    os << kProfileKeyCanonicalHash << " = " << hash << '\n';
     if (traffic)
       os << instrumentTraffic(*clone, site.profileName);
   }

@@ -15,6 +15,7 @@
 #include "Support/Utils.h"
 #include "Utils.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -29,9 +30,11 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MD5.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
@@ -111,32 +114,76 @@ void addCanonicalPostInline(FunctionPassManager &FPM) {
   FPM.addPass(SROAPass(SROAOptions::PreserveCFG));
 }
 
+/// Prints where the operand `V` comes from: a slot or an argument by number, a
+/// numeric constant by value, a load by the object and constant offset it
+/// reads, a cast by its operand, and any other instruction by its opcode.
+static void printOperand(raw_ostream &os, const Value *V,
+                         const DataLayout &DL) {
+  int64_t offset = 0;
+  while (const auto *O = dyn_cast<Operator>(V)) {
+    if (const auto *GEP = dyn_cast<GEPOperator>(O)) {
+      const unsigned bits = DL.getIndexTypeSizeInBits(GEP->getType());
+      SmallMapVector<Value *, APInt, 4> variable;
+      APInt constant(bits, 0);
+      if (GEP->collectOffset(DL, bits, variable, constant))
+        offset += constant.getSExtValue();
+    } else if (!Instruction::isCast(O->getOpcode())) {
+      break;
+    } else if (!O->getType()->isPointerTy() &&
+               !O->getOperand(0)->getType()->isPointerTy()) {
+      os << Instruction::getOpcodeName(O->getOpcode()) << ' ';
+    }
+    V = O->getOperand(0);
+  }
+
+  if (std::optional<size_t> slot = slotOf(dyn_cast<Instruction>(V))) {
+    os << '%' << *slot;
+  } else if (const auto *A = dyn_cast<Argument>(V)) {
+    os << "arg" << A->getArgNo();
+  } else if (const auto *C = dyn_cast<ConstantFP>(V)) {
+    os << C->getValueAPF().bitcastToAPInt();
+  } else if (const auto *C = dyn_cast<ConstantInt>(V)) {
+    os << C->getValue();
+  } else if (const auto *LI = dyn_cast<LoadInst>(V)) {
+    os << "load ";
+    printOperand(os, LI->getPointerOperand(), DL);
+  } else if (const auto *I = dyn_cast<Instruction>(V)) {
+    os << I->getOpcodeName();
+  } else {
+    os << "constant";
+  }
+  if (offset)
+    os << '+' << offset;
+}
+
 std::string canonicalFormHash(const Function &F) {
+  const DataLayout &DL = F.getParent()->getDataLayout();
   std::string form;
   raw_string_ostream os(form);
-  size_t slot = 0;
   for (const Instruction &I : instructions(F)) {
     if (!isOptimizable(I))
       continue;
-    os << slot++ << '|' << I.getOpcodeName() << '|';
+    os << requireSlot(&I) << '|' << I.getOpcodeName() << '|';
     I.getType()->print(os);
+    SmallVector<std::string, 3> operands;
     for (const Use &op : fpOperands(I)) {
-      os << '|';
-      op->getType()->print(os);
+      raw_string_ostream operand(operands.emplace_back());
+      op->getType()->print(operand);
+      operand << ' ';
+      printOperand(operand, op, DL);
     }
+    // The order of two factors or summands varies with the optimization level.
+    if (I.isCommutative() && operands[1] < operands[0])
+      std::swap(operands[0], operands[1]);
+    for (const std::string &operand : operands)
+      os << '|' << operand;
     if (const auto *CI = dyn_cast<CallInst>(&I)) {
       const Function *callee = CI->getCalledFunction();
       os << '|' << (callee ? callee->getName() : StringRef("<indirect>"));
     }
     os << '\n';
   }
-  // FNV-1a, 64 bits.
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : form) {
-    h ^= c;
-    h *= 1099511628211ULL;
-  }
-  return utohexstr(h, /*LowerCase=*/true, /*Width=*/16);
+  return utohexstr(MD5Hash(form), /*LowerCase=*/true, /*Width=*/16);
 }
 
 /// Whether `V` is a product that may be fused into its one user.

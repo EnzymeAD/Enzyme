@@ -31,9 +31,9 @@ namespace poseidon {
 /// recorded under.
 llvm::Function *canonicalize(llvm::Function &F);
 
-/// A 16-hex-digit digest of the canonicalized clone's optimizable instruction
-/// sequence in slot order: opcode, result type, operand types, and the callee
-/// name of a call. The profile carries the digest of the form its slots were
+/// A 16-hex-digit digest of what each slot of the canonical clone `F` computes:
+/// opcode, result type, the callee name of a call, and the type and source of
+/// each operand. The profile carries the digest of the form its slots were
 /// numbered against, and profile-use refuses a form that does not match it.
 std::string canonicalFormHash(const llvm::Function &F);
 
