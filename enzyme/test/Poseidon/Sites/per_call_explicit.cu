@@ -5,14 +5,14 @@
 // RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-c -o %t/nvptx-gen.ll %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=GEN,GEN-NVPTX --implicit-check-not=__poseidon_optimize %s < %t/nvptx-gen.ll %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=NOMARKER-NVPTX --implicit-check-not=__poseidon_optimize %s < %t/nvptx-gen.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/nvptx-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only %loadClangEnzyme -DUSE -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/nvptx-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=IR,IR-NVPTX --implicit-check-not=__poseidon_optimize %s < %t/nvptx-use.ll %}
 // RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/nvptx-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=HOST --implicit-check-not=__poseidon_optimize %s < %t/nvptx-host.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/amdgpu-c -o %t/amdgpu-gen.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=GEN,GEN-AMDGPU --implicit-check-not=__poseidon_optimize %s < %t/amdgpu-gen.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=NOMARKER-AMDGPU --implicit-check-not=__poseidon_optimize %s < %t/amdgpu-gen.ll %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangEnzyme -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/amdgpu-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-device-only %loadClangEnzyme -DUSE -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-print -o %t/amdgpu-use.ll 2>&1 | FileCheck --check-prefix=USE %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=IR,IR-AMDGPU --implicit-check-not=__poseidon_optimize %s < %t/amdgpu-use.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o %t/amdgpu-host.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=HOST --implicit-check-not=__poseidon_optimize %s < %t/amdgpu-host.ll %}
@@ -24,6 +24,12 @@
 #define HD __attribute__((host, device))
 // Keeps twice and third, which the kernel inlines, on AMDGPU as on NVPTX.
 #define KEEP __attribute__((used))
+// The sites left as written stay calls to check.
+#ifdef USE
+#define CALLED __attribute__((noinline))
+#else
+#define CALLED
+#endif
 
 #include "Inputs/kernel_stub_runtime.h"
 
@@ -34,14 +40,14 @@ int enzyme_dup, enzyme_const, poseidon_tau;
 #endif
 template <typename R, typename... T> HD R __poseidon_optimize(void *, T...);
 
-__attribute__((device)) double sum(const double *x, int n) {
+__attribute__((device)) CALLED double sum(const double *x, int n) {
   double s = 0.0;
   for (int i = 0; i < n; ++i)
     s += x[i] * x[i];
   return s;
 }
 
-__attribute__((device)) void scale(const double *x, double *y, int n) {
+__attribute__((device)) CALLED void scale(const double *x, double *y, int n) {
   for (int i = 0; i < n; ++i)
     y[i] = x[i] * x[i] + 1.0;
 }
@@ -149,22 +155,22 @@ __attribute__((global)) void k(const double *x, double *dx, double *y,
 
 // Each call left alone calls the function itself with the primal arguments.
 // IR: define {{.*}} @_Z5twicePKdPd(ptr {{.*}}[[TX:%[0-9]+]], ptr {{.*}}%{{[0-9]+}})
-// IR-NEXT: [[TR:%[0-9]+]] = {{.*}}call double @_Z5norm2PKd(ptr {{.*}}[[TX]])
+// IR-NEXT: [[TR:%[0-9]+]] = {{.*}}call {{.*}}double @_Z5norm2PKd(ptr {{.*}}[[TX]])
 // IR-NEXT: [[TT:%[0-9]+]] = fmul {{.*}}double [[TR]], 2.000000e+00
 // IR-NEXT: ret double [[TT]]
 // IR: define {{.*}} @_Z5thirdPKd(ptr {{.*}}[[HX:%[0-9]+]])
 // IR-NEXT: [[HR:%[0-9]+]] = {{.*}}call {{.*}}double @_Z6spreadPKd(ptr {{.*}}[[HX]])
 // IR-NEXT: ret double [[HR]]
 // IR-NVPTX: define {{.*}}ptx_kernel void @_Z1kPKdPdS1_S1_i(ptr {{.*}}[[X:%[0-9]+]], ptr {{.*}}%{{[0-9]+}}, ptr {{.*}}[[Y:%[0-9]+]], ptr {{.*}}%{{[0-9]+}}, i32 {{.*}}[[N:%[0-9]+]])
-// IR-NVPTX-NEXT: [[S0:%[0-9]+]] = {{.*}}call double @_Z3sumPKdi(ptr [[X]], i32 [[N]])
+// IR-NVPTX-NEXT: [[S0:%[0-9]+]] = {{.*}}call {{.*}}double @_Z3sumPKdi(ptr {{.*}}[[X]], i32 {{.*}}[[N]])
 // IR-NVPTX-NEXT: store double [[S0]], ptr [[Y]]
-// IR-NVPTX-NEXT: [[NR:%[0-9]+]] = {{.*}}call double @_Z5norm2PKd(ptr [[X]])
+// IR-NVPTX-NEXT: [[NR:%[0-9]+]] = {{.*}}call {{.*}}double @_Z5norm2PKd(ptr {{.*}}[[X]])
 // IR-NVPTX-NEXT: [[TW:%[0-9]+]] = fmul {{.*}}double [[NR]], 2.000000e+00
 // IR-NVPTX-NEXT: [[Y3:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[Y]], i64 24
 // IR-NVPTX-NEXT: store double [[TW]], ptr [[Y3]]
 // IR-NVPTX-NEXT: [[Y1:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[Y]], i64 8
-// IR-NVPTX-NEXT: {{.*}}call void @_Z5scalePKdPdi(ptr [[X]], ptr {{.*}}[[Y1]], i32 [[N]])
-// IR-NVPTX-NEXT: [[S1:%[0-9]+]] = {{.*}}call double @_Z3sumPKdi(ptr [[X]], i32 [[N]])
+// IR-NVPTX-NEXT: {{.*}}call {{.*}}void @_Z5scalePKdPdi(ptr {{.*}}[[X]], ptr {{.*}}[[Y1]], i32 {{.*}}[[N]])
+// IR-NVPTX-NEXT: [[S1:%[0-9]+]] = {{.*}}call {{.*}}double @_Z3sumPKdi(ptr {{.*}}[[X]], i32 {{.*}}[[N]])
 // IR-NVPTX-NEXT: [[Y2:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[Y]], i64 16
 // IR-NVPTX-NEXT: store double [[S1]], ptr [[Y2]]
 // IR-NVPTX-NEXT: [[SP:%[0-9]+]] = {{.*}}call {{.*}}double @_Z6spreadPKd(ptr {{.*}}[[X]])
@@ -176,15 +182,15 @@ __attribute__((global)) void k(const double *x, double *dx, double *y,
 // IR-AMDGPU-NEXT: [[XI:%[0-9]+]] = ptrtoint ptr addrspace(1) [[X]] to i64
 // IR-AMDGPU-NEXT: [[XP:%[0-9]+]] = inttoptr i64 [[XI]] to ptr
 // IR-AMDGPU-NEXT: [[YG:%[0-9]+]] = addrspacecast ptr addrspace(1) [[Y]] to ptr
-// IR-AMDGPU-NEXT: [[S0:%[0-9]+]] = {{.*}}call double @_Z3sumPKdi(ptr [[XP]], i32 [[N]])
+// IR-AMDGPU-NEXT: [[S0:%[0-9]+]] = {{.*}}call {{.*}}double @_Z3sumPKdi(ptr {{.*}}[[XP]], i32 {{.*}}[[N]])
 // IR-AMDGPU-NEXT: store double [[S0]], ptr addrspace(1) [[Y]]
-// IR-AMDGPU-NEXT: [[NR:%[0-9]+]] = {{.*}}call double @_Z5norm2PKd(ptr [[XP]])
+// IR-AMDGPU-NEXT: [[NR:%[0-9]+]] = {{.*}}call {{.*}}double @_Z5norm2PKd(ptr {{.*}}[[XP]])
 // IR-AMDGPU-NEXT: [[TW:%[0-9]+]] = fmul {{.*}}double [[NR]], 2.000000e+00
 // IR-AMDGPU-NEXT: [[Y3:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[Y]], i64 24
 // IR-AMDGPU-NEXT: store double [[TW]], ptr addrspace(1) [[Y3]]
 // IR-AMDGPU-NEXT: [[Y1:%[0-9]+]] = getelementptr inbounds {{.*}}ptr [[YG]], i64 8
-// IR-AMDGPU-NEXT: {{.*}}call void @_Z5scalePKdPdi(ptr [[XP]], ptr {{.*}}[[Y1]], i32 [[N]])
-// IR-AMDGPU-NEXT: [[S1:%[0-9]+]] = {{.*}}call double @_Z3sumPKdi(ptr [[XP]], i32 [[N]])
+// IR-AMDGPU-NEXT: {{.*}}call {{.*}}void @_Z5scalePKdPdi(ptr {{.*}}[[XP]], ptr {{.*}}[[Y1]], i32 {{.*}}[[N]])
+// IR-AMDGPU-NEXT: [[S1:%[0-9]+]] = {{.*}}call {{.*}}double @_Z3sumPKdi(ptr {{.*}}[[XP]], i32 {{.*}}[[N]])
 // IR-AMDGPU-NEXT: [[Y2:%[0-9]+]] = getelementptr inbounds {{.*}}ptr addrspace(1) [[Y]], i64 16
 // IR-AMDGPU-NEXT: store double [[S1]], ptr addrspace(1) [[Y2]]
 // IR-AMDGPU-NEXT: [[SP:%[0-9]+]] = {{.*}}call {{.*}}double @_Z6spreadPKd(ptr {{.*}}[[XP]])

@@ -88,12 +88,19 @@ bool isDeferredBody(const llvm::Function &F);
 /// the site's parameters, the accuracy target, and which marker arguments are
 /// Poseidon's own and must not be forwarded to the derivative request.
 struct MarkerArgs {
+  /// The marker argument that names the function: the first, or the second of
+  /// a call that takes a struct back through memory (sret).
+  unsigned function = 0;
+  /// Whether the call takes back the function's own value, or none. A value of
+  /// another type is the site's gradient, which only profile generation gives.
+  bool returnsPrimal = true;
   /// Whether the arguments are the site's own (an automatic list): none is an
   /// activity marker, an enzyme_* name or a poseidon_* name other than
   /// poseidon_tau. A list with one (an explicit list) says the activity of each
   /// pointer and gives the shadows.
   bool automatic = true;
-  /// The caller value of each of the site's parameters, in parameter order.
+  /// The caller value of each of the site's parameters, in parameter order,
+  /// the one of a struct return included.
   llvm::SmallVector<llvm::Value *, 8> primalArgs;
   /// Per marker argument, whether it is forwarded to the derivative request.
   llvm::SmallVector<bool, 16> forward;
@@ -111,8 +118,13 @@ struct MarkerArgs {
 
 /// What the marker call `CI` of body `F` says, with the default argument
 /// promotions of a C call undone in `CI`; an error at `CI` if the marker cannot
-/// be read or passes an argument of another type than its parameter's.
+/// be read, passes an argument of another type than its parameter's, or does
+/// not take the struct F returns through memory.
 llvm::Expected<MarkerArgs> parseMarker(llvm::CallInst *CI, llvm::Function *F);
+
+/// The error at the marker call `CI`, which takes a value of another type than
+/// `F` returns.
+llvm::Error otherValueError(llvm::CallInst &CI, const llvm::Function &F);
 
 } // namespace poseidon
 

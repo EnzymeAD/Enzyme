@@ -2,8 +2,10 @@
 // DEFINE: %{clang} = %clang -x hip --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 \
 // DEFINE:   %loadClangEnzyme %s
 // RUN: rm -rf %t && mkdir %t
-// RUN: %{clang} --offload-arch=gfx942 -S -emit-llvm -mllvm -poseidon-print -o %t/plain.ll 2>&1 | FileCheck --check-prefix=PLAIN %s
-// RUN: FileCheck --check-prefix=LEFT --implicit-check-not=jvp_body --implicit-check-not=__enzyme %s < %t/plain.ll
+// RUN: %{clang} --offload-arch=gfx942 -S -o %t/plain.s 2>&1 | FileCheck --check-prefix=PLAIN %s
+// RUN: %{clang} --offload-arch=gfx942 -S -DAS_WRITTEN -o %t/as_written.s
+// RUN: sed -i '/addrsig_sym/d' %t/plain.s %t/as_written.s
+// RUN: diff %t/as_written.s %t/plain.s
 // RUN: %{clang} --offload-arch=%amdgpu_arch -S -emit-llvm -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=ir -mllvm -poseidon-print -o %t/gen.ll 2>&1 \
 // RUN:   | FileCheck --check-prefix=GEN %s
 // RUN: FileCheck --check-prefix=GENIR %s < %t/gen.ll
@@ -11,8 +13,8 @@
 // RUN: llvm-readelf --dyn-syms %t/gen.co | FileCheck --check-prefix=CO %s
 
 // A marked body that is a forward-mode derivative request in AMDGPU device
-// code: deferred early, its tangent profiled late, a site left alone calls the
-// module's copy; the profiled code object links with its table exported.
+// code: deferred early, its tangent profiled late; the profiled code object
+// links with its table exported.
 
 #include <hip/hip_runtime.h>
 
@@ -38,57 +40,20 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy,
                     int n) {
   double xl[4] = {x[0], x[1], x[2], x[3]}, dxl[4] = {dx[0], dx[1], dx[2], dx[3]};
   double yl, dyl;
+#ifdef AS_WRITTEN
+  jvp_body(xl, dxl, &yl, &dyl, n);
+#else
   double x_sh[4] = {}, dx_sh[4] = {}, y_sh = 1.0, dy_sh = 1.0;
   __poseidon_fp_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6,
                                enzyme_dup, xl, x_sh, enzyme_dup, dxl, dx_sh,
                                enzyme_dup, &yl, &y_sh, enzyme_dup, &dyl, &dy_sh,
                                n);
+#endif
   y[0] = yl;
   dy[0] = dyl;
 }
 
-// PLAIN: [poseidon] jvp_body: marked body still holds an __enzyme_* request; deferred to the late run
-// PLAIN-NEXT: [poseidon] jvp_body: folded 1 Enzyme-generated call(s) into the deferred body
-// PLAIN-NEXT: deferred_site_amdgpu.hip:[[@LINE-15]]:{{[0-9]+}}: warning: Poseidon: a Poseidon site was compiled without -poseidon-profile-generate or -poseidon-profile-use=<dir>, so it is left as written; compile with one of the two to profile or optimize it
-
-// The copy sums x[i] * x[i] and 2 * dx[i] * x[i] into y = sum + 1 and dy.
-// LEFT: define protected amdgpu_kernel void @_Z3jvpPKdS0_PdS1_i(ptr addrspace(1) {{.*}}[[X:%[0-9]+]], ptr addrspace(1) {{.*}}[[DX:%[0-9]+]], ptr addrspace(1) {{.*}}[[Y:%[0-9]+]], ptr addrspace(1) {{.*}}[[DY:%[0-9]+]], i32 {{.*}}[[N:%[0-9]+]])
-// LEFT-DAG: call {{.*}}void @fwddiffeqf.left(ptr {{.*}}[[XP:%[0-9]+]], ptr {{.*}}[[DXP:%[0-9]+]], ptr {{.*}}[[YP:%[0-9]+]], ptr {{.*}}[[DYP:%[0-9]+]], i32 [[N]])
-// LEFT-DAG: [[XP]] = addrspacecast ptr addrspace(5) [[XA:%[0-9]+]] to ptr
-// LEFT-DAG: [[DXP]] = addrspacecast ptr addrspace(5) [[DXA:%[0-9]+]] to ptr
-// LEFT-DAG: [[YP]] = addrspacecast ptr addrspace(5) [[YA:%[0-9]+]] to ptr
-// LEFT-DAG: [[DYP]] = addrspacecast ptr addrspace(5) [[DYA:%[0-9]+]] to ptr
-// LEFT-DAG: [[XV:%[0-9]+]] = load <2 x double>, ptr addrspace(1) [[X]],
-// LEFT-DAG: [[X0:%[0-9]+]] = extractelement <2 x double> [[XV]], i64 0
-// LEFT-DAG: store double [[X0]], ptr addrspace(5) [[XA]],
-// LEFT-DAG: [[DXV:%[0-9]+]] = load <2 x double>, ptr addrspace(1) [[DX]],
-// LEFT-DAG: [[DX0:%[0-9]+]] = extractelement <2 x double> [[DXV]], i64 0
-// LEFT-DAG: store double [[DX0]], ptr addrspace(5) [[DXA]],
-// LEFT-DAG: [[YV:%[0-9]+]] = load double, ptr addrspace(5) [[YA]]
-// LEFT-DAG: store double [[YV]], ptr addrspace(1) [[Y]]
-// LEFT-DAG: [[DYV:%[0-9]+]] = load double, ptr addrspace(5) [[DYA]]
-// LEFT-DAG: store double [[DYV]], ptr addrspace(1) [[DY]]
-// LEFT: {{^}}}
-// LEFT: define internal {{.*}}void @fwddiffeqf.left(ptr {{.*}}[[QX:%[0-9]+]], ptr {{.*}}[[QDX:%[0-9]+]], ptr {{.*}}[[QY:%[0-9]+]], ptr {{.*}}[[QDY:%[0-9]+]], i32 {{.*}}%{{[0-9]+}})
-// LEFT-DAG: [[DXP:%[0-9]+]] = getelementptr {{.*}}ptr [[QDX]], i64 [[I:%[0-9]+]]{{$}}
-// LEFT-DAG: [[XP:%[0-9]+]] = getelementptr {{.*}}ptr [[QX]], i64 [[I]]{{$}}
-// LEFT-DAG: [[DXI:%[0-9]+]] = load double, ptr [[DXP]],
-// LEFT-DAG: [[XI:%[0-9]+]] = load double, ptr [[XP]],
-// LEFT-DAG: [[SQ:%[0-9]+]] = fmul {{.*}}double [[XI]], [[XI]]{{$}}
-// LEFT-DAG: [[S:%[0-9]+]] = fadd {{.*}}double [[SACC:%[0-9]+]], [[SQ]]{{$}}
-// LEFT-DAG: [[T:%[0-9]+]] = fmul {{.*}}double [[DXI]], 2.000000e+00{{$}}
-// LEFT-DAG: [[D:%[0-9]+]] = fmul {{.*}}double [[T]], [[XI]]{{$}}
-// LEFT-DAG: [[DS:%[0-9]+]] = fadd {{.*}}double [[D]], [[DACC:%[0-9]+]]{{$}}
-// LEFT-DAG: [[SACC]] = phi double [ [[S]], %{{[0-9]+}} ], [ %{{[0-9]+}}, %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: [[DACC]] = phi fast double [ [[DS]], %{{[0-9]+}} ], [ %{{[0-9]+}}, %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: [[SE:%[0-9]+]] = phi double [ %{{[0-9]+}}, %{{[0-9]+}} ], [ [[S]], %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: [[DE:%[0-9]+]] = phi double [ %{{[0-9]+}}, %{{[0-9]+}} ], [ [[DS]], %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: [[YE:%[0-9]+]] = fadd {{.*}}double [[SE]], 1.000000e+00{{$}}
-// LEFT-DAG: [[DYV:%[0-9]+]] = phi fast double [ 0.000000e+00, %{{[0-9]+}} ], [ [[DE]], %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: [[YV:%[0-9]+]] = phi double [ 1.000000e+00, %{{[0-9]+}} ], [ [[YE]], %{{[0-9]+}} ]{{$}}
-// LEFT-DAG: store double [[YV]], ptr [[QY]],
-// LEFT-DAG: store double [[DYV]], ptr [[QDY]],
-// LEFT: {{^}}}
+// PLAIN: deferred_site_amdgpu.hip:[[@LINE-17]]:{{[0-9]+}}: warning: Poseidon: a Poseidon site was compiled without -poseidon-profile-generate or -poseidon-profile-use=<dir>, so it is left as written; compile with one of the two to profile or optimize it
 
 // GEN: [poseidon] jvp_body: marked body still holds an __enzyme_* request; deferred to the late run
 // GEN-NEXT: [poseidon] jvp_body: folded 1 Enzyme-generated call(s) into the deferred body

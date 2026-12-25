@@ -1,6 +1,6 @@
 // REQUIRES: amdgpu-registered-target, offload-new-driver
 // RUN: rm -rf %t && mkdir -p %t/drv %t/opt %t/rdc
-// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme %s -o %t/plain.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
+// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/../Inputs/unrelated_site_profile %s -o %t/k.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
 // RUN: %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/opt/k.o
 // RUN: cd %t/opt && llvm-objdump --offloading k.o > /dev/null && llvm-readelf --dyn-syms k.o.*gfx942 | FileCheck --check-prefix=CO --implicit-check-not=__enzyme %s
 // RUN: %poseidon_clangxx -ffp-contract=on -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/drv/k.o
@@ -53,9 +53,9 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
 // CO: FUNC GLOBAL PROTECTED {{[0-9]+}} _Z3jvpPKdS0_PdS1_{{$}}
 // CO-NOT: UND {{[_a-zA-Z]}}
 
-// The lowered copy computes y = x * x + 1 and dy = 2 * dx * x.
+// The tangent computes y = x * x + 1 and dy = 2 * dx * x.
 // DEV: define protected amdgpu_kernel void @_Z3jvpPKdS0_PdS1_(ptr addrspace(1) {{.*}}[[X:%[0-9]+]], ptr addrspace(1) {{.*}}[[DX:%[0-9]+]], ptr addrspace(1) {{.*}}[[Y:%[0-9]+]], ptr addrspace(1) {{.*}}[[DY:%[0-9]+]])
-// DEV-DAG: call {{.*}}void @fwddiffeqf.left(ptr {{.*}}[[XP:%[0-9]+]], ptr {{.*}}[[DXP:%[0-9]+]], ptr {{.*}}[[YP:%[0-9]+]], ptr {{.*}}[[DYP:%[0-9]+]])
+// DEV-DAG: call {{.*}}void @fwddiffeqf(ptr {{.*}}[[XP:%[0-9]+]], ptr {{.*}}[[DXP:%[0-9]+]], ptr {{.*}}[[YP:%[0-9]+]], ptr {{.*}}[[DYP:%[0-9]+]])
 // DEV-DAG: [[XP]] = addrspacecast ptr addrspace(5) [[XA:%[0-9]+]] to ptr
 // DEV-DAG: [[DXP]] = addrspacecast ptr addrspace(5) [[DXA:%[0-9]+]] to ptr
 // DEV-DAG: [[YP]] = addrspacecast ptr addrspace(5) [[YA:%[0-9]+]] to ptr
@@ -69,7 +69,7 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
 // DEV-DAG: [[DYV:%[0-9]+]] = load double, ptr addrspace(5) [[DYA]]
 // DEV-DAG: store double [[DYV]], ptr addrspace(1) [[DY]]
 // DEV: {{^}}}
-// DEV: define internal {{.*}}void @fwddiffeqf.left(ptr {{.*}}[[QX:%[0-9]+]], ptr {{.*}}[[QDX:%[0-9]+]], ptr {{.*}}[[QY:%[0-9]+]], ptr {{.*}}[[QDY:%[0-9]+]])
+// DEV: define internal {{.*}}void @fwddiffeqf(ptr {{.*}}[[QX:%[0-9]+]], ptr {{.*}}[[QDX:%[0-9]+]], ptr {{.*}}[[QY:%[0-9]+]], ptr {{.*}}[[QDY:%[0-9]+]])
 // DEV-DAG: [[QDXV:%[0-9]+]] = load double, ptr [[QDX]]
 // DEV-DAG: [[QXV:%[0-9]+]] = load double, ptr [[QX]]
 // DEV-DAG: [[QYV:%[0-9]+]] = {{.*}}call {{.*}}double @llvm.fmuladd.f64(double [[QXV]], double [[QXV]], double 1.000000e+00)

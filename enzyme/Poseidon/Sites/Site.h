@@ -72,6 +72,10 @@ llvm::SmallVector<Site, 4> collectSites(const Options &O, llvm::Module &M,
 /// The sites of M left to the late run: markers whose body deferSite deferred.
 llvm::SmallVector<Site, 4> collectDeferredSites(llvm::Module &M);
 
+/// Why the profiling run cannot differentiate `F` with one activity per
+/// parameter, which the parameter's type gives, and for a scalar value; none if
+/// it can.
+std::optional<std::string> hostSignatureRefusal(llvm::Function &F);
 /// Why `F` cannot be a host site; none if it can.
 std::optional<std::string> hostSiteRefusal(llvm::Function &F);
 /// Moves the code of host function `F` into a new body that carries the

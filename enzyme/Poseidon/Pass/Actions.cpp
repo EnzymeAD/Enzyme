@@ -207,9 +207,7 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
                               SmallVectorImpl<CallBase *> &calls) {
   const Options &O = S.Opts;
   const bool profileUse = O.Profiling.usesProfile();
-  if (!profileUse) {
-    diagnose(*CI, kNoProfileAction, DS_Warning);
-  } else {
+  if (profileUse) {
     if (Error E = noteSiteForPins(S, *F))
       return E;
     auto key = std::make_pair((const Function *)F, tau);

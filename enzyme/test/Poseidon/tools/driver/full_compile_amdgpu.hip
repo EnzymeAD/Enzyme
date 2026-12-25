@@ -14,7 +14,7 @@
 // RUN: %cmake --build %t/pkg-plain -v 2>&1 | FileCheck --check-prefix=PKGDEFERRED -DARCH=%amdgpu_arch %s
 // RUN: %cmake %cmake_generator -S %S/Inputs/package_hip -B %t/pkg-use -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DSOURCE=%s -DAMDGPU_ARCH=%amdgpu_arch -DROCM_PATH=%rocm_path -DACTION=Plain -DDEFINES=DEFERRED "-DPLUGIN_FLAGS=-enzyme-lto-prelink=1 -poseidon-profile-use=%S/../../Inputs/unrelated_site_profile -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -poseidon-enable-algebraic=0 -poseidon-cache=%t/pkg-use/c" > /dev/null
 // RUN: %cmake --build %t/pkg-use -v 2>&1 | FileCheck --check-prefix=PKGDEFERRED -DARCH=%amdgpu_arch %s
-// RUN: %cmake %cmake_generator -S %S/Inputs/package_hip -B %t/pkg-noopt -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DSOURCE=%s -DAMDGPU_ARCH=%amdgpu_arch -DROCM_PATH=%rocm_path -DACTION=Plain -DDEFINES=DEFERRED > /dev/null
+// RUN: %cmake %cmake_generator -S %S/Inputs/package_hip -B %t/pkg-noopt -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DSOURCE=%s -DAMDGPU_ARCH=%amdgpu_arch -DROCM_PATH=%rocm_path -DACTION=Plain -DDEFINES=DEFERRED "-DPLUGIN_FLAGS=-poseidon-profile-use=%S/../../Inputs/unrelated_site_profile -poseidon-cache=%t/pkg-noopt/c" > /dev/null
 // RUN: env TMPDIR=%t not %cmake --build %t/pkg-noopt 2>&1 | FileCheck --check-prefix=DEFERRED-PKG --implicit-check-not=REPRODUCER --implicit-check-not=ld.lld %s
 
 // Full HIP compiles, whose device half is an LTO pre-link compile that Enzyme

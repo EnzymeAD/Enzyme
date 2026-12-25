@@ -105,11 +105,7 @@ static void emitMarkerCall(CallBase *call, Function *fn, double tau,
 /// copy made for it, with the primal values `args` gives.
 static void callAsWritten(CallInst *CI, Function *callee,
                           const MarkerArgs &args) {
-  SmallVector<Value *, 8> values;
-  if (callee->hasParamAttribute(0, Attribute::StructRet))
-    values.push_back(CI->getArgOperand(CI->hasStructRetAttr() ? 0 : 1));
-  append_range(values, args.primalArgs);
-  CallInst *direct = IRBuilder<>(CI).CreateCall(callee, values);
+  CallInst *direct = IRBuilder<>(CI).CreateCall(callee, args.primalArgs);
   direct->setAttributes(
       callee->getAttributes().removeFnAttributes(CI->getContext()));
   direct->setCallingConv(callee->getCallingConv());
@@ -156,18 +152,35 @@ static Function *makePerCallCopy(SiteRecords &T, Function &fn, Function &caller,
   return B;
 }
 
+/// Why a marker call of `F` cannot be a site; none if it can. An `automatic`
+/// list leaves the activity of the parameters to their types.
+static std::optional<std::string> callRefusal(Function &F, bool automatic,
+                                              bool stays) {
+  if (F.isDeclaration())
+    return "has no body in this translation unit";
+  if (!automatic) {
+    if (F.hasStructRetAttr())
+      return "returns its value through memory (sret)";
+    // Enzyme returns neither next to a gradient.
+    Type *R = F.getReturnType();
+    if (R->isPointerTy() || R->isAggregateType())
+      return "returns a pointer or a struct";
+    return std::nullopt;
+  }
+  return stays ? hostSignatureRefusal(F) : hostSiteRefusal(F);
+}
+
 /// __poseidon_optimize: a marker call that passes a pointer among the
 /// function's own arguments becomes a call of a copy of the function made for
 /// that call alone, which is then a host site like an outlined body, so that
 /// the pass makes its shadows. The copy is named after the caller, without the
 /// targets (targetFreeName), and the call's position among the caller's
 /// per-call sites, taken before inlining, so that the generate and use compiles
-/// name it alike at any -O level and for any target. Without a profile action a
-/// marker call with the function's own arguments runs it as written, and so
-/// does every marker call in the host half of a CUDA or HIP compilation, which
-/// holds no site. Every other marker call stays one, and is read here as well
-/// as where it is lowered: a mistake among the other calls stops the compile
-/// before then.
+/// name it alike at any -O level and for any target. Every marker call runs its
+/// function as written without a profile action, and in the host half of a CUDA
+/// or HIP compilation, which holds no site. Every other marker call stays one,
+/// and is read here as well as where it is lowered: a mistake among the other
+/// calls stops the compile before then.
 Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
   callInvokedMarkers(M);
   SmallVector<CallInst *, 4> markers;
@@ -178,6 +191,7 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
     CallInst *CI;
     Function *fn;
     MarkerArgs args;
+    bool stays;
   };
   SmallVector<PerCall, 4> calls;
   // The accuracy targets the calls of each function give, which its per-call
@@ -198,26 +212,20 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
     // With scalars alone no shadow is needed, and with an explicit list the
     // shadows are the caller's.
     const bool stays =
-        !hostHalf &&
-        (!args->automatic || (active && !CI->hasStructRetAttr() &&
-                              llvm::none_of(args->primalArgs, [](Value *A) {
-                                return A->getType()->isPointerTy();
-                              })));
+        active && !hostHalf &&
+        (!args->automatic || llvm::none_of(args->primalArgs, [](Value *A) {
+          return A->getType()->isPointerTy();
+        }));
     // Profile generation returns the gradient where a marker's type asks for
     // it, which of an automatic list only a struct does.
-    if (!CI->use_empty() && CI->getType() != fn->getReturnType() &&
-        !(stays && (!args->automatic || CI->getType()->isStructTy()))) {
-      const std::string name = displayName(*fn);
-      errors = joinErrors(
-          std::move(errors),
-          userError(*CI,
-                    "this call uses the value of " + name +
-                        " as another type than it returns; give the call " +
-                        name + "'s return type"));
+    const bool givesGradient = stays && O.Profiling.generatesProfile() &&
+                               (!args->automatic || CI->hasStructRetAttr() ||
+                                CI->getType()->isStructTy());
+    if (!args->returnsPrimal && !givesGradient) {
+      errors = joinErrors(std::move(errors), otherValueError(*CI, *fn));
       continue;
     }
-    if (!stays)
-      calls.push_back({CI, fn, std::move(*args)});
+    calls.push_back({CI, fn, std::move(*args), stays});
   }
 
   MapVector<Function *, std::optional<double>> annotated =
@@ -225,7 +233,7 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
   // Two callers whose names differ in targets alone number their calls on
   // from each other, so that they stay two sites.
   StringMap<unsigned> ordinal;
-  for (auto &[CI, fn, args] : calls) {
+  for (auto &[CI, fn, args, stays] : calls) {
     if (hostHalf) {
       callAsWritten(CI, fn, args);
       continue;
@@ -233,15 +241,13 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
     Function *caller = CI->getFunction();
     const std::string callerKey =
         targetFreeName(caller->getName(), targets.lookup(caller));
-    unsigned k = ordinal[callerKey]++;
+    const unsigned k = stays ? 0 : ordinal[callerKey]++;
     const std::string name = displayName(*fn);
     if (annotated.count(fn)) {
       errors = joinErrors(std::move(errors), annotatedCallError(*CI, name));
       continue;
     }
-    std::optional<std::string> why = hostSiteRefusal(*fn);
-    if (fn->isDeclaration())
-      why = "has no body in this translation unit";
+    std::optional<std::string> why = callRefusal(*fn, args.automatic, stays);
     if (why && active) {
       errors = joinErrors(
           std::move(errors),
@@ -259,6 +265,8 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
       callAsWritten(CI, fn, args);
       continue;
     }
+    if (stays)
+      continue;
     const double tau = args.tau.value_or(0.0);
     callAsWritten(CI, makePerCallCopy(T, *fn, *caller, callerKey, k, tau),
                   args);

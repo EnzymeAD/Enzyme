@@ -87,6 +87,8 @@ int main() {
   // LISTS-DAG: per_call_explicit.cpp:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: activity marker without an argument
   __poseidon_optimize<void>((void *)wave, enzyme_const, x, enzyme_dup, y1, dy,
                             enzyme_const);
+  // LISTS-DAG: per_call_explicit.cpp:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: parameter 1 of _Z4wavePKdPdi is marked as duplicated and its shadow does not follow it
+  __poseidon_optimize<void>((void *)wave, enzyme_const, x, enzyme_dup, y1);
   // LISTS-DAG: per_call_explicit.cpp:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: this call passes damp(double const*, double) arguments of other types than it takes{{$}}
   d += __poseidon_optimize<double>((void *)damp, enzyme_const, x, 2);
   // LISTS-DAG: per_call_explicit.cpp:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: this call passes sq(double, double) arguments of other types than it takes, and none of them is an activity marker; pass its own arguments
@@ -98,7 +100,7 @@ int main() {
   // LISTS-DAG: per_call_explicit.cpp:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: this call uses the value of shift(double const*, double*, int) as another type than it returns; give the call shift(double const*, double*, int)'s return type
   d += __poseidon_fp_optimize<double>((void *)shift, x, y6, n);
   printf("%g\n", d);
-  // LISTS: 9 errors generated.
+  // LISTS: 10 errors generated.
 #endif
 }
 
@@ -119,15 +121,15 @@ int main() {
 // USE-DAG: [poseidon] preprocess__Z6energyPKdi: the site's own accuracy target 1.000000e-03 overrides -poseidon-tau=1.000000e-06
 // USE-DAG: [poseidon] pin: _Z6energyPKdi:P0=All FP64(0%) + FP32(100%)
 // USE-DAG: [poseidon] preprocess__Z4dampPKdd: the site's own accuracy target 1.000000e-12 overrides -poseidon-tau=1.000000e-06
-// USE-DAG: per_call_explicit.cpp:[[@LINE-57]]:14: remark: Poseidon left site damp as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
+// USE-DAG: per_call_explicit.cpp:[[@LINE-59]]:14: remark: Poseidon left site damp as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
 // USE-DAG: [poseidon] preprocess__Z5scalePKdPdi.poseidon.main.0: tau=1.000000e-06
 // USE-DAG: [poseidon] pin: _Z5scalePKdPdi.poseidon.main.0:P0=All FP64(0%) + FP32(100%)
 // USE-DAG: [poseidon] preprocess__Z2sqdd: tau=1.000000e-06
 // USE-DAG: [poseidon] pin: _Z2sqdd:P0=All FP64(0%) + FP32(100%)
 // USE-DAG: [poseidon] preprocess__Z5shiftPKdPdi.poseidon.main.1: the site's own accuracy target 1.000000e-09 overrides -poseidon-tau=1.000000e-06
-// USE-DAG: per_call_explicit.cpp:[[@LINE-56]]:3: remark: Poseidon left site shift as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
+// USE-DAG: per_call_explicit.cpp:[[@LINE-58]]:3: remark: Poseidon left site shift as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
 // USE-DAG: [poseidon] preprocess__Z5shiftPKdPdi.poseidon.main.2: the site's own accuracy target 1.000000e-08 overrides -poseidon-tau=1.000000e-06
-// USE-DAG: per_call_explicit.cpp:[[@LINE-57]]:3: remark: Poseidon left site shift as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
+// USE-DAG: per_call_explicit.cpp:[[@LINE-59]]:3: remark: Poseidon left site shift as written: the selected frontier point leaves the site as written [-Rpass-missed=poseidon]
 // USE-NOT: warning
 
 // RUNS: 0 0 1 0 0 0 1 1

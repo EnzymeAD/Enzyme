@@ -16,8 +16,8 @@
 ; (host.ll) every such function is an error under profile generation or use,
 ; and is compiled as written, marked as no site, without either; clang reports
 ; every error, where the opt of LLVM 21 and 22 stops at the first.
-; ERR: error: <unknown>:0:0: in function pair { double, double } (double): Poseidon: pair returns a value that is not a floating-point or integer scalar, so it cannot be a Poseidon site
-; ERR: error: <unknown>:0:0: in function vec <2 x double> (<2 x double>): Poseidon: vec returns a value that is not a floating-point or integer scalar, so it cannot be a Poseidon site
+; ERR: error: <unknown>:0:0: in function pair { double, double } (double): Poseidon: pair returns a value that is not an integer, half, bfloat, float or double, so it cannot be a Poseidon site
+; ERR: error: <unknown>:0:0: in function vec <2 x double> (<2 x double>): Poseidon: vec returns a value that is not an integer, half, bfloat, float or double, so it cannot be a Poseidon site
 ; ERR: error: <unknown>:0:0: in function viasret void (ptr, double): Poseidon: viasret returns its value through memory (sret), so it cannot be a Poseidon site
 ; ERR: error: <unknown>:0:0: in function variadic double (double, ...): Poseidon: variadic is variadic, so it cannot be a Poseidon site
 ; ERR: error: <unknown>:0:0: in function recur double (double): Poseidon: recur calls itself, so it cannot be a Poseidon site

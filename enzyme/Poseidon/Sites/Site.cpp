@@ -144,26 +144,33 @@ static bool isHostScalar(Type *T) {
          T->isFloatTy() || T->isDoubleTy();
 }
 
-/// The profiled clone is differentiated with one activity per parameter, which
-/// a pointer, a floating-point scalar and an integer have, and its value comes
-/// back only as one of the latter two.
-std::optional<std::string> hostSiteRefusal(Function &F) {
+std::optional<std::string> hostSignatureRefusal(Function &F) {
   if (F.isVarArg())
     return "is variadic";
+  if (F.hasStructRetAttr())
+    return "returns its value through memory (sret)";
   Type *R = F.getReturnType();
   if (!R->isVoidTy() && !isHostScalar(R))
-    return "returns a value that is not a floating-point or integer scalar";
+    return "returns a value that is not an integer, half, bfloat, float or "
+           "double";
+  // The profiled clone is differentiated with one activity per parameter, which
+  // a pointer, a floating-point scalar and an integer have.
   for (Argument &A : F.args()) {
-    if (A.hasStructRetAttr())
-      return "returns its value through memory (sret)";
     bool ok = A.getType()->isPointerTy()
                   ? !A.hasPassPointeeByValueCopyAttr() && !A.hasByRefAttr()
                   : isHostScalar(A.getType());
     if (!ok)
       return ("takes parameter " + Twine(A.getArgNo() + 1) +
-              " as an aggregate or vector value")
+              " as a value that is not an integer, half, bfloat, float or "
+              "double")
           .str();
   }
+  return std::nullopt;
+}
+
+std::optional<std::string> hostSiteRefusal(Function &F) {
+  if (std::optional<std::string> why = hostSignatureRefusal(F))
+    return why;
   for (Instruction &I : instructions(F))
     if (auto *CB = dyn_cast<CallBase>(&I))
       if (getFunctionFromCall(CB) == &F)

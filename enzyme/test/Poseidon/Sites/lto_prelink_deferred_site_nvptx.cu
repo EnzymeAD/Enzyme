@@ -1,20 +1,19 @@
 // REQUIRES: nvptx-device-profiler
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -Xclang -disable-llvm-passes -S -emit-llvm %s -o %t/dev.ll
-// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/use -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto=thin -x ir %t/dev.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -S -emit-llvm -o - | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_fwddiff %s
-// RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/use1 -S -emit-llvm -o - | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_fwddiff %s
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto=thin -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen1 -S -emit-llvm -o - | FileCheck --check-prefix=PGEN --implicit-check-not=__enzyme_fwddiff %s
-// RUN: %if nvptx-registered-target %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S %loadClangEnzyme %s -o - | FileCheck --check-prefix=PTX --implicit-check-not=jvp_body.left %s %}
-// RUN: not %opt %t/dev.ll %newLoadEnzyme -passes="poseidon,poseidon-deferred-sites" -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME --implicit-check-not=error: %s
+// RUN: %opt %t/dev.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-deferred-sites" -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t/left -S -o %t/left.ll
+// RUN: FileCheck --check-prefix=LEFT --implicit-check-not='call {{.*}}__enzyme_fwddiff' %s < %t/left.ll
+// RUN: %if nvptx-registered-target %{ %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O0 -S -x ir %t/left.ll -o - | FileCheck --check-prefix=PTX %s %}
+// RUN: not %opt %t/dev.ll %newLoadEnzyme -passes="poseidon,poseidon-deferred-sites" -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t/name -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME --implicit-check-not=error: %s
 
 // A site whose body is the user's derivative request, in an LTO pre-link
 // compile (where Enzyme defers it unless -enzyme-lto-prelink): without the
-// option the compile stops and says why; with it the kernel calls the lowered
-// copy, or the profiled tangent. Outside LTO the copy a site left alone calls
-// is the module's own, with a name PTX can spell (PTX).
+// option a compile with a profile action stops and says why; with it the kernel
+// calls the tangent, as written or profiled.
 
 #define __device__ __attribute__((device))
 #define __global__ __attribute__((global))
@@ -48,18 +47,18 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
 // DEFERRED: {{^}}error: <unknown>:0:0: in function jvp_body void (ptr, ptr, ptr, ptr): Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1){{$}}
 // DEFERRED: exit status 1
 
-// The lowered copy computes y = x * x + 1 and dy = 2 * dx * x.
+// The tangent computes y = x * x + 1 and dy = 2 * dx * x.
 // LOWERED-LABEL: define dso_local ptx_kernel void @_Z3jvpPKdS0_PdS1_(
 // LOWERED-SAME: ptr {{.*}}[[X:%[0-9]+]], ptr {{.*}}[[DX:%[0-9]+]], ptr {{.*}}[[Y:%[0-9]+]], ptr {{.*}}[[DY:%[0-9]+]])
 // LOWERED-DAG: [[XV:%[0-9]+]] = load double, ptr [[X]],
 // LOWERED-DAG: store double [[XV]], ptr [[XA:%[0-9]+]],
 // LOWERED-DAG: [[DXV:%[0-9]+]] = load double, ptr [[DX]],
 // LOWERED-DAG: store double [[DXV]], ptr [[DXA:%[0-9]+]],
-// LOWERED-DAG: call {{.*}}void @fwddiffeqf.left(ptr {{[a-z ]*}}[[XA]], ptr {{[a-z ]*}}[[DXA]], ptr {{[a-z ]*}}[[Y]], ptr {{[a-z ]*}}[[DYA:%[0-9]+]])
+// LOWERED-DAG: call {{.*}}void @fwddiffeqf(ptr {{[a-z ]*}}[[XA]], ptr {{[a-z ]*}}[[DXA]], ptr {{[a-z ]*}}[[Y]], ptr {{[a-z ]*}}[[DYA:%[0-9]+]])
 // LOWERED-DAG: [[DYV:%[0-9]+]] = load double, ptr [[DYA]],
 // LOWERED-DAG: store double [[DYV]], ptr [[DY]],
 // LOWERED: {{^}}}
-// LOWERED-LABEL: define internal {{.*}}void @fwddiffeqf.left(
+// LOWERED-LABEL: define internal {{.*}}void @fwddiffeqf(
 // LOWERED-SAME: ptr {{.*}}[[QX:%[0-9]+]], ptr {{.*}}[[QDX:%[0-9]+]], ptr {{.*}}[[QY:%[0-9]+]], ptr {{.*}}[[QDY:%[0-9]+]])
 // LOWERED-DAG: [[QDXV:%[0-9]+]] = load double, ptr [[QDX]],
 // LOWERED-DAG: [[QXV:%[0-9]+]] = load double, ptr [[QX]],
@@ -102,12 +101,13 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
 // PGEN-DAG: store double [[BYP]], ptr [[BY]],
 // PGEN: {{^}}}
 
-// PTX: .visible .func jvp_body(
+// Where no snapshot of the module replaces it, the kernel of a site left alone
+// calls a copy of the tangent, under a name PTX can spell.
+// LEFT: define dso_local ptx_kernel void @_Z3jvpPKdS0_PdS1_(
+// LEFT: call void @fwddiffeqf.left(
+// LEFT: define internal void @fwddiffeqf.left(
 // PTX-LABEL: .entry _Z3jvpPKdS0_PdS1_(
 // PTX: call.uni fwddiffeqf_$_left, (param0, param1, param2, param3);
-// PTX: ret;
 // PTX-LABEL: .func fwddiffeqf_$_left(
-// PTX: fma.rn.f64 {{.*}}, 0d3FF0000000000000;
-// PTX: ret;
 
 // BYNAME: {{^}}error: <unknown>:0:0: in function jvp_body void (ptr, ptr, ptr, ptr): Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered; run the enzyme pass before this one{{$}}

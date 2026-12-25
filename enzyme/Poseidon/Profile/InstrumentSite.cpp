@@ -158,7 +158,7 @@ static Expected<bool> profileMarker(Session &S, CallInst *CI,
   // A request returns the gradient unless asked for the primal, and the
   // program goes on computing with the value of a marker call of F's type.
   const bool returnPrimal =
-      !CI->use_empty() && CI->getType() == F->getReturnType() &&
+      !CI->use_empty() && marker->returnsPrimal &&
       llvm::none_of(CI->args(), [](Value *A) {
         return isActivityMarker(A, "enzyme_primal_return");
       });
@@ -166,14 +166,12 @@ static Expected<bool> profileMarker(Session &S, CallInst *CI,
   AttributeList old = CI->getAttributes();
   SmallVector<Value *, 16> args;
   SmallVector<AttributeSet, 16> argAttrs;
-  bool sret =
-      CI->hasStructRetAttr() || F->hasParamAttribute(0, Attribute::StructRet);
   for (size_t i = 0; i < CI->arg_size(); ++i) {
     if (!marker->forward[i])
       continue;
-    args.push_back(i == (size_t)sret ? clone : CI->getArgOperand(i));
+    args.push_back(i == marker->function ? clone : CI->getArgOperand(i));
     argAttrs.push_back(old.getParamAttrs(i));
-    if (i == (size_t)sret && returnPrimal) {
+    if (i == marker->function && returnPrimal) {
       args.push_back(activityArg(C, "enzyme_primal_return"));
       argAttrs.emplace_back();
     }

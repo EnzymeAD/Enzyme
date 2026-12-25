@@ -44,16 +44,16 @@ bool isMarkerCall(StringRef calleeName) {
          calleeName.contains("__enzyme_fp_optimize");
 }
 
-/// The operand of the marker call `CI` that names its body.
-static Value *markerFunctionOperand(CallInst *CI) {
-  return CI->getArgOperand(CI->hasStructRetAttr() ? 1 : 0);
+/// The index of the operand of the marker call `CI` that names its body.
+static unsigned markerFunctionIndex(const CallInst *CI) {
+  return CI->hasStructRetAttr() ? 1 : 0;
 }
 
 /// The body a marker names, or null, without diagnostics: a malformed marker
 /// is reported once, by the handler that lowers it. An empty body is returned
 /// as found; only markerTarget refuses it.
 Function *markerTargetOrNull(CallInst *CI) {
-  Value *fn = markerFunctionOperand(CI);
+  Value *fn = CI->getArgOperand(markerFunctionIndex(CI));
   while (!isa<Function>(fn)) {
     if (auto *ci = dyn_cast<CastInst>(fn)) {
       fn = ci->getOperand(0);
@@ -80,7 +80,7 @@ Expected<Function *> markerTarget(CallInst *CI) {
   if (!F) {
     std::string buf;
     llvm::raw_string_ostream os(buf);
-    os << *markerFunctionOperand(CI);
+    os << *CI->getArgOperand(markerFunctionIndex(CI));
     return userError(*CI, "failed to find the annotated function in " + buf);
   }
   if (F->empty())
@@ -369,13 +369,12 @@ readArgumentMarkers(CallInst *CI, ArrayRef<unsigned> list, size_t &i) {
 }
 
 /// Records argument `list[i]` of the marker call `CI` as the caller value of
-/// the next parameter of `F` (after an sret one when `sret`), with the activity
-/// `markers` give it or its type implies, stepping `i` over its shadow. An
-/// error if the argument does not fit the parameter or needs a marker.
-static Error readArgument(CallInst *CI, Function *F, bool sret,
-                          ArrayRef<unsigned> list, size_t &i,
-                          ArgumentMarkers markers, MarkerArgs &out) {
-  size_t param = out.primalArgs.size() + sret;
+/// the next parameter of `F`, with the activity `markers` give it or its type
+/// implies, stepping `i` over its shadow. An error if the argument does not fit
+/// the parameter, needs a marker or lacks its shadow.
+static Error readArgument(CallInst *CI, Function *F, ArrayRef<unsigned> list,
+                          size_t &i, ArgumentMarkers markers, MarkerArgs &out) {
+  size_t param = out.primalArgs.size();
   if (param >= F->getFunctionType()->getNumParams())
     return userError(*CI,
                      "more arguments than " + F->getName() + " has parameters");
@@ -411,18 +410,37 @@ static Error readArgument(CallInst *CI, Function *F, bool sret,
                                 " needs an explicit activity marker");
   }
   out.primalArgs.push_back(CI->getArgOperand(list[i]));
-  if (markers.dup.value_or(false))
-    ++i;
+  if (markers.dup.value_or(false) && ++i == list.size())
+    return userError(*CI, "parameter " + Twine(param) + " of " + F->getName() +
+                              " is marked as duplicated and its shadow does "
+                              "not follow it");
   return Error::success();
+}
+
+Error otherValueError(CallInst &CI, const Function &F) {
+  const std::string name = displayName(F);
+  return userError(CI, "this call uses the value of " + name +
+                           " as another type than it returns; give the call " +
+                           name + "'s return type");
 }
 
 Expected<MarkerArgs> parseMarker(CallInst *CI, Function *F) {
   MarkerArgs out;
-  bool sret =
-      CI->hasStructRetAttr() || F->hasParamAttribute(0, Attribute::StructRet);
+  out.function = markerFunctionIndex(CI);
+  const bool sret = F->hasParamAttribute(0, Attribute::StructRet);
+  if (sret) {
+    if (!CI->hasStructRetAttr() ||
+        CI->getParamStructRetType(0) != F->getParamStructRetType(0))
+      return otherValueError(*CI, *F);
+    out.primalArgs.push_back(CI->getArgOperand(0));
+  } else {
+    out.returnsPrimal =
+        !CI->hasStructRetAttr() &&
+        (CI->use_empty() || CI->getType() == F->getReturnType());
+  }
   out.forward.assign(CI->arg_size(), true);
   SmallVector<unsigned, 16> list;
-  if (Error E = splitTarget(CI, *F, 1 + sret, out, list))
+  if (Error E = splitTarget(CI, *F, out.function + 1, out, list))
     return std::move(E);
   out.automatic = llvm::none_of(list, [&](unsigned i) {
     std::optional<StringRef> name = activityMarkerName(CI->getArgOperand(i));
@@ -446,14 +464,14 @@ Expected<MarkerArgs> parseMarker(CallInst *CI, Function *F) {
       return markers.takeError();
     if (markers->consumed)
       continue;
-    if (Error E = readArgument(CI, F, sret, list, i, *markers, out))
+    if (Error E = readArgument(CI, F, list, i, *markers, out))
       return std::move(E);
   }
 
-  if (out.primalArgs.size() != expected)
-    return userError(*CI, "decoded " + Twine(out.primalArgs.size()) +
-                              " argument(s) for " + F->getName() +
-                              ", which takes " + Twine(expected));
+  if (const size_t decoded = out.primalArgs.size() - sret; decoded != expected)
+    return userError(*CI, "decoded " + Twine(decoded) + " argument(s) for " +
+                              F->getName() + ", which takes " +
+                              Twine(expected));
   return out;
 }
 
