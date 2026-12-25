@@ -1,5 +1,7 @@
 //===- Narrowing.cpp - shared staging after a precision change ------------===//
 //
+//                             Enzyme Project
+//
 // Part of the Enzyme Project, under the Apache License v2.0 with LLVM
 // Exceptions. See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -379,18 +381,15 @@ static bool viewFits(const DataLayout &DL, const GetElementPtrInst &GEP) {
 }
 
 // Whether the readers of the staged load L are what the narrowing keeps exact:
-// Dekker splits for df64; for FP32, roundings to FP32 and comparisons, and no
-// Dekker split, since narrowing its slot to one float makes `lo` identically
-// zero and prices the expansion as free.
+// Dekker splits for df64; for FP32, roundings to FP32 and comparisons.
 static bool loadFits(const Options &O, LoadInst *L, bool ds) {
-  // A load the expansion converted once per use it read the value at has one
-  // split per use.
-  SmallVector<DekkerSplit, 2> splits;
-  const bool split = matchDekkerSplits(L, /*allowFCmp=*/true, splits);
-  if (ds)
-    return split || leftAlone(O, "a load is not read as a pair", *L);
-  if (split && splits.size() == 1)
-    return leftAlone(O, "a load is read as a pair", *L);
+  if (ds) {
+    // A load the expansion converted once per use it read the value at has one
+    // split per use.
+    SmallVector<DekkerSplit, 2> splits;
+    return matchDekkerSplits(L, /*allowFCmp=*/true, splits) ||
+           leftAlone(O, "a load is not read as a pair", *L);
+  }
   if (User *wider = firstWiderReader(*L))
     return leftAlone(O, "a load has an FP64 reader", *wider);
   return true;

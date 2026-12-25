@@ -1048,12 +1048,8 @@ static void measureFrequencies(const Options &O, Function &F,
     return;
   }
   // A materialized instruction keeps only its loop depth.
-  for (auto &kv : freq.opExec)
-    if (auto *I = dyn_cast<Instruction>(kv.first)) {
-      auto dit = freq.depthExec.find(freqLI.getLoopDepth(I->getParent()));
-      if (dit != freq.depthExec.end())
-        kv.second = dit->second;
-    }
+  for (auto &[I, exec] : freq.opExec)
+    exec = freq.depthExec.at(freqLI.getLoopDepth(I->getParent()));
   if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] frequency-heterogeneous subgraph "
                     "(normalizer "
