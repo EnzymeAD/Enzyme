@@ -84,6 +84,13 @@
 ; CONSTANTS: Herbie input:
 ; CONSTANTS-NEXT: (FPCore {{.*}} (fmin (+ (fmin (* v0 v1) (copysign INFINITY v1)) (atan2 v1 (- INFINITY))) (copysign NAN v1)))
 
+; An FP32 constant reaches Herbie at its value, not as the shortest decimal that
+; rounds to it. Profile: host profiler, x and y as above.
+; RUN: env FAKE_HERBIE_DIR=%t/no_answer %opt %t/tenth.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/fp32_constant -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/tenth -poseidon-print -disable-output 2>&1 | FileCheck --check-prefix=TENTH %s
+
+; TENTH: Herbie input:
+; TENTH-NEXT: (FPCore {{.*}} (+ (* v0 0.10000000149011612) v1))
+
 ; An operation with an operand the accuracy model has no node for (undef, a
 ; constant expression, a non-FP argument) is left out of the FP subgraph and
 ; its result is an input. Profiles: host profiler, x = 0.5 + i/4, y = 0.5 +
@@ -241,6 +248,23 @@ declare double @llvm.copysign.f64(double, double)
 declare double @atan2(double, double)
 declare double @llvm.minnum.f64(double, double)
 declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- tenth.ll
+define float @tester(float %x, float %y) #0 {
+entry:
+  %a = fmul float %x, 0x3FB99999A0000000
+  %r = fadd float %a, %y
+  ret float %r
+}
+
+define float @site(float %x, float %y) #0 {
+entry:
+  %0 = tail call float (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, float %x, float %y)
+  ret float %0
+}
+
+declare float @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- no_answer/results.json

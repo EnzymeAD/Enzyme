@@ -141,8 +141,13 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
             valueToNodeMap[operand] =
                 G.create<FPLLValue>(Arg, nullptr, nodeFormat(Arg->getType()));
           } else if (auto C = dyn_cast<ConstantFP>(operand)) {
-            SmallString<10> value;
-            C->getValueAPF().toString(value);
+            // In the digits of a double, which every consumer reads it as.
+            APFloat exact = C->getValueAPF();
+            bool losesInfo;
+            exact.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven,
+                          &losesInfo);
+            SmallString<24> value;
+            exact.toString(value);
             valueToNodeMap[operand] =
                 G.create<FPConst>(value.c_str(), nodeFormat(C->getType()));
           } else if (auto CI = dyn_cast<ConstantInt>(operand)) {
