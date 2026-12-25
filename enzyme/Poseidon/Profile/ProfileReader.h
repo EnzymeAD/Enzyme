@@ -29,6 +29,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace llvm {
 class Function;
@@ -120,6 +121,8 @@ struct SiteProfileHeader {
   /// Digest of the canonical form the slots were numbered against; empty when
   /// the profile carries none.
   std::string canonicalHash;
+  /// How many outputs profiling runs can seed one at a time.
+  unsigned outputs = 1;
   /// Measured relative condition number of the declared quantity of interest
   /// with respect to this site's outputs; none when the profile carries no
   /// Kappa line.
@@ -146,7 +149,17 @@ struct SiteProfileData {
   SiteProfileHeader header;
   /// The canonical form hash of the site, as computed for this compile.
   std::string canonicalHash;
+  /// The profiles recorded with one output seeded alone, which the records'
+  /// gradients were merged from (mergeOutputProfiles); empty for the gradients
+  /// of all outputs together.
+  std::vector<std::string> outputPaths;
 };
+
+/// The profiles that runs seeding one output alone (POSEIDON_PROFILE_OUTPUT)
+/// left beside the site's profile at `profilePath`: one per output `header`
+/// names, or none if there is none of the site.
+std::vector<std::string> outputProfilePaths(llvm::StringRef profilePath,
+                                            const SiteProfileHeader &header);
 
 /// The word a profile's KappaMark line spells `M` with.
 llvm::StringRef kappaMarkName(KappaMark M);
@@ -185,17 +198,17 @@ llvm::Error requireMeasuredKappa(const SiteProfileHeader &header,
 unsigned applySensitivityFloor(ProfileMap &profileMap,
                                llvm::StringRef functionName, bool print);
 
-/// Per-output accounting (-poseidon-output-profiles). Each directory holds this
-/// site's profile recorded with one output seeded alone. An output's modelled
-/// error is its first-order error over its own total sensitivity, so every
-/// instruction is weighted by the largest of its per-output gradients, each
-/// divided by that output's total; summed over a site this bounds the worst
-/// output's error, and the site's accuracy scale is 1. The squared sums are
-/// merged alike, each over that output's total squared sensitivity; an output
-/// profile records them when the site's profile does.
+/// Per-output accounting. Each of `paths` is this site's profile recorded with
+/// one output seeded alone. An output's modelled error is its first-order error
+/// over its own total sensitivity, so every instruction is weighted by the
+/// largest of its per-output gradients, each divided by that output's total;
+/// summed over a site this bounds the worst output's error, and the site's
+/// accuracy scale is 1. The squared sums are merged alike, each over that
+/// output's total squared sensitivity; an output profile records them when the
+/// site's profile does. An output no operation contributes to is left out if
+/// the profiler `seeded` it, and refused if the program had to.
 llvm::Error mergeOutputProfiles(ProfileMap &profileMap,
-                                llvm::ArrayRef<std::string> dirs,
-                                llvm::StringRef fileName,
+                                llvm::ArrayRef<std::string> paths, bool seeded,
                                 llvm::StringRef canonicalHash,
                                 const llvm::Function &F, bool print);
 

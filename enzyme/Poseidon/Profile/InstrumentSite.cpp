@@ -136,6 +136,8 @@ static void keepCallsThatMayNotReturn(Function &clone) {
   }
 }
 
+static unsigned countOutputs(Function &clone);
+
 /// Canonicalize, slot-number and instrument a clone of the site body `F`
 /// exactly as profile use canonicalizes and slot-numbers it, with its memory
 /// traffic when `traffic` is set.
@@ -166,6 +168,8 @@ static InstrumentedSite instrumentSite(Session &S, Function &F,
     raw_string_ostream os(site.header);
     os << kProfileKeySiteId << " = " << site.id << '\n' << techniqueHeader;
     os << kProfileKeyCanonicalHash << " = " << hash << '\n';
+    if (const unsigned outputs = countOutputs(*clone); outputs > 1)
+      os << kProfileKeyOutputs << " = " << outputs << '\n';
     if (traffic)
       os << instrumentTraffic(*clone, site.profileName);
   }
@@ -499,6 +503,20 @@ static void collectOutputFields(Function &clone,
     if (r.isField())
       seedWidth[r] = std::max(seedWidth[r], scalar->getScalarSizeInBits() / 8);
   });
+}
+
+/// How many outputs of the site instrumented as `clone` runs can seed one at a
+/// time: the pointers it writes floating-point values through. One if it
+/// returns such a value, which every run seeds.
+static unsigned countOutputs(Function &clone) {
+  if (clone.getReturnType()->isFPOrFPVectorTy())
+    return 1;
+  SmallVector<unsigned, 8> seedWidth;
+  collectOutputParams(clone, seedWidth);
+  std::map<LaunchRef, unsigned> fieldSeedWidth;
+  collectOutputFields(clone, fieldSeedWidth);
+  return llvm::count_if(seedWidth, [](unsigned width) { return width != 0; }) +
+         fieldSeedWidth.size();
 }
 
 namespace {
@@ -1354,10 +1372,11 @@ static SmallVector<Reach, 8> reachesOf(const ShadowPlan &plan,
 
 /// Initializes the `bytes` bytes of `shadow` before `CI`, at every execution:
 /// `outputs`, each `start` bytes further on, to adjoint seeds numbered from
-/// `seed`, the rest to zero.
+/// `seed`, the rest to zero; all to zero in a run that seeds another output
+/// than the one numbered `output`, if given.
 static void initializeShadow(CallInst *CI, AllocaInst *shadow, uint64_t bytes,
                              const FPScalars &outputs, int64_t start,
-                             uint64_t &seed) {
+                             uint64_t &seed, std::optional<unsigned> output) {
   IRBuilder<> B(CI);
   if (outputs.empty()) {
     B.CreateMemSet(shadow, B.getInt8(0), bytes, shadow->getAlign());
@@ -1382,7 +1401,20 @@ static void initializeShadow(CallInst *CI, AllocaInst *shadow, uint64_t bytes,
       M, ConstantStruct::getAnon(B.getContext(), fields, /*Packed=*/true),
       "poseidon.seeds");
   seeds->setAlignment(shadow->getAlign());
-  B.CreateMemCpy(shadow, shadow->getAlign(), seeds, seeds->getAlign(), bytes);
+  Value *from = seeds;
+  if (output) {
+    GlobalVariable *zeros = privateConstant(
+        M, Constant::getNullValue(ArrayType::get(B.getInt8Ty(), bytes)),
+        "poseidon.unseeded");
+    zeros->setAlignment(shadow->getAlign());
+    FunctionCallee seedsOutput = getProfilerHook(
+        M, Target::of(M).probes().SeedsOutput,
+        FunctionType::get(B.getInt32Ty(), {B.getInt32Ty()}, false));
+    from = B.CreateSelect(
+        B.CreateIsNotNull(B.CreateCall(seedsOutput, {B.getInt32(*output)})),
+        seeds, zeros);
+  }
+  B.CreateMemCpy(shadow, shadow->getAlign(), from, shadow->getAlign(), bytes);
 }
 
 /// Makes the shadows of `plan` before `CI`. The seeds are numbered over the
@@ -1390,9 +1422,20 @@ static void initializeShadow(CallInst *CI, AllocaInst *shadow, uint64_t bytes,
 static void emitShadows(CallInst *CI, ShadowPlan &plan) {
   const DataLayout &DL = CI->getModule()->getDataLayout();
   uint64_t seed = 0;
+  auto writes = [](const auto &made) { return !made.outputs.empty(); };
+  const bool several = llvm::count_if(make_second_range(plan.objects), writes) +
+                           llvm::count_if(plan.regions, writes) >
+                       1;
+  unsigned outputs = 0;
+  auto numberOf = [&](const auto &made) -> std::optional<unsigned> {
+    if (!several || !writes(made))
+      return std::nullopt;
+    return outputs++;
+  };
   for (auto &[obj, O] : plan.objects) {
     O.shadow = shadowObject(obj);
-    initializeShadow(CI, O.shadow, objectBytes(obj, DL), O.outputs, 0, seed);
+    initializeShadow(CI, O.shadow, objectBytes(obj, DL), O.outputs, 0, seed,
+                     numberOf(O));
   }
 
   Function &caller = *CI->getFunction();
@@ -1405,7 +1448,8 @@ static void emitShadows(CallInst *CI, ShadowPlan &plan) {
         entry.CreateAlloca(ArrayType::get(entry.getInt8Ty(), bytes),
                            DL.getAllocaAddrSpace(), nullptr, "poseidon.shadow");
     R.shadow->setAlignment(Align(align));
-    initializeShadow(CI, R.shadow, bytes, R.outputs, R.start - R.lo, seed);
+    initializeShadow(CI, R.shadow, bytes, R.outputs, R.start - R.lo, seed,
+                     numberOf(R));
   }
 }
 

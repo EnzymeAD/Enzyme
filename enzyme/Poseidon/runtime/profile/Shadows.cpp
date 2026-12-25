@@ -300,6 +300,9 @@ extern "C" void POSEIDON_REGISTER_GLOBALS(const void *table, uint64_t n) {
     note(e[i].p, e[i].bytes);
 }
 
+// Whether this run seeds output `output` of a site (Profiler.cpp).
+extern "C" int __poseidon_seeds_output(int output);
+
 // One call of a host site: the shadow of each pointer argument (ShadowTable).
 extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
                                       void *const *ptrs, const int *param,
@@ -308,7 +311,9 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
                                       void **out) {
   using Shadows = ShadowTable<HostShadowOps>;
   auto *at = (Shadows::Pointer *)alloca(nptr * sizeof(Shadows::Pointer));
+  int output = 0;
   for (int k = 0; k < nptr; ++k) {
+    const bool seeds = seedWidth[k] && __poseidon_seeds_output(output++);
     at[k] = {};
     if (!ptrs[k])
       continue;
@@ -325,7 +330,7 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           param[k], paramName[k][0] ? " ('" : "", paramName[k],
           paramName[k][0] ? "')" : "", fn, ptrs[k]);
     at[k] = {ext.base, ext.bytes, ext.object, (uintptr_t)ptrs[k] - ext.base,
-             seedWidth[k]};
+             seeds ? seedWidth[k] : 0};
   }
   Registry registry;
   Shadows::get().shadowsOf(at, (size_t)nptr, site, fn, nullptr, out);

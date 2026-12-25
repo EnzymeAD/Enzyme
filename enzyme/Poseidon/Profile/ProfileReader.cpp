@@ -16,6 +16,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Function.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LineIterator.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -100,26 +101,43 @@ std::string squaredSumsClause(bool records) {
          " the squared sums SumSqGrad and SumSqSens, and ";
 }
 
-Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
-                          StringRef fileName, StringRef canonicalHash,
+std::vector<std::string> outputProfilePaths(StringRef profilePath,
+                                            const SiteProfileHeader &header) {
+  std::vector<std::string> paths;
+  if (header.outputs < 2)
+    return paths;
+  for (unsigned output = 0; output < header.outputs; ++output) {
+    SmallString<128> path(sys::path::parent_path(profilePath));
+    sys::path::append(path, kProfileOutputDirPrefix + Twine(output),
+                      sys::path::filename(profilePath));
+    paths.push_back(path.str().str());
+  }
+  if (none_of(paths, [](const std::string &p) { return sys::fs::exists(p); }))
+    paths.clear();
+  return paths;
+}
+
+Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
+                          bool seeded, StringRef canonicalHash,
                           const Function &F, bool print) {
   const StringRef functionName = F.getName();
   auto refusal = [&](const Twine &why) { return userError(F, why); };
   const bool second = recordsSecondMoments(profileMap);
   // The largest share each instruction has of an output's total.
   ProfileMap largest;
-  for (const std::string &dir : dirs) {
-    SmallString<128> path(dir);
-    sys::path::append(path, fileName);
+  unsigned merged = 0;
+  for (const std::string &path : paths) {
     ProfileMap out;
     SiteProfileHeader header;
-    if (Error E = parseProfileFile(path.str().str(), F, out, header))
+    if (Error E = parseProfileFile(path, F, out, header))
       return E;
     double total = 0.0, sqTotal = 0.0;
     for (const auto &kv : out) {
       total += kv.second.sumSens;
       sqTotal += kv.second.sumSqSens;
     }
+    if (total == 0.0 && seeded)
+      continue;
     if (!(total > 0.0) || !std::isfinite(total))
       return refusal(Twine("output profile ") + path + " of " + functionName +
                      " carries no sensitivity; re-run profile "
@@ -136,6 +154,7 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
                      squaredSumsClause(!second) + "the site's profile " +
                      (second ? "does" : "does not") +
                      "; both must come from the same profiling binary");
+    ++merged;
     for (const auto &kv : out) {
       if (!profileMap.count(kv.first))
         return refusal(Twine("output profile ") + path + " names instruction " +
@@ -156,6 +175,10 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
       }
     }
   }
+  if (merged == 0)
+    return refusal(Twine("no operation of ") + functionName +
+                   " contributes to an output any of its output profiles "
+                   "seeded, so nothing says what its errors do");
   for (auto &kv : profileMap) {
     ProfileInfo &p = kv.second;
     const ProfileInfo &l = largest[kv.first];
@@ -169,7 +192,7 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
   }
   if (print)
     errs() << "[poseidon] " << functionName
-           << ": accuracy weighted per output (" << dirs.size()
+           << ": accuracy weighted per output (" << merged
            << " output profiles)\n";
   return Error::success();
 }
@@ -335,6 +358,11 @@ Error ProfileParser::header(StringRef Key, StringRef Value,
     // poseidon-kappa's; checked so that poseidon-kappa reads it back.
     if (Expected<int> Id = integer<int>(Value, Key); !Id)
       return Id.takeError();
+  } else if (Key == kProfileKeyOutputs) {
+    Expected<unsigned> Outputs = integer<unsigned>(Value, Key);
+    if (!Outputs)
+      return Outputs.takeError();
+    Header.outputs = *Outputs;
   } else if (Key == kProfileKeyKappa) {
     Expected<double> Kappa = real(Value, Key);
     if (!Kappa)

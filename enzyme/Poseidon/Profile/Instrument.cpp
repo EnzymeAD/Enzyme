@@ -634,8 +634,9 @@ static Error refuseProbe(const Target &target, const Function &caller) {
 static Error refuseUnservedProbes(const Target &target, Module &M) {
   const ProbeABI &P = target.probes();
   const StringRef probes[] = {
-      P.LogValue,  P.LogGradient,   P.PerturbF64,           P.PerturbF32,
-      P.BlockDims, P.PublishStatic, P.OverlappingArguments, P.LogAccess};
+      P.LogValue,  P.LogGradient,   P.PerturbF64,  P.PerturbF32,
+      P.BlockDims, P.PublishStatic, P.SeedsOutput, P.OverlappingArguments,
+      P.LogAccess};
   for (Function &F : M)
     for (Instruction &I : instructions(F))
       if (const auto *call = dyn_cast<CallBase>(&I))

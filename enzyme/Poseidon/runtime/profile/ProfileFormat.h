@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -171,10 +172,14 @@ private:
 //===----------------------------------------------------------------------===//
 
 inline constexpr char kProfileFileSuffix[] = ".fpprofile";
+// A run that seeds one output alone writes its profiles into a directory of
+// this name and the output's number, inside the profile directory.
+inline constexpr char kProfileOutputDirPrefix[] = "output";
 
 // Header keys.
 inline constexpr char kProfileKeySiteId[] = "SiteId";
 inline constexpr char kProfileKeyCanonicalHash[] = "CanonicalHash";
+inline constexpr char kProfileKeyOutputs[] = "Outputs";
 inline constexpr char kProfileKeyKappa[] = "Kappa";
 inline constexpr char kProfileKeyKappaMark[] = "KappaMark";
 inline constexpr char kProfileKeyExecuted[] = "Executed";
@@ -257,20 +262,6 @@ inline double outputSeed(uint64_t i) {
   h ^= h >> 31;
   double mag = 0.5 + (double)(h >> 11) * 0x1.0p-53;
   return (h & 1) ? -mag : mag;
-}
-
-// The directory -poseidon-profile-generate=<dir> named, defined by each unit
-// it compiled; weak, as a program may have none.
-extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
-
-// The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
-// the program was built with, else the default.
-inline const char *profileDirectory() {
-  if (const char *dir = getenv("POSEIDON_PROFILE_DIR"); dir && *dir)
-    return dir;
-  if (__poseidon_profile_dir)
-    return __poseidon_profile_dir;
-  return POSEIDON_DEFAULT_PROFILE_DIR;
 }
 
 // Whether this process is a run of the condition-number measurement, which
@@ -414,6 +405,33 @@ inline long long profileEnvInteger(const char *name, long long dflt) {
   if (end == v || *end != '\0' || errno == ERANGE)
     profileBadEnv(name, v, "an integer");
   return parsed;
+}
+
+// One plus the number of the output of each site this run seeds alone; 0 for a
+// run that seeds them all.
+inline int profileSeededOutput() {
+  const long long output = profileEnvInteger("POSEIDON_PROFILE_OUTPUT", -1);
+  if (output < -1 || output >= INT_MAX)
+    profileBadEnv("POSEIDON_PROFILE_OUTPUT", getenv("POSEIDON_PROFILE_OUTPUT"),
+                  "the number of an output");
+  return (int)output + 1;
+}
+
+// The directory -poseidon-profile-generate=<dir> named, defined by each unit
+// it compiled; weak, as a program may have none.
+extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
+
+// The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
+// the program was built with, else the default; for a run that seeds one output
+// alone, that output's directory in there.
+inline Text profileDirectory() {
+  const char *dir = getenv("POSEIDON_PROFILE_DIR");
+  if (!dir || !*dir)
+    dir = __poseidon_profile_dir ? __poseidon_profile_dir
+                                 : POSEIDON_DEFAULT_PROFILE_DIR;
+  const int seeded = profileSeededOutput();
+  return seeded ? Text("%s/%s%d", dir, kProfileOutputDirPrefix, seeded - 1)
+                : Text("%s", dir);
 }
 
 // The environment variable `name` as a positive integer, as above.

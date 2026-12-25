@@ -110,6 +110,13 @@ that declares its result with `poseidon_metric(name, value)`, from
 instead, which measures each site's condition number against that result in
 1 + 3 x <sites> more runs. Profiling host code needs glibc.
 
+The gradients in a profile are those of all outputs of a site together, so the
+output of the largest values decides which operations matter. A site whose
+outputs differ in scale can have each weighed on its own: run the program once
+more per output, with `POSEIDON_PROFILE_OUTPUT=0`, `1` and so on. Each run
+writes its profiles into `output<n>` in the profile directory, and profile use
+reads the ones it finds there. `Outputs` in a site's profile is their number.
+
 ### 4. Optimize
 
 ```sh
@@ -322,6 +329,7 @@ serves only a compile that gets the same answers.
 | Variable | Read by | Meaning |
 |---|---|---|
 | `POSEIDON_PROFILE_DIR` | profiler runtime | Where a profiling run writes its profiles and `metric.txt`; default `./poseidon.profile` |
+| `POSEIDON_PROFILE_OUTPUT` | profiler runtime | The number of the one output of each site a profiling run takes the gradient of; unset, all of them |
 | `POSEIDON_PROFILE_HEAP_MB` | device profiler | Device heap for the profiled kernels' reverse passes; default 4096 |
 | `POSEIDON_KAPPA` | profiler runtime | `0` declines the condition numbers of a declared metric; `child` marks a run of the measurement (set by `poseidon-kappa`) |
 | `POSEIDON_KAPPA_LADDER` | profiler runtime, `poseidon-kappa` | The relative perturbations of the measurement; default `1e-8,1e-6,1e-4` |

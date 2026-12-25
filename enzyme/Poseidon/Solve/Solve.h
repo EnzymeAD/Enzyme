@@ -185,6 +185,9 @@ struct SolvedFrom {
   static inline char ID;
   /// The profile the site is solved from.
   std::string profilePath;
+  /// The profiles of single outputs its gradients were merged from
+  /// (SiteProfileData::outputPaths).
+  std::vector<std::string> outputPaths;
   /// The canonical form hash the profile was checked against.
   std::string canonicalHash;
   /// The condition number the profiling run measured; none when it measured

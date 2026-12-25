@@ -121,9 +121,15 @@ static Error readSiteProfile(Session &S, Function &F, SiteProfileData &P) {
   if (P.map.empty())
     diagnose(F, "the profile " + P.path + " records no operation of the site",
              DS_Warning);
-  if (!O.Profiling.OutputProfiles.empty())
-    if (Error E = mergeOutputProfiles(P.map, O.Profiling.OutputProfiles,
-                                      siteProfileFile(S.get<SiteRecords>(), F),
+  P.outputPaths = outputProfilePaths(P.path, P.header);
+  const bool named = !O.Profiling.OutputProfiles.empty();
+  if (named) {
+    P.outputPaths.clear();
+    for (const std::string &dir : O.Profiling.OutputProfiles)
+      P.outputPaths.push_back(siteProfilePath(S, F, dir));
+  }
+  if (!P.outputPaths.empty())
+    if (Error E = mergeOutputProfiles(P.map, P.outputPaths, /*seeded=*/!named,
                                       canonicalHash, F, O.Diagnostics.Print))
       return E;
   // Before anything reads a gradient: the floor is written back into the
@@ -131,7 +137,7 @@ static Error readSiteProfile(Session &S, Function &F, SiteProfileData &P) {
   applySensitivityFloor(P.map, F.getName(), O.Diagnostics.Print);
   // Per-output accounting weighs each output on its own scale and takes no
   // condition number.
-  if (O.Profiling.OutputProfiles.empty())
+  if (P.outputPaths.empty())
     if (Error E = requireMeasuredKappa(P.header, P.path, F))
       return E;
   if (O.Diagnostics.Print && P.header.launchCount > 0) {
@@ -162,13 +168,15 @@ static Error putOnApplicationScale(Session &S, Function &F,
   for (const auto &kv : profileMap)
     siteSumSens += second ? kv.second.sumSqSens : kv.second.sumSens;
   // Per-output weights are already divided by each output's own total.
-  if (!O.Profiling.OutputProfiles.empty()) {
+  if (!P.outputPaths.empty()) {
     if (profileHeader.kappa)
       return userError(
           F, Twine("the profile of ") + F.getName() +
                  " carries a measured condition number, which scales one "
-                 "site-wide error and so cannot be combined with "
-                 "-poseidon-output-profiles; leave out one or the other");
+                 "site-wide error and so cannot be combined with the profiles "
+                 "of single outputs in " +
+                 sys::path::parent_path(P.outputPaths.front()) +
+                 "; leave out one or the other");
     siteSumSens = 1.0;
   }
 
@@ -340,6 +348,7 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   st.errorSum = *errorSum;
   SolvedFrom &from = st.get<SolvedFrom>();
   from.profilePath = profile.path;
+  from.outputPaths = profile.outputPaths;
   from.canonicalHash = profile.canonicalHash;
   bool recognized = false;
   for (const Technique *T : techniques())

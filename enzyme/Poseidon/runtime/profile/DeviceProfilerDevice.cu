@@ -140,6 +140,13 @@ __poseidon_device_overlapping_arguments(const char *site, int a, int b) {
   gpuTrap();
 }
 
+// Whether this run seeds output `output` of a device call site.
+extern "C" __device__ __attribute__((noinline)) int
+__poseidon_device_seeds_output(int output) {
+  const int seeded = __poseidon_profile_table.seededOutput;
+  return !seeded || seeded == output + 1;
+}
+
 // Kappa-run perturbation of the value of a store a site makes through its own
 // pointer arguments: perturbs v by a relative eps when site is the kappa run's
 // site (POSEIDON_KAPPA_SITE, POSEIDON_KAPPA_EPS). With eps == 0 it returns v

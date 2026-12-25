@@ -109,9 +109,8 @@ static Error keySiteTable(Session &S, const SiteState &st,
     T->addToTableKey(key);
   key.addContent("cost model", costModelRows(S.get<CostModelState>()));
 
-  SmallVector<std::string, 4> profilePaths = {profilePath.str()};
-  for (const std::string &dir : O.Profiling.OutputProfiles)
-    profilePaths.push_back(siteProfilePath(S, F, dir));
+  std::vector<std::string> profilePaths = {profilePath.str()};
+  append_range(profilePaths, st.get<SolvedFrom>().outputPaths);
   std::string profiles;
   for (const std::string &path : profilePaths) {
     auto buf = MemoryBuffer::getFile(path);
