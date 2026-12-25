@@ -16,7 +16,7 @@
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-precision-tier-step=100 -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2,compared:P0_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
-; RUN: %{opt} -poseidon-precision-tier-step=50 -poseidon-cache=%t/mixed -poseidon-tau=1e-3 -o /dev/null 2>&1 | FileCheck --check-prefix=MIXED %s
+; RUN: %{opt} -poseidon-precision-tier-step=50 -poseidon-cache=%t/mixed -poseidon-pin=both_body:P0_7 -o /dev/null 2>&1 | FileCheck --check-prefix=MIXED %s
 
 ; Kernels that stage values through a __shared__ buffer, each reaching it in
 ; another way. Hand-written IR and profiles of one launch <<<1, 4>>>.
@@ -93,9 +93,13 @@
 ; F32: [[OTHER:%[a-z0-9]+]] = getelementptr {{.*}}[4 x i8], ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), i64
 ; F32-NEXT: load float, ptr [[OTHER]], align 4
 ; The buffer narrows to FP32 in the price too when its reader is FP32 and the
-; other operation is not.
+; other operation is not. All FP32 is one candidate, and P0_6, its other name,
+; none.
 ; MIXED-LABEL: [poseidon] Optimizing preprocess_both_body
+; MIXED: All FP64(0%) + FP32(100%)
+; MIXED-NOT: {{[[:space:]]}}All Expansion2(0%)
 ; MIXED: -1.456000e+03{{[[:space:]]+}}All Expansion2(50%) + FP32(50%)
+; MIXED: [poseidon] pin: both_body:P0=All Expansion2(50%) + FP32(50%)
 ; MIXED-LABEL: [poseidon] Optimizing
 
 ; part: the site is passed the buffer and the buffer's second half. What it

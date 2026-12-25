@@ -24,7 +24,7 @@
 ; TABLE: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
 ; TABLE-NEXT: Applying solution for matmul[0] -> tcec n=3 wmma m16n16k16 f16/f32 (#2)
 
-; SUMMARY: 21 points; S0:56 S1:9 M0:3
+; SUMMARY: 21 points; S0:54 S1:7 M0:3
 ; SUMMARY-NEXT: -0.9537642045454545 P0_0,M0_0
 ; SUMMARY-NEXT: -0.94921875 P0_0,M0_1
 

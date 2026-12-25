@@ -1109,13 +1109,17 @@ private:
                        const std::string &tiers, size_t N) const;
   // Adds the candidate that computes the operations of `sortedAsc` from the
   // cumulative share `cuts[i - 1]` to `cuts[i]` (percent, most sensitive
-  // first; the last tier ends at 100) in `tiers[i]`, unless it moves nothing.
+  // first; the last tier ends at 100) in `tiers[i]`, unless it moves nothing
+  // or repeats another, as at 0% of two pairs with one narrower tier.
   void add(ArrayRef<NumberFormat> tiers, ArrayRef<int> cuts,
            ArrayRef<FPLLValue *> sortedAsc, StringRef label, StringRef kind);
 
   const Options &O;
   PrecisionUnit &PU;
   NumberFormat current;
+  // Repeats are counted too, so that a candidate's ordinal does not depend on
+  // them.
+  size_t nextOrdinal = 0;
 };
 
 } // namespace
@@ -1154,8 +1158,16 @@ void TierSweep::add(ArrayRef<NumberFormat> tiers, ArrayRef<int> cuts,
   std::string desc = describe(label, kind, fmtTiers(shares), N);
   if (changes.empty())
     return;
+  const size_t ordinal = nextOrdinal++;
+  if (any_of(PU.candidates, [&](const PrecisionCandidate &other) {
+        return equal(other.changes, changes,
+                     [](const FormatChange &a, const FormatChange &b) {
+                       return a.newType == b.newType && a.nodes == b.nodes;
+                     });
+      }))
+    return;
   PrecisionCandidate cand{std::move(changes), std::move(desc)};
-  cand.ordinal = PU.candidates.size();
+  cand.ordinal = ordinal;
   PU.candidates.push_back(std::move(cand));
 }
 
