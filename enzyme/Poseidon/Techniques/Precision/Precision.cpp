@@ -583,7 +583,7 @@ private:
   // changes leave, which are the unit's outputs in the emitted code.
   void applyCandidate(Session &S, Subgraph &subgraph,
                       ArrayRef<Instruction *> outputs, PrecisionCandidate &pt,
-                      Function &F, ValueToValueMapTy &VMap);
+                      ValueToValueMapTy &VMap);
   // Simplifies the clone as the target's pipeline does, keeping each handle
   // on its value's copy.
   void simplify(Session &S);
@@ -598,6 +598,8 @@ private:
   // input, in the order it reaches them.
   SmallVector<Instruction *, 32> cone(ArrayRef<size_t> roots) const;
 
+  // The function cloned, and its clone.
+  Function &F;
   Function *FClone = nullptr;
   SmallVector<WeakTrackingVH, 8> trackedInputs;
   // A handle per output, then one per expansion root; each with the FP32
@@ -624,13 +626,12 @@ static bool lost(const WeakTrackingVH &VH) {
 
 CandidateClone::CandidateClone(Session &S, Subgraph &subgraph,
                                ArrayRef<Instruction *> outputs,
-                               PrecisionCandidate &pt) {
-  assert(!outputs.empty() && "a candidate is priced over some output");
-  Function *F = outputs[0]->getFunction();
+                               PrecisionCandidate &pt)
+    : F(*outputs[0]->getFunction()) {
   ValueToValueMapTy VMap;
-  FClone = CloneFunction(F, VMap);
-  FClone->setName(F->getName() + "_clone");
-  applyCandidate(S, subgraph, outputs, pt, *F, VMap);
+  FClone = CloneFunction(&F, VMap);
+  FClone->setName(F.getName() + "_clone");
+  applyCandidate(S, subgraph, outputs, pt, VMap);
   simplify(S);
   unpricedReason = lostRoot(outputs);
   cloneDT.emplace(*FClone);
@@ -639,7 +640,7 @@ CandidateClone::CandidateClone(Session &S, Subgraph &subgraph,
 
 void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
                                     ArrayRef<Instruction *> outputs,
-                                    PrecisionCandidate &pt, Function &F,
+                                    PrecisionCandidate &pt,
                                     ValueToValueMapTy &VMap) {
   const Options &O = S.Opts;
   // The clone gets the materializer's carried-PHI elimination, so the df64
@@ -872,7 +873,10 @@ Expected<double> CandidateClone::cost(Session &S,
     if (It == prices.end()) {
       Expected<double> price = instructionCost(S.get<CostModelState>(), I);
       if (!price)
-        return price.takeError();
+        // The clone is erased before the error is reported.
+        return handleErrors(price.takeError(), [&](const UserError &U) {
+          return userError(F, U.Loc, U.Message);
+        });
       It = prices.try_emplace(I, *price).first;
     }
     double c = It->second;
