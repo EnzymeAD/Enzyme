@@ -48,6 +48,9 @@ struct TrafficRecord;
 /// from S's -poseidon-cost-model, POSEIDON_COST_MODEL or F's target-cpu.
 llvm::Error requireCostModel(Session &S, const llvm::Function &F);
 
+/// The row family that prices the math function `Name`.
+llvm::StringRef mathRowName(llvm::StringRef Name);
+
 /// The row `Opcode,Type`, in the cost model's units per execution; a model
 /// without it is an error at `Loc` in `F`.
 llvm::Expected<double> rowCost(CostModelState &CM, const llvm::Function &F,

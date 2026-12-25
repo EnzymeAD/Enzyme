@@ -89,30 +89,26 @@ static Error unpriced(const Instruction *I) {
                            Twine(Text));
 }
 
-// The row family pricing `Call`: the math function it computes, a device fmax
-// or fmin priced as the intrinsic it lowers to.
+StringRef mathRowName(StringRef Name) {
+  return StringSwitch<StringRef>(Name)
+      .Case("fmax", "maxnum")
+      .Case("fmin", "minnum")
+      // rint, but for the inexact exception.
+      .Case("nearbyint", "rint")
+      .Default(Name);
+}
+
+// The row family pricing `Call`, by the math function it computes.
 static Expected<std::string> callRowName(const CallInst &Call) {
   const Function *Callee = Call.getCalledFunction();
   if (!Callee)
     return unpriced(&Call);
-  if (Callee->isIntrinsic()) {
-    // The approximate F32 square root is priced as sqrt.
-    std::string Name = isApproxSqrtF32(Callee->getIntrinsicID())
-                           ? "sqrt"
-                           : intrinsicBaseName(*Callee).str();
-    if (!isLibmFunction(Name) &&
-        !is_contained({"fmuladd", "maxnum", "minnum"}, Name))
-      return unpriced(&Call);
-    return Name;
-  }
-  if (std::optional<StringRef> DeviceMath = deviceMathName(Callee->getName());
-      DeviceMath && !DeviceMath->empty())
-    return StringSwitch<std::string>(*DeviceMath)
-        .Case("fmax", "maxnum")
-        .Case("fmin", "minnum")
-        .Default(DeviceMath->str());
-  StringRef Name = mathFunctionOf(Callee->getName());
-  if (!isLibmFunction(Name))
+  StringRef Name = isApproxSqrtF32(Callee->getIntrinsicID()) ? "sqrt"
+                   : Callee->isIntrinsic() ? intrinsicBaseName(*Callee)
+                                           : mathFunctionOf(Callee->getName());
+  Name = mathRowName(Name);
+  if (!isLibmFunction(Name) &&
+      !is_contained({"fmuladd", "maxnum", "minnum"}, Name))
     return unpriced(&Call);
   return Name.str();
 }

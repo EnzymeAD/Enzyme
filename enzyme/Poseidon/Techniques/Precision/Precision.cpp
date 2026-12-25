@@ -1224,8 +1224,8 @@ narrowableFuncs(Session &S, const Function &F) {
         continue;
       StringRef func = libm.Name;
       const std::pair<StringRef, StringRef> rows[] = {
-          {func, "float"},
-          {func, "double"},
+          {mathRowName(func), "float"},
+          {mathRowName(func), "double"},
           {"fptrunc_double_to_float", "double"},
           {"fpext_float_to_double", "float"}};
       double costs[4];
