@@ -305,12 +305,7 @@ POSEIDON_HD inline double tcecScale(double x, int n) {
 // License) and includes none of it: the authors' implementation of the scheme
 // of H. Ootomo and R. Yokota, IJHPCA 36(4), 2022
 // (doi:10.1177/10943420221090256).
-enum PoseidonTcecMode : int {
-  kTcecFp16Tcec = 1,
-  kTcecTf32Tcec = 2,
-  kTcecFp16Tc = 3,
-  kTcecTf32Tc = 4,
-};
+enum PoseidonTcecMode : int { kTcecFp16Tcec = 1 };
 
 //===----------------------------------------------------------------------===//
 // Direct

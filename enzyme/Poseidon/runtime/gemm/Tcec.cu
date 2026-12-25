@@ -129,23 +129,6 @@ struct WidenScaled {
   }
 };
 
-cuMpSGEMM_compute_mode_t computeModeOf(int mode) {
-  switch (mode) {
-  case kTcecFp16Tcec:
-    return CUMPSGEMM_FP16TCEC;
-  case kTcecTf32Tcec:
-    return CUMPSGEMM_TF32TCEC;
-  case kTcecFp16Tc:
-    return CUMPSGEMM_FP16TC;
-  case kTcecTf32Tc:
-    return CUMPSGEMM_TF32TC;
-  }
-  poseidon::fatal(
-      "__poseidon_tcec_dgemm with mode %d: it takes a PoseidonTcecMode, 1 to "
-      "4",
-      mode);
-}
-
 // The scale of each operand from its largest magnitude.
 void scaleExponents(TcecDevice &dev, const double *A, const double *B, int M,
                     int Ncols, int K, int lda, int ldb, int aColMajor,
@@ -164,10 +147,10 @@ void scaleExponents(TcecDevice &dev, const double *A, const double *B, int M,
 
 // Scale and pack, one NN call of cuMpSGEMM with alpha = 1 and beta = 0 into
 // the column-major P, unpack.
-void multiply(Call<TcecDevice> &call, cuMpSGEMM_compute_mode_t mode, double *C,
-              const double *A, const double *B, int M, int Ncols, int K,
-              int lda, int ldb, int ldc, int aColMajor, int bColMajor,
-              int cColMajor, double alpha, double beta) {
+void multiply(Call<TcecDevice> &call, double *C, const double *A,
+              const double *B, int M, int Ncols, int K, int lda, int ldb,
+              int ldc, int aColMajor, int bColMajor, int cColMajor,
+              double alpha, double beta) {
   TcecDevice &dev = call.dev;
   const cudaStream_t stream = call.stream;
   dev.A.reserve(dev, (size_t)M * K * sizeof(float));
@@ -187,7 +170,7 @@ void multiply(Call<TcecDevice> &call, cuMpSGEMM_compute_mode_t mode, double *C,
   POSEIDON_GEMM_CB(cumpsgemm::gemm<float>(
       dev.cumpsgemm, CUBLAS_OP_N, CUBLAS_OP_N, (uint64_t)M, (uint64_t)Ncols,
       (uint64_t)K, &one, dev.A.as<float>(), (uint64_t)M, dev.B.as<float>(),
-      (uint64_t)K, &zero, dev.P.as<float>(), (uint64_t)M, mode));
+      (uint64_t)K, &zero, dev.P.as<float>(), (uint64_t)M, CUMPSGEMM_FP16TCEC));
 
   unpack(C, dev.P.as<float>(), M, Ncols, ldc, cColMajor, /*pColMajor=*/1, alpha,
          beta, WidenScaled{dev.scaleExp}, stream);
@@ -201,11 +184,14 @@ extern "C" void __poseidon_tcec_dgemm(double *C, const double *A,
                                       int bColMajor, int cColMajor,
                                       double alpha, double beta, void *stream,
                                       int mode) {
-  const cuMpSGEMM_compute_mode_t computeMode = computeModeOf(mode);
-  runEntry<TcecDevice>(
-      "__poseidon_tcec_dgemm", C, M, Ncols, K, ldc, cColMajor, beta, stream,
-      /*scratch=*/true, [&](Call<TcecDevice> &call) {
-        multiply(call, computeMode, C, A, B, M, Ncols, K, lda, ldb, ldc,
-                 aColMajor, bColMajor, cColMajor, alpha, beta);
-      });
+  if (mode != kTcecFp16Tcec)
+    poseidon::fatal("__poseidon_tcec_dgemm with mode %d: it takes a "
+                    "PoseidonTcecMode, %d",
+                    mode, kTcecFp16Tcec);
+  runEntry<TcecDevice>("__poseidon_tcec_dgemm", C, M, Ncols, K, ldc, cColMajor,
+                       beta, stream,
+                       /*scratch=*/true, [&](Call<TcecDevice> &call) {
+                         multiply(call, C, A, B, M, Ncols, K, lda, ldb, ldc,
+                                  aColMajor, bColMajor, cColMajor, alpha, beta);
+                       });
 }

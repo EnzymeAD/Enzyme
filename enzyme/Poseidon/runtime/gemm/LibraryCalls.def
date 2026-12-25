@@ -25,9 +25,7 @@
  *   __poseidon_ozakiii_dgemm   num_moduli kOzakiIIMinModuli..kOzakiIIMaxModuli;
  *                            the pass emits kOzakiIIModuliCounts only, the
  *                            smaller counts exist for direct callers.
- *   __poseidon_tcec_dgemm    a PoseidonTcecMode; the pass emits
- *                            kTcecFp16Tcec only, the others exist for direct
- *                            callers.
+ *   __poseidon_tcec_dgemm    a PoseidonTcecMode.
  *   __poseidon_direct_dgemm  a PoseidonDirectMode, all of which the pass
  *                            emits; HIP has no kDirectTf32.
  * An entry stops the program on a value it does not implement.
