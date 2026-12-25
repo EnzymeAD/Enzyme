@@ -105,7 +105,8 @@ static Expected<std::string> callRowName(const CallInst &Call) {
       return unpriced(&Call);
     return Name;
   }
-  if (std::optional<StringRef> DeviceMath = deviceMathName(Callee->getName()))
+  if (std::optional<StringRef> DeviceMath = deviceMathName(Callee->getName());
+      DeviceMath && !DeviceMath->empty())
     return StringSwitch<std::string>(*DeviceMath)
         .Case("fmax", "maxnum")
         .Case("fmin", "minnum")

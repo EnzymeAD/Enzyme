@@ -453,13 +453,11 @@ static bool isOptimizableOperation(const Instruction *I) {
     return I->getType()->isFloatTy() || I->getType()->isDoubleTy();
   case Instruction::Call: {
     const Function *Callee = cast<CallInst>(I)->getCalledFunction();
-    if (!Callee)
+    if (!Callee || !(I->getType()->isFloatTy() || I->getType()->isDoubleTy()))
       return false;
     // The libdevice and ocml entry points Poseidon handles.
-    if (deviceMathName(Callee->getName()))
-      return true;
-    if (!I->getType()->isFloatTy() && !I->getType()->isDoubleTy())
-      return false;
+    if (std::optional<StringRef> base = deviceMathName(Callee->getName()))
+      return !base->empty();
     if (Callee->getIntrinsicID() == Intrinsic::not_intrinsic)
       return isOptimizableLibmCall(Callee->getName());
     return fpcoreOperator(fpcoreName(*I)) != nullptr;
