@@ -2,14 +2,15 @@
 """Rewrite the CanonicalHash of the checked-in profile fixtures after a change
 to the canonical form (an LLVM update, a change to Sites/Canonicalize.cpp).
 
-Runs the suite of a build, reads the (old, new) pairs of the "recorded against
-a different canonical form" failures, and replaces old by new in each fixture
-that carries it and in the tests that copy or check it, until a run reports no
-new pair or five rounds are done; then lists the tests that still fail. Only
-the hash is rewritten: a form change that renumbers slots leaves a failing
-test, whose fixture has to be recorded again from its program. The hash that
-Integration/deferred_jvp_call_site.cu checks is in no fixture: update it by
-hand.
+Gives every fixture, and every hash a test writes into a copy of one, a hash
+of its own, runs the suite of a build, and replaces each by the one the
+"recorded against a different canonical form" failures report for it, until a
+run reports no new one; then lists the tests that still fail. The hashes the
+tests check, and those of the integration tests, follow the fixture that
+carried them. Only the hash is rewritten: a form change that renumbers slots
+leaves a failing test, whose fixture has to be recorded again from its program.
+No fixture carries the hash that Integration/deferred_jvp_call_site.cu checks:
+update it by hand.
 
   update_profile_hashes.py --build <build dir> [test path ...]
 
@@ -24,8 +25,10 @@ import sys
 MISMATCH = re.compile(
     r"was recorded against a different canonical form "
     r"\(profile CanonicalHash ([0-9a-f]{16}), this compile ([0-9a-f]{16})\)")
-FIXTURE_HASH = re.compile(r"^CanonicalHash = ([0-9a-f]{16})$", re.M)
-TEST_SUFFIXES = (".ll", ".c", ".cpp", ".cu", ".hip")
+RECORDED = re.compile(
+    r"(^CanonicalHash = |CanonicalHash = \.\*/CanonicalHash = |"
+    r"^CANONICAL_HASH = \")([0-9a-f]{16})(?=$|/|\")", re.M)
+TEST_SUFFIXES = (".ll", ".c", ".cpp", ".cu", ".hip", ".py")
 
 
 def files(root, pred):
@@ -35,16 +38,27 @@ def files(root, pred):
                 yield os.path.join(dirpath, name)
 
 
-def recorded_hashes(test_root):
-    """The hashes the tree records for its fixtures: every fixture's own, and
-    every hash a test writes into a copy of one."""
-    hashes = set()
-    for path in files(test_root, lambda n: n.endswith(".fpprofile")):
-        hashes.update(FIXTURE_HASH.findall(open(path).read()))
-    sed = re.compile(r"CanonicalHash = \.\*/CanonicalHash = ([0-9a-f]{16})/")
-    for path in files(test_root, lambda n: n.endswith(TEST_SUFFIXES)):
-        hashes.update(sed.findall(open(path).read()))
-    return hashes
+def separate(test_root):
+    """Replace every recorded hash by one of its own; returns the hash each
+    stands for and whether a fixture carries it. A test that checks the refusal
+    of a hash keeps it."""
+    recorded = {}
+
+    def own(match):
+        name = "%016x" % ((0xf1c << 52) + len(recorded))
+        recorded[name] = (match.group(2), path.endswith(".fpprofile"))
+        return match.group(1) + name
+
+    for path in sorted(files(test_root, lambda n: n.endswith(
+            TEST_SUFFIXES + (".fpprofile",)))):
+        text = open(path).read()
+        if ("Integration" in os.path.relpath(path, test_root) or
+                "different canonical form" in text):
+            continue
+        new = RECORDED.sub(own, text)
+        if new != text:
+            open(path, "w").write(new)
+    return recorded
 
 
 def run_lit(lit, build_root, tests):
@@ -79,7 +93,6 @@ def run_lit(lit, build_root, tests):
 
 
 def rewrite(test_root, renames):
-    changed = []
     for path in files(test_root, lambda n: n.endswith(TEST_SUFFIXES +
                                                       (".fpprofile",))):
         text = open(path).read()
@@ -88,8 +101,6 @@ def rewrite(test_root, renames):
             new = new.replace(old, fresh)
         if new != text:
             open(path, "w").write(new)
-            changed.append(os.path.relpath(path, test_root))
-    return changed
 
 
 def main():
@@ -116,25 +127,42 @@ def main():
 
     subprocess.run(["cmake", "--build", args.build, "--target",
                     "poseidon-test-deps"], check=True)
-    out, failing = run_lit(lit, build_root, args.tests)
-    for round_ in range(1, 6):
-        known = recorded_hashes(test_root)
-        renames, conflicts = {}, set()
-        for old, fresh in MISMATCH.findall(out):
-            if old not in known:
-                continue
-            if renames.get(old, fresh) != fresh:
-                conflicts.add(old)
-            renames[old] = fresh
-        for old in conflicts:
-            print("CanonicalHash %s is read by sites of two different forms; "
-                  "left as it is" % old)
-            del renames[old]
-        if not renames:
-            break
-        for path in rewrite(test_root, renames):
-            print("round %d: %s" % (round_, path))
-        out, failing = run_lit(lit, build_root, failing)
+    tests = args.tests
+    recorded = separate(test_root)
+    fresh = {}
+    try:
+        while True:
+            out, failing = run_lit(lit, build_root, tests)
+            renames = {}
+            for old, new in set(MISMATCH.findall(out)):
+                if old in fresh.values():
+                    print("one copy of a fixture is read by sites of two "
+                          "forms, %s and %s" % (old, new))
+                elif old in recorded and old not in fresh:
+                    renames[old] = new
+            if not renames:
+                break
+            fresh.update(renames)
+            rewrite(test_root, renames)
+            tests = failing
+    finally:
+        rewrite(test_root, {name: old for name, (old, _) in recorded.items()
+                            if name not in fresh})
+    # What else names an old hash means a fixture's, or a copy's if no fixture
+    # carried it.
+    for old in {old for old, _ in recorded.values()}:
+        found = [{fresh[n] for n, (o, fixture) in recorded.items()
+                  if n in fresh and o == old and fixture == want}
+                 for want in (True, False)]
+        news = found[0] or found[1]
+        if len(news) == 1:
+            rewrite(test_root, {old: news.pop()})
+        elif news:
+            for path in files(test_root, lambda n: True):
+                if old in open(path, errors="replace").read():
+                    print("%s names %s, which became %s" % (
+                        os.path.relpath(path, test_root), old,
+                        " and ".join(sorted(news))))
     if failing:
         print("still failing:")
         for t in failing:
