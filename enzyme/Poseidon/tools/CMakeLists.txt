@@ -42,10 +42,7 @@ add_custom_command(
   COMMAND
     ${CMAKE_COMMAND} -E create_symlink poseidon-clang
     $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++)
-install(
-  TARGETS poseidon-clang
-  EXPORT PoseidonTargets
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS poseidon-clang RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(
   FILES $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++
   DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -87,7 +84,6 @@ if(POSEIDON_HAS_CUDA)
   install(
     TARGETS poseidon-calibrate-ops-cuda poseidon-calibrate-stream-cuda
     poseidon-calibrate-library-cuda
-    EXPORT PoseidonTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   list(APPEND _calibrate_gpu_tools poseidon-clang poseidon-calibrate-ops-cuda
        poseidon-calibrate-stream-cuda poseidon-calibrate-library-cuda)
@@ -153,10 +149,7 @@ target_compile_definitions(
 if(_calibrate_gpu_tools)
   add_dependencies(poseidon-calibrate ${_calibrate_gpu_tools})
 endif()
-install(
-  TARGETS poseidon-calibrate
-  EXPORT PoseidonTargets
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS poseidon-calibrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # The sources poseidon-calibrate runs.
 install(
   FILES calibrate/inkernel.cu calibrate/gpu_timing.h calibrate/operand_min.h
@@ -169,8 +162,5 @@ add_executable(poseidon-kappa kappa/poseidon-kappa.cpp)
 target_include_directories(
   poseidon-kappa
   PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
-install(
-  TARGETS poseidon-kappa
-  EXPORT PoseidonTargets
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS poseidon-kappa RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS explain/poseidon-explain DESTINATION ${CMAKE_INSTALL_BINDIR})

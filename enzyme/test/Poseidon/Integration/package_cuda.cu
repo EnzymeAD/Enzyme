@@ -10,7 +10,7 @@
 // RUN: %t/use/app | FileCheck --check-prefix=STATUS %s
 
 // Through the CMake package: a static library of two CUDA units profiles every
-// site of both; Poseidon::ProfileUse reads the profile back.
+// site of both, and a second build reads the profile back.
 
 // OUT: axpb 2703.7489499999992 lift 367.08090963891368 forall_a 121902.63888375004 forall_b -7593.8872846631084 vol_a -0.549021492 vol_b -0.219608603
 // OUT-NEXT: status no error

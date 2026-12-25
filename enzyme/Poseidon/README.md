@@ -174,15 +174,14 @@ poseidon-clang++ -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.cu -o app_opt
 
 ### CMake
 
-A project links the interface target of an action after
-`find_package(Poseidon CONFIG)`: `Poseidon::ProfileGenerate`,
-`Poseidon::ProfileUse` or `Poseidon::Plain`. Each loads the plugin and links no
-library; a profile-use build names its profile and target through
-`POSEIDON_MLLVM`:
+A project links an interface target after `find_package(Poseidon CONFIG)`:
+`Poseidon::ProfileGenerate`, or `Poseidon::Plain`, which adds the plugin alone.
+Neither links a library. A profile-use build names its profile and target
+through `POSEIDON_MLLVM`:
 
 ```cmake
 find_package(Poseidon CONFIG REQUIRED)
-target_link_libraries(app PRIVATE Poseidon::ProfileUse)
+target_link_libraries(app PRIVATE Poseidon::Plain)
 target_compile_options(app PRIVATE
   "SHELL:${POSEIDON_MLLVM} -poseidon-profile-use=${PROFILE_DIR}"
   "SHELL:${POSEIDON_MLLVM} -poseidon-tau=1e-8")

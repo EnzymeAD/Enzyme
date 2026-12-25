@@ -385,18 +385,10 @@ set_source_files_properties(
 
 # find_package(Poseidon CONFIG) from this build tree (Poseidon_DIR is this
 # directory) and from an installation. The configuration lays out each tree's
-# files and the plugin of the same build, and defines the per-action
-# interface targets (cmake/PoseidonConfig.cmake.in).
+# files and the plugin of the same build, and defines the interface targets
+# (cmake/PoseidonConfig.cmake.in).
 set(POSEIDON_VERSION 0.1)
 set(POSEIDON_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/Poseidon)
-install(
-  EXPORT PoseidonTargets
-  NAMESPACE Poseidon::
-  DESTINATION ${POSEIDON_INSTALL_CMAKEDIR})
-export(
-  EXPORT PoseidonTargets
-  NAMESPACE Poseidon::
-  FILE ${CMAKE_CURRENT_BINARY_DIR}/PoseidonTargets.cmake)
 
 include(CMakePackageConfigHelpers)
 set(POSEIDON_CONFIG_INCLUDE_DIR ${POSEIDON_INCLUDE_DIR})

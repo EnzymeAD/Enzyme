@@ -6,7 +6,7 @@ project(PoseidonPackageHIP LANGUAGES CXX)
 set(SOURCE "" CACHE FILEPATH "HIP source")
 set(AMDGPU_ARCH "" CACHE STRING "Processor the device code is compiled for")
 set(ROCM_PATH "" CACHE PATH "ROCm installation")
-set(ACTION ProfileGenerate CACHE STRING "Plain, ProfileGenerate or ProfileUse")
+set(ACTION ProfileGenerate CACHE STRING "Plain or ProfileGenerate")
 set(PLUGIN_FLAGS "" CACHE STRING "Flags of Poseidon and Enzyme")
 set(DEFINES "" CACHE STRING "Preprocessor definitions")
 

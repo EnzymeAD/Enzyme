@@ -29,9 +29,8 @@
 // RUN: rm %t/inst/lib/ClangEnzyme-*.so
 // RUN: not %t/inst/bin/poseidon-clang++ -c %S/../Inputs/package/host.cpp -o %t/none.o 2>&1 | FileCheck --check-prefix=NOPLUGIN -DPREFIX=%t/inst %s
 
-// find_package(Poseidon) from the build tree and an installation: one target
-// per action carries the plugin and the header and links no library; the
-// project's MPFR_FOUND is left alone.
+// find_package(Poseidon) from the build tree and an installation: a target
+// carries the plugin and the header and links no library.
 
 // TREE: -- Poseidon 0.1 from [[DIR]]
 // TREE-NEXT: -- Poseidon plugin {{.*}}/Enzyme/ClangEnzyme-{{[0-9]+}}.so
