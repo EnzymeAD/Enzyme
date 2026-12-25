@@ -331,10 +331,10 @@ __device__ __forceinline__ void crtQuad(const int32_t *Cr, size_t off,
   }
 }
 
-// C = alpha*AB + beta*C; beta == 0 never reads C.
-__device__ __forceinline__ double axpby(double alpha, double ab, double beta,
-                                        double c) {
-  return (beta == 0.0) ? alpha * ab : fma(beta, c, alpha * ab);
+// *C = alpha * ab + beta * *C; beta == 0 does not read *C.
+__device__ __forceinline__ void axpby(double alpha, double ab, double beta,
+                                      double *C) {
+  *C = beta == 0.0 ? alpha * ab : fma(beta, *C, alpha * ab);
 }
 
 // The four products at (r, c0 .. c0 + 3) of the M x Ncols region, CRT
@@ -388,7 +388,7 @@ crtKernel(const int32_t *Cr, const short *sftA, const short *sftB, double *C,
       if (c >= Ncols)
         return;
       const size_t o = (size_t)r * ldc + c;
-      C[o] = axpby(alpha, prod[j], beta, C[o]);
+      axpby(alpha, prod[j], beta, C + o);
     }
     return;
   }
@@ -407,7 +407,7 @@ crtKernel(const int32_t *Cr, const short *sftA, const short *sftB, double *C,
     if (c >= Ncols)
       break;
     const size_t o = (size_t)c * ldc + rw;
-    C[o] = axpby(alpha, sh[rl][cl], beta, C[o]);
+    axpby(alpha, sh[rl][cl], beta, C + o);
   }
 }
 
