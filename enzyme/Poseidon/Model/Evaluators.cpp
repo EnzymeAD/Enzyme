@@ -396,7 +396,7 @@ struct LeadingBits {
 } // namespace
 
 static LeadingBits leadingBits(mpfr_srcptr x) {
-  mpfr_exp_t exponent;
+  mpfr_exp_t exponent = 0; // which an infinity and a NaN leave unset
   char *digits =
       mpfr_get_str(nullptr, &exponent, 2, kGroundTruthPrec, x, MPFR_RNDN);
   LeadingBits bits{mpfr_sgn(x), exponent, digits};
