@@ -41,6 +41,10 @@ static const char *profileDir;
 static DeviceProfileTable g_table;
 static Array<const void *> moduleTables;
 
+// Held over each launch and what is read back of it: all launches share the
+// traffic slots and the shadows. Also guards the module tables.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
 template <typename T> static T *zeroed(size_t n) {
   T *p = (T *)calloc(n, sizeof(T));
   if (!p)
@@ -252,6 +256,7 @@ static void writeRow(ProfileTables &t, int fi) {
 }
 
 static void writeDeviceProfiles() {
+  Guard guard(lock);
   poseidonProfileExitCheck();
   // A kappa run, or a program that profiled no kernel, has no tables.
   if (!g_table.slots)
@@ -321,6 +326,7 @@ static size_t g_registeredSlots = 0;
 extern "C" void POSEIDON_PROFILE_REGISTER_MODULE(const void *table,
                                                  unsigned functions,
                                                  unsigned slots) {
+  Guard guard(lock);
   moduleTables.push(table);
   g_registeredFunctions += functions;
   g_registeredSlots = std::max<size_t>(g_registeredSlots, slots);
@@ -337,11 +343,9 @@ extern "C" void POSEIDON_PROFILE_REGISTER_MODULE(const void *table,
   poseidonBindModule(table);
 }
 
-// The CUDA half of registration, called from the top of main. It cannot run
-// from a static constructor: in a multi-translation-unit binary a dynamic
-// initializer can run before the device module carrying the __constant__
-// handles is registered. Idempotent.
-extern "C" void __poseidon_profile_init_device() {
+// Allocates the tables and binds every registered module to them. Idempotent;
+// called with the lock held.
+static void initDevice() {
   if (g_deviceInitDone)
     return;
   g_deviceInitDone = true;
@@ -387,6 +391,14 @@ extern "C" void __poseidon_profile_init_device() {
   // registers its own teardown when it is first initialized above, so the
   // writer runs before the driver shuts down.
   atexit(writeDeviceProfiles);
+}
+
+// Called at the top of main where the unit that defines it is a CUDA or HIP
+// one, and else by the first profiled launch: a static constructor can run
+// before the device modules are registered.
+extern "C" void __poseidon_profile_init_device() {
+  Guard guard(lock);
+  initDevice();
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +517,8 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
                          const unsigned *block, size_t shmem, void *stream,
                          int nargs, void **args, int nptr, const int *ptrIdx,
                          const int *ptrOff, const int *seedWidth) {
+  Guard guard(lock);
+  initDevice();
   int device = -1;
   POSEIDON_GPU_CHECK(gpuGetDevice(&device));
   if (device != g_device)

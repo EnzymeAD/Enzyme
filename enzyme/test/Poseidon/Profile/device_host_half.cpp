@@ -5,13 +5,17 @@
 // RUN: ls %t/prof | FileCheck --check-prefix=FILES %s
 // RUN: FileCheck --check-prefix=PROF %s < %t/prof/k.fpprofile
 // RUN: env POSEIDON_PROFILE_DIR=%t/clash CLASH=1 not %t/run 2>&1 | FileCheck --check-prefix=CLASH %s
+// RUN: env POSEIDON_PROFILE_DIR=%t/late %t/run threads | FileCheck --check-prefix=LATE %s
+// RUN: FileCheck --check-prefix=THREADS %s < %t/late/k.fpprofile
 
 // The host half of the device profiler, which the plugin links into the host
 // modules of a CUDA program, on a runtime whose device memory is the host's:
 // the shadows of a launch (an output's carries its seed once, in the element
 // type it is written in, at the pointer's offset), the traffic folded over the
 // launches, and the profile of a function that two device modules hold a copy
-// of, unless the two were compiled from different code.
+// of, unless the two were compiled from different code. A program whose main is
+// in a C++ unit sets the tables up at its first launch, and threads that launch
+// at the same time lose no traffic.
 
 #include "DeviceProfiler.h"
 
@@ -20,11 +24,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
 
 struct dim3 {
   unsigned x, y, z;
 };
 
+static std::mutex lock;
 static std::map<char *, size_t> allocations;
 static DeviceProfileTable modules[2];
 static int launches;
@@ -66,15 +74,22 @@ int cudaDeviceSetLimit(int, size_t bytes) {
   return 0;
 }
 int cudaDeviceSynchronize() { return 0; }
-int cudaStreamSynchronize(void *) { return 0; }
+int cudaStreamSynchronize(void *) {
+  usleep(1000);
+  return 0;
+}
 const char *cudaGetErrorString(int) { return "error"; }
 int cudaMalloc(void **p, size_t bytes) {
   *p = memset(malloc(bytes), 0xab, bytes);
+  std::lock_guard<std::mutex> guard(lock);
   allocations[(char *)*p] = bytes;
   return 0;
 }
 int cudaFree(void *p) {
-  allocations.erase((char *)p);
+  {
+    std::lock_guard<std::mutex> guard(lock);
+    allocations.erase((char *)p);
+  }
   free(p);
   return 0;
 }
@@ -98,6 +113,7 @@ int cudaMemcpyToSymbol(const void *to, const void *from, size_t bytes, size_t,
 }
 static int addressRange(unsigned long long *base, size_t *bytes,
                         unsigned long long p) {
+  std::lock_guard<std::mutex> guard(lock);
   auto it = --allocations.upper_bound((char *)p);
   *base = (unsigned long long)it->first;
   *bytes = it->second;
@@ -112,6 +128,7 @@ int cudaGetDriverEntryPoint(const char *, void **fn, unsigned long long,
 // k(const double *x, double *y, float *z), then the three shadows.
 int cudaLaunchKernel(const void *, dim3 grid, dim3 block, void **args,
                      size_t shmem, void *) {
+  std::lock_guard<std::mutex> guard(lock);
   auto *x = *(double **)args[3], *y = *(double **)args[4];
   auto *z = *(float **)args[5];
   printf("launch %u x %u, %zu bytes: x %g y %.6f %.6f z %.6f\n", grid.x,
@@ -130,10 +147,7 @@ void __poseidon_launch_profiled(const void *, int, const unsigned *,
                                 int, const int *, const int *, const int *);
 }
 
-int main() {
-  __poseidon_profile_register_module(&modules[0], 1, 2);
-  __poseidon_profile_register_module(&modules[1], 1, 1);
-  __poseidon_profile_init_device();
+static void launch() {
   double *x, *y;
   float *z;
   cudaMalloc((void **)&x, 64);
@@ -144,9 +158,21 @@ int main() {
   const unsigned grid[] = {4, 1, 1}, block[] = {64, 1, 1};
   const int index[] = {0, 1, 2}, offset[] = {0, 0, 0}, width[] = {0, 8, 4};
   for (int i = 0; i < 3; ++i)
-    __poseidon_launch_profiled((void *)main, 3, grid, block, 16, nullptr, 3,
+    __poseidon_launch_profiled((void *)launch, 3, grid, block, 16, nullptr, 3,
                                args, 3, index, offset, width);
-  return 0;
+}
+
+int main(int argc, char **) {
+  __poseidon_profile_register_module(&modules[0], 1, 2);
+  __poseidon_profile_register_module(&modules[1], 1, 1);
+  if (argc == 1) {
+    __poseidon_profile_init_device();
+    launch();
+    return 0;
+  }
+  std::thread a(launch), b(launch);
+  a.join();
+  b.join();
 }
 
 // LAUNCH: heap 4096 MiB
@@ -169,3 +195,8 @@ int main() {
 // PROF-NEXT: NumOperands = 1
 // PROF-NEXT: Operand[0] = [5.0{{0*}}e-01, 1.5{{0*}}e+00, 5.0{{0*}}e-01]
 // CLASH: [poseidon] two different functions were profiled under the name 'k' in two device modules (CanonicalHash = 1, CanonicalHash = 2)
+// LATE: heap 4096 MiB
+// LATE-COUNT-6: launch 4 x 64
+// LATE-NOT: heap
+// THREADS: LaunchCount = 6
+// THREADS: Traffic = 2 8 192 0 1536 0
