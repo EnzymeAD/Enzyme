@@ -154,34 +154,34 @@
 %struct.Gradients = type { double, double }
 define double @test_maxnum_zero(double %x) {
 entry:
-  %cmp = fcmp nnan ogt double %x, 0.0
-  %result = select nsz i1 %cmp, double %x, double 0.0
+  %cmp = fcmp nnan nsz ogt double %x, 0.0
+  %result = select nnan nsz i1 %cmp, double %x, double 0.0
   ret double %result
 }
 define double @test_maxnum_zero_reversed(double %x) {
 entry:
-  %cmp = fcmp nnan olt double %x, 0.0
-  %result = select nsz i1 %cmp, double 0.0, double %x
+  %cmp = fcmp nnan nsz olt double %x, 0.0
+  %result = select nnan nsz i1 %cmp, double 0.0, double %x
   ret double %result
 }
 define double @test_maxnum_general(double %x, double %y) {
 entry:
-  %cmp = fcmp nnan ogt double %x, %y
-  %result = select nsz i1 %cmp, double %x, double %y
+  %cmp = fcmp nnan nsz ogt double %x, %y
+  %result = select nnan nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_minnum_general(double %x, double %y) {
 entry:
-  %cmp = fcmp nnan olt double %x, %y
-  %result = select nsz i1 %cmp, double %x, double %y
+  %cmp = fcmp nnan nsz olt double %x, %y
+  %result = select nnan nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_combined(double %x, double %y, double %z) {
 entry:
-  %cmp1 = fcmp nnan ogt double %x, 0.0
-  %max_x = select nsz i1 %cmp1, double %x, double 0.0
-  %cmp2 = fcmp nnan olt double %max_x, %y
-  %min_xy = select nsz i1 %cmp2, double %max_x, double %y
+  %cmp1 = fcmp nnan nsz ogt double %x, 0.0
+  %max_x = select nnan nsz i1 %cmp1, double %x, double 0.0
+  %cmp2 = fcmp nnan nsz olt double %max_x, %y
+  %min_xy = select nnan nsz i1 %cmp2, double %max_x, double %y
   %result = fadd fast double %min_xy, %z
   ret double %result
 }
