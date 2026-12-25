@@ -27,10 +27,12 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/PostDominators.h"
@@ -492,26 +494,44 @@ struct InKernelSite {
 };
 } // namespace
 
-// Whether every thread of the block reaches the call of the site exactly once,
-// as the block barriers the raise puts inside the site need: the call
-// post-dominates its kernel's entry and lies in no loop.
+bool reachedOncePerThread(const CallBase &call) {
+  SmallSetVector<const CallBase *, 4> calls;
+  calls.insert(&call);
+  for (size_t i = 0; i < calls.size(); ++i) {
+    const BasicBlock *BB = calls[i]->getParent();
+    Function &F = *const_cast<Function *>(BB->getParent());
+    if (!PostDominatorTree(F).dominates(BB, &F.getEntryBlock()) ||
+        llvm::any_of(successors(BB), [&](const BasicBlock *next) {
+          return isPotentiallyReachable(next, BB);
+        }))
+      return false;
+    if (Target::of(F).isKernel(F))
+      continue;
+    if (F.use_empty())
+      return false;
+    for (const Use &U : F.uses()) {
+      auto *caller = dyn_cast<CallBase>(U.getUser());
+      if (!caller || !caller->isCallee(&U))
+        return false;
+      calls.insert(caller);
+    }
+  }
+  return true;
+}
+
+// Whether every thread of the block reaches the site exactly once, as the block
+// barriers the raise puts inside it need.
 static bool siteReachedByWholeBlock(const Session &S,
                                     const RecognizedMatmul &m) {
   const Function &F = *m.scalarLoop().fma->getFunction();
-  const CallBase *site = siteCallOf(S, F);
-  if (site) {
-    Function &kernel = *const_cast<Function *>(site->getFunction());
-    DominatorTree DT(kernel);
-    LoopInfo LI(DT);
-    PostDominatorTree PDT(kernel);
-    const BasicBlock *BB = site->getParent();
-    if (!LI.getLoopFor(BB) && PDT.dominates(BB, &kernel.getEntryBlock()))
-      return true;
-  }
+  const CallBase *site = siteCallOf(S.get<SiteRecords>(), F);
+  assert(site && "a site is solved for a call");
+  if (reachedOncePerThread(*site))
+    return true;
   if (S.Opts.Diagnostics.Print)
     llvm::errs() << "[poseidon] " << F.getName()
                  << ": not every thread of the block reaches the site in "
-                 << (site ? site->getFunction()->getName() : "its kernel")
+                 << site->getFunction()->getName()
                  << " once, so it has no in-kernel raise\n";
   return false;
 }

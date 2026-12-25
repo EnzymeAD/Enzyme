@@ -122,28 +122,6 @@ static bool onlyCallsItsSite(const Function &wrapper) {
   return llvm::count_if(instructions(wrapper), hasEffect) <= 1;
 }
 
-const CallBase *siteCallOf(const Session &S, const Function &F) {
-  SmallVector<Value *, 8> callerArgs;
-  const Function *kernel = nullptr;
-  for (unsigned i = 0, e = F.arg_size(); i < e; ++i) {
-    Value *v = siteArg(S.get<SiteRecords>(), &F, i);
-    callerArgs.push_back(v);
-    if (auto *A = dyn_cast_or_null<Argument>(v))
-      kernel = A->getParent();
-    else if (auto *I = dyn_cast_or_null<Instruction>(v))
-      kernel = I->getFunction();
-  }
-  if (!kernel)
-    return nullptr;
-  for (const Instruction &I : instructions(*kernel))
-    if (const auto *CB = dyn_cast<CallBase>(&I);
-        CB && llvm::all_of(callerArgs, [&](Value *v) {
-          return !v || llvm::is_contained(CB->args(), v);
-        }))
-      return CB;
-  return nullptr;
-}
-
 Expected<std::optional<GemmBodyNote>>
 libraryCallNote(const Session &S, const RecognizedMatmul &m) {
   Function *F = const_cast<Function *>(anchorOf(m).getFunction());
@@ -166,14 +144,20 @@ libraryCallNote(const Session &S, const RecognizedMatmul &m) {
   };
   // The host replaces or precedes the whole launch of the kernel with the
   // library call, reading every operand and dimension from that launch.
-  const CallBase *site = siteCallOf(S, *F);
-  if (!site)
-    return refuse("the kernel the site is called from is not known");
+  const CallBase *site = siteCallOf(S.get<SiteRecords>(), *F);
+  assert(site && "a site is solved for a call");
   const Function *kernel = site->getFunction();
+  if (!Target::of(*kernel).isKernel(*kernel))
+    return refuse("it is called from " + kernel->getName() +
+                  ", which is not a kernel the host launches");
   if (!onlyCallsItsSite(*kernel))
     return refuse("its kernel " + kernel->getName() +
                   " does more than call this site, and the library call takes "
                   "the place of the whole launch");
+  if (!reachedOncePerThread(*site))
+    return refuse("not every thread of its kernel " + kernel->getName() +
+                  " reaches the site once, and the library call takes the "
+                  "place of the whole launch");
   SmallVector<Value *, 8> callerArgs;
   for (unsigned i = 0, e = F->arg_size(); i < e; ++i)
     callerArgs.push_back(siteArg(S.get<SiteRecords>(), F, i));

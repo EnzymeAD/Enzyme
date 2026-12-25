@@ -28,6 +28,7 @@
 #include <string>
 
 namespace llvm {
+class CallBase;
 class Function;
 class Module;
 class Value;
@@ -40,6 +41,8 @@ namespace poseidon {
 struct SiteClone {
   /// The body the clone was cut from.
   llvm::Function *Origin;
+  /// The call the clone was made for, null once it is redirected.
+  llvm::WeakVH Call;
   /// The caller value of each parameter of the clone, null once the value is
   /// deleted.
   llvm::SmallVector<llvm::WeakTrackingVH, 12> Args;
@@ -101,11 +104,15 @@ struct DemangledFunction {
 /// function.
 std::optional<DemangledFunction> demangleFunction(llvm::StringRef mangled);
 
-/// Records that `clone` was cut from `origin` for a call that passes it
+/// Records that `clone` was cut from `origin` for `call`, which passes it
 /// `primalArgs`.
 void noteSiteClone(SiteRecords &T, llvm::Function *clone,
-                   llvm::Function *origin,
+                   llvm::Function *origin, llvm::CallBase *call,
                    llvm::ArrayRef<llvm::Value *> primalArgs);
+/// The call the site clone `clone` is reached through, or will be once its
+/// site is redirected to it; null if there is none.
+const llvm::CallBase *siteCallOf(const SiteRecords &T,
+                                 const llvm::Function &clone);
 /// The body the site clone `clone` was cut from; null if it was not.
 const llvm::Function *siteOriginOf(const SiteRecords &T,
                                    const llvm::Function &clone);

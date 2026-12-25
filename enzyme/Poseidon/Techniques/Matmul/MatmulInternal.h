@@ -74,9 +74,10 @@ std::optional<llvm::StringRef> reductionLoopShapeRefusal(const llvm::Loop &L);
 void forEachInnermostLoop(llvm::LoopInfo &LI,
                           llvm::function_ref<void(llvm::Loop *)> fn);
 
-/// The call the site clone `F` is reached through, in the kernel that holds the
-/// caller values recorded for it; null when they name no kernel.
-const llvm::CallBase *siteCallOf(const Session &S, const llvm::Function &F);
+/// Whether all threads of a launch reach `call`, once per call of the function
+/// that holds it: it lies on every path through that function and in no cycle,
+/// and so does, up to the kernels, every call of the function.
+bool reachedOncePerThread(const llvm::CallBase &call);
 
 /// The store a library call takes the place of: the first in F into an
 /// argument whose value is the product `m` computes. The call writes the

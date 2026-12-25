@@ -18,6 +18,7 @@
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/Path.h"
@@ -31,10 +32,25 @@ using namespace llvm;
 namespace poseidon {
 
 void noteSiteClone(SiteRecords &T, Function *clone, Function *origin,
-                   ArrayRef<Value *> primalArgs) {
+                   CallBase *call, ArrayRef<Value *> primalArgs) {
   SiteClone &info = T.Clones[clone];
   info.Origin = origin;
+  info.Call = call;
   info.Args.assign(primalArgs.begin(), primalArgs.end());
+}
+
+const CallBase *siteCallOf(const SiteRecords &T, const Function &clone) {
+  auto it = T.Clones.find(&clone);
+  if (it == T.Clones.end())
+    return nullptr;
+  if (const Value *call = it->second.Call)
+    return cast<CallBase>(call);
+  // A joint solve redirects every site before it solves them.
+  for (const User *U : clone.users())
+    if (auto *CB = dyn_cast<CallBase>(U);
+        CB && CB->getCalledOperand() == &clone)
+      return CB;
+  return nullptr;
 }
 
 const Function *siteOriginOf(const SiteRecords &T, const Function &clone) {

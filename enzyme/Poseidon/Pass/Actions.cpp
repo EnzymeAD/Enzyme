@@ -213,7 +213,7 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
     F = canonicalize(*F);
     S.SiteClones.push_back(F);
     setSlotMetadata(*F);
-    noteSiteClone(S.get<SiteRecords>(), F, sourceBody, primalArgs);
+    noteSiteClone(S.get<SiteRecords>(), F, sourceBody, CI, primalArgs);
     S.SiteCalls[F] = CI->getDebugLoc();
 
     // Profile generation recorded nothing for a site without an operation to
