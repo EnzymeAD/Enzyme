@@ -4,7 +4,7 @@
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/product.fpprofile %{p}/masked_a.fpprofile %{p}/masked_c.fpprofile \
 // RUN:   %{p}/skipped.fpprofile %{p}/left_early.fpprofile %{p}/repeated.fpprofile %{p}/unguarded.fpprofile \
-// RUN:   %{p}/shifted.fpprofile %{p}/enabled.fpprofile %{p}/window.fpprofile \
+// RUN:   %{p}/shifted.fpprofile %{p}/enabled.fpprofile %{p}/window.fpprofile %{p}/in_place.fpprofile \
 // RUN:   < %S/../../Inputs/runtime_shape_product/product.fpprofile > /dev/null
 // RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %{p}/conditional.fpprofile
 // RUN: sed s/bc5a8b2e59f94ed2/ed65631f1c96e888/ %{p}/product.fpprofile > %{p}/conditional_half.fpprofile
@@ -164,6 +164,15 @@ KERNEL window(const double *A, const double *B, double *C, int m, int n,
     double s = 0;
     REDUCE(i + k, j * p + k)
     C[i + j * m] += s;
+  }
+}
+
+// CHECK: [poseidon] preprocess_in_place_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the product is stored to one of its operands, and the library call takes no operand it writes
+KERNEL in_place(double *A, const double *B, int m, int n, int p) {
+  COLUMNS ROWS {
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    A[i + j * m] += s;
   }
 }
 

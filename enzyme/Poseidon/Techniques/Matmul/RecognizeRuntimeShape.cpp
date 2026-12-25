@@ -1219,6 +1219,9 @@ analyzeChain(Function &F, ScalarEvolution &SE, const DominatorTree &DT,
   if (!aRef || !bRef || !cRef)
     return refuse("an operand does not root in a parameter of the optimized "
                   "body");
+  if (*cRef == *aRef || *cRef == *bRef)
+    return refuse("the product is stored to one of its operands, and the "
+                  "library call takes no operand it writes");
   note.aParam = aRef->param;
   note.aOffset = aRef->offset;
   note.bParam = bRef->param;

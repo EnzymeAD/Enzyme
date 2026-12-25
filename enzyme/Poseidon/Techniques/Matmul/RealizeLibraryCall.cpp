@@ -65,12 +65,12 @@ std::string runtimeDimString(const RuntimeDim &d) {
   return s;
 }
 
-// Replaces the GEMM result where the epilogue consumes it with a load from the
-// output buffer that the prepended library call fills, so the reduction loop
-// dies. F stores a value that reaches the product to an argument, as it does
-// when its constant-shape note is not standalone.
+// Replaces the product, where the body's other work uses it, with a load from
+// the output that the prepended library call fills, so the reduction loop
+// dies. F's constant-shape note is not standalone.
 static void fissionGemmForLibraryCall(const Options &O, Function &F,
-                                      const RecognizedMatmul &m) {
+                                      const RecognizedMatmul &m,
+                                      const GemmBodyNote &note) {
   StoreInst *cStore = productStore(F, m);
   assert(cStore &&
          "a body with a fused note stores the product to an argument");
@@ -78,8 +78,8 @@ static void fissionGemmForLibraryCall(const Options &O, Function &F,
   Value *resultVal = cStore->getValueOperand();
   Value *outAddr = cStore->getPointerOperand();
   IRBuilder<> B(cStore);
-  LoadInst *loaded =
-      B.CreateLoad(resultVal->getType(), outAddr, "library.gemm");
+  LoadInst *loaded = B.CreateAlignedLoad(resultVal->getType(), outAddr,
+                                         cStore->getAlign(), "library.gemm");
   SmallVector<Use *, 8> repl;
   for (Use &U : resultVal->uses()) {
     User *user = U.getUser();
@@ -93,6 +93,9 @@ static void fissionGemmForLibraryCall(const Options &O, Function &F,
   for (Use *U : repl)
     U->set(loaded);
   cStore->eraseFromParent(); // dispatch already wrote the output buffer
+  // The body did not read its output before.
+  F.setMemoryEffects(F.getMemoryEffects() | MemoryEffects::readOnly());
+  F.removeParamAttr(note.cParam, Attribute::WriteOnly);
   if (O.Diagnostics.Print)
     errs() << "[poseidon] fissioned the product in " << F.getName()
            << ": the epilogue reads the library call's output and the "
@@ -213,7 +216,7 @@ Error applyLibraryCall(Session &S, const RecognizedMatmul &m,
                          "-poseidon-matmul-library-calls for this body");
   M.GemmBodies[F] = {note, v};
   if (!note.standalone)
-    fissionGemmForLibraryCall(S.Opts, *F, m);
+    fissionGemmForLibraryCall(S.Opts, *F, m, note);
   return Error::success();
 }
 

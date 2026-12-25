@@ -65,7 +65,7 @@
 ; DESC-DAG: "_Z9two_storePKdS0_PdS1_ 2 0 1 0 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 
 ; FISSION-LABEL: define {{.*}} @preprocess_two_store_body(
-; FISSION-SAME: ptr {{.*}}, ptr {{.*}}, ptr {{.*}}[[C:%.+]], ptr {{.*}}[[D:%.+]])
+; FISSION-SAME: ptr {{.*}}, ptr {{.*}}, ptr noundef captures(none) [[C:%.+]], ptr {{.*}}[[D:%.+]])
 ; FISSION: [[CADDR:%.+]] = getelementptr inbounds nuw [8 x i8], ptr [[C]]
 ; FISSION-NEXT: [[PRODUCT:%.+]] = load double, ptr [[CADDR]]
 ; FISSION-NEXT: [[DADDR:%.+]] = getelementptr inbounds nuw [8 x i8], ptr [[D]]

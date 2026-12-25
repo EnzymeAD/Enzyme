@@ -5,8 +5,10 @@
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile %{p}/skipped.fpprofile \
-// RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/window.fpprofile %{p}/wide_fused.fpprofile %{p}/product.fpprofile \
+// RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/window.fpprofile %{p}/wide_fused.fpprofile \
+// RUN:   %{p}/zeroed.fpprofile %{p}/prepared.fpprofile %{p}/early_use.fpprofile %{p}/in_place.fpprofile %{p}/copied.fpprofile %{p}/product.fpprofile \
 // RUN:   < %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > /dev/null
+// RUN: sed s/fea337c617ef94c9/3dbda39071c979e6/ %{p}/product.fpprofile > %{p}/other_sum.fpprofile
 // RUN: %{cc} -DTAU=1e-12 -DLIBRARY -mllvm -poseidon-cache=%t/lib 2>&1 | FileCheck --check-prefixes=CHECK,LIB --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -DTAU=1e-6 -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-cache=%t/raise 2>&1 | FileCheck --implicit-check-not='Applying solution for matmul' %s
 
@@ -122,7 +124,67 @@ KERNEL wide_fused(const double *A, const double *B, double *C, double *D) {
   D[row + col * 16] = s;
 }
 
+// The kernel of a body with other work runs after the library call, where the
+// zeros would replace the product.
+// LIB: [poseidon] preprocess_zeroed_poseidon_body: before it stores the product, the body may read C or write A, B or C, and the library call comes before all of the body's other work
+KERNEL zeroed(const double *A, const double *B, double *C) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  C[row * 16 + col] = 0;
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// The call would multiply the A of before the launch.
+// LIB: [poseidon] preprocess_prepared_poseidon_body: before it stores the product, the body may read C or write A, B or C, and the library call comes before all of the body's other work
+KERNEL prepared(double *A, const double *B, double *C, const double *X) {
+  const int row = TID(y), col = TID(x);
+  A[row * 16 + col] = X[row * 16 + col];
+  __syncthreads();
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// C gets the sum of A's row, and the product is only added up in D.
+// LIB: [poseidon] preprocess_other_sum_poseidon_body: no store writes the product itself through a pointer parameter
+KERNEL other_sum(const double *A, const double *B, double *C, double *D) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  double sum = 0;
+  PRODUCT(row * 16 + k, k * 16 + col), sum += A[row * 16 + k];
+  __atomic_fetch_add(D, s, __ATOMIC_RELAXED);
+  C[row * 16 + col] = sum;
+}
+
+// D gets the product's high word before C has the product.
+// LIB: [poseidon] preprocess_early_use_poseidon_body: the body uses the product before it stores it to C, from where the kernel that does the body's other work reads it back
+KERNEL early_use(const double *A, const double *B, double *C, int *D) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT(row * 16 + k, k * 16 + col);
+  D[row * 16 + col] = __builtin_bit_cast(long, s) >> 32;
+  C[row * 16 + col] = s;
+}
+
+// LIB: [poseidon] preprocess_in_place_poseidon_body: the product is stored to one of its operands, and the library call takes no operand it writes
+KERNEL in_place(double *A, const double *B) {
+  const int row = TID(y), col = TID(x);
+  PRODUCT(row * 16 + k, k * 16 + col);
+  __syncthreads();
+  A[row * 16 + col] = s;
+}
+
+// Work before the product that has nothing to do with it stays in the kernel.
+// LIB: [poseidon] fissioned the product in preprocess_copied_poseidon_body
+KERNEL copied(const double *A, const double *B, double *C, const double *X,
+              double *D, double *E) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  D[row * 16 + col] = X[row * 16 + col];
+  __syncthreads();
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+  E[row * 16 + col] = s;
+}
+
 // The product itself is one.
+// LIB: [poseidon] wrote descriptor for copied: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (fused)
 // LIB: [poseidon] wrote descriptor for product: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 KERNEL product(const double *A, const double *B, double *C) {
   const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);

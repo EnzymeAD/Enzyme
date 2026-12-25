@@ -24,12 +24,14 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
@@ -38,6 +40,8 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsNVPTX.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
@@ -511,7 +515,8 @@ StoreInst *productStore(Function &F, const RecognizedMatmul &m) {
   DominatorTree DT(F);
   for (Instruction &I : instructions(F))
     if (auto *S = dyn_cast<StoreInst>(&I);
-        S && tracePointerRoot(S->getPointerOperand()).param >= 0 &&
+        S && S->isSimple() &&
+        tracePointerRoot(S->getPointerOperand()).param >= 0 &&
         holdsValue(S->getValueOperand(), m.scalarLoop().fma, DT))
       return S;
   return nullptr;
@@ -532,6 +537,53 @@ constantOutputExtents(const RecognizedMatmul &m, const ThreadIndexBounds &guard,
   if (guard.ub[axM] && guard.ub[axN])
     return OutputExtents{(unsigned)guard.ub[axM], (unsigned)guard.ub[axN],
                          true};
+  return std::nullopt;
+}
+
+// Why the kernel of a fused body, without the product, cannot run after the
+// library call, which reads A and B and writes C (`operands`: C, A, B). What a
+// thread does once it has stored the product finds memory as that store left
+// it; what it does before may neither read C nor write one of the three.
+static std::optional<StringRef>
+otherWorkRefusal(Function &F, const RecognizedMatmul &m, const StoreInst &store,
+                 const std::array<LaunchRef, 3> &operands,
+                 const DominatorTree &DT) {
+  auto mayBe = [](const Value *ptr, const LaunchRef &operand) {
+    if (LaunchRef root = tracePointerRoot(ptr); root.param >= 0)
+      return root == operand;
+    const Value *object = getUnderlyingObject(ptr, /*MaxLookup=*/0);
+    return !isa<Argument>(object) && !isIdentifiedObject(object);
+  };
+  for (const Instruction &I : instructions(F)) {
+    const auto *L = dyn_cast<LoadInst>(&I);
+    if (L && tracePointerRoot(L->getPointerOperand()) == operands[0])
+      return "the body reads C, which the library call writes before the "
+             "kernel that does the body's other work runs";
+    if (&I == &store || !I.mayReadOrWriteMemory() || DT.dominates(&store, &I))
+      continue;
+    if (const auto *II = dyn_cast<IntrinsicInst>(&I);
+        II &&
+        (II->isAssumeLikeIntrinsic() ||
+         II->getIntrinsicID() == Intrinsic::nvvm_barrier_cta_sync_aligned_all))
+      continue;
+    if (L && L->isSimple() && !mayBe(L->getPointerOperand(), operands[0]))
+      continue;
+    if (const auto *S = dyn_cast<StoreInst>(&I);
+        S && S->isSimple() &&
+        llvm::none_of(operands, [&](const LaunchRef &operand) {
+          return mayBe(S->getPointerOperand(), operand);
+        }))
+      continue;
+    return "before it stores the product, the body may read C or write A, B "
+           "or C, and the library call comes before all of the body's other "
+           "work";
+  }
+  for (const Use &U : store.getValueOperand()->uses())
+    if (U.getUser() != &store &&
+        !m.footprint.count(cast<Instruction>(U.getUser())) &&
+        !DT.dominates(&store, U))
+      return "the body uses the product before it stores it to C, from where "
+             "the kernel that does the body's other work reads it back";
   return std::nullopt;
 }
 
@@ -583,43 +635,16 @@ constantShapeLibraryNote(const Options &O, Function &F,
   if (note.aParam < 0 || note.bParam < 0)
     return refuse("an operand is not read through a pointer parameter");
 
-  int storeCount = 0;
-  StoreInst *lastArgStore = nullptr;
-  for (Instruction &I : instructions(F))
-    if (auto *S = dyn_cast<StoreInst>(&I);
-        S && tracePointerRoot(S->getPointerOperand()).param >= 0) {
-      storeCount++;
-      lastArgStore = S;
-    }
   StoreInst *cStore = productStore(F, m);
-  // A fused body's stored value reaches the matmul result only through the
-  // loop's lcssa accumulator, which valueReaches may miss; with exactly one
-  // argument-rooted store, that store is the C store.
-  if (!cStore && storeCount == 1)
-    cStore = lastArgStore;
   if (!cStore)
-    return refuse("no store of the product into a pointer parameter");
+    return refuse("no store writes the product itself through a pointer "
+                  "parameter");
   LaunchRef cRoot = tracePointerRoot(cStore->getPointerOperand());
   note.cParam = cRoot.param;
   note.cOffset = cRoot.offset;
-  if (note.cParam < 0)
-    return refuse("the product is not stored through a pointer parameter");
-
-  // Library call supports only a pure GEMM body: a self-overwriting library
-  // dispatch cannot represent a fused epilogue that may read its own output, so
-  // the stored value (modulo lcssa) must be an instruction inside the loop.
-  {
-    const Value *sv = cStore->getValueOperand();
-    while (const auto *phi = dyn_cast<PHINode>(sv)) {
-      if (phi->getNumIncomingValues() != 1)
-        break;
-      sv = phi->getIncomingValue(0);
-    }
-    const auto *svI = dyn_cast<Instruction>(sv);
-    if (!svI || !h.blocks.count(svI->getParent()))
-      return refuse("the value stored to C is not the product alone but an "
-                    "expression of it computed after the loop");
-  }
+  if (cRoot == aRoot || cRoot == bRoot)
+    return refuse("the product is stored to one of its operands, and the "
+                  "library call takes no operand it writes");
 
   DominatorTree DT(F);
   PostDominatorTree PDT(F);
@@ -761,14 +786,10 @@ constantShapeLibraryNote(const Options &O, Function &F,
     return refuse("a launch may have more columns than a row of B has "
                   "elements, and the kernel that does the body's other work "
                   "cannot run in place of the library call");
-  // The kept launch runs after the call has written C, so it may not read C.
-  if (!note.standalone && llvm::any_of(instructions(F), [&](Instruction &I) {
-        auto *L = dyn_cast<LoadInst>(&I);
-        return L &&
-               tracePointerRoot(L->getPointerOperand()).param == note.cParam;
-      }))
-    return refuse("the body reads C, which the library call writes before "
-                  "the kernel that does the body's other work runs");
+  if (!note.standalone)
+    if (std::optional<StringRef> why = otherWorkRefusal(
+            F, m, *cStore, /*operands=*/{cRoot, aRoot, bRoot}, DT))
+      return refuse(*why);
   return note;
 }
 
