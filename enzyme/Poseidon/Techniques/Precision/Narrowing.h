@@ -28,12 +28,6 @@ class Session;
 struct Options;
 struct Subgraph;
 
-/// The formats narrowSharedStaging gives a buffer that reaches the site as a
-/// parameter. The emitted site takes Both; a pricing clone takes one, because
-/// narrowing an expansion's operand buffer to one float zeroes its `lo`
-/// component and prices the expansion as free.
-enum class ParamNarrowing { Both, FP32, Pairs };
-
 /// Narrows each shared buffer of F after a precision change: to FP32 if every
 /// reader of a staged value rounds it to FP32 or compares it against zero, to
 /// df64 pairs if every one splits it into a pair or compares it against zero. A
@@ -41,8 +35,7 @@ enum class ParamNarrowing { Both, FP32, Pairs };
 /// way the narrowing does not rewrite, stays as it is. `Proxy` is the function
 /// the site arguments were recorded against: F at materialization, the site
 /// function when pricing a clone.
-void narrowSharedStaging(Session &S, llvm::Function &F, llvm::Function &Proxy,
-                         ParamNarrowing param);
+void narrowSharedStaging(Session &S, llvm::Function &F, llvm::Function &Proxy);
 
 /// Under -poseidon-subgraph-merge-staging, merges every group of the
 /// subgraphs of F that touch a common staging buffer (a pointer argument or an

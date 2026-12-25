@@ -317,8 +317,6 @@ struct StagedAccess {
   SmallVector<StoreInst *> stores;
   // The copies of whole slots into the buffer, struct assignments as written.
   SmallVector<MemCpyInst *> tileCopies;
-  // Whether the site binds a parameter of F to the buffer.
-  bool viaParam = false;
 };
 
 } // namespace
@@ -445,7 +443,6 @@ static std::optional<StagedAccess> collectStaged(const Session &S, Function &F,
     }
     roots.push_back(&A);
   }
-  acc.viaParam = !roots.empty();
   for (Instruction *I : usersIn(F, G)) {
     if (!isa<AddrSpaceCastInst>(I)) {
       leftAlone(S.Opts,
@@ -485,8 +482,7 @@ static void rewriteStaged(StagedAccess &acc, bool ds) {
       GEP->eraseFromParent();
 }
 
-void narrowSharedStaging(Session &S, Function &F, Function &Proxy,
-                         ParamNarrowing param) {
+void narrowSharedStaging(Session &S, Function &F, Function &Proxy) {
   const Options &O = S.Opts;
   const Target &target = Target::of(*F.getParent());
   std::optional<SiteLaunch> launch;
@@ -510,8 +506,7 @@ void narrowSharedStaging(Session &S, Function &F, Function &Proxy,
                                           /*RemoveDeadConstants=*/false);
     for (bool ds : {false, true}) {
       std::optional<StagedAccess> acc = collectStaged(S, F, Proxy, G, ds);
-      if (!acc || (acc->viaParam && param == (ds ? ParamNarrowing::FP32
-                                                 : ParamNarrowing::Pairs)))
+      if (!acc)
         continue;
       rewriteStaged(*acc, ds);
       if (O.Diagnostics.Print)

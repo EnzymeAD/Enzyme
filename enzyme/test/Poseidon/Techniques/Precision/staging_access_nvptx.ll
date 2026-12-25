@@ -1,7 +1,7 @@
 ; DEFINE: %{opt} = %opt %t/kernels.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
 ; DEFINE:   -poseidon-kernels=.* -poseidon-profile-use=%t/prof -poseidon-early-prune \
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true \
-; DEFINE:   -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false \
+; DEFINE:   -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-print -S
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: cp %t/two_ops %t/prof/offset.fpprofile
@@ -12,10 +12,11 @@
 ; RUN: cp %t/two_ops %t/prof/ordered.fpprofile
 ; RUN: cp %t/two_ops %t/prof/compared.fpprofile
 ; RUN: cp %t/two_ops %t/prof/twice_body.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,compared:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: %{opt} -poseidon-precision-tier-step=100 -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,compared:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
-; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2,compared:P0_2 -o %t/ds.ll 2> %t/ds.log
+; RUN: %{opt} -poseidon-precision-tier-step=100 -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2,compared:P0_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
+; RUN: %{opt} -poseidon-precision-tier-step=50 -poseidon-cache=%t/mixed -poseidon-tau=1e-3 -o /dev/null 2>&1 | FileCheck --check-prefix=MIXED %s
 
 ; Kernels that stage values through a __shared__ buffer, each reaching it in
 ; another way. Hand-written IR and profiles of one launch <<<1, 4>>>.
@@ -91,6 +92,11 @@
 ; F32: store float {{%[0-9]+}}, ptr [[SLOT]], align 4
 ; F32: [[OTHER:%[a-z0-9]+]] = getelementptr {{.*}}[4 x i8], ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), i64
 ; F32-NEXT: load float, ptr [[OTHER]], align 4
+; The buffer narrows to FP32 in the price too when its reader is FP32 and the
+; other operation is not.
+; MIXED-LABEL: [poseidon] Optimizing preprocess_both_body
+; MIXED: -1.456000e+03{{[[:space:]]+}}All Expansion2(50%) + FP32(50%)
+; MIXED-LABEL: [poseidon] Optimizing
 
 ; part: the site is passed the buffer and the buffer's second half. What it
 ; reaches through the second is not found from the first, so nothing narrows.

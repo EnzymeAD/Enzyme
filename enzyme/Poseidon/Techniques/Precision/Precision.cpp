@@ -639,11 +639,9 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
   // The clone gets the materializer's carried-PHI elimination, so the df64
   // restore is not billed per iteration.
   SmallVector<Value *, 32> expandedComponents;
-  bool ptHasExpansion = false, wantsPairs = false;
-  for (FormatChange &ch : pt.changes) {
-    ptHasExpansion |= expansionComponents(ch.newType) != 0;
-    wantsPairs |= ch.newType == NumberFormat::Expansion2;
-  }
+  const bool ptHasExpansion = any_of(pt.changes, [](const FormatChange &ch) {
+    return expansionComponents(ch.newType) != 0;
+  });
   pt.apply(O, subgraph, &VMap, /*graph=*/nullptr, &expandedComponents);
   // An Expansion2 change that converts nothing (unsupported instructions)
   // leaves no components, and the untouched FP64 outputs are still the right
@@ -652,15 +650,12 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
 
   // Run the materializer's cleanups, so that the price charges only the casts
   // the materializer emits. FClone has no call sites, so F, whose arguments are
-  // FClone's, supplies the parameter-to-global mapping. A df64 candidate wants
-  // the pair layout and any other the halved one, so one parameter arm runs.
-  const ParamNarrowing paramArm =
-      wantsPairs ? ParamNarrowing::Pairs : ParamNarrowing::FP32;
-  // The df64 narrowing turns a staged load's split, some of whose halves are
-  // components, into a pair load: the components follow it through handles.
+  // FClone's, supplies the parameter-to-global mapping. The df64 narrowing
+  // turns a staged load's split, some of whose halves are components, into a
+  // pair load: the components follow it through handles.
   SmallVector<WeakTrackingVH, 32> componentHandles(expandedComponents.begin(),
                                                    expandedComponents.end());
-  narrowSharedStaging(S, *FClone, F, paramArm);
+  narrowSharedStaging(S, *FClone, F);
   expandedComponents.clear();
   for (Value *L : componentHandles)
     if (L)
@@ -1877,7 +1872,7 @@ public:
   /// changes of every unit are in: a buffer narrows only once all its readers
   /// did.
   void siteApplied(Session &S, Function &F) const override {
-    narrowSharedStaging(S, F, F, ParamNarrowing::Both);
+    narrowSharedStaging(S, F, F);
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
     demoteFPCastPHIs(F);
