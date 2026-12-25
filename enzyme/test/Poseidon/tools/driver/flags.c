@@ -35,6 +35,8 @@
 // RUN: %{echo} -poseidon-profile-generate %{hip} -### %s -o %t.o 2>&1 | FileCheck --check-prefix=HIPGEN %s
 // RUN: mkdir -p %t.hippath && env HIP_PATH=%t.hippath %{echo} -poseidon-profile-use %{hip} -### %s -o %t.o 2>&1 | FileCheck --check-prefix=HIPPATH %s
 // RUN: mkdir -p %t.rocmpath && env ROCM_PATH=%t.rocmpath %{echo} -poseidon-profile-use -x hip --offload-arch=gfx942 -nogpuinc --target=x86_64-unknown-linux-gnu -nogpulib -### %s -o %t.o 2>&1 | FileCheck --check-prefix=ROCMPATH %s
+// The printed command is one a shell takes back.
+// RUN: %{echo} '-DQUOTED="a b"' -fsyntax-only -x c %s 2>&1 | FileCheck --check-prefix=QUOTED %s
 // What clang prints for -###, -v, --version and -print-* comes once.
 // RUN: %poseidon_clang -### -c %s -o %t.o 2>&1 | grep -c 'clang version' | FileCheck --check-prefix=ONCE %s
 // RUN: %poseidon_clang --version | grep -c 'clang version' | FileCheck --check-prefix=ONCE %s
@@ -156,6 +158,8 @@ int main(void) { return 0; }
 // XCLANG-SAME: -### -o {{[^ ]+}}{{ ?$}}
 
 // OBJCUDA: clang++ {{.*}}.link.o -### -o {{[^ ]+}} -L{{[^ ]+}}/lib64 -Wl,--push-state,--as-needed -lcudart -Wl,--pop-state{{ ?$}}
+
+// QUOTED: clang{{.*}} "-DQUOTED=\"a b\"" -fsyntax-only
 
 // ONCE: {{^}}1{{$}}
 

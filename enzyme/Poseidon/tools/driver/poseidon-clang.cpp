@@ -628,8 +628,10 @@ int main(int argc, char **argv) {
   }
 
   if (sys::Process::GetEnv("POSEIDON_ECHO")) {
-    for (const std::string &A : Cmd)
-      errs() << A << ' ';
+    for (const std::string &A : Cmd) {
+      sys::printArg(errs(), A, /*Quote=*/false);
+      errs() << ' ';
+    }
     errs() << '\n';
   }
   return runClang(Prog, Cmd);
