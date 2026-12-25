@@ -79,8 +79,8 @@ public:
 };
 } // namespace
 
-// The stack objects the calls in flight on this thread were passed, innermost
-// last.
+// The stack objects that functions in flight on this thread pass to calls,
+// innermost last.
 static __thread Array<Extent> stackArrays
     __attribute__((tls_model("initial-exec")));
 
@@ -255,14 +255,27 @@ struct HostShadowOps {
 };
 } // namespace
 
-extern "C" void POSEIDON_STACK_PUSH(void *base, uint64_t bytes) {
+// A function that passes stack objects to calls takes the depth it starts at,
+// pushes each object when its life begins, and pops to that depth when it is
+// left.
+extern "C" uint32_t POSEIDON_STACK_DEPTH() { return stackArrays.size; }
+
+extern "C" void POSEIDON_STACK_PUSH(void *base, uint64_t bytes,
+                                    uint32_t depth) {
+  const Extent object{(uintptr_t)base, (size_t)bytes};
+  // Those of the function whose place on the stack it takes are gone.
+  Extent *kept = std::remove_if(
+      stackArrays.begin() + depth, stackArrays.end(), [&](const Extent &e) {
+        return e.contains(object.base) || object.contains(e.base);
+      });
+  stackArrays.size = kept - stackArrays.begin();
   inRegistry = true;
-  stackArrays.push({(uintptr_t)base, (size_t)bytes});
+  stackArrays.push(object);
   inRegistry = false;
 }
 
-extern "C" void POSEIDON_STACK_POP(uint32_t n) {
-  stackArrays.size -= std::min<size_t>(n, stackArrays.size);
+extern "C" void POSEIDON_STACK_POP(uint32_t depth) {
+  stackArrays.size = std::min<size_t>(depth, stackArrays.size);
 }
 
 extern "C" void POSEIDON_REGISTER_GLOBALS(const void *table, uint64_t n) {

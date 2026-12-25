@@ -8,9 +8,10 @@
 ; RUN: FileCheck --check-prefix=WRITTEN --implicit-check-not=_poseidon_body %s < %t/off.ll
 
 ; poseidon_optimize on a host function makes it a wrapper around its outlined
-; body. Generating, each call is a reverse-mode request whose shadows the
-; runtime finds from each pointer's allocation (stack objects registered per
-; call, globals before main); an FP return is seeded, an FP scalar active.
+; body. Generating, the body is a reverse-mode request whose shadows the runtime
+; finds from each pointer's allocation (stack objects registered as they come
+; to life and dropped wherever their function is left, globals before main); an
+; FP return is seeded, an FP scalar active.
 ; GEN: @table = internal global [4 x double] zeroinitializer
 ; GEN: [[XN:@[^ ]+]] = private unnamed_addr constant [2 x i8] c"x\00"
 ; GEN-NEXT: [[OUTN:@[^ ]+]] = private unnamed_addr constant [4 x i8] c"out\00"
@@ -26,7 +27,24 @@
 ; GEN-NEXT: [[TABLE:@[^ ]+]] = private unnamed_addr constant [1 x { ptr, i64 }] [{ ptr, i64 } { ptr @table, i64 32 }]
 ; GEN-NEXT: @llvm.global_ctors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_scale_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr @poseidon.register_static.preprocess_dot_poseidon_body, ptr null }, { i32, ptr, ptr } { i32 0, ptr [[GLOBALS:@[^ ]+]], ptr null }, { i32, ptr, ptr } { i32 65535, ptr @{{.*}}startProfiler{{.*}}, ptr @__poseidon_metric }]
 
-; GEN-LABEL: define void @scale(ptr %x, ptr %out)
+; GEN-LABEL: define double @caller(ptr %out)
+; GEN-NEXT: [[DEPTH:%.+]] = call i32 @__poseidon_stack_depth()
+; GEN-NEXT: [[BUF:%.+]] = alloca [4 x double]
+; GEN-NEXT: call void @__poseidon_stack_push(ptr [[BUF]], i64 32, i32 [[DEPTH]])
+; GEN-NEXT: invoke void @scale(ptr [[BUF]], ptr %out)
+; GEN-NEXT: unwind label %[[LEFT:.+]]
+; GEN: invoke void @scale(ptr @table, ptr %out)
+; GEN-NEXT: unwind label %[[LEFT]]
+; GEN: [[D:%.+]] = invoke double @dot(ptr [[BUF]], double 2.000000e+00, i32 4)
+; GEN-NEXT: unwind label %[[LEFT]]
+; GEN: call void @__poseidon_stack_pop(i32 [[DEPTH]])
+; GEN-NEXT: ret double [[D]]
+; GEN: [[LEFT]]:
+; GEN-NEXT: [[PAD:%.+]] = landingpad { ptr, i32 }
+; GEN-NEXT: cleanup
+; GEN-NEXT: call void @__poseidon_stack_pop(i32 [[DEPTH]])
+; GEN-NEXT: resume { ptr, i32 } [[PAD]]
+; GEN-LABEL: define internal void @scale_poseidon_body(ptr %x, ptr %out)
 ; GEN: call void @__poseidon_host_shadows(ptr [[SCN]], i32 0, i32 2, ptr {{%.+}}, ptr [[SCP]], ptr [[SCW]], ptr [[SCNAMES]], ptr [[SHADOWS:%.+]])
 ; GEN: [[S0:%.+]] = getelementptr {{.*}}ptr [[SHADOWS]], {{i64 0|i32 0, i32 0}}
 ; GEN: [[DX:%.+]] = load ptr, ptr [[S0]]
@@ -34,21 +52,12 @@
 ; GEN: [[DOUT:%.+]] = load ptr, ptr [[S1]]
 ; GEN: call void @diffepreprocess_scale_poseidon_body(ptr %x, ptr [[DX]], ptr %out, ptr [[DOUT]])
 ; GEN-NEXT: ret void
-; GEN-LABEL: define double @dot(ptr %x, double %s, i32 %n)
+; GEN-LABEL: define internal double @dot_poseidon_body(ptr %x, double %s, i32 %n)
 ; GEN: call void @__poseidon_host_shadows(ptr [[DN]], i32 1, i32 1, ptr {{%.+}}, ptr [[DP]], ptr [[DW]], ptr [[DNAMES]], ptr {{%.+}})
 ; GEN: [[DX:%.+]] = load ptr,
 ; GEN: [[R:%.+]] = call {{.*}} @diffepreprocess_dot_poseidon_body(ptr %x, ptr [[DX]], double %s, i32 %n, double 1.000000e+00)
 ; GEN: [[P:%.+]] = extractvalue { double, double } [[R]], 0
 ; GEN-NEXT: ret double [[P]]
-; GEN-LABEL: define double @caller(ptr %out)
-; GEN: [[BUF:%.+]] = alloca [4 x double]
-; GEN-NEXT: call void @__poseidon_stack_push(ptr [[BUF]], i64 32)
-; GEN-NEXT: call void @scale(ptr [[BUF]], ptr %out)
-; GEN-NEXT: call void @__poseidon_stack_pop(i32 1)
-; GEN-NEXT: call void @scale(ptr @table, ptr %out)
-; GEN-NEXT: call void @__poseidon_stack_push(ptr [[BUF]], i64 32)
-; GEN-NEXT: call double @dot(ptr [[BUF]], double 2.000000e+00, i32 4)
-; GEN-NEXT: call void @__poseidon_stack_pop(i32 1)
 ; GEN: define internal void [[GLOBALS]]()
 ; GEN-NEXT: entry:
 ; GEN-NEXT: call void @__poseidon_register_globals(ptr [[TABLE]], i64 1)

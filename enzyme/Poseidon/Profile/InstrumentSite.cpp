@@ -52,6 +52,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/EscapeEnumerator.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
@@ -687,80 +688,87 @@ static std::string paramName(Function &B, Argument &A) {
   return "";
 }
 
-/// Registers, for the duration of `CB`, the extent of every stack object a
-/// pointer argument points into: the runtime has no other way to size one.
-/// Returns how many it pushed.
-static unsigned pushStackArrays(CallBase &CB, IRBuilder<> &B) {
-  Module &M = *CB.getModule();
+/// The stack objects of `F` that a call in it is passed; a site may be reached
+/// through any call.
+static SmallSetVector<AllocaInst *, 8> passedStackObjects(Function &F) {
+  SmallSetVector<AllocaInst *, 8> objects;
+  for (Instruction &I : instructions(F)) {
+    auto *CB = dyn_cast<CallBase>(&I);
+    if (!CB || isa<IntrinsicInst>(CB) || CB->isInlineAsm())
+      continue;
+    if (Function *callee = CB->getCalledFunction()) {
+      StringRef name = callee->getName();
+      if (name.starts_with("__poseidon") || name.starts_with("poseidon") ||
+          name.starts_with("__enzyme"))
+        continue;
+    }
+    for (Value *arg : CB->args())
+      if (arg->getType()->isPointerTy())
+        if (auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(arg)))
+          objects.insert(AI);
+  }
+  return objects;
+}
+
+/// Tells the runtime, which cannot size a stack object itself, of each of
+/// `objects` where its life begins, and drops them wherever `F` is left, by an
+/// exception too.
+static void registerStackObjects(Function &F, ArrayRef<AllocaInst *> objects) {
+  Module &M = *F.getParent();
   const DataLayout &DL = M.getDataLayout();
-  FunctionCallee push = M.getOrInsertFunction(
-      POSEIDON_ENTRY_NAME(POSEIDON_STACK_PUSH),
-      FunctionType::get(B.getVoidTy(), {B.getPtrTy(), B.getInt64Ty()}, false));
-  SmallPtrSet<AllocaInst *, 4> seen;
-  unsigned n = 0;
-  for (Value *arg : CB.args()) {
-    if (!arg->getType()->isPointerTy())
-      continue;
-    auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(arg));
-    if (!AI || !seen.insert(AI).second)
-      continue;
-    Value *bytes =
-        B.CreateMul(B.CreateZExtOrTrunc(AI->getArraySize(), B.getInt64Ty()),
-                    B.getInt64(DL.getTypeAllocSize(AI->getAllocatedType())));
-    B.CreateCall(push, {AI, bytes});
-    ++n;
+  LLVMContext &C = M.getContext();
+  Type *Void = Type::getVoidTy(C), *I32 = Type::getInt32Ty(C),
+       *I64 = Type::getInt64Ty(C);
+  auto entry = [&](StringRef name, Type *ret, ArrayRef<Type *> params) {
+    FunctionCallee hook =
+        getProfilerHook(M, name, FunctionType::get(ret, params, false));
+    cast<Function>(hook.getCallee())->setDoesNotThrow();
+    return hook;
+  };
+  FunctionCallee depthOf =
+      entry(POSEIDON_ENTRY_NAME(POSEIDON_STACK_DEPTH), I32, {});
+  FunctionCallee push = entry(POSEIDON_ENTRY_NAME(POSEIDON_STACK_PUSH), Void,
+                              {getInt8PtrTy(C), I64, I32});
+  FunctionCallee pop =
+      entry(POSEIDON_ENTRY_NAME(POSEIDON_STACK_POP), Void, I32);
+
+  BasicBlock &top = F.getEntryBlock();
+  CallInst *depth =
+      IRBuilder<>(&*top.getFirstInsertionPt()).CreateCall(depthOf);
+  for (AllocaInst *AI : objects) {
+    // An object of an inner scope begins its life each time that is entered.
+    SmallVector<Instruction *, 2> births;
+    for (User *U : AI->users())
+      if (auto *II = dyn_cast<IntrinsicInst>(U);
+          II && II->getIntrinsicID() == Intrinsic::lifetime_start)
+        births.push_back(II);
+    if (births.empty())
+      births.push_back(AI);
+    for (Instruction *birth : births) {
+      IRBuilder<> B(birth->getNextNode());
+      Value *bytes =
+          B.CreateMul(B.CreateZExtOrTrunc(AI->getArraySize(), I64),
+                      B.getInt64(DL.getTypeAllocSize(AI->getAllocatedType())));
+      B.CreateCall(push, {AI, bytes, depth});
+    }
   }
-  return n;
+  EscapeEnumerator exits(F, "poseidon.stack.pop");
+  while (IRBuilder<> *B = exits.Next())
+    B->CreateCall(pop, depth);
 }
 
-static void popStackArrays(CallBase &CB, unsigned n) {
-  if (!n)
-    return;
-  Module &M = *CB.getModule();
-  Instruction *at = CB.getNextNode();
-  if (auto *II = dyn_cast<InvokeInst>(&CB)) {
-    BasicBlock *normal = II->getNormalDest();
-    BasicBlock *mid = BasicBlock::Create(M.getContext(), "poseidon.stack.pop",
-                                         CB.getFunction(), normal);
-    at = IRBuilder<>(mid).CreateBr(normal);
-    normal->replacePhiUsesWith(II->getParent(), mid);
-    II->setNormalDest(mid);
-  }
-  IRBuilder<> B(at);
-  FunctionCallee pop = M.getOrInsertFunction(
-      POSEIDON_ENTRY_NAME(POSEIDON_STACK_POP),
-      FunctionType::get(B.getVoidTy(), {B.getInt32Ty()}, false));
-  B.CreateCall(pop, {B.getInt32(n)});
-}
-
-/// Every call in this module that passes a stack object to someone else; a
-/// site may be reached through any of them.
 void registerStackArrays(Session &S, Module &M) {
   SmallPtrSet<Function *, 8> clones;
   for (WeakVH &handle : S.SiteClones)
     if (auto *F = dyn_cast_or_null<Function>(handle))
       clones.insert(F);
-  SmallVector<CallBase *, 16> todo;
   for (Function &F : M) {
-    if (F.isDeclaration() || clones.count(&F))
+    // The objects of a coroutine move to a frame on the heap.
+    if (F.isDeclaration() || clones.count(&F) || F.isPresplitCoroutine())
       continue;
-    for (Instruction &I : instructions(F)) {
-      auto *CB = dyn_cast<CallBase>(&I);
-      if (!CB || isa<IntrinsicInst>(CB) || isa<CallBrInst>(CB) ||
-          CB->isInlineAsm() || CB->isMustTailCall())
-        continue;
-      if (Function *callee = CB->getCalledFunction()) {
-        StringRef name = callee->getName();
-        if (name.starts_with("__poseidon") || name.starts_with("poseidon") ||
-            name.starts_with("__enzyme"))
-          continue;
-      }
-      todo.push_back(CB);
-    }
-  }
-  for (CallBase *CB : todo) {
-    IRBuilder<> B(CB);
-    popStackArrays(*CB, pushStackArrays(*CB, B));
+    const SmallSetVector<AllocaInst *, 8> objects = passedStackObjects(F);
+    if (!objects.empty())
+      registerStackObjects(F, objects.getArrayRef());
   }
 }
 
@@ -810,27 +818,34 @@ struct HostSiteData {
 
 } // namespace
 
-/// One call of a host site's body becomes the reverse-mode request over the
+/// Makes the body `F` of a host site the reverse-mode request over its
 /// instrumented clone: the runtime finds the allocation each pointer argument
 /// points into and hands back its shadow, and a floating-point return is seeded
-/// by the request itself.
-static void emitProfiledHostCall(CallBase *CI, const HostSiteData &D) {
-  Module &M = *CI->getModule();
+/// by the request itself. The request stands in a function of its own because
+/// Enzyme lets no handler catch what it throws.
+static void emitProfiledHostBody(Function &F, const HostSiteData &D) {
+  Module &M = *F.getParent();
   LLVMContext &C = M.getContext();
   Type *PtrTy = getInt8PtrTy(C);
   const unsigned nptr = D.ptrParams.size();
   ArrayType *arrTy = ArrayType::get(PtrTy, nptr);
 
-  IRBuilder<> B(CI);
-  unsigned pushed = pushStackArrays(*CI, B);
+  // The parameter attributes describe the body's accesses, not the request's.
+  F.deleteBody();
+  F.setLinkage(GlobalValue::InternalLinkage);
+  F.setAttributes(AttributeList::get(C, F.getAttributes().getFnAttrs(),
+                                     AttributeSet(), {}));
+  F.setMemoryEffects(MemoryEffects::unknown());
+  for (CallBase *CB : callsOf(F))
+    CB->setAttributes(AttributeList());
+
+  IRBuilder<> B(BasicBlock::Create(C, "entry", &F));
   Value *shadows = nullptr;
   if (nptr) {
-    IRBuilder<> entry(
-        &*CI->getFunction()->getEntryBlock().getFirstInsertionPt());
-    Value *ptrs = entry.CreateAlloca(arrTy, nullptr, "poseidon.ptrs");
-    shadows = entry.CreateAlloca(arrTy, nullptr, "poseidon.shadows");
+    Value *ptrs = B.CreateAlloca(arrTy, nullptr, "poseidon.ptrs");
+    shadows = B.CreateAlloca(arrTy, nullptr, "poseidon.shadows");
     for (unsigned k = 0; k < nptr; ++k)
-      B.CreateStore(CI->getArgOperand(D.ptrParams[k]),
+      B.CreateStore(F.getArg(D.ptrParams[k]),
                     B.CreateConstInBoundsGEP2_32(arrTy, ptrs, 0, k));
     FunctionCallee request = M.getOrInsertFunction(
         POSEIDON_ENTRY_NAME(POSEIDON_HOST_SHADOWS),
@@ -843,31 +858,32 @@ static void emitProfiledHostCall(CallBase *CI, const HostSiteData &D) {
   }
 
   SmallVector<Value *, 32> args{D.clone};
-  if (!CI->getType()->isVoidTy())
+  if (!F.getReturnType()->isVoidTy())
     args.push_back(activityArg(C, "enzyme_primal_return"));
   unsigned k = 0;
-  for (Argument &A : D.clone->args()) {
-    Value *a = CI->getArgOperand(A.getArgNo());
+  for (Argument &A : F.args()) {
     if (A.getType()->isPointerTy()) {
       args.push_back(activityArg(C, "enzyme_dup"));
-      args.push_back(a);
+      args.push_back(&A);
       args.push_back(B.CreateLoad(
           PtrTy, B.CreateConstInBoundsGEP2_32(arrTy, shadows, 0, k++)));
     } else {
       args.push_back(activityArg(
           C, A.getType()->isFloatingPointTy() ? "enzyme_out" : "enzyme_const"));
-      args.push_back(a);
+      args.push_back(&A);
     }
   }
-  CallInst *adCall = emitAutodiffRequest(B, CI->getType(), args);
-  popStackArrays(*replaceByRequest(CI, adCall), pushed);
+  CallInst *result = emitAutodiffRequest(B, F.getReturnType(), args);
+  if (F.getReturnType()->isVoidTy())
+    B.CreateRetVoid();
+  else
+    B.CreateRet(result);
 }
 
 static bool profileHostBody(Session &S, Function &B, unsigned &nextSiteId) {
   Module &M = *B.getParent();
   LLVMContext &C = M.getContext();
   releaseHostBody(B);
-  SmallVector<CallBase *, 4> calls = callsOf(B);
   Function *clone = instrumentedClone(S, B, nextSiteId);
   if (!clone) {
     markOutlineTransparent(&B);
@@ -895,8 +911,7 @@ static bool profileHostBody(Session &S, Function &B, unsigned &nextSiteId) {
     D.paramNames = constantArray(M, getInt8PtrTy(C), names);
   }
 
-  for (CallBase *CB : calls)
-    emitProfiledHostCall(CB, D);
+  emitProfiledHostBody(B, D);
 
   if (!S.Opts.Diagnostics.Print)
     return true;
@@ -907,7 +922,7 @@ static bool profileHostBody(Session &S, Function &B, unsigned &nextSiteId) {
       errs() << ' ' << p;
   if (!B.getReturnType()->isVoidTy())
     errs() << " return";
-  errs() << ", " << calls.size() << " call(s)\n";
+  errs() << ", " << callsOf(B).size() << " call(s)\n";
   return true;
 }
 

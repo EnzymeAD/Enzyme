@@ -56,6 +56,7 @@
 // under its macro, and the pass spells it POSEIDON_ENTRY_NAME(<macro>).
 #define POSEIDON_ENTRY_QUOTE(x) #x
 #define POSEIDON_ENTRY_NAME(x) POSEIDON_ENTRY_QUOTE(x)
+#define POSEIDON_STACK_DEPTH __poseidon_stack_depth
 #define POSEIDON_STACK_PUSH __poseidon_stack_push
 #define POSEIDON_STACK_POP __poseidon_stack_pop
 #define POSEIDON_REGISTER_GLOBALS __poseidon_register_globals
