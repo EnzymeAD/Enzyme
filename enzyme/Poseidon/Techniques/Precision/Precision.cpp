@@ -731,7 +731,8 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
   // The simplification can fold the user of a PHI or select into the values
   // it forwards and erase it unreplaced, and the walk would run on into the
   // code before the subgraph: it stops as well at what such an input forwards
-  // from outside the subgraph.
+  // from outside the subgraph. `subgraph` may lack outputs that rewrites take
+  // over, which other walks of this clone start from.
   SmallVector<Value *, 8> forwarding;
   for (Value *input : subgraph.inputs)
     if (isa<PHINode, SelectInst>(input))
@@ -744,7 +745,8 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
     for (Value *op : I->operands()) {
       auto *OpI = dyn_cast<Instruction>(op);
       if (!OpI || !OpI->getType()->isFloatingPointTy() ||
-          subgraph.operations.contains(OpI) || subgraph.inputs.contains(OpI))
+          subgraph.operations.contains(OpI) || subgraph.inputs.contains(OpI) ||
+          is_contained(outputs, OpI))
         continue;
       if (VMap.count(OpI))
         trackedInputs.emplace_back(VMap[OpI]);
