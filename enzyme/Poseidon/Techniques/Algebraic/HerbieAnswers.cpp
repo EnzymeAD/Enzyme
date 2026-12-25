@@ -185,8 +185,9 @@ Expected<FPNode *> FPCoreParser::parse(StringRef expr, bool top) {
   const std::string trimmedExpr = expr.trim(' ').str();
   if (trimmedExpr.empty())
     return malformed("an empty expression", expr);
-  if (trimmedExpr.front() != '(' && trimmedExpr.front() != '#')
-    if (FPNode *node = G.valueToNodeMap[G.symbolToValueMap[trimmedExpr]])
+  if (auto symbol = G.symbolToValueMap.find(trimmedExpr);
+      symbol != G.symbolToValueMap.end())
+    if (FPNode *node = G.valueToNodeMap.lookup(symbol->second))
       return node;
   Expected<FPNode *> literal = parseLiteral(trimmedExpr);
   if (!literal || *literal)
@@ -206,9 +207,9 @@ Expected<FPNode *> FPCoreParser::parse(StringRef expr, bool top) {
 
 Expected<FPNode *> FPCoreParser::parseLiteral(const std::string &expr) {
   static const std::regex constantPattern(
-      "^#s\\(literal\\s+([-+]?\\d+(/\\d+)?|[-+]?inf\\.0)\\s+(\\w+)\\)$");
+      "#s\\(literal\\s+([-+]?\\d+(/\\d+)?|[-+]?inf\\.0)\\s+(\\w+)\\)");
   static const std::regex plainConstantPattern(
-      R"(^([-+]?(\d+(\.\d+)?)(/\d+)?|[-+]?inf\.0))");
+      R"(([-+]?(\d+(\.\d+)?)(/\d+)?|[-+]?inf\.0))");
   // Herbie writes a literal as an exact rational of a representable value and
   // an infinity as inf.0, so a zero denominator is no value it can mean.
   auto zeroDenominator = [](StringRef Literal) {
