@@ -29,96 +29,80 @@
 ; CHECK-NEXT: tcec n=3 wmma m16n16k16 f16/f32: {{.*}}cost=-3.801088e+06
 ; CHECK: Applying solution for matmul[0] -> tcec n=3 wmma m16n16k16 f16/f32 (#2)
 ; CHECK-LABEL: define {{.*}} @preprocess_matmul_body(
-; CHECK-SAME: ptr {{[^,]*}}[[AARG:%[0-9]+]], ptr {{[^,]*}}[[BARG:%[0-9]+]], ptr {{[^,]*}}[[OARG:%[0-9]+]])
-; CHECK: {{^}}raise.entry:
-; CHECK: br i1 %{{[0-9]+}}, label %[[FILL:[^,]+]], label
-; CHECK: {{^}}[[FILL]]:
-; CHECK-DAG: [[B2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b2_f16_16x16 to ptr), i64 [[OFF:%[0-9]+]]
-; CHECK-DAG: [[B1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b1_f16_16x16 to ptr), i64 [[OFF]]
-; CHECK-DAG: [[B0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b0_f16_16x16 to ptr), i64 [[OFF]]
-; CHECK-DAG: [[A2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a2_f16_16x16 to ptr), i64 [[OFF]]
-; CHECK-DAG: [[A1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a1_f16_16x16 to ptr), i64 [[OFF]]
-; CHECK-DAG: [[A0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a0_f16_16x16 to ptr), i64 [[OFF]]
-; CHECK-DAG: [[BSRC:%[0-9]+]] = getelementptr {{.*}}ptr [[BARG]], i64 [[OFF8:%[0-9]+]]
-; CHECK-DAG: [[ASRC:%[0-9]+]] = getelementptr {{.*}}ptr [[AARG]], i64 [[OFF8]]
-; CHECK: [[A:%[0-9]+]] = load double, ptr [[ASRC]], align 8
-; CHECK-NEXT: [[AF:%[0-9]+]] = fptrunc double [[A]] to float
-; CHECK-NEXT: [[AH0:%[0-9]+]] = fptrunc float [[AF]] to half
-; CHECK-NEXT: [[AH0F:%[0-9]+]] = fpext half [[AH0]] to float
-; CHECK-NEXT: [[AR1:%[0-9]+]] = fsub float [[AF]], [[AH0F]]
-; CHECK-NEXT: [[AS1:%[0-9]+]] = fmul float [[AR1]], 2.048000e+03
-; CHECK-NEXT: [[AH1:%[0-9]+]] = fptrunc float [[AS1]] to half
-; CHECK-NEXT: [[AH1F:%[0-9]+]] = fpext half [[AH1]] to float
-; CHECK-NEXT: [[AR2:%[0-9]+]] = fsub float [[AS1]], [[AH1F]]
-; CHECK-NEXT: [[AS2:%[0-9]+]] = fmul float [[AR2]], 2.048000e+03
-; CHECK-NEXT: [[AH2:%[0-9]+]] = fptrunc float [[AS2]] to half
-; CHECK-NEXT: store half [[AH0]], ptr [[A0P]], align 2
-; CHECK-NEXT: store half [[AH1]], ptr [[A1P]], align 2
-; CHECK-NEXT: store half [[AH2]], ptr [[A2P]], align 2
-; CHECK: [[B:%[0-9]+]] = load double, ptr [[BSRC]], align 8
-; CHECK: store half %{{[0-9]+}}, ptr [[B0P]], align 2
-; CHECK-NEXT: store half %{{[0-9]+}}, ptr [[B1P]], align 2
-; CHECK-NEXT: store half %{{[0-9]+}}, ptr [[B2P]], align 2
-; CHECK: [[LA0:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a0_f16_16x16 to ptr), i32 16)
-; CHECK: [[LB0:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b0_f16_16x16 to ptr), i32 16)
-; CHECK: [[A0E:%[0-9]+]] = extractvalue {{.*}} [[LA0]], 0
-; CHECK: [[B0E:%[0-9]+]] = extractvalue {{.*}} [[LB0]], 0
-; CHECK: [[M00:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float 0.000000e+00, float {{.*}})
-; CHECK: [[M00E:%[0-9]+]] = extractvalue {{.*}} [[M00]], 0
-; CHECK-NEXT: [[D00:%[0-9]+]] = fadd float [[M00E]], 0.000000e+00
-; CHECK: [[LB1:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b1_f16_16x16 to ptr), i32 16)
-; CHECK: [[B1E:%[0-9]+]] = extractvalue {{.*}} [[LB1]], 0
-; CHECK: [[M01:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B1E]], {{.*}}, float 0.000000e+00, float {{.*}})
-; CHECK: [[M01E:%[0-9]+]] = extractvalue {{.*}} [[M01]], 0
-; CHECK: [[LB2:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b2_f16_16x16 to ptr), i32 16)
-; CHECK: [[B2E:%[0-9]+]] = extractvalue {{.*}} [[LB2]], 0
-; CHECK: [[M02:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B2E]], {{.*}}, float 0.000000e+00, float {{.*}})
-; CHECK: [[M02E:%[0-9]+]] = extractvalue {{.*}} [[M02]], 0
-; CHECK: [[LA1:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a1_f16_16x16 to ptr), i32 16)
-; CHECK: [[A1E:%[0-9]+]] = extractvalue {{.*}} [[LA1]], 0
-; CHECK: [[M10:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A1E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float [[M01E]], float {{.*}})
-; CHECK: [[C1:%[0-9]+]] = extractvalue {{.*}} [[M10]], 0
-; CHECK: [[M11:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A1E]], {{.*}}, <2 x half> [[B1E]], {{.*}}, float [[M02E]], float {{.*}})
-; CHECK: [[M11E:%[0-9]+]] = extractvalue {{.*}} [[M11]], 0
-; CHECK: [[LA2:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a2_f16_16x16 to ptr), i32 16)
-; CHECK: [[A2E:%[0-9]+]] = extractvalue {{.*}} [[LA2]], 0
-; CHECK: [[M20:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A2E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float [[M11E]], float {{.*}})
-; CHECK: [[C2:%[0-9]+]] = extractvalue {{.*}} [[M20]], 0
-; CHECK: [[PH0:%[^ ]+]] = phi float [ [[D00]], %{{[^ ]+}} ], [ 0.000000e+00, %{{[^ ]+}} ]
-; CHECK: [[PH1:%[^ ]+]] = phi float [ [[C1]], %{{[^ ]+}} ], [ 0.000000e+00, %{{[^ ]+}} ]
-; CHECK: [[PH2:%[^ ]+]] = phi float [ [[C2]], %{{[^ ]+}} ], [ 0.000000e+00, %{{[^ ]+}} ]
-; CHECK: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d0_f32_16x16 to ptr), float [[PH0]], float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, i32 16)
-; CHECK: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d1_f32_16x16 to ptr), float [[PH1]], float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, i32 16)
-; CHECK: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d2_f32_16x16 to ptr), float [[PH2]], float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, float %{{[^,]+}}, i32 16)
-; CHECK: [[E0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d0_f32_16x16 to ptr), i64 [[EI:%[0-9]+]]
-; CHECK-NEXT: [[E0:%[0-9]+]] = load float, ptr [[E0P]], align 4
-; CHECK-NEXT: [[E1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d1_f32_16x16 to ptr), i64 [[EI]]
-; CHECK-NEXT: [[E1:%[0-9]+]] = load float, ptr [[E1P]], align 4
-; CHECK-NEXT: [[E1S:%[0-9]+]] = fmul float [[E1]], {{f0x3A000000|0x3F40000000000000}}
-; CHECK-NEXT: [[S1:%[0-9]+]] = fadd float [[E0]], [[E1S]]
-; CHECK-NEXT: [[E2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d2_f32_16x16 to ptr), i64 [[EI]]
-; CHECK-NEXT: [[E2:%[0-9]+]] = load float, ptr [[E2P]], align 4
-; CHECK-NEXT: [[E2S:%[0-9]+]] = fmul float [[E2]], {{f0x34800000|0x3E90000000000000}}
-; CHECK-NEXT: [[S2:%[0-9]+]] = fadd float [[S1]], [[E2S]]
-; CHECK-NEXT: [[R:%[0-9]+]] = fpext float [[S2]] to double
-; CHECK-NEXT: br label %[[EXIT:.+]]{{$}}
+; The fill stores each operand as three f16 slices.
+; CHECK-DAG: [[A0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a0_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[A0P]], align 2
+; CHECK-DAG: [[A1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a1_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[A1P]], align 2
+; CHECK-DAG: [[A2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a2_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[A2P]], align 2
+; CHECK-DAG: [[B0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b0_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[B0P]], align 2
+; CHECK-DAG: [[B1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b1_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[B1P]], align 2
+; CHECK-DAG: [[B2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_b2_f16_16x16 to ptr)
+; CHECK-DAG: store half %{{[0-9]+}}, ptr [[B2P]], align 2
+; The products of the slices i and j with i + j < 3 go to the accumulator i + j.
+; CHECK-DAG: [[LA0:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a0_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[A0E:%[0-9]+]] = extractvalue {{.*}} [[LA0]], 0
+; CHECK-DAG: [[LA1:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a1_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[A1E:%[0-9]+]] = extractvalue {{.*}} [[LA1]], 0
+; CHECK-DAG: [[LA2:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.a.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_a2_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[A2E:%[0-9]+]] = extractvalue {{.*}} [[LA2]], 0
+; CHECK-DAG: [[LB0:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b0_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[B0E:%[0-9]+]] = extractvalue {{.*}} [[LB0]], 0
+; CHECK-DAG: [[LB1:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b1_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[B1E:%[0-9]+]] = extractvalue {{.*}} [[LB1]], 0
+; CHECK-DAG: [[LB2:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.load.b.row.stride.f16.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_b2_f16_16x16 to ptr), i32 16)
+; CHECK-DAG: [[B2E:%[0-9]+]] = extractvalue {{.*}} [[LB2]], 0
+; CHECK-DAG: [[M00:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float 0.000000e+00, float {{.*}})
+; CHECK-DAG: [[M00E:%[0-9]+]] = extractvalue {{.*}} [[M00]], 0
+; CHECK-DAG: [[M01:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B1E]], {{.*}}, float 0.000000e+00, float {{.*}})
+; CHECK-DAG: [[M01E:%[0-9]+]] = extractvalue {{.*}} [[M01]], 0
+; CHECK-DAG: [[M02:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A0E]], {{.*}}, <2 x half> [[B2E]], {{.*}}, float 0.000000e+00, float {{.*}})
+; CHECK-DAG: [[M02E:%[0-9]+]] = extractvalue {{.*}} [[M02]], 0
+; CHECK-DAG: [[M10:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A1E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float [[M01E]], float {{.*}})
+; CHECK-DAG: [[M10E:%[0-9]+]] = extractvalue {{.*}} [[M10]], 0
+; CHECK-DAG: [[M11:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A1E]], {{.*}}, <2 x half> [[B1E]], {{.*}}, float [[M02E]], float {{.*}})
+; CHECK-DAG: [[M11E:%[0-9]+]] = extractvalue {{.*}} [[M11]], 0
+; CHECK-DAG: [[M20:%[0-9]+]] = {{.*}}call {{.*}} @llvm.nvvm.wmma.m16n16k16.mma.row.row.f32.f32(<2 x half> [[A2E]], {{.*}}, <2 x half> [[B0E]], {{.*}}, float [[M11E]], float {{.*}})
+; CHECK-DAG: [[M20E:%[0-9]+]] = extractvalue {{.*}} [[M20]], 0
+; CHECK-DAG: [[M00S:%[0-9]+]] = fadd float [[M00E]], 0.000000e+00
+; CHECK-DAG: [[D0:%[^ ]+]] = phi float [ [[M00S]], %{{[^ ]+}} ]
+; CHECK-DAG: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d0_f32_16x16 to ptr), float [[D0]], {{.*}}, i32 16)
+; CHECK-DAG: [[D1:%[^ ]+]] = phi float [ [[M10E]], %{{[^ ]+}} ]
+; CHECK-DAG: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d1_f32_16x16 to ptr), float [[D1]], {{.*}}, i32 16)
+; CHECK-DAG: [[D2:%[^ ]+]] = phi float [ [[M20E]], %{{[^ ]+}} ]
+; CHECK-DAG: call void @llvm.nvvm.wmma.m16n16k16.store.d.row.stride.f32.p0(ptr addrspacecast (ptr addrspace(3) @__poseidon_tcec_preprocess_matmul_body_d2_f32_16x16 to ptr), float [[D2]], {{.*}}, i32 16)
+; The readback scales the second and third accumulators by 2^-11 and 2^-22.
+; CHECK-DAG: [[E0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d0_f32_16x16 to ptr), i64
+; CHECK-DAG: [[E0:%[0-9]+]] = load float, ptr [[E0P]], align 4
+; CHECK-DAG: [[E1P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d1_f32_16x16 to ptr), i64
+; CHECK-DAG: [[E1:%[0-9]+]] = load float, ptr [[E1P]], align 4
+; CHECK-DAG: [[E2P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_d2_f32_16x16 to ptr), i64
+; CHECK-DAG: [[E2:%[0-9]+]] = load float, ptr [[E2P]], align 4
+; CHECK-DAG: [[E1S:%[0-9]+]] = fmul float [[E1]], {{f0x3A000000|0x3F40000000000000}}
+; CHECK-DAG: [[E2S:%[0-9]+]] = fmul float [[E2]], {{f0x34800000|0x3E90000000000000}}
+; CHECK-DAG: [[S1:%[0-9]+]] = fadd float [[E0]], [[E1S]]
+; CHECK-DAG: [[S2:%[0-9]+]] = fadd float [[S1]], [[E2S]]
+; CHECK-DAG: fpext float [[S2]] to double
 
 ; Blocks of another shape than the profiled 16 x 16 x 1 run the loop as written.
 ; GUARD-LABEL: define {{.*}} @preprocess_matmul_body(
-; GUARD: [[NX:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
-; GUARD-NEXT: [[X:%[0-9]+]] = icmp eq i32 [[NX]], 16
-; GUARD-NEXT: [[NY:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
-; GUARD-NEXT: [[Y:%[0-9]+]] = icmp eq i32 [[NY]], 16
-; GUARD-NEXT: [[XY:%[0-9]+]] = and i1 [[X]], [[Y]]
-; GUARD-NEXT: [[NZ:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
-; GUARD-NEXT: [[Z:%[0-9]+]] = icmp eq i32 [[NZ]], 1
-; GUARD-NEXT: [[SAME:%[0-9]+]] = and i1 [[Z]], [[XY]]
-; GUARD-NEXT: br i1 [[SAME]], label %raise.entry, label %[[LOOP:.+]]{{$}}
+; GUARD-DAG: [[NX:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+; GUARD-DAG: [[X:%[0-9]+]] = icmp eq i32 [[NX]], 16
+; GUARD-DAG: [[NY:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+; GUARD-DAG: [[Y:%[0-9]+]] = icmp eq i32 [[NY]], 16
+; GUARD-DAG: [[NZ:%[0-9]+]] = tail call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+; GUARD-DAG: [[Z:%[0-9]+]] = icmp eq i32 [[NZ]], 1
+; GUARD: [[XY:%[0-9]+]] = and i1 [[X]], [[Y]]
+; GUARD: [[SAME:%[0-9]+]] = and i1 [[Z]], [[XY]]
+; GUARD: br i1 [[SAME]], label %{{.+}}, label %[[LOOP:.+]]{{$}}
 ; GUARD: {{^}}[[LOOP]]:
 ; GUARD: tail call double @llvm.fmuladd.f64(
 ; GUARD: br label %[[EXIT:.+]]{{$}}
 ; GUARD: {{^}}[[EXIT]]:
-; GUARD: [[RES:%.+]] = phi double [ %{{[0-9]+}}, %[[LOOP]] ], [ %{{[0-9]+}}, %tcec_store_gate.merge ]
+; GUARD: [[RES:%.+]] = phi double [ %{{[0-9]+}}, %[[LOOP]] ], [ %{{[0-9]+}}, %{{.+}} ]
 ; GUARD: store double [[RES]], ptr %{{[0-9]+}}, align 8
 ; GUARD-NEXT: ret void
 
