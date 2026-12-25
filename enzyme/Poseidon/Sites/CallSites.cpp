@@ -151,17 +151,6 @@ static std::optional<std::string> callRefusal(Function &F, bool automatic,
   return stays ? hostSignatureRefusal(F) : hostSiteRefusal(F);
 }
 
-/// __poseidon_optimize: a marker call that passes a pointer among the
-/// function's own arguments becomes a call of a copy of the function made for
-/// that call alone, which is then a host site like an outlined body, so that
-/// the pass makes its shadows. The copy is named after the caller, without the
-/// targets (targetFreeName), and the call's position among the caller's
-/// per-call sites, taken before inlining, so that the generate and use compiles
-/// name it alike at any -O level and for any target. Every marker call runs its
-/// function as written without a profile action, and in the host half of a CUDA
-/// or HIP compilation, which holds no site. Every other marker call stays one,
-/// and is read here as well as where it is lowered: a mistake among the other
-/// calls stops the compile before then.
 Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
   SmallVector<CallBase *, 4> markers;
   collectMarkerCalls(M, markers);
@@ -210,8 +199,9 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
 
   MapVector<Function *, std::optional<double>> annotated =
       annotatedFunctions(M);
-  // Two callers whose names differ in targets alone number their calls on
-  // from each other, so that they stay two sites.
+  // The position of a call among its caller's before inlining names it alike in
+  // the generate and the use compile. Two callers whose names differ in targets
+  // alone number their calls on from each other, so that they stay two sites.
   StringMap<unsigned> ordinal;
   for (auto &[CI, fn, args, stays] : calls) {
     if (hostHalf) {

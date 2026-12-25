@@ -41,7 +41,9 @@ struct SiteRecords;
 /// Turns each __poseidon_optimize call that passes a pointer among its
 /// target's own arguments into a call of a copy of the target made for that
 /// call, marked as a host body and recorded in `T`; one with an explicit list
-/// or scalars alone stays a marker over the target itself.
+/// or scalars alone stays a marker over the target itself. Without a profile
+/// action, and in the host half of a CUDA or HIP compilation, every marker call
+/// becomes a call of its target as written.
 llvm::Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T,
                                        llvm::Module &M);
 /// In a device module, turns each call of a per-call copy into a marker call
