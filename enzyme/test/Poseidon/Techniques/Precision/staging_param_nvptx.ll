@@ -34,7 +34,7 @@
 ; OFF-NOT: merged {{[0-9]+}} FP subgraphs
 ; OFF-NOT: frequency-heterogeneous subgraph
 ; OFF: Applying solution for precision change Funcs FP64(0%) + FP32(100%)
-; OFF: [poseidon] narrowed param-staged shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to fp32 (1 loads, 1 stores)
+; OFF: [poseidon] narrowed shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to fp32 (1 loads, 1 stores, 0 tile copies)
 
 ; DS: Keeping 1-op reduction subgraph: {{.*}}@llvm.fmuladd.f64
 ; DS: [poseidon] Found 2 initial subgraphs in preprocess_staged_body
@@ -42,7 +42,7 @@
 ; DS: [poseidon] frequency-heterogeneous subgraph (normalizer 512, measured depth:exec 0:512 1:8192)
 ; DS: [poseidon] Selecting P0_2: All FP64(0%) + Expansion2(100%)
 ; DS: Applying solution for precision change All FP64(0%) + Expansion2(100%)
-; DS: [poseidon] narrowed param-staged shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to df64 (1 loads, 1 stores)
+; DS: [poseidon] narrowed shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to df64 (1 loads, 1 stores, 0 tile copies)
 
 ; IR-LABEL: define {{.*}} @preprocess_staged_body(
 ; IR: store float %{{.+}}, ptr %[[HI:[0-9]+]], align 4
@@ -55,11 +55,11 @@
 
 ; F32: [poseidon] Selecting P0_0: All FP64(0%) + FP32(100%)
 ; F32: Applying solution for precision change All FP64(0%) + FP32(100%)
-; F32: [poseidon] narrowed param-staged shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to fp32 (1 loads, 1 stores)
+; F32: [poseidon] narrowed shared buffer @_ZZ13staged_kernelPKdS0_PdS1_E1s to fp32 (1 loads, 1 stores, 0 tile copies)
 
 
 ; EXT-LOG: Applying solution for precision change
-; EXT-LOG-NOT: narrowed param-staged shared buffer
+; EXT-LOG-NOT: narrowed shared buffer
 
 ; EXT-IR-LABEL: define {{.*}} @_Z13staged_kernelPKdS0_PdS1_(
 ; EXT-IR: call void @ext_reader(ptr addrspacecast (ptr addrspace(3) @_ZZ13staged_kernelPKdS0_PdS1_E1s to ptr))

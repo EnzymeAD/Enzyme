@@ -34,7 +34,7 @@
 ; launch <<<1, 4>>>.
 
 ; F32-LOG: [poseidon] Selecting _Z5stagePKdS0_Pd:P0_0: All FP64(0%) + FP32(100%)
-; F32-LOG: [poseidon] narrowed shared staging buffer @_ZZ5stagePKdS0_PdE2sm (1 loads, 1 stores, stride 8->4) in preprocess__Z5stagePKdS0_Pd_poseidon_body
+; F32-LOG: [poseidon] narrowed shared buffer @_ZZ5stagePKdS0_PdE2sm to fp32 (1 loads, 1 stores, 0 tile copies) in preprocess__Z5stagePKdS0_Pd_poseidon_body
 ; F32-LOG: [poseidon] Selecting _Z5splitPKdS0_PdPf:P0_0: All FP64(0%) + FP32(100%)
 ; F32-LOG-NOT: narrowed {{.*}}@_ZZ5splitPKdS0_PdPfE2sm
 ; F32-LABEL: define internal void @preprocess__Z5stagePKdS0_Pd_poseidon_body(
@@ -47,7 +47,7 @@
 ; F32: %v = load double, ptr [[SSLOT]], align 8
 
 ; DS-LOG: [poseidon] Selecting _Z5stagePKdS0_Pd:P0_2: All FP64(0%) + Expansion2(100%)
-; DS-LOG: [poseidon] narrowed multiview shared buffer @_ZZ5stagePKdS0_PdE2sm to df64 (1 loads, 1 stores)
+; DS-LOG: [poseidon] narrowed shared buffer @_ZZ5stagePKdS0_PdE2sm to df64 (1 loads, 1 stores, 0 tile copies)
 ; DS-LOG: [poseidon] Selecting _Z5splitPKdS0_PdPf:P0_2: All FP64(0%) + Expansion2(100%)
 ; DS-LOG-NOT: narrowed {{.*}}@_ZZ5splitPKdS0_PdPfE2sm
 ; DS-LABEL: define internal void @preprocess__Z5stagePKdS0_Pd_poseidon_body(
@@ -82,7 +82,7 @@
 ; CALLER-IR: load double, ptr addrspacecast (ptr addrspace(3) @sm_views to ptr), align 8
 
 ; GUARD-LOG: [poseidon] Selecting _Z5guardPKdS0_Pd:P0_2: All FP64(0%) + Expansion2(100%)
-; GUARD-LOG: [poseidon] narrowed multiview shared buffer @_ZZ5guardPKdS0_PdE2sm to df64 (1 loads, 1 stores)
+; GUARD-LOG: [poseidon] narrowed shared buffer @_ZZ5guardPKdS0_PdE2sm to df64 (1 loads, 1 stores, 0 tile copies)
 ; GUARD-LABEL: define internal void @preprocess__Z5guardPKdS0_Pd_poseidon_body(
 ; GUARD: [[HI:%[0-9]+]] = load float, ptr addrspacecast (ptr addrspace(3) @_ZZ5guardPKdS0_PdE2sm to ptr), align 4
 ; GUARD-NEXT: %nonneg = fcmp oge float [[HI]], 0.000000e+00

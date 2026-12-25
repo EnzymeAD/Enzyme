@@ -137,8 +137,6 @@ llvm::StringRef siteSymbol(llvm::StringRef key);
 /// noteSiteClone; null when unknown.
 llvm::Value *siteArg(const SiteRecords &T, const llvm::Function *clone,
                      unsigned i);
-/// Whether noteSiteClone recorded F: a site clone, not a pricing clone.
-bool isSiteClone(const SiteRecords &T, const llvm::Function *F);
 
 } // namespace poseidon
 #endif // POSEIDON_SITES_SITE_IDENTITY_H

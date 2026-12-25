@@ -22,7 +22,7 @@
 ; <<<8, dim3(4, 4)>>> on an sm_120 GPU.
 
 ; F32: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
-; F32: [poseidon] narrowed multiview shared buffer @_ZZ9multiviewPKdS0_PdE2sm to fp32 (12 loads, 3 stores) in preprocess__Z9multiviewPKdS0_Pd_poseidon_body
+; F32: [poseidon] narrowed shared buffer @_ZZ9multiviewPKdS0_PdE2sm to fp32 (12 loads, 3 stores, 0 tile copies) in preprocess__Z9multiviewPKdS0_Pd_poseidon_body
 ; F32-LABEL: ; ModuleID =
 ; F32-LABEL: define internal void @preprocess__Z9multiviewPKdS0_Pd_poseidon_body(
 ; F32: [[X:%[0-9]+]] = load double, ptr
@@ -39,7 +39,7 @@
 ; F32-NEXT: load float, ptr [[R1]], align 4
 
 ; DS: Applying solution for precision change All FP64(0%) + Expansion2(100%) (#2)
-; DS: [poseidon] narrowed multiview shared buffer @_ZZ9multiviewPKdS0_PdE2sm to df64 (12 loads, 3 stores)
+; DS: [poseidon] narrowed shared buffer @_ZZ9multiviewPKdS0_PdE2sm to df64 (12 loads, 3 stores, 0 tile copies)
 ; DS-NEXT: [poseidon] folded df64 join/split roundtrips at the staging boundary in preprocess__Z9multiviewPKdS0_Pd_poseidon_body
 
 ; IR-LABEL: define internal void @preprocess__Z9multiviewPKdS0_Pd_poseidon_body(

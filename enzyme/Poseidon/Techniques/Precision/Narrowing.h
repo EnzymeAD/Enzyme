@@ -28,21 +28,20 @@ class Session;
 struct Options;
 struct Subgraph;
 
-/// Which parameter transforms narrowSharedStaging runs. Each declines a buffer
-/// whose readers it does not fit, so the materializer runs Both; a pricing
-/// clone runs one, because narrowing an expansion's operand buffer to one float
-/// zeroes its `lo` component and prices the expansion as free.
+/// The formats narrowSharedStaging gives a buffer that reaches the site as a
+/// parameter. The emitted site takes Both; a pricing clone takes one, because
+/// narrowing an expansion's operand buffer to one float zeroes its `lo`
+/// component and prices the expansion as free.
 enum class ParamNarrowing { Both, FP32, Pairs };
 
-/// Narrows the shared staging of F after a precision change, in the order every
-/// site must apply the narrowings: the buffers F reaches through the global at
-/// one stride to FP32, those it reaches as parameters or through views to the
-/// formats `param` selects, then the buffers it reaches through the global to
-/// df64 pairs. `paramProxy` is the function the site arguments were recorded
-/// against: F at materialization, the site function when pricing a clone.
-/// `announce` prints what each narrowing did under -poseidon-print.
-void narrowSharedStaging(Session &S, llvm::Function &F, bool announce,
-                         ParamNarrowing param, llvm::Function &paramProxy);
+/// Narrows each shared buffer of F after a precision change: to FP32 if every
+/// reader of a staged value rounds it to FP32 or compares it, to df64 pairs if
+/// every one splits it into a pair. A buffer the launch also accesses outside
+/// the site, or that F accesses in a way the narrowing does not rewrite, stays
+/// as it is. `Proxy` is the function the site arguments were recorded against:
+/// F at materialization, the site function when pricing a clone.
+void narrowSharedStaging(Session &S, llvm::Function &F, llvm::Function &Proxy,
+                         ParamNarrowing param);
 
 /// Under -poseidon-subgraph-merge-staging, merges every group of the
 /// subgraphs of F that touch a common staging buffer (a pointer argument or an

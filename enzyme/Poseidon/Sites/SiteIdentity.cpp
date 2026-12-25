@@ -207,10 +207,6 @@ SmallVector<std::string, 2> siteAliases(StringRef key) {
   return aliases;
 }
 
-bool isSiteClone(const SiteRecords &T, const Function *F) {
-  return T.Clones.count(F);
-}
-
 Value *siteArg(const SiteRecords &T, const Function *clone, unsigned i) {
   auto it = T.Clones.find(clone);
   if (it == T.Clones.end() || i >= it->second.Args.size())

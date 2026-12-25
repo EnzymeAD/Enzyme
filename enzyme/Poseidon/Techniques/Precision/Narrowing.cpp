@@ -41,23 +41,6 @@ namespace poseidon {
 // Which buffers may be narrowed
 //===----------------------------------------------------------------------===//
 
-// The addrspacecasts of the shared buffer G: its constant expressions and its
-// cast instructions, those of F alone when F is given.
-static SmallVector<Value *> sharedCasts(GlobalVariable &G,
-                                        const Function *F = nullptr) {
-  SmallVector<Value *> casts;
-  for (User *U : G.users()) {
-    if (auto *CE = dyn_cast<ConstantExpr>(U)) {
-      if (CE->getOpcode() == Instruction::AddrSpaceCast)
-        casts.push_back(CE);
-    } else if (auto *AC = dyn_cast<AddrSpaceCastInst>(U)) {
-      if (!F || AC->getFunction() == F)
-        casts.push_back(AC);
-    }
-  }
-  return casts;
-}
-
 namespace {
 
 // A site whose body Proxy is solved in F, Proxy itself or a pricing clone of
@@ -258,6 +241,25 @@ static void narrowStoreToPair(StoreInst *S) {
   S->eraseFromParent();
 }
 
+// The tile copy MC into the buffer as a copy of each slot, loaded as a double
+// and stored narrowed.
+static void narrowTileCopy(MemCpyInst *MC, bool ds) {
+  IRBuilder<> B(MC);
+  Type *I8Ty = B.getInt8Ty();
+  Value *dst = MC->getRawDest(), *src = MC->getRawSource();
+  const uint64_t slots = cast<ConstantInt>(MC->getLength())->getZExtValue() / 8;
+  for (uint64_t k = 0; k < slots; ++k) {
+    Value *sp = k ? B.CreateGEP(I8Ty, src, B.getInt64(8 * k)) : src;
+    Value *dp = k ? B.CreateGEP(I8Ty, dst, B.getInt64((ds ? 8 : 4) * k)) : dst;
+    Value *d = B.CreateAlignedLoad(B.getDoubleTy(), sp, Align(8));
+    if (ds)
+      emitSplitStore(B, d, dp);
+    else
+      B.CreateAlignedStore(B.CreateFPTrunc(d, B.getFloatTy()), dp, Align(4));
+  }
+  MC->eraseFromParent();
+}
+
 // GEP into a buffer of doubles as the same GEP into the buffer of floats: an
 // [N x i8] element of N/2 bytes, an i8 offset halved, a double index over
 // floats. The GEP is left for its users' rewrite to empty.
@@ -289,260 +291,7 @@ static void halveOffset(GetElementPtrInst *GEP) {
 }
 
 //===----------------------------------------------------------------------===//
-// Buffers F reaches through the global, at one stride
-//===----------------------------------------------------------------------===//
-
-namespace {
-
-// The accesses of a shared buffer through F's casts of the global: element
-// GEPs of one stride, constant byte offsets into an element, and the loads,
-// stores and tile copies through them.
-struct GlobalStagedAccess {
-  SmallVector<GetElementPtrInst *> elemGEPs;
-  SmallVector<GetElementPtrInst *> compGEPs;
-  SmallVector<LoadInst *> loads;
-  SmallVector<StoreInst *> stores;
-  SmallVector<MemCpyInst *> memcpys;
-  // The bytes of an element.
-  int strideK = 0;
-};
-
-} // namespace
-
-// The element GEPs of `casts` in F, all of one stride whose element holds a
-// whole number of slots of the layout. False if F also uses a cast otherwise.
-static bool collectElementGEPs(Function &F, ArrayRef<Value *> casts, bool ds,
-                               GlobalStagedAccess &acc) {
-  bool fits = true;
-  for (Value *C : casts) {
-    for (User *U : C->users()) {
-      auto *GEP = dyn_cast<GetElementPtrInst>(U);
-      if (!GEP || GEP->getFunction() != &F) {
-        if (auto *I = dyn_cast<Instruction>(U))
-          if (I->getFunction() == &F)
-            fits = false;
-        continue;
-      }
-      auto *AT = dyn_cast<ArrayType>(GEP->getSourceElementType());
-      const unsigned slotBytes = ds ? 8 : 2;
-      if (!AT || !AT->getElementType()->isIntegerTy(8) ||
-          (AT->getNumElements() % slotBytes) != 0) {
-        fits = false;
-        continue;
-      }
-      if (acc.strideK == 0)
-        acc.strideK = (int)AT->getNumElements();
-      else if (acc.strideK != (int)AT->getNumElements())
-        fits = false;
-      acc.elemGEPs.push_back(GEP);
-    }
-  }
-  return fits;
-}
-
-// Records U, a user of the staged pointer P, in `acc`; false if the arm cannot
-// rewrite it. `worklist` receives the byte offsets to walk next.
-static bool addGlobalStagedUser(User *U, Value *P, bool ds, bool trace,
-                                GlobalStagedAccess &acc,
-                                SmallPtrSetImpl<Value *> &seen,
-                                SmallVectorImpl<Value *> &worklist) {
-  if (auto *L = dyn_cast<LoadInst>(U)) {
-    if (!L->getType()->isDoubleTy() || L->getPointerOperand() != P) {
-      if (trace)
-        llvm::errs() << "[poseidon] narrowing: bail: load " << *L << '\n';
-      return false;
-    }
-    if (ds) {
-      SmallVector<DekkerSplit, 1> splits;
-      if (!matchDekkerSplits(L, /*allowFCmp=*/true, splits) ||
-          splits.size() != 1)
-        return false;
-    } else if (User *wider = firstWiderReader(*L)) {
-      if (trace)
-        llvm::errs()
-            << "[poseidon] narrowing: bail: FP64 consumer of staged load: "
-            << *wider << '\n';
-      return false;
-    }
-    acc.loads.push_back(L);
-    return true;
-  }
-  if (auto *S = dyn_cast<StoreInst>(U)) {
-    if (!S->getValueOperand()->getType()->isDoubleTy() ||
-        S->getPointerOperand() != P)
-      return false;
-    acc.stores.push_back(S);
-    return true;
-  }
-  if (auto *CG = dyn_cast<GetElementPtrInst>(U)) {
-    if (!CG->getSourceElementType()->isIntegerTy(8) ||
-        CG->getNumIndices() != 1 || !isa<ConstantInt>(CG->getOperand(1))) {
-      if (trace)
-        llvm::errs() << "[poseidon] narrowing: bail: comp GEP " << *CG << '\n';
-      return false;
-    }
-    acc.compGEPs.push_back(CG);
-    if (seen.insert(CG).second)
-      worklist.push_back(CG);
-    return true;
-  }
-  if (auto *MC = dyn_cast<MemCpyInst>(U)) {
-    // A tile load lowered to a struct memcpy: the staging pointer is its
-    // destination and one slot its length.
-    auto *Len = dyn_cast<ConstantInt>(MC->getLength());
-    if (MC->getArgOperand(0) != P || !Len ||
-        Len->getZExtValue() != (uint64_t)acc.strideK ||
-        (acc.strideK % 8) != 0) {
-      if (trace)
-        llvm::errs() << "[poseidon] narrowing: bail: memcpy " << *MC << '\n';
-      return false;
-    }
-    acc.memcpys.push_back(MC);
-    return true;
-  }
-  if (trace)
-    llvm::errs()
-        << "[poseidon] narrowing: bail: unexpected user of staging ptr: " << *U
-        << '\n';
-  return false;
-}
-
-// The accesses of G a global arm rewrites in F, if every one fits it.
-static std::optional<GlobalStagedAccess>
-collectGlobalStaged(GlobalVariable &G, Function &F, bool ds, bool trace) {
-  SmallVector<Value *> casts = sharedCasts(G, &F);
-  if (casts.empty())
-    return std::nullopt;
-
-  GlobalStagedAccess acc;
-  bool fits = collectElementGEPs(F, casts, ds, acc);
-  if (trace)
-    llvm::errs() << "[poseidon] narrowing: G=@" << G.getName()
-                 << " casts=" << casts.size()
-                 << " elemGEPs=" << acc.elemGEPs.size()
-                 << " strideK=" << acc.strideK << " bail=" << !fits << '\n';
-  if (!fits || acc.elemGEPs.empty())
-    return std::nullopt;
-
-  SmallVector<Value *> worklist(acc.elemGEPs.begin(), acc.elemGEPs.end());
-  SmallPtrSet<Value *, 32> seen(worklist.begin(), worklist.end());
-  while (!worklist.empty() && fits) {
-    Value *P = worklist.pop_back_val();
-    for (User *U : P->users())
-      if (!addGlobalStagedUser(U, P, ds, trace, acc, seen, worklist)) {
-        fits = false;
-        break;
-      }
-  }
-  if (trace)
-    llvm::errs() << "[poseidon] narrowing:   loads=" << acc.loads.size()
-                 << " stores=" << acc.stores.size()
-                 << " compGEPs=" << acc.compGEPs.size() << " bail=" << !fits
-                 << '\n';
-  if (!fits || (acc.loads.empty() && acc.stores.empty() && acc.memcpys.empty()))
-    return std::nullopt;
-  return acc;
-}
-
-// The tile copy MC as a copy of each slot, loaded as a double and stored
-// narrowed.
-static void narrowTileCopy(MemCpyInst *MC, int strideK, bool ds) {
-  IRBuilder<> B(MC);
-  Type *I8Ty = B.getInt8Ty();
-  Value *dst = MC->getArgOperand(0), *src = MC->getArgOperand(1);
-  for (int k = 0; k < strideK / 8; ++k) {
-    Value *sp = k ? B.CreateGEP(I8Ty, src, B.getInt64(8 * k)) : src;
-    if (ds) {
-      Value *dp = k ? B.CreateGEP(I8Ty, dst, B.getInt64(8 * k)) : dst;
-      Value *d = B.CreateAlignedLoad(B.getDoubleTy(), sp, Align(8));
-      emitSplitStore(B, d, dp);
-      continue;
-    }
-    Value *d = B.CreateAlignedLoad(B.getDoubleTy(), sp, Align(8));
-    Value *f = B.CreateFPTrunc(d, B.getFloatTy());
-    Value *dp = k ? B.CreateGEP(I8Ty, dst, B.getInt64(4 * k)) : dst;
-    B.CreateAlignedStore(f, dp, Align(4));
-  }
-  MC->eraseFromParent();
-}
-
-// Rewrites `acc` to FP32 (element K -> K/2 bytes, `load float` + fpext,
-// fptrunc at the stores) or to df64 (the layout kept, each slot holding the
-// {hi, lo} pair, each Dekker split turned into a pair load).
-static void rewriteGlobalStaged(GlobalStagedAccess &acc, bool ds) {
-  if (!ds) {
-    for (GetElementPtrInst *EG : acc.elemGEPs)
-      halveOffset(EG);
-    for (GetElementPtrInst *CG : acc.compGEPs)
-      halveOffset(CG);
-  }
-  for (LoadInst *L : acc.loads) {
-    if (ds)
-      narrowLoadToPair(L);
-    else
-      narrowLoadToF32(L);
-  }
-  for (StoreInst *S : acc.stores) {
-    if (ds)
-      narrowStoreToPair(S);
-    else
-      narrowStoreToF32(S);
-  }
-  for (MemCpyInst *MC : acc.memcpys)
-    narrowTileCopy(MC, acc.strideK, ds);
-  if (!ds) {
-    for (GetElementPtrInst *CG : acc.compGEPs)
-      if (CG->use_empty())
-        CG->eraseFromParent();
-    for (GetElementPtrInst *EG : acc.elemGEPs)
-      if (EG->use_empty())
-        EG->eraseFromParent();
-  }
-}
-
-// Narrows the shared buffers F reaches through the global at one stride: to
-// FP32 when every reader of a staged load rounds it to FP32 (fptrunc or fcmp),
-// to df64 when every staged load is read by one Dekker split.
-static void narrowGlobalStaging(const Session &S, const SiteLaunch &launch,
-                                Function &F, bool ds, bool announce) {
-  const Options &O = S.Opts;
-  Module *M = F.getParent();
-  // The FP32 narrowing runs first on the same buffers, so only it traces them.
-  const bool trace = O.Diagnostics.Print && !ds;
-
-  const Target &target = Target::of(*M);
-  for (GlobalVariable &G : M->globals()) {
-    if (!target.isShared(G))
-      continue;
-    std::optional<GlobalStagedAccess> acc =
-        collectGlobalStaged(G, F, ds, trace);
-    if (!acc)
-      continue;
-    if (!launch.onlySiteAccesses(G)) {
-      if (trace)
-        llvm::errs() << "[poseidon] narrowing: bail: @" << G.getName()
-                     << " is read or written beside the site in its launch\n";
-      continue;
-    }
-    rewriteGlobalStaged(*acc, ds);
-    if (!announce || !O.Diagnostics.Print)
-      continue;
-    if (ds)
-      llvm::errs() << "[poseidon] narrowed shared staging (df64) @"
-                   << G.getName() << " (" << acc->loads.size() << " loads, "
-                   << acc->stores.size() << " stores, " << acc->memcpys.size()
-                   << " memcpys) in " << F.getName() << '\n';
-    else
-      llvm::errs() << "[poseidon] narrowed shared staging buffer @"
-                   << G.getName() << " (" << acc->loads.size() << " loads, "
-                   << acc->stores.size() << " stores, stride " << acc->strideK
-                   << "->" << acc->strideK / 2 << ") in " << F.getName()
-                   << '\n';
-  }
-}
-
-//===----------------------------------------------------------------------===//
-// Buffers F reaches as pointer parameters or through views of any shape
+// The accesses of a buffer
 //
 // The FP32 transform halves every byte offset from the base and loads and
 // stores float. The df64 transform keeps the layout, a double slot holding the
@@ -556,6 +305,8 @@ struct StagedAccess {
   SmallVector<GetElementPtrInst *> views;
   SmallVector<LoadInst *> loads;
   SmallVector<StoreInst *> stores;
+  // The copies of whole slots into the buffer, struct assignments as written.
+  SmallVector<MemCpyInst *> tileCopies;
   // The parameters of F the site binds to the buffer.
   SmallVector<unsigned, 2> argIdx;
 };
@@ -564,32 +315,13 @@ struct StagedAccess {
 
 // The parameters of F the site binds to G.
 static SmallVector<unsigned, 2> stagedParams(const Session &S, Function &F,
-                                             Function *Proxy,
+                                             Function &Proxy,
                                              GlobalVariable &G) {
   SmallVector<unsigned, 2> argIdx;
-  SmallVector<Value *> casts = sharedCasts(G);
-  if (casts.empty())
-    return argIdx;
-
-  for (unsigned i = 0; i < F.arg_size(); ++i) {
-    if (!F.getArg(i)->getType()->isPointerTy())
-      continue;
-    if (Value *SA = siteArg(S.get<SiteRecords>(), Proxy, i))
-      if (is_contained(casts, SA))
+  for (unsigned i = 0; i < F.arg_size(); ++i)
+    if (Value *SA = siteArg(S.get<SiteRecords>(), &Proxy, i))
+      if (SA->stripPointerCasts() == &G)
         argIdx.push_back(i);
-  }
-  if (!argIdx.empty())
-    return argIdx;
-  for (Value *C : casts)
-    for (User *CU : C->users()) {
-      auto *CB = dyn_cast<CallBase>(CU);
-      if (!CB || CB->getCalledFunction() != Proxy)
-        continue;
-      for (unsigned i = 0; i < CB->arg_size() && i < F.arg_size(); ++i)
-        if (CB->getArgOperand(i) == C &&
-            F.getArg(i)->getType()->isPointerTy() && !is_contained(argIdx, i))
-          argIdx.push_back(i);
-    }
   return argIdx;
 }
 
@@ -604,178 +336,113 @@ static SmallVector<Instruction *> usersIn(Function &F, GlobalVariable &G) {
   return found;
 }
 
-// F's own casts of G, once the constant expressions F reaches G through
-// (offset views into the buffer) are instructions; none when F does not reach
-// G itself.
-static void stagedCasts(Function &F, GlobalVariable &G,
-                        SmallVectorImpl<Value *> &roots) {
-  if (usersIn(F, G).empty())
-    return;
-  convertUsersOfConstantsToInstructions({&G}, &F,
-                                        /*RemoveDeadConstants=*/false);
-  append_range(roots, usersIn(F, G));
+// Says why a buffer is left alone; always false.
+static bool leftAlone(const Options &O, StringRef why, const Value &V) {
+  if (O.Diagnostics.Print)
+    llvm::errs() << "[poseidon] not narrowing a shared buffer: " << why << ": "
+                 << V << '\n';
+  return false;
 }
 
 // Whether GEP, a view of the staged pointer, has an offset the FP32 transform
 // halves exactly: [N x i8] elements of an even N, a whole number of doubles of
 // bytes, or doubles.
-static bool viewFits(const Options &O, const DataLayout &DL,
-                     GetElementPtrInst *GEP) {
-  Type *Source = GEP->getSourceElementType();
-  if (auto *AT = dyn_cast<ArrayType>(Source)) {
-    if (AT->getElementType()->isIntegerTy(8) &&
-        (AT->getNumElements() % 2) == 0 && GEP->getNumIndices() == 1)
-      return true;
-    if (O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: array GEP "
-                   << *GEP << '\n';
+static bool viewFits(const DataLayout &DL, const GetElementPtrInst &GEP) {
+  if (GEP.getNumIndices() != 1)
     return false;
-  }
-  if (Source->isIntegerTy(8)) {
-    // A constant multiple of 8, or a value whose low three bits are provably
-    // zero (clang emits `gep i8, p, idx<<3`).
-    bool whole = GEP->getNumIndices() == 1;
-    if (whole) {
-      if (auto *C = dyn_cast<ConstantInt>(GEP->getOperand(1)))
-        whole = (C->getSExtValue() % 8) == 0;
-      else
-        whole =
-            computeKnownBits(GEP->getOperand(1), DL).countMinTrailingZeros() >=
-            3;
-    }
-    if (!whole && O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: byte GEP " << *GEP
-                   << '\n';
-    return whole;
-  }
-  if (Source->isDoubleTy())
-    return GEP->getNumIndices() == 1;
-  if (O.Diagnostics.Print)
-    llvm::errs() << "[poseidon] narrowing parameters: bail: GEP " << *GEP
-                 << '\n';
-  return false;
+  Type *Source = GEP.getSourceElementType();
+  if (auto *AT = dyn_cast<ArrayType>(Source))
+    return AT->getElementType()->isIntegerTy(8) &&
+           AT->getNumElements() % 2 == 0;
+  // clang emits `gep i8, p, idx << 3`.
+  if (Source->isIntegerTy(8))
+    return computeKnownBits(GEP.getOperand(1), DL).countMinTrailingZeros() >= 3;
+  return Source->isDoubleTy();
 }
 
-// Whether the readers of the staged load L are what the arm keeps exact:
+// Whether the readers of the staged load L are what the narrowing keeps exact:
 // Dekker splits for df64; for FP32, roundings to FP32 and comparisons, and no
 // Dekker split, since narrowing its slot to one float makes `lo` identically
 // zero and prices the expansion as free.
-static bool loadFits(const Options &O, LoadInst *L, bool dsMode) {
+static bool loadFits(const Options &O, LoadInst *L, bool ds) {
   // A load the expansion converted once per use it read the value at has one
   // split per use.
   SmallVector<DekkerSplit, 2> splits;
   const bool split = matchDekkerSplits(L, /*allowFCmp=*/true, splits);
-  if (dsMode) {
-    if (!split && O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: non-split reader "
-                      "of staged load: "
-                   << *L << '\n';
-    return split;
-  }
-  if (split && splits.size() == 1) {
-    if (O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: Dekker-split "
-                      "reader (DS arm's "
-                      "buffer): "
-                   << *L << '\n';
-    return false;
-  }
-  if (User *wider = firstWiderReader(*L)) {
-    if (O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: FP64 consumer of "
-                      "staged load: "
-                   << *wider << '\n';
-    return false;
-  }
+  if (ds)
+    return split || leftAlone(O, "a load is not read as a pair", *L);
+  if (split && splits.size() == 1)
+    return leftAlone(O, "a load is read as a pair", *L);
+  if (User *wider = firstWiderReader(*L))
+    return leftAlone(O, "a load has an FP64 reader", *wider);
   return true;
 }
 
-// Collects in `out` the accesses through `roots` in F; false if one is outside
-// the modelled shapes or there is none.
-static bool walkStaged(const Options &O, Function &F, ArrayRef<Value *> roots,
-                       bool dsMode, StagedAccess &out) {
-  const DataLayout &DL = F.getParent()->getDataLayout();
-  SmallPtrSet<Value *, 32> seen(roots.begin(), roots.end());
+// Whether MC copies whole slots into the buffer at P, as an assignment of a
+// struct of doubles does.
+static bool tileCopyFits(const MemCpyInst &MC, const Value *P) {
+  auto *length = dyn_cast<ConstantInt>(MC.getLength());
+  return length && length->getZExtValue() % 8 == 0 && MC.getRawDest() == P &&
+         MC.getRawSource() != P;
+}
+
+// Collects in `out` the accesses through `roots`; false if one is outside the
+// modelled shapes or there is none.
+static bool walkStaged(const Options &O, const DataLayout &DL,
+                       ArrayRef<Value *> roots, bool ds, StagedAccess &out) {
   SmallVector<Value *> worklist(roots.begin(), roots.end());
   while (!worklist.empty()) {
     Value *P = worklist.pop_back_val();
     for (User *U : P->users()) {
-      auto *I = dyn_cast<Instruction>(U);
-      if (!I || I->getFunction() != &F)
-        return false;
       if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
-        if (GEP->getPointerOperand() != P || !viewFits(O, DL, GEP))
-          return false;
-        if (seen.insert(GEP).second) {
-          out.views.push_back(GEP);
-          worklist.push_back(GEP);
-        }
-      } else if (auto *L = dyn_cast<LoadInst>(U)) {
-        if (!L->getType()->isDoubleTy() || L->getPointerOperand() != P) {
-          if (O.Diagnostics.Print)
-            llvm::errs() << "[poseidon] narrowing parameters: bail: load " << *L
-                         << '\n';
-          return false;
-        }
-        if (!loadFits(O, L, dsMode))
+        if (!viewFits(DL, *GEP))
+          return leftAlone(O, "a view is not of whole doubles", *GEP);
+        out.views.push_back(GEP);
+        worklist.push_back(GEP);
+        continue;
+      }
+      if (auto *L = dyn_cast<LoadInst>(U); L && L->getType()->isDoubleTy()) {
+        if (!loadFits(O, L, ds))
           return false;
         out.loads.push_back(L);
-      } else if (auto *S = dyn_cast<StoreInst>(U)) {
-        if (!S->getValueOperand()->getType()->isDoubleTy() ||
-            S->getPointerOperand() != P) {
-          if (O.Diagnostics.Print)
-            llvm::errs() << "[poseidon] narrowing parameters: bail: store "
-                         << *S << '\n';
-          return false;
-        }
-        out.stores.push_back(S);
-      } else {
-        if (O.Diagnostics.Print)
-          llvm::errs()
-              << "[poseidon] narrowing parameters: bail: unexpected user " << *U
-              << '\n';
-        return false;
+        continue;
       }
+      if (auto *S = dyn_cast<StoreInst>(U);
+          S && S->getValueOperand()->getType()->isDoubleTy()) {
+        out.stores.push_back(S);
+        continue;
+      }
+      if (auto *MC = dyn_cast<MemCpyInst>(U); MC && tileCopyFits(*MC, P)) {
+        out.tileCopies.push_back(MC);
+        continue;
+      }
+      return leftAlone(O, "an access is of another kind", *U);
     }
   }
-  return !(out.loads.empty() && out.stores.empty());
+  return !(out.loads.empty() && out.stores.empty() && out.tileCopies.empty());
 }
 
-// The staged accesses of G that a parameter arm rewrites: through the
-// parameters of F the site binds to G and through F's own casts of G, in
-// views of any shape. None if any access is outside the modelled shapes (the
-// buffer is then left alone).
-static std::optional<StagedAccess>
-collectStaged(Session &S, const SiteLaunch &launch, Function &F,
-              Function *Proxy, GlobalVariable &G, bool dsMode) {
-  const Options &O = S.Opts;
-  // The site's caller values are known for a registered site alone.
-  if (!isSiteClone(S.get<SiteRecords>(), Proxy))
-    return std::nullopt;
-  if (!launch.onlySiteAccesses(G)) {
-    if (O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowing parameters: bail: @" << G.getName()
-                   << " is read or written beside the site in its launch\n";
-    return std::nullopt;
-  }
+// The accesses of G in F, through the parameters the site binds to G and
+// through F's own casts of G. None if any is outside the modelled shapes: the
+// buffer is then left alone.
+static std::optional<StagedAccess> collectStaged(const Session &S, Function &F,
+                                                 Function &Proxy,
+                                                 GlobalVariable &G, bool ds) {
   StagedAccess acc;
   acc.argIdx = stagedParams(S, F, Proxy, G);
   SmallVector<Value *> roots;
   for (unsigned i : acc.argIdx)
     roots.push_back(F.getArg(i));
-  stagedCasts(F, G, roots);
-  if (roots.empty() || !walkStaged(O, F, roots, dsMode, acc))
-    return std::nullopt;
-  if (O.Diagnostics.Print) {
-    llvm::errs() << "[poseidon] narrowing parameters to "
-                 << (dsMode ? "df64" : "fp32") << ": G=@" << G.getName()
-                 << " args=";
-    for (unsigned i : acc.argIdx)
-      llvm::errs() << i << ' ';
-    llvm::errs() << " geps=" << acc.views.size()
-                 << " loads=" << acc.loads.size()
-                 << " stores=" << acc.stores.size() << '\n';
+  for (Instruction *I : usersIn(F, G)) {
+    if (!isa<AddrSpaceCastInst>(I)) {
+      leftAlone(S.Opts,
+                "it is reached other than through a cast of its address", *I);
+      return std::nullopt;
+    }
+    roots.push_back(I);
   }
+  if (!walkStaged(S.Opts, F.getParent()->getDataLayout(), roots, ds, acc))
+    return std::nullopt;
   return acc;
 }
 
@@ -788,6 +455,8 @@ static void rewriteStaged(StagedAccess &acc, bool ds) {
       narrowLoadToPair(L);
     for (StoreInst *S : acc.stores)
       narrowStoreToPair(S);
+    for (MemCpyInst *MC : acc.tileCopies)
+      narrowTileCopy(MC, ds);
     return;
   }
   for (GetElementPtrInst *GEP : acc.views)
@@ -796,53 +465,47 @@ static void rewriteStaged(StagedAccess &acc, bool ds) {
     narrowLoadToF32(L);
   for (StoreInst *S : acc.stores)
     narrowStoreToF32(S);
+  for (MemCpyInst *MC : acc.tileCopies)
+    narrowTileCopy(MC, ds);
   for (GetElementPtrInst *GEP : reverse(acc.views))
     if (GEP->use_empty())
       GEP->eraseFromParent();
 }
 
-// Narrows the shared buffers that reach F as a pointer parameter or through
-// views of any shape, to FP32 or to df64 pairs.
-static void narrowParamStaging(Session &S, Function &F, Function &Proxy,
-                               bool ds, bool announce) {
+void narrowSharedStaging(Session &S, Function &F, Function &Proxy,
+                         ParamNarrowing param) {
   const Options &O = S.Opts;
-  Module *M = F.getParent();
-
-  const Target &target = Target::of(*M);
+  const Target &target = Target::of(*F.getParent());
   std::optional<SiteLaunch> launch;
-  for (GlobalVariable &G : M->globals()) {
+  for (GlobalVariable &G : F.getParent()->globals()) {
     if (!target.isShared(G))
       continue;
     if (!launch)
       launch.emplace(S, F, Proxy);
-    std::optional<StagedAccess> acc =
-        collectStaged(S, *launch, F, &Proxy, G, ds);
-    if (!acc)
+    if (!launch->onlySiteAccesses(G)) {
+      leftAlone(O, "the launch reads or writes it beside the site", G);
       continue;
-    rewriteStaged(*acc, ds);
-    if (announce && O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] narrowed "
-                   << (acc->argIdx.empty() ? "multiview" : "param-staged")
-                   << " shared buffer @" << G.getName() << " to "
-                   << (ds ? "df64" : "fp32") << " (" << acc->loads.size()
-                   << " loads, " << acc->stores.size() << " stores) in "
-                   << F.getName() << '\n';
+    }
+    // The constant expressions F reaches G through become instructions, which
+    // the rewrite can change.
+    convertUsersOfConstantsToInstructions({&G}, &F,
+                                          /*RemoveDeadConstants=*/false);
+    for (bool ds : {false, true}) {
+      std::optional<StagedAccess> acc = collectStaged(S, F, Proxy, G, ds);
+      if (!acc ||
+          (!acc->argIdx.empty() &&
+           param == (ds ? ParamNarrowing::FP32 : ParamNarrowing::Pairs)))
+        continue;
+      rewriteStaged(*acc, ds);
+      if (O.Diagnostics.Print)
+        llvm::errs() << "[poseidon] narrowed shared buffer @" << G.getName()
+                     << " to " << (ds ? "df64" : "fp32") << " ("
+                     << acc->loads.size() << " loads, " << acc->stores.size()
+                     << " stores, " << acc->tileCopies.size()
+                     << " tile copies) in " << F.getName() << '\n';
+      break;
+    }
   }
-}
-
-//===----------------------------------------------------------------------===//
-// Entry points
-//===----------------------------------------------------------------------===//
-
-void narrowSharedStaging(Session &S, Function &F, bool announce,
-                         ParamNarrowing param, Function &paramProxy) {
-  const SiteLaunch launch(S, F, paramProxy);
-  narrowGlobalStaging(S, launch, F, /*ds=*/false, announce);
-  if (param != ParamNarrowing::Pairs)
-    narrowParamStaging(S, F, paramProxy, /*ds=*/false, announce);
-  if (param != ParamNarrowing::FP32)
-    narrowParamStaging(S, F, paramProxy, /*ds=*/true, announce);
-  narrowGlobalStaging(S, launch, F, /*ds=*/true, announce);
 }
 
 //===----------------------------------------------------------------------===//

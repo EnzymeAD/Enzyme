@@ -657,7 +657,7 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
   // components, into a pair load: the components follow it through handles.
   SmallVector<WeakTrackingVH, 32> componentHandles(expandedComponents.begin(),
                                                    expandedComponents.end());
-  narrowSharedStaging(S, *FClone, /*announce=*/false, paramArm, F);
+  narrowSharedStaging(S, *FClone, F, paramArm);
   expandedComponents.clear();
   for (Value *L : componentHandles)
     if (L)
@@ -1872,7 +1872,7 @@ public:
   /// changes of every unit are in: a buffer narrows only once all its readers
   /// did.
   void siteApplied(Session &S, Function &F) const override {
-    narrowSharedStaging(S, F, /*announce=*/true, ParamNarrowing::Both, F);
+    narrowSharedStaging(S, F, F, ParamNarrowing::Both);
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
     demoteFPCastPHIs(F);

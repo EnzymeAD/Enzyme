@@ -4,7 +4,9 @@
 ; DEFINE:   -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-print -S
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: cp %t/two_ops %t/prof/offset.fpprofile
+; RUN: cp %t/two_ops %t/prof/both_body.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
@@ -16,14 +18,13 @@
 ; value. Copy, stores and loads narrow together, and the pair of the result is
 ; stored without a sum in FP64.
 ; F32-LABEL: define internal void @preprocess_tiles_poseidon_body(
-; F32: [[T0:%[0-9]+]] = load double, ptr [[SRC:%[a-z0-9]+]]
-; F32-NEXT: [[F0:%[0-9]+]] = fptrunc double [[T0]] to float
-; F32-NEXT: store float [[F0]], ptr [[TILE:%[a-z0-9]+]], align 4
-; F32-NEXT: [[SRC1:%[0-9]+]] = getelementptr i8, ptr [[SRC]], i64 8
-; F32-NEXT: [[T1:%[0-9]+]] = load double, ptr [[SRC1]]
-; F32-NEXT: [[F1:%[0-9]+]] = fptrunc double [[T1]] to float
-; F32-NEXT: [[TILE1:%[0-9]+]] = getelementptr i8, ptr [[TILE]], i64 4
-; F32-NEXT: store float [[F1]], ptr [[TILE1]], align 4
+; F32: [[TILE:%[a-z0-9]+]] = getelementptr {{.*}}[8 x i8], ptr addrspacecast (ptr addrspace(3) @tiles.sm to ptr)
+; F32: load double, ptr [[SRC:%[a-z0-9]+]]
+; F32: store float {{%[0-9]+}}, ptr [[TILE]], align 4
+; F32-DAG: [[SRC1:%[0-9]+]] = getelementptr i8, ptr [[SRC]], i64 8
+; F32-DAG: [[TILE1:%[0-9]+]] = getelementptr i8, ptr [[TILE]], i64 4
+; F32-DAG: load double, ptr [[SRC1]]
+; F32: store float {{%[0-9]+}}, ptr [[TILE1]], align 4
 ; F32-NOT: double
 ; F32: store float {{%[0-9]+}}, ptr [[TILE]], align 4
 ; F32-NOT: load double
@@ -40,6 +41,19 @@
 ; DS-NEXT: store float {{%[a-z0-9.]+}}, ptr [[LO]], align 4
 ; DS-NOT: load double
 ; DS: ret void
+
+; offset: an element is read at a constant offset from the buffer's address.
+; F32-LABEL: define internal void @preprocess_offset_poseidon_body(
+; F32: store float {{%[0-9]+}}, ptr [[SLOT:%[a-z0-9]+]], align 4
+; F32: load float, ptr [[SLOT]], align 4
+; F32-NEXT: load float, ptr getelementptr {{.*}}(i8, ptr addrspacecast (ptr addrspace(3) @offset.sm to ptr), i64 4), align 4
+
+; both: the buffer is written through a parameter and read through its address.
+; F32-LABEL: define void @preprocess_both_body(
+; F32: [[SLOT:%[a-z0-9]+]] = getelementptr {{.*}}[4 x i8], ptr %sm, i64
+; F32: store float {{%[0-9]+}}, ptr [[SLOT]], align 4
+; F32: [[OTHER:%[a-z0-9]+]] = getelementptr {{.*}}[4 x i8], ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), i64
+; F32-NEXT: load float, ptr [[OTHER]], align 4
 
 ;--- prof/tiles.fpprofile
 MaxBlockDims = 4 1 1
@@ -89,6 +103,33 @@ CanonicalHash = 11aa4803b2361bcd
 	Operand[0] = [11.0, 20.0, 11.0]
 	Operand[1] = [1.0, 1.0, 1.0]
 
+;--- two_ops
+MaxBlockDims = 4 1 1
+MaxGridDims = 1 1 1
+LaunchCount = 1
+CanonicalHash = 3dbda39071c979e6
+0
+	MinRes = 2.0
+	MaxRes = 7.0
+	SumSens = 16.0
+	SumGrad = 4.0
+	SumAbsGrad = 4.0
+	Exec = 4
+	NumOperands = 3
+	Operand[0] = [1.0, 2.0, 1.0]
+	Operand[1] = [1.0, 3.0, 1.0]
+	Operand[2] = [1.0, 1.0, 1.0]
+1
+	MinRes = 3.0
+	MaxRes = 8.0
+	SumSens = 20.0
+	SumGrad = 4.0
+	SumAbsGrad = 4.0
+	Exec = 4
+	NumOperands = 2
+	Operand[0] = [2.0, 7.0, 2.0]
+	Operand[1] = [1.0, 1.0, 1.0]
+
 ;--- kernels.ll
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
@@ -120,6 +161,51 @@ define ptx_kernel void @tiles(ptr %in, ptr %out) #0 {
   ret void
 }
 
+@offset.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define ptx_kernel void @offset(ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %slot = getelementptr inbounds nuw [8 x i8], ptr addrspacecast (ptr addrspace(3) @offset.sm to ptr), i64 %i
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %u = load double, ptr %slot, align 8
+  %v = load double, ptr getelementptr inbounds nuw (i8, ptr addrspacecast (ptr addrspace(3) @offset.sm to ptr), i64 8), align 8
+  %p = call double @llvm.fmuladd.f64(double %u, double %v, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
+  ret void
+}
+
+@both.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define void @both_body(ptr %sm, ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %slot = getelementptr inbounds nuw [8 x i8], ptr %sm, i64 %i
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %j = xor i64 %i, 1
+  %other = getelementptr inbounds nuw [8 x i8], ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), i64 %j
+  %v = load double, ptr %other, align 8
+  %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
+  ret void
+}
+
+define ptx_kernel void @both(ptr %in, ptr %out) #0 {
+  call void (ptr, ...) @__poseidon_optimize(ptr @both_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
+  ret void
+}
+
+declare void @__poseidon_optimize(ptr, ...)
 declare double @llvm.fmuladd.f64(double, double, double)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.nvvm.barrier.cta.sync.aligned.all(i32)
