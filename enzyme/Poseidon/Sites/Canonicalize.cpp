@@ -8,6 +8,7 @@
 
 #include "Canonicalize.h"
 
+#include "Core/FPCore.h"
 #include "Core/FPNode.h"
 #include "FunctionUtils.h"
 #include "SiteIdentity.h"
@@ -68,6 +69,12 @@ size_t requireSlot(const Instruction *I) {
   return *slot;
 }
 
+static bool isRounding(const Instruction &I) {
+  return isa<CallInst>(I) && is_contained({"ceil", "floor", "nearbyint", "rint",
+                                           "round", "roundeven", "trunc"},
+                                          fpcoreName(I));
+}
+
 void setSlotMetadata(Function &F) {
   // A slot is the rank among optimizable instructions, which the
   // profile-generate and profile-use compiles share; the instrumentation shifts
@@ -75,7 +82,10 @@ void setSlotMetadata(Function &F) {
   size_t slotIdx = 0;
   for (Instruction &I : instructions(F)) {
     if (isOptimizable(I)) {
-      I.setMetadata("enzyme_active", MDNode::get(I.getContext(), {}));
+      // A rounding passes no gradient to its operand, and Enzyme has no rule
+      // for it, but its value takes the gradient the profile records.
+      I.setMetadata(isRounding(I) ? "enzyme_active_val" : "enzyme_active",
+                    MDNode::get(I.getContext(), {}));
       I.setMetadata(
           kSlotMD,
           MDNode::get(I.getContext(),
