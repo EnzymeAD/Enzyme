@@ -8,6 +8,9 @@
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %{opt} %{global} -poseidon-cache=%t/f32 -poseidon-pin=_Z5stagePKdS0_Pd:P0_0,_Z5splitPKdS0_PdPf:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32-LOG %s < %t/f32.log
+; RUN: %{opt} %{global} -poseidon-cache=%t/rolled -poseidon-pin=_Z5stagePKdS0_Pd:P0_0,_Z5splitPKdS0_PdPf:P0_0 -unroll-full-max-count=1 -o /dev/null 2> %t/rolled.log
+; RUN: grep '%)$' %t/f32.log > %t/priced
+; RUN: grep '%)$' %t/rolled.log | diff %t/priced -
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} %{global} -poseidon-cache=%t/ds -poseidon-pin=_Z5stagePKdS0_Pd:P0_2,_Z5splitPKdS0_PdPf:P0_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS-LOG %s < %t/ds.log
@@ -25,7 +28,8 @@
 ; A __shared__ buffer a site reads directly. global.ll: staged once and read by
 ; a contraction, the FP32 tier halves its stride and the df64 tier stores and
 ; loads {hi, lo} pairs; in @split the source itself splits a staged value and
-; reads the FP32 rounding again, so that buffer keeps its FP64 layout.
+; reads the FP32 rounding again, so that buffer keeps its FP64 layout. The
+; contraction runs 4 times, and costs the same if the compile may not unroll it.
 ; caller.ll: two per-call sites whose calling kernel writes the buffer before
 ; the call, at the FP64 layout in the same launch, so no tier narrows it.
 ; guard.ll: the staged value is also compared against zero, and the df64 tier

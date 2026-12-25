@@ -725,6 +725,12 @@ void CandidateClone::simplify(Session &S) {
   rootTags.assign(trackedOutputs.size(), nullptr);
   fallbackTags.assign(trackedOutputs.size(), nullptr);
   retrackHandles();
+  // The profile's counts are those of the loops as they are: an unrolled copy
+  // of an instruction would be charged the count of them all.
+  DominatorTree DT(*FClone);
+  LoopInfo LI(DT);
+  for (Loop *L : LI.getLoopsInPreorder())
+    L->setLoopAlreadyUnrolled();
   simplifyFunction(*FClone, S.PB, OptimizationLevel::O3,
                    [&] { retrackHandles(); });
 }
