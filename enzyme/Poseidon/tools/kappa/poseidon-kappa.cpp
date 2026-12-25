@@ -209,9 +209,9 @@ void decide(const std::vector<Step> &ladder, double &kappa, std::string &mark,
 
 // The scratch directory of the run of `site` at `eps` under `tmp`.
 std::string runDir(const std::string &tmp, int site, double eps) {
-  char dir[64];
-  std::snprintf(dir, sizeof(dir), "%s/site%d_eps%g", tmp.c_str(), site, eps);
-  return dir;
+  char name[64];
+  std::snprintf(name, sizeof(name), "/site%d_eps%g", site, eps);
+  return tmp + name;
 }
 
 std::vector<std::string> childEnv(const std::string &dir) {

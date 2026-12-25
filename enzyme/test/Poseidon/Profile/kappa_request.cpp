@@ -14,9 +14,11 @@
 // RUN: not env POSEIDON_KAPPA_LADDER=1e-6,x POSEIDON_PROFILE_DIR=%t/badladder %poseidon_kappa -- %t/gen %t/badladder.runs 2>&1 | FileCheck --check-prefix=LADDER %s
 // RUN: not ls %t/badladder.runs
 // RUN: mkdir %t/scratch
-// RUN: env TMPDIR=%t/scratch POSEIDON_KAPPA_LADDER=1e-6 POSEIDON_PROFILE_DIR=%t/tool %poseidon_kappa -- %t/gen %t/tool.runs > /dev/null 2> %t/tool.err
+// RUN: printf '#!/bin/sh\n[ "$POSEIDON_KAPPA" = child ] && echo "$POSEIDON_PROFILE_DIR" >> %t/dirs\nexec %t/gen "$@"\n' > %t/dirs.sh && chmod +x %t/dirs.sh
+// RUN: env TMPDIR=%t/scratch POSEIDON_KAPPA_LADDER=1e-6 POSEIDON_PROFILE_DIR=%t/tool %poseidon_kappa -- %t/dirs.sh %t/tool.runs > /dev/null 2> %t/tool.err
 // RUN: ls -A %t/scratch | count 0
 // RUN: FileCheck --check-prefix=FOUR %s < %t/tool.runs
+// RUN: FileCheck --check-prefix=DIRS -DTMP=%t/scratch %s < %t/dirs
 // RUN: FileCheck --check-prefix=MEASURE -DRUNS=3 %s < %t/tool.err
 // RUN: FileCheck --check-prefix=MEASURED %s < %t/tool/_Z4wavePKdPdi.fpprofile
 // RUN: not %poseidon_kappa 2>&1 | FileCheck --check-prefix=USAGE %s
@@ -39,8 +41,9 @@
 // and says so first; the program run alone runs once, says what measuring
 // takes and marks the profiles, which profile use then refuses; POSEIDON_KAPPA=0
 // declines and each site is solved against its own target. A measurement run
-// writes the metric only; a bad ladder or failing runs are errors and leave no
-// scratch directory. The metric's name holds a space and outgrows inline storage.
+// writes the metric only, to a directory of its own; a bad ladder or failing
+// runs are errors and leave no scratch directory. The metric's name holds a
+// space and outgrows inline storage.
 
 #include "poseidon/poseidon.h"
 #include <cmath>
@@ -124,3 +127,6 @@ int main(int argc, char **argv) {
 // USAGE: That takes 1 + <sites> x
 // USAGE-NEXT: <steps> more runs, at the perturbation steps
 // POSEIDON_KAPPA_LADDER lists
+
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site0_eps1e-06
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site1_eps1e-06
