@@ -41,8 +41,6 @@ namespace enzyme {
 } // namespace enzyme
 } // namespace mlir
 
-namespace {
-
 static int64_t computeTensorElementCount(RankedTensorType tensorType) {
   int64_t elemCount = 1;
   for (auto dim : tensorType.getShape()) {
@@ -90,35 +88,44 @@ static int64_t computeSampleElementCount(Operation *op,
   return totalCount;
 }
 
+/// Returns the sample op that `address` names, following nested calls, or null
+/// if there is none.
+static impulse::SampleOp
+findSampleByAddress(Operation *op, const SampleOpMap &sampleMap,
+                    ArrayRef<Attribute> address,
+                    SymbolTableCollection &symbolTable) {
+  if (address.empty())
+    return nullptr;
+
+  auto sampleOp = findSampleBySymbol(sampleMap, address[0]);
+  if (!sampleOp || address.size() == 1)
+    return sampleOp;
+
+  if (sampleOp.getLogpdfAttr()) {
+    op->emitError("Cannot select nested address in distribution function");
+    return nullptr;
+  }
+
+  auto genFn = cast<FunctionOpInterface>(
+      symbolTable.lookupNearestSymbolFrom(sampleOp, sampleOp.getFnAttr()));
+  if (!genFn || genFn.getFunctionBody().empty()) {
+    op->emitError("Cannot find generative function for nested address");
+    return nullptr;
+  }
+
+  return findSampleByAddress(op, buildSampleOpMap(genFn), address.drop_front(),
+                             symbolTable);
+}
+
 static bool computePositionSizeForAddress(Operation *op,
                                           const SampleOpMap &sampleMap,
                                           ArrayRef<Attribute> address,
                                           SymbolTableCollection &symbolTable,
                                           int64_t &positionSize) {
-  if (address.empty())
-    return false;
-
-  auto sampleOp = findSampleBySymbol(sampleMap, address[0]);
+  impulse::SampleOp sampleOp =
+      findSampleByAddress(op, sampleMap, address, symbolTable);
   if (!sampleOp)
     return false;
-
-  if (address.size() > 1) {
-    if (sampleOp.getLogpdfAttr()) {
-      op->emitError("Cannot select nested address in distribution function");
-      return false;
-    }
-
-    auto genFn = cast<FunctionOpInterface>(
-        symbolTable.lookupNearestSymbolFrom(sampleOp, sampleOp.getFnAttr()));
-    if (!genFn || genFn.getFunctionBody().empty()) {
-      op->emitError("Cannot find generative function for nested address");
-      return false;
-    }
-
-    auto nestedMap = buildSampleOpMap(genFn);
-    return computePositionSizeForAddress(op, nestedMap, address.drop_front(),
-                                         symbolTable, positionSize);
-  }
 
   int64_t elemCount = computeSampleElementCount(op, sampleOp);
   if (elemCount < 0)
@@ -181,45 +188,44 @@ computeOffsetForSampleInSelection(Operation *op, FunctionOpInterface fn,
   return -1;
 }
 
-static SmallVector<impulse::SupportInfo>
+/// Describes each address in `selection`. Position offsets follow the order of
+/// `selection`, trace offsets the order of `allAddresses`.
+static FailureOr<SmallVector<impulse::SupportInfo>>
 collectSupportInfoForSelection(Operation *op, FunctionOpInterface fn,
                                ArrayAttr selection, ArrayAttr allAddresses,
                                SymbolTableCollection &symbolTable) {
   auto sampleMap = buildSampleOpMap(fn);
-  SmallVector<impulse::SupportInfo> supports;
-  int64_t currentPositionOffset = 0;
-
-  for (auto addr : selection) {
-    auto address = cast<ArrayAttr>(addr);
-    if (address.empty())
-      continue;
-
-    // TODO: Handle nested cases
-    if (address.size() != 1)
-      continue;
-
-    auto targetSymbol = address[0];
-    auto sampleOp = findSampleBySymbol(sampleMap, targetSymbol);
+  DenseMap<Attribute, std::pair<impulse::SampleOp, int64_t>> traceSites;
+  int64_t nextTraceOffset = 0;
+  for (auto address : allAddresses.getAsRange<ArrayAttr>()) {
+    impulse::SampleOp sampleOp =
+        findSampleByAddress(op, sampleMap, address.getValue(), symbolTable);
     if (!sampleOp)
-      continue;
+      return op->emitError("address ")
+             << address << " in all_addresses does not name a sample";
 
-    auto supportAttr = sampleOp.getSupportAttr();
+    int64_t size = computeSampleElementCount(op, sampleOp);
+    if (size < 0)
+      return failure();
+    traceSites.try_emplace(address, sampleOp, nextTraceOffset);
+    nextTraceOffset += size;
+  }
 
-    int64_t sampleSize = computeSampleElementCount(op, sampleOp);
-    if (sampleSize < 0)
-      continue;
+  SmallVector<impulse::SupportInfo> supports;
+  int64_t positionOffset = 0;
+  for (auto address : selection.getAsRange<ArrayAttr>()) {
+    auto [sampleOp, traceOffset] = traceSites.lookup(address);
+    if (!sampleOp)
+      return op->emitError("address ")
+             << address << " in selection is not in all_addresses";
+    if (!sampleOp.getLogpdfAttr())
+      return op->emitError("address ")
+             << address << " in selection is a nested call, not a distribution";
 
-    int64_t traceOffset = computeOffsetForSampleInSelection(
-        op, fn, allAddresses, targetSymbol, symbolTable);
-    if (traceOffset < 0) {
-      op->emitError("Symbol in selection not found in all_addresses - cannot "
-                    "determine trace offset for scattered selection");
-      return {};
-    }
-
-    supports.emplace_back(currentPositionOffset, traceOffset, sampleSize,
-                          supportAttr);
-    currentPositionOffset += sampleSize;
+    int64_t size = computeSampleElementCount(op, sampleOp);
+    supports.emplace_back(positionOffset, traceOffset, size,
+                          sampleOp.getSupportAttr());
+    positionOffset += size;
   }
 
   return supports;
@@ -265,6 +271,8 @@ computeOffsetForNestedSample(Operation *op, FunctionOpInterface fn,
 
   return -1;
 }
+
+namespace {
 
 struct ExpandImpulsePass
     : public enzyme::impl::ExpandImpulsePassBase<ExpandImpulsePass> {
@@ -673,8 +681,12 @@ struct ExpandImpulsePass
         if (positionSize <= 0)
           return failure();
 
-        supports = collectSupportInfoForSelection(mcmcOp, fn, selection,
-                                                  allAddresses, symbolTable);
+        FailureOr<SmallVector<SupportInfo>> infos =
+            collectSupportInfoForSelection(mcmcOp, fn, selection, allAddresses,
+                                           symbolTable);
+        if (failed(infos))
+          return failure();
+        supports = std::move(*infos);
 
         auto fnType = cast<FunctionType>(fn.getFunctionType());
         fnResultTypes.assign(fnType.getResults().begin(),
