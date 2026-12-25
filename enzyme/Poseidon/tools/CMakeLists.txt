@@ -79,9 +79,13 @@ if(POSEIDON_HAS_CUDA)
   target_link_libraries(
     poseidon-calibrate-library-cuda
     PRIVATE poseidon_gemm_cuda CUDA::cublas CUDA::cudart)
-  set_target_properties(
-    poseidon-calibrate-library-cuda
-    PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+  # The toolkit's directory is named as for poseidon_gemm_cuda.
+  set_property(
+    TARGET poseidon-calibrate-library-cuda
+    PROPERTY BUILD_RPATH ${CUDAToolkit_LIBRARY_DIR})
+  set_property(
+    TARGET poseidon-calibrate-library-cuda
+    PROPERTY INSTALL_RPATH "$ORIGIN/../lib;${CUDAToolkit_LIBRARY_DIR}")
   install(
     TARGETS poseidon-calibrate-ops-cuda poseidon-calibrate-stream-cuda
     poseidon-calibrate-library-cuda
@@ -93,14 +97,15 @@ endif()
 # poseidon_add_hip_tool(<name> <source> [<library>...])
 # The program <name> compiled from <source> as HIP by the plugin's clang and
 # linked with the libraries, of which the GEMM library is found in lib/ of an
-# installation or where it was built. The HIP runtime's own dependencies (the
-# HSA runtime) resolve when a calibrator runs, so a host without the GPU stack
-# links them too.
+# installation or in Enzyme/ of a build tree. The HIP runtime's own
+# dependencies (the HSA runtime) resolve when a calibrator runs, so a host
+# without the GPU stack links them too.
 function(poseidon_add_hip_tool name src)
   set(_exe ${POSEIDON_BINARY_DIR}/bin/${name})
   set(_libs)
   if(ARGN)
-    set(_libs -x none ${ARGN})
+    set(_libs -x none ${ARGN} -Wl,-rpath,$ORIGIN/../lib
+        -Wl,-rpath,$ORIGIN/../../Enzyme)
   endif()
   add_custom_command(
     OUTPUT ${_exe}
@@ -114,8 +119,6 @@ function(poseidon_add_hip_tool name src)
       -L${POSEIDON_ROCM_PATH}/lib
       -lamdhip64
       -Wl,-rpath,${POSEIDON_ROCM_PATH}/lib
-      -Wl,-rpath,$ORIGIN/../lib
-      -Wl,-rpath,${ENZYME_BINARY_DIR}/Enzyme
       -Wl,--allow-shlib-undefined
       -o
       ${_exe}
