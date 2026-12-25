@@ -62,6 +62,17 @@
 ; SITES-ONE-NEXT: call double @preprocess_tester_b(double %x, double %y)
 ; SITES-ONE-NOT: define double @preprocess_tester_a(
 
+; -poseidon-min-gain holds for the gain of the sites together.
+; RUN: %opt %S/Inputs/two_sites.ll %{pass} %{prof} -poseidon-enable-algebraic=false -poseidon-solve-jointly %{cm} -S -o /dev/null -poseidon-cache=%t/gain -poseidon-tau=1e-4 -poseidon-min-gain=0.4 -poseidon-print 2>&1 | FileCheck --check-prefix=GAIN %s
+; RUN: %opt %S/Inputs/two_sites.ll %{pass} %{prof} -poseidon-enable-algebraic=false -poseidon-solve-jointly %{cm} -S -o /dev/null -poseidon-cache=%t/gain -poseidon-tau=1e-4 -poseidon-min-gain=0.5 -poseidon-print -poseidon-explain=%t/gain/ex 2>&1 | FileCheck --check-prefix=NO-GAIN %s
+; RUN: FileCheck --check-prefix=NO-GAIN-JSON %s < %t/gain/ex/tester_a.explain.json
+
+; GAIN: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
+; GAIN: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
+; NO-GAIN: preprocess_tester_a,preprocess_tester_b: modelled gain 4.500000e-01 of their cost, no more accurate than as written, is below -poseidon-min-gain=5.000000e-01; the code as written stays
+; NO-GAIN-NOT: Applying solution
+; NO-GAIN-JSON: "reason": "the selected frontier point is not more accurate than the code as written and saves less than -poseidon-min-gain=0.5 of the jointly solved sites' cost",
+
 ; Sites solved jointly add their accuracy costs in one moment: two profiles
 ; with the squared sums SumSqGrad and SumSqSens are solved together, one with
 ; them and one without are refused.

@@ -684,13 +684,6 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
                                            "solution");
   if (record)
     record->selected = *best;
-  if (joint) {
-    if (print)
-      llvm::errs() << "[poseidon] " << names
-                   << ": memory traffic not priced in a joint solve; the "
-                      "arithmetic decides\n";
-    return costToSolutionMap.at(*best);
-  }
   // The selector's own test of the code as written, the frontier point of
   // cost 0 and accuracy cost 0.
   const bool asWrittenSelectable = admits(0, 0.0);
@@ -704,10 +697,18 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
       record->belowMinGain = true;
     if (print)
       llvm::errs() << "[poseidon] " << names << ": modelled gain " << gain
-                   << " of the site's cost, no more accurate than as written, "
+                   << " of " << (joint ? "their" : "the site's")
+                   << " cost, no more accurate than as written, "
                       "is below -poseidon-min-gain="
                    << O.Solver.MinGain << "; the code as written stays\n";
     return SmallVector<SolutionStep>();
+  }
+  if (joint) {
+    if (print)
+      llvm::errs() << "[poseidon] " << names
+                   << ": memory traffic not priced in a joint solve; the "
+                      "arithmetic decides\n";
+    return costToSolutionMap.at(*best);
   }
   if (!takesSelectedPoint(O, *sites.front(), names, scale, *best,
                           costToAccuracyMap.at(*best),

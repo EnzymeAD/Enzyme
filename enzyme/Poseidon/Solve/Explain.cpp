@@ -543,7 +543,9 @@ class Explainer final : public Explanation {
     if (rec.belowMinGain)
       return "the selected frontier point is not more accurate than the code "
              "as written and saves less than -poseidon-min-gain=" +
-             remarkNumber(Sess.Opts.Solver.MinGain) + " of the site's cost";
+             remarkNumber(Sess.Opts.Solver.MinGain) + " of " +
+             (rec.sites.empty() ? "the site's" : "the jointly solved sites'") +
+             " cost";
     return kNotFaster.str();
   }
 
