@@ -269,8 +269,13 @@ Expected<std::string>
 FPNode::fullExpression(const FPGraph &G,
                        const SetVector<Value *> &subgraphInputs,
                        unsigned depth) {
-  if (auto *C = dyn_cast<FPConst>(this))
+  if (auto *C = dyn_cast<FPConst>(this)) {
+    if (std::isnan(C->getLowerBound()))
+      return "NAN";
+    if (std::isinf(C->getLowerBound()))
+      return C->getLowerBound() > 0 ? "INFINITY" : "(- INFINITY)";
     return C->literal();
+  }
   auto *V = dyn_cast<FPLLValue>(this);
   if (!V)
     llvm_unreachable("an operator node of a parsed rewrite has no expression "

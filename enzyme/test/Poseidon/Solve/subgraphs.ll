@@ -77,6 +77,13 @@
 ; UNREAD-NOT: Bottleneck:
 ; UNREAD: [poseidon] After splitting, have 1 subgraphs in preprocess_tester
 
+; Constants without a decimal reach Herbie under FPCore's names. Profile: host
+; profiler, x and y as above.
+; RUN: env FAKE_HERBIE_DIR=%t/no_answer %opt %t/constants.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/constants -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/constants -poseidon-print -disable-output 2>&1 | FileCheck --check-prefix=CONSTANTS %s
+
+; CONSTANTS: Herbie input:
+; CONSTANTS-NEXT: (FPCore {{.*}} (fmin (+ (fmin (* v0 v1) (copysign INFINITY v1)) (atan2 v1 (- INFINITY))) (copysign NAN v1)))
+
 ; An operation with an operand the accuracy model has no node for (undef, a
 ; constant expression, a non-FP argument) is left out of the FP subgraph and
 ; its result is an input. Profiles: host profiler, x = 0.5 + i/4, y = 0.5 +
@@ -210,6 +217,34 @@ declare double @llvm.sin.f64(double)
 declare double @cbrt(double)
 declare void @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
+
+;--- constants.ll
+define double @tester(double %x, double %y) #0 {
+entry:
+  %a = fmul double %x, %y
+  %p = call double @llvm.copysign.f64(double 0x7FF0000000000000, double %y)
+  %q = call double @atan2(double %y, double 0xFFF0000000000000)
+  %n = call double @llvm.copysign.f64(double 0x7FF8000000000000, double %y)
+  %r = call double @llvm.minnum.f64(double %a, double %p)
+  %s = fadd double %r, %q
+  %t = call double @llvm.minnum.f64(double %s, double %n)
+  ret double %t
+}
+
+define double @site(double %x, double %y) #0 {
+entry:
+  %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, double %x, double %y)
+  ret double %0
+}
+
+declare double @llvm.copysign.f64(double, double)
+declare double @atan2(double, double)
+declare double @llvm.minnum.f64(double, double)
+declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- no_answer/results.json
+{"tests":[]}
 
 ;--- unmodelled.ll
 @g = global i64 0
