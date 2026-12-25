@@ -370,11 +370,17 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   else
     from.trafficCost = trafficCost(*from.streamPrices, profile.header.traffic);
 
-  buildSubgraphs(O, profile.map, st);
+  from.blockRuns = blockRuns(F, profile);
+  SmallVector<Subgraph, 0> lone = buildSubgraphs(O, profile.map, st);
 
   if (Error E = attachProfile(O, profile.map, st.errorSum, st, st.subgraphs))
     return std::move(E);
   shapeSubgraphs(O, F, st.subgraphs);
+  if (O.Solver.WholeSitePrices && !st.subgraphs.empty()) {
+    if (Error E = attachProfile(O, profile.map, st.errorSum, st, lone))
+      return std::move(E);
+    st.subgraphs.append(lone.begin(), lone.end());
+  }
   for (Subgraph &subgraph : st.subgraphs)
     subgraph.errorSum = st.errorSum;
 
@@ -438,7 +444,7 @@ SmallVector<SolutionStep> stepsToApply(ArrayRef<SolutionStep> steps) {
 // Materializes the steps of `steps` that stepsToApply keeps, which it
 // returns.
 static Expected<SmallVector<SolutionStep>>
-applySolution(const Options &O, ArrayRef<SolutionStep> steps) {
+applySolution(const Options &O, SiteImage &At, ArrayRef<SolutionStep> steps) {
   SmallVector<SolutionStep> applied = stepsToApply(steps);
   if (steps.empty())
     return applied;
@@ -458,9 +464,9 @@ applySolution(const Options &O, ArrayRef<SolutionStep> steps) {
       continue;
     }
     ++next;
-    if (Error E = unit.materialize(step.candidateIndex))
-      return std::move(E);
   }
+  if (Error E = applySteps(At, applied))
+    return std::move(E);
   return applied;
 }
 
@@ -469,7 +475,8 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
                                           SiteState &st,
                                           ArrayRef<SolutionStep> steps) {
   const Options &O = S.Opts;
-  Expected<SmallVector<SolutionStep>> applied = applySolution(O, steps);
+  SiteImage At(st);
+  Expected<SmallVector<SolutionStep>> applied = applySolution(O, At, steps);
   if (!applied)
     return applied.takeError();
   const bool changed = !steps.empty();
@@ -478,21 +485,9 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
   if (O.Diagnostics.Print)
     llvm::errs() << "[poseidon] Finished optimizing " << F.getName() << '\n';
 
-  if (changed) {
-    // Intermediate operations cannot be erased safely.
-    SetVector<Instruction *> replaced;
-    for (const Subgraph &subgraph : st.subgraphs)
-      if (subgraph.outputsRewritten == subgraph.outputs.size())
-        replaced.insert(subgraph.operations.begin(), subgraph.operations.end());
-    SmallVector<Instruction *, 8> sorted;
-    topoSort(replaced, sorted);
-    // One that another subgraph reads is still used, and stays.
-    for (Instruction *I : reverse(sorted))
-      if (I->use_empty())
-        I->eraseFromParent();
+  if (changed)
     for (const Technique *T : techniques())
-      T->siteApplied(S, F);
-  }
+      T->siteApplied(S, At);
 
   // The emitted site is cleaned up without the target, which versions a loop
   // on a loop-invariant condition: that keeps a comparison of an operand left

@@ -1308,7 +1308,8 @@ static Error generateMatmulCandidates(Session &S,
   return Error::success();
 }
 
-Error MatmulUnit::materialize(size_t i) {
+Error MatmulUnit::materialize(size_t i, SiteImage &At) {
+  assert(At.isSite() && "a raise is not materialized in a copy");
   assert(i < candidates.size() && "the solver names one of the candidates");
   Session &S = session();
   const MatmulCandidate &opt = candidates[i];
@@ -1586,8 +1587,9 @@ public:
     key.add("TCEC backend", kHaveTcecRuntime ? "cuMpSGEMM" : "none");
   }
 
-  void siteApplied(Session &S, Function &F) const override {
-    writePendingLibraryCall(S, F);
+  void siteApplied(Session &S, SiteImage &At) const override {
+    if (At.isSite())
+      writePendingLibraryCall(S, At.function());
   }
 
   void siteLaunched(Session &S, const Function &Body, Function &Kernel,

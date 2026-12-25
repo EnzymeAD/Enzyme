@@ -91,6 +91,14 @@ private:
   std::optional<llvm::LoopInfo> LI;
 };
 
+/// Whether operand `i` of `I`, the value of `node`, is a divisor that converted
+/// to `f` can be zero where it is not: one the profile saw closer to zero than
+/// half of `f`'s exponent range allows. A larger problem than the profiled one
+/// has smaller values, and the first-order error says nothing about a division
+/// by zero.
+bool canVanish(const llvm::Instruction &I, unsigned i, NumberFormat f,
+               const FPNode *node);
+
 /// The accuracy cost of `candidate` under -poseidon-error-sum=relative, the
 /// first-order second moment of the roundings of the program it makes: each
 /// operation rounds relative to its own result in the format the candidate
@@ -104,11 +112,12 @@ private:
 /// value combine by Minkowski's inequality, or as the producer's sum when they
 /// are all its uses and that is smaller. Each rounding's cost goes to
 /// `perOutput`, split evenly over the outputs whose operand trees hold the
-/// operation it is charged at.
+/// operation it is charged at. With `WholeSite`, `candidate` has every change
+/// to the site, and is +inf if it converts a divisor that canVanish.
 llvm::Expected<double>
 relativeAccuracyCost(const PrecisionCandidate &candidate, const Subgraph &SG,
                      FPGraph &G, llvm::MapVector<FPNode *, double> &perOutput,
-                     RelativeCostParts &parts);
+                     RelativeCostParts &parts, bool WholeSite = false);
 
 } // namespace poseidon
 #endif // POSEIDON_TECHNIQUES_PRECISION_RELATIVE_ERROR_H

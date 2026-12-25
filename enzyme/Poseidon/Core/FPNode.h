@@ -270,6 +270,10 @@ struct Subgraph {
   ErrorSum errorSum = ErrorSum::Absolute;
   /// The moment the sum is in.
   ErrorMoment moment() const { return momentOf(errorSum); }
+  /// Whether it is one operation that alone cannot pay for its conversions:
+  /// only its precision changes are proposed, for the strategies that change
+  /// the operations around it as well (SolverOptions::WholeSitePrices).
+  bool lone = false;
 
   Subgraph() = default;
   explicit Subgraph(llvm::SetVector<llvm::Value *> inputs,

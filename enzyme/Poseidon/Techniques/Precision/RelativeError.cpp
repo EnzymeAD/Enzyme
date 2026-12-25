@@ -294,10 +294,23 @@ OperandMoment ReadErrors::of(Instruction *I, FPNode *node, unsigned i) {
           sqGrad * other * other};
 }
 
+bool canVanish(const Instruction &I, unsigned i, NumberFormat f,
+               const FPNode *node) {
+  if (I.getOpcode() != Instruction::FDiv || i != 1 || !node)
+    return false;
+  const NumberFormatInfo &info =
+      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+  std::optional<double> least = node->leastMagnitude();
+  return least && info.Semantics &&
+         *least < std::sqrt(APFloat::getSmallestNormalized(info.Semantics())
+                                .convertToDouble());
+}
+
 Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
                                       const Subgraph &SG, FPGraph &G,
                                       MapVector<FPNode *, double> &perOutput,
-                                      RelativeCostParts &parts) {
+                                      RelativeCostParts &parts,
+                                      bool WholeSite) {
   DenseMap<FPNode *, NumberFormat> lowered;
   for (const FormatChange &ch : candidate.changes)
     if (ch.newType != ch.oldType)
@@ -380,6 +393,8 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
       if (significandBits(formatAt(operand, src)) <= significandBits(f) ||
           exactIn(operand, f) || carriedIn(operand, f))
         continue;
+      if (WholeSite && canVanish(*I, i, f, src))
+        return std::numeric_limits<double>::infinity();
       OperandMoment read = reads.of(I, node, i);
       if (src && !std::isnan(src->sqSens) && isa<Instruction>(operand)) {
         conversions.try_emplace({src, unsigned(f)}, Conversion{src, f, {}})

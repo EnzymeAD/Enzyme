@@ -53,6 +53,7 @@ namespace poseidon {
 
 struct Alternative;
 class Explanation;
+class SiteImage;
 struct SiteState;
 struct UnitExplanation;
 class OptimizationUnit;
@@ -215,9 +216,12 @@ public:
   virtual std::string selectionText(size_t i) const = 0;
   /// Candidate i as the DP table print and the materialization log name it.
   virtual std::string choiceText(size_t i) const = 0;
-  /// Rewrites the site's IR with candidate i. A candidate that cannot be built
-  /// as selected is an error, and the compile stops.
-  virtual llvm::Error materialize(size_t i) = 0;
+  /// Rewrites `At`, the site or a copy of it, with candidate i. A candidate
+  /// that cannot be built as selected is an error, and the compile stops.
+  virtual llvm::Error materialize(size_t i, SiteImage &At) = 0;
+  /// Whether materialize can rewrite a copy of the site, which is then priced
+  /// whole; a unit that cannot keeps the price of its candidates.
+  virtual bool materializesInCopy() const { return true; }
 
   /// Prices the candidates and drops those the accuracy model refuses; a unit
   /// priced when proposed does nothing.

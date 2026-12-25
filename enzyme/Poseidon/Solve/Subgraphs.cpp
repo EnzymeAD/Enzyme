@@ -96,11 +96,12 @@ static SetVector<Value *> inputsOf(const SetVector<Instruction *> &operations) {
   return inputs;
 }
 
-void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
-                    SiteState &st) {
+SmallVector<Subgraph, 0>
+buildSubgraphs(const Options &O, const ProfileMap &profileMap, SiteState &st) {
   Function &F = *st.F;
   FPGraph &G = st;
   SmallVectorImpl<Subgraph> &subgraphs = st.subgraphs;
+  SmallVector<Subgraph, 0> lone;
   auto &valueToNodeMap = G.valueToNodeMap;
   // An operation the run never executed is left as written, as an unexecuted
   // matrix product is: the profile gives it no range, which would leave its
@@ -223,6 +224,10 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
               st.reductionOps.contains(*operation_seen.begin()))) {
           if (O.Diagnostics.Print)
             llvm::errs() << "[poseidon] Skipping trivial subgraph\n";
+          if (!input_seen.empty()) {
+            lone.emplace_back(input_seen, output_seen, operation_seen);
+            lone.back().lone = true;
+          }
           continue;
         }
         if (operation_seen.size() == 1 && O.Diagnostics.Print)
@@ -241,6 +246,7 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
     llvm::errs() << "[poseidon] Found " << subgraphs.size()
                  << " initial subgraphs in " << F.getName() << '\n';
   }
+  return lone;
 }
 
 Error attachProfile(const Options &O, const ProfileMap &profileMap,

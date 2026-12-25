@@ -549,7 +549,9 @@ public:
   std::string choiceText(size_t i) const override;
   /// Realizes candidate `i` in place of the product. An error is a user error
   /// the realization finds, such as a second library call for one body.
-  llvm::Error materialize(size_t i) override;
+  llvm::Error materialize(size_t i, SiteImage &At) override;
+  /// A raise is priced by its measured rows, not by the code it leaves.
+  bool materializesInCopy() const override { return false; }
   void scaleErrors(double factor) override;
   void printPriced(llvm::raw_ostream &OS) override;
   std::string keyHeader() const override {

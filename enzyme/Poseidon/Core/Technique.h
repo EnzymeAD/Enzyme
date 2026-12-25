@@ -26,6 +26,7 @@
 #include "Core/ErrorMoment.h"
 #include "Core/FPNode.h"
 #include "Core/Session.h"
+#include "Core/SiteImage.h"
 #include "Core/Unit.h"
 #include "Support/CacheKey.h"
 #include "Support/Options.h"
@@ -151,14 +152,22 @@ public:
   virtual double baseline(SiteState &Site, unsigned &Unpriced) const {
     return 0.0;
   }
+  /// The change `Steps`, all of `Site`, make together to its accuracy cost,
+  /// where the technique proposed them all and models what they change as one
+  /// computation; none where the sum of the units' changes stands.
+  virtual llvm::Expected<std::optional<double>>
+  strategyError(Session &S, SiteState &Site,
+                llvm::ArrayRef<SolutionStep> Steps) const {
+    return std::nullopt;
+  }
   /// Adds to `Why` why the technique proposed no unit for the FP subgraph
   /// `Subgraph` of `Site`, for its explanation.
   virtual void explainAbsent(const Options &O, const SiteState &Site,
                              const Subgraph &Subgraph,
                              llvm::SmallVectorImpl<std::string> &Why) const {}
-  /// Completes the site function `F` once the steps its solve applied to it
-  /// are materialized, before it is cleaned up.
-  virtual void siteApplied(Session &S, llvm::Function &F) const {}
+  /// Completes `At`, the site or a copy of it, once the steps applied to it are
+  /// materialized, before it is cleaned up.
+  virtual void siteApplied(Session &S, SiteImage &At) const {}
   /// Records that the host launches the solved site `Body` through `Kernel`
   /// with `Args`, the values its parameters take there.
   virtual void siteLaunched(Session &S, const llvm::Function &Body,

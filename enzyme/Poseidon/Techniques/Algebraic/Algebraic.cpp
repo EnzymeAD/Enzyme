@@ -212,9 +212,9 @@ static Expected<HerbieAnswers> askHerbie(Session &S,
 // `expr`, an answer for the unit `RU` over the graph `G`, parsed: an array of
 // one element per output for an array core, a number for any other.
 static Expected<FPNode *> parseRewrite(StringRef expr, const AlgebraicUnit &RU,
-                                       FPGraph &G) {
-  Expected<FPNode *> parsed =
-      parseHerbieExpr(expr, G, nullptr, &RU.subgraph->inputs);
+                                       FPGraph &G,
+                                       const SetVector<Value *> &inputs) {
+  Expected<FPNode *> parsed = parseHerbieExpr(expr, G, nullptr, &inputs);
   if (!parsed)
     return parsed;
   const bool isArray = (*parsed)->is(fpcore::Array);
@@ -253,7 +253,7 @@ static Error addAnswer(const HerbieCoreAnswer &answer, StringRef status,
   auto add = [&](const HerbiePoint &point, const std::string &expr) -> Error {
     if (!seen.insert(expr).second)
       return Error::success();
-    Expected<FPNode *> parsed = parseRewrite(expr, RU, G);
+    Expected<FPNode *> parsed = parseRewrite(expr, RU, G, RU.subgraph->inputs);
     if (!parsed)
       return userError(
           F,
@@ -1670,12 +1670,16 @@ BoundaryCastFreq AlgebraicUnit::boundaryCastFreq(const LoopInfo &LI) const {
 // The unit
 //===----------------------------------------------------------------------===//
 
-Error AlgebraicUnit::materialize(size_t candidateIndex) {
-  FPGraph &G = graph();
+Error AlgebraicUnit::materialize(size_t candidateIndex, SiteImage &At) {
+  FPGraph &G = At.graph();
+  Subgraph &left = At.of(*subgraph);
+  SmallVector<Value *, 1> outputs;
+  for (Value *root : roots)
+    outputs.push_back(At.of(root));
   auto &valueToNodeMap = G.valueToNodeMap;
   assert(candidateIndex < candidates.size() &&
          "the solver names one of the candidates");
-  assert(all_of(roots,
+  assert(all_of(outputs,
                 [](Value *root) {
                   return cast<Instruction>(root)->getParent();
                 }) &&
@@ -1683,17 +1687,17 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
 
   // Parsed anew: a step before this one may have replaced a value the
   // candidate's symbols name.
-  SmallVector<FPNode *, 1> elements = elementsOf(
-      cantFail(parseRewrite(candidates[candidateIndex].expr, *this, G)));
+  SmallVector<FPNode *, 1> elements = elementsOf(cantFail(
+      parseRewrite(candidates[candidateIndex].expr, *this, G, left.inputs)));
 
   SmallVector<Value *, 4> newOutputs;
   if (isArray()) {
-    DominatorTree DT(*cast<Instruction>(roots.front())->getFunction());
+    DominatorTree DT(At.function());
     std::optional<IRBuilder<>> builder;
     newOutputs = emitSharedElements(
         G, elements,
         [&](size_t k) -> IRBuilder<> & {
-          auto *oldInst = cast<Instruction>(roots[k]);
+          auto *oldInst = cast<Instruction>(outputs[k]);
           builder.emplace(oldInst->getParent());
           setInsertPoint(*builder, oldInst->getParent(),
                          ++BasicBlock::iterator(oldInst));
@@ -1703,7 +1707,7 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
         nullptr, &DT);
   }
 
-  for (auto [k, root, element] : llvm::enumerate(roots, elements)) {
+  for (auto [k, root, element] : llvm::enumerate(outputs, elements)) {
     auto *oldInst = cast<Instruction>(root);
     IRBuilder<> builder =
         builderAt(oldInst->getParent(), ++BasicBlock::iterator(oldInst));
@@ -1724,15 +1728,16 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
         G.create<FPLLValue>(newOutput, nullptr, valueToNodeMap[root]->format);
   }
 
-  for (Instruction *I : erasableInsts) {
+  for (Instruction *erasable : erasableInsts) {
+    auto *I = cast<Instruction>(At.of(erasable));
     if (!I->use_empty())
       I->replaceAllUsesWith(PoisonValue::get(I->getType()));
     I->eraseFromParent();
-    subgraph->operations.remove(I);
+    left.operations.remove(I);
     cast<FPLLValue>(valueToNodeMap[I])->value = nullptr;
   }
 
-  subgraph->outputsRewritten += roots.size();
+  left.outputsRewritten += roots.size();
   return Error::success();
 }
 
@@ -2138,6 +2143,8 @@ public:
   Error proposeForSubgraph(Session &S, Function &F, SiteState &st,
                            Subgraph &subgraph, size_t index,
                            const SiteProfileData &) const override {
+    if (subgraph.lone)
+      return Error::success();
     AlgebraicSiteState &A = st.get<AlgebraicSiteState>();
     return proposeHerbieCandidates(S, F, subgraph, int(index), A.symbols, st,
                                    A.units);

@@ -1844,12 +1844,19 @@ std::string PrecisionUnit::choiceText(size_t i) const {
          std::to_string(cand.ordinal) + ")";
 }
 
-Error PrecisionUnit::materialize(size_t i) {
+Error PrecisionUnit::materialize(size_t i, SiteImage &At) {
   assert(i < candidates.size() && "the solver names one of the candidates");
   // An operation this change erases may be an input of another subgraph whose
   // rewrite a later step materializes: the rewrite reads the value the
   // operation's users now read, as the units were priced.
-  candidates[i].apply(session().Opts, *subgraph, nullptr, &graph());
+  PrecisionCandidate change = candidates[i];
+  for (FormatChange &ch : change.changes) {
+    SetVector<FPLLValue *> nodes;
+    for (FPLLValue *node : ch.nodes)
+      nodes.insert(At.of(node));
+    ch.nodes = std::move(nodes);
+  }
+  change.apply(session().Opts, At.of(*subgraph), nullptr, &At.graph());
   return Error::success();
 }
 
@@ -1957,12 +1964,58 @@ public:
     bindAll(S, st, st.get<PrecisionSiteState>().units);
   }
 
+  /// A value one unit computes in FP32 and another reads in FP32 is not
+  /// converted: priced apart, the reader is charged for rounding it again.
+  Expected<std::optional<double>>
+  strategyError(Session &S, SiteState &st,
+                ArrayRef<SolutionStep> steps) const override {
+    if (st.errorSum != ErrorSum::Relative ||
+        !all_of(steps, [](const SolutionStep &step) {
+          return isa<PrecisionUnit>(step.unit);
+        }))
+      return std::nullopt;
+    SmallVector<FormatChange> changes;
+    for (const SolutionStep &step : steps)
+      append_range(changes, cast<PrecisionUnit>(step.unit)
+                                ->candidates[step.candidateIndex]
+                                .changes);
+    Expected<double> error = siteError(st, changes);
+    if (!error)
+      return error.takeError();
+    return *error;
+  }
+
+  /// What `changes` make to the accuracy cost of the whole site.
+  static Expected<double> siteError(SiteState &st,
+                                    const SmallVector<FormatChange> &changes) {
+    Subgraph site;
+    for (const Subgraph &subgraph : st.subgraphs) {
+      site.operations.insert_range(subgraph.operations);
+      site.outputs.insert_range(subgraph.outputs);
+    }
+    double delta = 0.0;
+    for (bool applied : {true, false}) {
+      PrecisionCandidate all(applied ? changes : SmallVector<FormatChange>(),
+                             "");
+      MapVector<FPNode *, double> perOutput;
+      RelativeCostParts parts;
+      Expected<double> cost = relativeAccuracyCost(all, site, st, perOutput,
+                                                   parts, /*WholeSite=*/true);
+      if (!cost)
+        return cost.takeError();
+      delta += applied ? *cost : -*cost;
+    }
+    return delta * st.scaleFactor;
+  }
+
   /// The subgraphs as written: a precision unit's baseline covers every output
   /// of its subgraph. `unpriced` counts the outputs of the units left out for
   /// want of a price.
   double baseline(SiteState &st, unsigned &unpriced) const override {
     double baseline = 0.0;
     for (const PrecisionUnit &PU : st.get<PrecisionSiteState>().units) {
+      if (PU.subgraph->lone)
+        continue;
       baseline += PU.initialAccCost;
       if (!PU.unpricedReason.empty())
         unpriced += PU.subgraph->outputs.size();
@@ -1974,8 +2027,9 @@ public:
   /// precision changes left reading narrower values, as pricing did. The
   /// changes of every unit are in: a buffer narrows only once all its readers
   /// did.
-  void siteApplied(Session &S, Function &F) const override {
-    narrowSharedStaging(S, F, F);
+  void siteApplied(Session &S, SiteImage &At) const override {
+    Function &F = At.function();
+    narrowSharedStaging(S, F, At.siteFunction());
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
     demoteFPCastPHIs(F);

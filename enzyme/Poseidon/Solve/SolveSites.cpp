@@ -149,10 +149,10 @@ static Error keySiteTable(Session &S, const SiteState &st,
   return Error::success();
 }
 
-// Binds the cached frontier `points` to `units` in `table`; false when a step
-// names no candidate of this compile.
-static bool bindTable(ArrayRef<StoredPoint> points, ArrayRef<SiteUnit *> units,
-                      DPTable &table) {
+// Binds the cached strategies `points` to `units`; false when a step names no
+// candidate of this compile.
+static bool bindPoints(ArrayRef<StoredPoint> points, ArrayRef<SiteUnit *> units,
+                       CostMap &accuracy, SolutionMap &solutions) {
   auto bind = [&](const StoredStep &s) -> std::optional<SolutionStep> {
     for (SiteUnit *unit : units) {
       if (unit->info().letter != s.unit || unit->indexInKind() != s.index)
@@ -169,8 +169,8 @@ static bool bindTable(ArrayRef<StoredPoint> points, ArrayRef<SiteUnit *> units,
     return std::nullopt;
   };
   for (const StoredPoint &point : points) {
-    table.costToAccuracyMap[point.cost] = point.accuracyCost;
-    SmallVector<SolutionStep> &bound = table.costToSolutionMap[point.cost];
+    accuracy[point.cost] = point.accuracyCost;
+    SmallVector<SolutionStep> &bound = solutions[point.cost];
     for (const StoredStep &s : point.steps) {
       std::optional<SolutionStep> step = bind(s);
       if (!step)
@@ -190,13 +190,18 @@ Expected<std::unique_ptr<DPTable>> lookupDPTable(Session &S,
     return std::move(E);
   const StringRef fnName = st.F->getName();
   CacheEntryRead read = readCacheEntry(table->path, table->key);
-  std::vector<StoredPoint> points;
+  std::vector<StoredPoint> points, uniform;
   json::Path::Root parsed;
   const json::Object *value = read.value ? read.value->getAsObject() : nullptr;
   const json::Value *frontier = value ? value->get("frontier") : nullptr;
-  if (read.value && (!frontier || !fromJSON(*frontier, points, parsed)))
+  const json::Value *others = value ? value->get("uniform") : nullptr;
+  if (read.value && (!frontier || !fromJSON(*frontier, points, parsed) ||
+                     !others || !fromJSON(*others, uniform, parsed)))
     read.unreadable = "its table does not parse";
-  else if (read.value && !bindTable(points, units, *table))
+  else if (read.value && (!bindPoints(points, units, table->costToAccuracyMap,
+                                      table->costToSolutionMap) ||
+                          !bindPoints(uniform, units, table->uniformAccuracy,
+                                      table->uniformSolutions)))
     read.unreadable = "a step names no candidate of this compile";
   if (!read.unreadable.empty()) {
     if (S.Opts.Diagnostics.Print)
@@ -205,6 +210,8 @@ Expected<std::unique_ptr<DPTable>> lookupDPTable(Session &S,
                    << read.unreadable << "); re-solving.\n";
     table->costToAccuracyMap.clear();
     table->costToSolutionMap.clear();
+    table->uniformAccuracy.clear();
+    table->uniformSolutions.clear();
     return table;
   }
   if (!read.differs.empty()) {
@@ -221,6 +228,31 @@ Expected<std::unique_ptr<DPTable>> lookupDPTable(Session &S,
   table->baseline = value->getNumber("baseline_accuracy_cost");
   table->hit = true;
   return table;
+}
+
+// The strategies of `solutions` with their accuracy costs, as the cache keeps
+// them.
+static json::Array storedPoints(const CostMap &accuracy,
+                                const SolutionMap &solutions) {
+  json::Array points;
+  for (const auto &[cost, accuracyCost] : accuracy) {
+    json::Array steps;
+    for (const SolutionStep &step : solutions.at(cost)) {
+      const SiteUnit &unit = unitOf(step);
+      json::Object stored{
+          {"unit", unit.info().letter},
+          {"index", static_cast<int64_t>(unit.indexInKind())},
+          {"candidate", static_cast<int64_t>(step.candidateIndex)}};
+      if (unit.info().pricingDrops)
+        stored["candidate_key"] =
+            candidateKey(unit.candidateName(step.candidateIndex));
+      steps.push_back(std::move(stored));
+    }
+    points.push_back(json::Object{{"cost", cost},
+                                  {"accuracy_cost", accuracyCost},
+                                  {"steps", std::move(steps)}});
+  }
+  return points;
 }
 
 static void writeDPTable(const Options &O, const Function &F,
@@ -244,25 +276,10 @@ static void writeDPTable(const Options &O, const Function &F,
     return;
   }
 
-  json::Array frontier;
-  for (const auto &[cost, accuracyCost] : costToAccuracyMap) {
-    json::Array steps;
-    for (const SolutionStep &step : costToSolutionMap.at(cost)) {
-      const SiteUnit &unit = unitOf(step);
-      json::Object stored{
-          {"unit", unit.info().letter},
-          {"index", static_cast<int64_t>(unit.indexInKind())},
-          {"candidate", static_cast<int64_t>(step.candidateIndex)}};
-      if (unit.info().pricingDrops)
-        stored["candidate_key"] =
-            candidateKey(unit.candidateName(step.candidateIndex));
-      steps.push_back(std::move(stored));
-    }
-    frontier.push_back(json::Object{{"cost", cost},
-                                    {"accuracy_cost", accuracyCost},
-                                    {"steps", std::move(steps)}});
-  }
-  json::Object value{{"site", fnName}, {"frontier", std::move(frontier)}};
+  json::Object value{
+      {"site", fnName},
+      {"frontier", storedPoints(costToAccuracyMap, costToSolutionMap)},
+      {"uniform", storedPoints(table.uniformAccuracy, table.uniformSolutions)}};
   if (std::isfinite(baseline))
     value["baseline_accuracy_cost"] = baseline;
 
@@ -488,6 +505,193 @@ solveOrder(const Options &O, ArrayRef<ArrayRef<SiteUnit *>> units) {
   return O.Solver.EarlyPrune ? prunedOrder(sites) : exactOrder(sites);
 }
 
+// Adds the strategy `steps` to `solutions` at `cost` or, where another strategy
+// is, at the next cost that is free; returns where.
+static DPCost addStrategy(CostMap &accuracy, SolutionMap &solutions,
+                          DPCost cost, double acc,
+                          ArrayRef<SolutionStep> steps) {
+  while (accuracy.count(cost))
+    ++cost;
+  accuracy[cost] = acc;
+  solutions[cost].assign(steps.begin(), steps.end());
+  return cost;
+}
+
+// The strategies that take one candidate, by name, in every unit that has it:
+// the site in one format, or in one mix of two. The solver's sum charges each
+// for conversions between its units that the emitted code does not have, so
+// that few of them are on its frontier.
+static void uniformStrategies(const CostScale &scale,
+                              ArrayRef<OptimizationUnit *> order,
+                              CostMap &accuracy, SolutionMap &solutions) {
+  StringMap<size_t> index;
+  std::vector<SmallVector<SolutionStep>> strategies;
+  for (OptimizationUnit *unit : order) {
+    const SiteUnit &U = *cast<SiteUnit>(unit);
+    if (U.consumesFootprint() || !U.rewrittenOutputs().empty())
+      continue;
+    for (size_t i = 0; i < U.numCandidates(); ++i) {
+      auto [it, fresh] =
+          index.try_emplace(U.candidateName(i), strategies.size());
+      if (fresh)
+        strategies.emplace_back();
+      strategies[it->second].push_back(SolutionStep(unit, i));
+    }
+  }
+  for (const SmallVector<SolutionStep> &steps : strategies) {
+    double cost = 0.0, acc = 0.0;
+    for (auto [k, step] : enumerate(steps)) {
+      ArrayRef<SolutionStep> prior = ArrayRef(steps).take_front(k);
+      cost += step.unit->costDelta(step.candidateIndex, prior);
+      acc += step.unit->errorDelta(step.candidateIndex, prior);
+    }
+    if (std::optional<DPCost> onScale = scale.toDPCost(cost);
+        onScale && std::isfinite(acc))
+      addStrategy(accuracy, solutions, *onScale, acc, steps);
+  }
+}
+
+// The steps of `steps` that are of the site `st`.
+static SmallVector<SolutionStep> stepsOf(ArrayRef<SolutionStep> steps,
+                                         const SiteState &st) {
+  SmallVector<SolutionStep> own;
+  for (const SolutionStep &step : steps)
+    if (&unitOf(step).site() == &st)
+      own.push_back(step);
+  return own;
+}
+
+// The accuracy cost of `steps`, which the units' changes sum to `sum`, with
+// each site modelled as one computation where a technique can.
+static Expected<double> wholeError(Session &S, ArrayRef<SiteState *> sites,
+                                   ArrayRef<SolutionStep> steps, double sum) {
+  double whole = 0.0;
+  for (SiteState *st : sites) {
+    std::optional<double> modelled;
+    const SmallVector<SolutionStep> own = stepsOf(steps, *st);
+    for (const Technique *T : techniques())
+      if (!modelled) {
+        Expected<std::optional<double>> error = T->strategyError(S, *st, own);
+        if (!error)
+          return error.takeError();
+        modelled = *error;
+      }
+    if (!modelled)
+      return sum;
+    whole += *modelled;
+  }
+  return whole;
+}
+
+static bool sameStep(const SolutionStep &a, const SolutionStep &b) {
+  return a.unit == b.unit && a.candidateIndex == b.candidateIndex;
+}
+
+// Prices the strategies in contention for a target by applying each to a copy
+// of its sites: the -poseidon-whole-site-prices cheapest of the frontier that
+// `withinTarget` admits, and those of `uniform` it admits, by their whole
+// errors. Moves those that no other beats to their whole prices in `accuracy`
+// and `solutions` and returns them, with the code as written if it is admitted;
+// none when one of them has no whole price, and the solver's sums then stand.
+static Expected<std::optional<CostMap>>
+priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
+                Admits withinTarget, const CostMap &uniform,
+                const SolutionMap &uniformSolutions, CostMap &accuracy,
+                SolutionMap &solutions) {
+  const bool print = S.Opts.Diagnostics.Print;
+  struct Contender {
+    std::optional<DPCost> onFrontier;
+    StringRef kind;
+    DPCost sum;
+    double acc;
+    SmallVector<SolutionStep> steps;
+    double whole = 0.0;
+  };
+  SmallVector<Contender, 0> contenders;
+  for (const auto &[cost, acc] : accuracy) {
+    if (contenders.size() == S.Opts.Solver.WholeSitePrices)
+      break;
+    const SmallVector<SolutionStep> &steps = solutions.at(cost);
+    if (steps.empty() || !selectable(acc))
+      continue;
+    Expected<double> error = wholeError(S, sites, steps, acc);
+    if (!error)
+      return error.takeError();
+    if (withinTarget(cost, *error))
+      contenders.push_back({cost, "", cost, *error, steps});
+  }
+  for (const auto &[cost, acc] : uniform) {
+    const SmallVector<SolutionStep> &steps = uniformSolutions.at(cost);
+    if (any_of(contenders, [&](const Contender &C) {
+          return C.steps.size() == steps.size() &&
+                 std::is_permutation(C.steps.begin(), C.steps.end(),
+                                     steps.begin(), sameStep);
+        }))
+      continue;
+    Expected<double> error = wholeError(S, sites, steps, acc);
+    if (!error)
+      return error.takeError();
+    if (print)
+      llvm::errs() << "[poseidon] uniform strategy of " << steps.size()
+                   << " step(s): the units' errors sum to " << acc
+                   << ", the whole site's is " << *error << '\n';
+    if (std::isfinite(*error) && withinTarget(cost, *error))
+      contenders.push_back({std::nullopt, ", uniform", cost, *error, steps});
+  }
+
+  std::vector<SitePricer> pricers;
+  for (SiteState *st : sites)
+    pricers.emplace_back(S, *st);
+  for (Contender &C : contenders)
+    for (auto [k, st] : enumerate(sites)) {
+      Expected<std::optional<double>> delta =
+          pricers[k].costDelta(stepsOf(C.steps, *st));
+      if (delta && *delta && scale.toDPCost(C.whole + **delta)) {
+        C.whole += **delta;
+        continue;
+      }
+      std::string why = "a step of a strategy is priced against others";
+      if (!delta)
+        why = toString(delta.takeError());
+      if (print)
+        llvm::errs() << "[poseidon] " << st->F->getName()
+                     << ": strategies not priced over the whole site, since "
+                     << why << "; the solver's sums decide\n";
+      return std::optional<CostMap>();
+    }
+
+  for (const Contender &C : contenders)
+    if (C.onFrontier) {
+      accuracy.erase(*C.onFrontier);
+      solutions.erase(*C.onFrontier);
+    }
+  CostMap priced;
+  const auto asWritten = accuracy.find(0);
+  const bool keepsOriginal =
+      asWritten != accuracy.end() && withinTarget(0, 0.0);
+  if (keepsOriginal)
+    priced.insert(*asWritten);
+  auto beaten = [&](const Contender &C) {
+    if (keepsOriginal && C.whole >= 0.0 && C.acc >= 0.0)
+      return true;
+    return any_of(contenders, [&](const Contender &By) {
+      return By.whole <= C.whole && By.acc <= C.acc &&
+             (By.whole < C.whole || By.acc < C.acc || &By < &C);
+    });
+  };
+  for (const Contender &C : contenders) {
+    const DPCost whole = *scale.toDPCost(C.whole);
+    if (print)
+      llvm::errs() << "[poseidon] strategy of " << C.steps.size() << " step(s)"
+                   << C.kind << ": the units' prices sum to "
+                   << scale.share(C.sum) << ", the whole site costs "
+                   << scale.share(whole) << '\n';
+    if (!beaten(C))
+      priced[addStrategy(accuracy, solutions, whole, C.acc, C.steps)] = C.acc;
+  }
+  return std::optional<CostMap>(std::move(priced));
+}
+
 // The -poseidon-print summary of the frontier of a solve over `units`.
 static void printFrontier(const CostScale &scale,
                           const CostMap &costToAccuracyMap,
@@ -594,9 +798,13 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   // The modelled error of the code as written. The DP table is relative to it
   // (costToAccuracyMap[0] == 0) while a tolerance is an absolute level.
   double baseline = 0.0;
+  CostMap uniform;
+  SolutionMap uniformSolutions;
   if (loadedFromCache) {
     costToAccuracyMap = table->costToAccuracyMap;
     costToSolutionMap = table->costToSolutionMap;
+    uniform = table->uniformAccuracy;
+    uniformSolutions = table->uniformSolutions;
     baseline =
         table->baseline.value_or(std::numeric_limits<double>::quiet_NaN());
     if (print)
@@ -616,12 +824,18 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
     // solutions that both constrain a later unit, which may price them
     // differently (a precision unit is priced against the rewrites chosen on
     // its subgraph), so its frontier can miss points the exact solve finds.
+    const SmallVector<OptimizationUnit *> all = solveOrder(O, units);
+    SmallVector<OptimizationUnit *> weighed = all;
+    erase_if(weighed, [](OptimizationUnit *unit) {
+      const Subgraph *of = cast<SiteUnit>(unit)->subgraphOf();
+      return of && of->lone;
+    });
     Error searched =
         !O.Solver.EarlyPrune
-            ? solveExact(solveOrder(O, units), scale, costToAccuracyMap,
-                         costToSolutionMap, /*progress=*/print)
-            : solvePruned(solveOrder(O, units), scale, costToAccuracyMap,
-                          costToSolutionMap, /*progress=*/print);
+            ? solveExact(weighed, scale, costToAccuracyMap, costToSolutionMap,
+                         /*progress=*/print)
+            : solvePruned(weighed, scale, costToAccuracyMap, costToSolutionMap,
+                          /*progress=*/print);
     if (searched)
       return std::move(searched);
     for (ArrayRef<SiteUnit *> site : units)
@@ -629,21 +843,22 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
         if (Error E = unit->takePricingError())
           return std::move(E);
 
-    if (table)
+    uniformStrategies(scale, all, uniform, uniformSolutions);
+    for (ArrayRef<SiteUnit *> site : units)
+      for (SiteUnit *unit : site)
+        if (Error E = unit->takePricingError())
+          return std::move(E);
+
+    if (table) {
+      table->uniformAccuracy = uniform;
+      table->uniformSolutions = uniformSolutions;
       writeDPTable(O, *sites.front()->F, *table, names, costToAccuracyMap,
                    costToSolutionMap, baseline);
+    }
   }
 
   if (O.Diagnostics.PrintDPTable)
     printDPTable(scale, costToAccuracyMap, costToSolutionMap);
-
-  if (record) {
-    record->selector = joint ? SolveSelector::Joint : SolveSelector::DP;
-    record->fromCache = loadedFromCache;
-    record->table = costToAccuracyMap;
-    record->solutions = costToSolutionMap;
-    record->baseline = baseline;
-  }
 
   if (print)
     printFrontier(scale, costToAccuracyMap, costToSolutionMap, units);
@@ -663,10 +878,27 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
     return tau > 0.0 ? relativeError(baseline + acc, accScale, moment) <= tau
                      : cost <= budget;
   };
+  std::optional<CostMap> whole;
+  if (tau > 0.0 && O.Solver.TauCheapest && O.Solver.WholeSitePrices) {
+    Expected<std::optional<CostMap>> priced =
+        priceWholeSites(S, sites, scale, admits, uniform, uniformSolutions,
+                        costToAccuracyMap, costToSolutionMap);
+    if (!priced)
+      return priced.takeError();
+    whole = std::move(*priced);
+  }
   const std::optional<DPCost> best =
-      tau > 0.0 ? selectUnderTarget(O, scale, costToAccuracyMap,
-                                    costToSolutionMap, admits)
-                : selectWithinBudget(costToAccuracyMap, admits);
+      tau > 0.0
+          ? selectUnderTarget(O, scale, whole ? *whole : costToAccuracyMap,
+                              costToSolutionMap, admits)
+          : selectWithinBudget(costToAccuracyMap, admits);
+  if (record) {
+    record->selector = joint ? SolveSelector::Joint : SolveSelector::DP;
+    record->fromCache = loadedFromCache;
+    record->table = costToAccuracyMap;
+    record->solutions = costToSolutionMap;
+    record->baseline = baseline;
+  }
   if (record)
     for (const auto &[cost, acc] : costToAccuracyMap)
       record->verdicts[cost] = cost == best        ? PointVerdict::Selected
