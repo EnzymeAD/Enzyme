@@ -165,7 +165,9 @@ endif()
 # The toolkit the CUDA runtimes link and the driver and the device profiler
 # compile against (its root, the directory above nvcc's).
 find_package(CUDAToolkit QUIET)
-get_filename_component(POSEIDON_CUDA_ROOT "${CUDAToolkit_BIN_DIR}" DIRECTORY)
+get_filename_component(_poseidon_cuda_root "${CUDAToolkit_BIN_DIR}" DIRECTORY)
+set(POSEIDON_CUDA_ROOT "${_poseidon_cuda_root}"
+    CACHE INTERNAL "The CUDA toolkit's root directory")
 set(POSEIDON_CUDA_LIB_DIR "${CUDAToolkit_LIBRARY_DIR}"
     CACHE INTERNAL "The CUDA toolkit's library directory")
 
