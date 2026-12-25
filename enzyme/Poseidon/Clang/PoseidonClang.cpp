@@ -23,10 +23,15 @@ struct PoseidonOptimizeAttrInfo : public ParsedAttrInfo {
     // GNU-style __attribute__((example)) and C++/C23-style [[example]] and
     // [[plugin::example]] supported.
     static constexpr Spelling S[] = {
-        {ParsedAttr::AS_GNU, "poseidon_optimize"},
-        {ParsedAttr::AS_C23, "poseidon_optimize"},
-        {ParsedAttr::AS_CXX11, "poseidon_optimize"},
-        {ParsedAttr::AS_CXX11, "poseidon::optimize"}};
+      {ParsedAttr::AS_GNU, "poseidon_optimize"},
+#if LLVM_VERSION_MAJOR > 17
+      {ParsedAttr::AS_C23, "poseidon_optimize"},
+#else
+      {ParsedAttr::AS_C2x, "poseidon_optimize"},
+#endif
+      {ParsedAttr::AS_CXX11, "poseidon_optimize"},
+      {ParsedAttr::AS_CXX11, "poseidon::optimize"}
+    };
     Spellings = S;
   }
 
@@ -35,13 +40,17 @@ struct PoseidonOptimizeAttrInfo : public ParsedAttrInfo {
     if (isa<FunctionDecl>(D))
       return true;
     S.Diag(Attr.getLoc(), diag::warn_attribute_wrong_decl_type_str)
-        << Attr << Attr.isRegularKeywordAttribute() << "functions";
+        << Attr
+#if LLVM_VERSION_MAJOR > 16
+        << Attr.isRegularKeywordAttribute()
+#endif
+        << "functions";
     return false;
   }
 
   AttrHandling handleDeclAttribute(Sema &S, Decl *D,
                                    const ParsedAttr &Attr) const override {
-    D->addAttr(AnnotateAttr::Create(S.Context, "poseidon", nullptr, 0,
+    D->addAttr(AnnotateAttr::Create(S.Context, "poseidon_optimize", nullptr, 0,
                                     Attr.getRange()));
     return AttributeApplied;
   }
