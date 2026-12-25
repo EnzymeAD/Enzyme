@@ -10,8 +10,8 @@ CanonicalHash = 0efc808aba07aad9
 	SumAbsGrad = 8.0e+03
 	Exec = 2048
 	NumOperands = 2
-	Operand[0] = [1.0e+00, 1.25e+00, 1.0e+00]
-	Operand[1] = [5.0e-01, 1.2e+01, 5.0e-01]
+	Operand[0] = [5.0e-01, 1.2e+01, 5.0e-01]
+	Operand[1] = [1.0e+00, 1.25e+00, 1.0e+00]
 1
 	MinRes = 5.0e-01
 	MaxRes = 1.3e+01

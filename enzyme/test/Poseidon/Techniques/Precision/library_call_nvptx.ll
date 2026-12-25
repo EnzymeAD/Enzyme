@@ -13,7 +13,8 @@
 ; CHECK-NEXT: fmul float [[P]], [[X]]
 
 ; An expansion has no routine for a sine, and leaves one in FP32 code as it is:
-; the candidate that changes nothing else gains no accuracy.
+; the candidate that changes nothing else gains no accuracy, and the one that
+; also changes the product and the sum does.
 ; SINF: accuracy delta
 ; SINF: {{^}}-{{.*}}All FP64(0%) + Expansion2(100%)
 ; SINF-NEXT: {{^}}0.000000e+00{{[[:space:]]+}}0.000000e+00{{[[:space:]]+}}Funcs FP64(0%) + Expansion2(100%)
@@ -49,7 +50,7 @@ CanonicalHash = e2ec71936fba5e8c
 MaxBlockDims = 16 1 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = abcf69ce66ea2100
+CanonicalHash = d8fc378bc638d97e
 0
 	MinRes = 0.4
 	MaxRes = 1.0
@@ -69,6 +70,16 @@ CanonicalHash = abcf69ce66ea2100
 	NumOperands = 2
 	Operand[0] = [0.4, 1.0, 1.0]
 	Operand[1] = [0.5, 1.5, 1.0]
+2
+	MinRes = 0.7
+	MaxRes = 3.0
+	SumSens = 20.0
+	SumGrad = 16.0
+	SumAbsGrad = 16.0
+	Exec = 16
+	NumOperands = 2
+	Operand[0] = [0.2, 1.5, 1.0]
+	Operand[1] = [0.5, 1.5, 1.0]
 
 ;--- kernels.ll
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
@@ -86,7 +97,8 @@ define ptx_kernel void @sinf(ptr noalias %x, ptr noalias %out) #0 {
   %v = load float, ptr %x, align 4
   %s = call float @__nv_sinf(float %v)
   %m = fmul float %s, %v
-  store float %m, ptr %out, align 4
+  %a = fadd float %m, %v
+  store float %a, ptr %out, align 4
   ret void
 }
 
