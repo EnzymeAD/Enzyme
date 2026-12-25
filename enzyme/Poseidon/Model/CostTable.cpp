@@ -290,8 +290,8 @@ Error requireCostModel(CostModelState &CM, StringRef Requested,
 }
 
 const std::string &getCostModelNativeArch(CostModelState &CM) {
-  if (!costModelPath(CM).empty())
-    getCostModel(CM);
+  assert((CM.Loaded || costModelPath(CM).empty()) &&
+         "the cost model is read before a site required it");
   return CM.NativeArch;
 }
 

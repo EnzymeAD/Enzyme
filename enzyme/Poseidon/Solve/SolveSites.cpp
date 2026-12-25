@@ -105,11 +105,9 @@ static Error keySiteTable(Session &S, const SiteState &st,
       I.getFastMathFlags().print(bodyOS);
     }
   key.addContent("function body", body);
-  key.add("device", getCostModelNativeArch(S.get<CostModelState>()));
   for (const Technique *T : techniques())
     T->addToTableKey(key);
   key.addContent("cost model", costModelRows(S.get<CostModelState>()));
-  key.add("cost axis", "cost-model units times 2^(32 - log2 profiled cost)");
 
   SmallVector<std::string, 4> profilePaths = {profilePath.str()};
   for (const std::string &dir : O.Profiling.OutputProfiles)
@@ -362,14 +360,7 @@ static std::optional<DPCost> selectUnderTarget(const Options &O,
   for (const auto &[cost, acc] : frontier) {
     if (!meets(cost, acc))
       continue;
-    if (!best) {
-      best = cost;
-      continue;
-    }
-    const double bestAcc = frontier.at(*best);
-    if (O.Solver.TauCheapest
-            ? (cost < *best || (cost == *best && acc < bestAcc))
-            : acc < bestAcc)
+    if (!best || (!O.Solver.TauCheapest && acc < frontier.at(*best)))
       best = cost;
   }
   if (!best || !O.Solver.TauCheapest || *best >= 0)
@@ -401,10 +392,7 @@ static void printDPTable(const CostScale &scale,
   for (const auto &pair : costToAccuracyMap) {
     llvm::errs() << "  computation cost " << scale.share(pair.first)
                  << ", accuracy cost " << pair.second << ", steps:\n";
-    auto it = costToSolutionMap.find(pair.first);
-    if (it == costToSolutionMap.end())
-      continue;
-    for (const auto &step : it->second)
+    for (const SolutionStep &step : costToSolutionMap.at(pair.first))
       llvm::errs() << "    " << unitOf(step).choiceText(step.candidateIndex)
                    << '\n';
   }
@@ -603,13 +591,9 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   SolutionMap costToSolutionMap;
   const bool loadedFromCache = table && table->hit;
   unsigned unpriced = 0;
-  double baseline = 0.0;
   // The modelled error of the code as written. The DP table is relative to it
   // (costToAccuracyMap[0] == 0) while a tolerance is an absolute level.
-  for (SiteState *st : sites)
-    for (const Technique *T : techniques())
-      baseline += T->baseline(*st, unpriced);
-
+  double baseline = 0.0;
   if (loadedFromCache) {
     costToAccuracyMap = table->costToAccuracyMap;
     costToSolutionMap = table->costToSolutionMap;
@@ -622,6 +606,9 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
     if (print)
       llvm::errs() << "[poseidon] Solving the DP for " << names << ".\n";
 
+    for (SiteState *st : sites)
+      for (const Technique *T : techniques())
+        baseline += T->baseline(*st, unpriced);
     costToAccuracyMap[0] = 0;
     costToSolutionMap[0] = {};
 
@@ -662,7 +649,7 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
     printFrontier(scale, costToAccuracyMap, costToSolutionMap, units);
 
   if (tau > 0.0) {
-    if (unpriced && !loadedFromCache && print)
+    if (unpriced && print)
       llvm::errs() << "[poseidon] " << names << ": " << unpriced
                    << " subgraph output(s) carry no priced candidate, so the "
                       "baseline below covers only the priced ones and the "

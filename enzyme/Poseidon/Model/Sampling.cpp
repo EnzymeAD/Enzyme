@@ -360,9 +360,8 @@ drawPoints(const Options &O, ArrayRef<Value *> inputs,
   if (!pairs.empty())
     sampler.drawCoincident(
         pairs,
-        std::min(numSamples,
-                 static_cast<size_t>(kCancellationFraction *
-                                     static_cast<double>(numSamples))),
+        static_cast<size_t>(kCancellationFraction *
+                            static_cast<double>(numSamples)),
         points);
   sampler.drawIndependent(numSamples, points);
 
