@@ -1092,14 +1092,16 @@ static Expected<double> baselinePerMac(Session &S, const RecognizedMatmul &m) {
 
 // Gives each candidate of `cm` its `accuracy`, in order, and drops a candidate
 // whose formats cannot hold the profiled operands: its modelled error does not
-// see what it loses.
+// see what it loses. -poseidon-matmul-exclude-out-of-range=false offers it at
+// that error, unless it overflows on every sample and has none.
 static void offerInRange(const Options &O, MatmulUnit &cm,
                          ArrayRef<MatmulAccuracy> accuracy) {
   SmallVector<MatmulCandidate, 8> offered;
   for (auto [opt, a] : zip_equal(cm.candidates, accuracy)) {
     opt.accuracyCost = a.accuracyCost;
     opt.domainError = a.domainError;
-    if (a.outOfRange.empty() || !O.Matmul.ExcludeOutOfRange)
+    if (a.outOfRange.empty() ||
+        (!O.Matmul.ExcludeOutOfRange && std::isfinite(a.accuracyCost)))
       offered.push_back(opt);
     else
       cm.dropped.push_back({matmulOptionLabel(opt), a.outOfRange});

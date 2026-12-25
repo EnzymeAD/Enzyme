@@ -411,10 +411,9 @@ public:
                  [this](size_t s) { runSample(s); });
   }
 
-  // The error of parts[j], reduced over the samples in their order. No finite
-  // sample is an error at the product: its profiled operands overflow every
-  // candidate.
-  Expected<SampledError> error(size_t j) const {
+  // The error of parts[j], reduced over the samples in their order; infinite
+  // when no sample is finite.
+  SampledError error(size_t j) const {
     SampledError result;
     double sumSampleErr = 0.0;
     unsigned finiteSamples = 0;
@@ -433,10 +432,9 @@ public:
       if (sampleDen > 0.0 && std::isfinite(rel))
         relSamples.push_back(rel);
     }
-    if (finiteSamples == 0)
-      return userError(anchorOf(m), Twine(describe(parts[j])) +
-                                        ": unexpected all-non-finite samples");
-    result.accuracyCost = sumSampleErr / finiteSamples;
+    result.accuracyCost = finiteSamples
+                              ? sumSampleErr / finiteSamples
+                              : std::numeric_limits<double>::infinity();
     result.domainError = percentile(relSamples, kDefaultConfidence);
     return result;
   }
@@ -737,10 +735,7 @@ Error evaluateMatmulAccuracy(Session &S, const RecognizedMatmul &m,
   bool writable = true;
   for (size_t c = 0; c < computed.size(); ++c) {
     const size_t i = computed[c];
-    Expected<SampledError> error = products.error(partOf[c]);
-    if (!error)
-      return error.takeError();
-    results[i] = finish(O, prof, queries[i], *error);
+    results[i] = finish(O, prof, queries[i], products.error(partOf[c]));
     if (!writable)
       continue;
     if (Error E = memos[i].store(O, results[i])) {
