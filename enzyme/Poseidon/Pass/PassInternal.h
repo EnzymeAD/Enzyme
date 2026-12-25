@@ -155,18 +155,18 @@ llvm::Error finalizeModule(Session &S, llvm::Module &M);
 /// without a profile would.
 AsWrittenModule snapshotAsWritten(llvm::Module &M);
 
-/// Compiles `asWritten`, the snapshot of M, with the default pipeline
-/// of `Phase` as a build without a profile, takes into it the functions in
-/// `rewritten`, those a rewrite reached, and gives M its contents. M is left as
-/// it is when the compile of `asWritten` reports an error or a rewritten
-/// function refers to what `asWritten` does not hold alike. `FAM` is the
-/// function analysis manager of M's compile.
-void replaceWithAsWritten(llvm::Module &M, AsWrittenModule asWritten,
-                          const Session &parent, llvm::PassBuilder &PB,
-                          llvm::OptimizationLevel Level,
-                          llvm::ThinOrFullLTOPhase Phase,
-                          llvm::FunctionAnalysisManager &FAM,
-                          llvm::ArrayRef<llvm::Function *> rewritten);
+/// Compiles `asWritten`, the snapshot of M, with the default pipeline of
+/// `Phase` as a build without a profile, up to the end of Poseidon's last pass,
+/// takes into it the functions in `rewritten`, those a rewrite reached, and
+/// gives M its contents. M is left as it is when a rewritten function refers to
+/// what the module as written does not hold alike. `FAM` is the function
+/// analysis manager of M's compile.
+llvm::Error replaceWithAsWritten(llvm::Module &M, AsWrittenModule asWritten,
+                                 const Session &parent,
+                                 llvm::OptimizationLevel Level,
+                                 llvm::ThinOrFullLTOPhase Phase,
+                                 llvm::FunctionAnalysisManager &FAM,
+                                 llvm::ArrayRef<llvm::Function *> rewritten);
 
 } // namespace poseidon
 

@@ -10,6 +10,7 @@
 
 #include "PassInternal.h"
 
+#include "Support/Diagnostics.h"
 #include "Support/Utils.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -18,6 +19,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DiagnosticHandler.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/GlobalIFunc.h"
@@ -35,42 +37,6 @@
 using namespace llvm;
 
 namespace poseidon {
-
-// Runs the default pipeline of `Phase` on `asWrittenModule` as a build without
-// a profile, the diagnostics already given for the module's sites silenced.
-// False if it reported an error.
-static bool compileAsWritten(Module &asWrittenModule, const Session &parent,
-                             PassBuilder &PB, OptimizationLevel Level,
-                             ThinOrFullLTOPhase Phase,
-                             FunctionAnalysisManager &Outer) {
-  struct Quiet : DiagnosticHandler {
-    bool failed = false;
-    bool handleDiagnostics(const DiagnosticInfo &DI) override {
-      failed |= DI.getSeverity() == DS_Error;
-      return true;
-    }
-  };
-  LLVMContext &C = asWrittenModule.getContext();
-  std::unique_ptr<DiagnosticHandler> handler = C.getDiagnosticHandler();
-  auto quiet = std::make_unique<Quiet>();
-  Quiet *q = quiet.get();
-  C.setDiagnosticHandler(std::move(quiet));
-  Options asWritten = parent.Opts;
-  asWritten.Profiling.ProfileUse.clear();
-  asWritten.Diagnostics.Print = false;
-  Session S(std::move(asWritten), PB, /*IsAsWritten=*/true);
-  {
-    LocalAnalysisManagers AMs(PB, S, Outer);
-    ModulePassManager MPM =
-        Phase == ThinOrFullLTOPhase::ThinLTOPreLink
-            ? PB.buildThinLTOPreLinkDefaultPipeline(Level)
-            : PB.buildPerModuleDefaultPipeline(Level, Phase);
-    MPM.run(asWrittenModule, AMs.MAM);
-  }
-  const bool failed = q->failed;
-  C.setDiagnosticHandler(std::move(handler));
-  return !failed;
-}
 
 // Whether `C` holds the address of a block, which goes with one version of the
 // function the block is in.
@@ -306,8 +272,7 @@ static const GlobalValue *takeRewritten(Module &T,
   return nullptr;
 }
 
-// The contents of `M` replaced by those of `from`, which is left empty.
-static void adoptModule(Module &M, Module &from) {
+static void eraseContents(Module &M) {
   M.dropAllReferences();
   for (GlobalValue &GV : make_early_inc_range(M.global_values()))
     GV.removeDeadConstantUsers();
@@ -321,23 +286,21 @@ static void adoptModule(Module &M, Module &from) {
     GI.eraseFromParent();
   for (NamedMDNode &N : make_early_inc_range(M.named_metadata()))
     M.eraseNamedMetadata(&N);
+}
 
-  auto comdat = [&](GlobalObject &GO) {
-    if (const Comdat *C = GO.getComdat()) {
-      Comdat *own = M.getOrInsertComdat(C->getName());
-      own->setSelectionKind(C->getSelectionKind());
-      GO.setComdat(own);
-    }
-  };
+// The contents of `M` replaced by those of `from`, which is left empty.
+static void adoptModule(Module &M, Module &from) {
+  eraseContents(M);
+  // A group is its module's, so each object joins M's of the same name.
   for (GlobalVariable &GV : make_early_inc_range(from.globals())) {
     GV.removeFromParent();
     M.insertGlobalVariable(&GV);
-    comdat(GV);
+    copyComdat(GV, GV);
   }
   for (Function &F : make_early_inc_range(from)) {
     F.removeFromParent();
     M.getFunctionList().push_back(&F);
-    comdat(F);
+    copyComdat(F, F);
   }
   for (GlobalAlias &GA : make_early_inc_range(from.aliases())) {
     GA.removeFromParent();
@@ -353,6 +316,7 @@ static void adoptModule(Module &M, Module &from) {
       own->addOperand(op);
   }
   M.setModuleInlineAsm(from.getModuleInlineAsm());
+  eraseContents(from);
 }
 
 AsWrittenModule snapshotAsWritten(Module &M) {
@@ -385,32 +349,78 @@ AsWrittenModule snapshotAsWritten(Module &M) {
   return S;
 }
 
-void replaceWithAsWritten(Module &M, AsWrittenModule asWritten,
-                          const Session &parent, PassBuilder &PB,
-                          OptimizationLevel Level, ThinOrFullLTOPhase Phase,
-                          FunctionAnalysisManager &FAM,
-                          ArrayRef<Function *> rewritten) {
-  if (!compileAsWritten(*asWritten.Copy, parent, PB, Level, Phase, FAM))
-    return;
-  if (const GlobalValue *mismatch =
-          takeRewritten(*asWritten.Copy, asWritten, rewritten)) {
-    if (parent.Opts.Diagnostics.Print)
-      llvm::errs() << "[poseidon] " << M.getName()
-                   << ": a rewritten function refers to " << mismatch->getName()
-                   << ", which the module as written does not hold alike; "
-                      "emitting the rewritten module\n";
-    return;
+namespace {
+
+// Drops every diagnostic but the first error, whose text it keeps in `error`:
+// the diagnostics of the module's sites and of the program's code have been
+// given for the rewritten module.
+struct FirstError final : DiagnosticHandler {
+  std::string &error;
+  explicit FirstError(std::string &error) : error(error) {}
+  bool handleDiagnostics(const DiagnosticInfo &DI) override {
+    if (DI.getSeverity() == DS_Error && error.empty()) {
+      raw_string_ostream OS(error);
+      DiagnosticPrinterRawOStream DP(OS);
+      DI.print(DP);
+    }
+    return true;
   }
-  adoptModule(M, *asWritten.Copy);
-  if (!parent.Opts.Diagnostics.Print)
-    return;
-  if (rewritten.empty())
-    llvm::errs() << "[poseidon] every site of " << M.getName()
-                 << " was left alone; emitting the module as written\n";
+};
+
+} // namespace
+
+Error replaceWithAsWritten(Module &M, AsWrittenModule asWritten,
+                           const Session &parent, OptimizationLevel Level,
+                           ThinOrFullLTOPhase Phase,
+                           FunctionAnalysisManager &FAM,
+                           ArrayRef<Function *> rewritten) {
+  LLVMContext &C = M.getContext();
+  std::unique_ptr<DiagnosticHandler> handler = C.getDiagnosticHandler();
+  // The compile has failed: its output is not used.
+  const bool failed = handler && handler->HasErrors;
+  std::string error;
+  const GlobalValue *mismatch = nullptr;
+  auto take = [&](Module &T) {
+    if (!error.empty())
+      return;
+    mismatch = takeRewritten(T, asWritten, rewritten);
+    if (mismatch)
+      eraseContents(T);
+    else
+      adoptModule(M, T);
+  };
+  if (!failed) {
+    C.setDiagnosticHandler(std::make_unique<FirstError>(error));
+    Options O = parent.Opts;
+    O.Profiling.ProfileUse.clear();
+    O.Diagnostics.Print = false;
+    PassBuilder &PB = parent.PB;
+    Session S(std::move(O), PB, take);
+    LocalAnalysisManagers AMs(PB, S, FAM);
+    ModulePassManager MPM =
+        Phase == ThinOrFullLTOPhase::ThinLTOPreLink
+            ? PB.buildThinLTOPreLinkDefaultPipeline(Level)
+            : PB.buildPerModuleDefaultPipeline(Level, Phase);
+    MPM.run(*asWritten.Copy, AMs.MAM);
+  }
+  C.setDiagnosticHandler(std::move(handler));
+  if (!error.empty())
+    return userError(Twine("the module as written did not compile: ") + error);
+  if (failed || !parent.Opts.Diagnostics.Print)
+    return Error::success();
+  raw_ostream &OS = llvm::errs() << "[poseidon] ";
+  if (mismatch)
+    OS << M.getName() << ": a rewritten function refers to "
+       << mismatch->getName()
+       << ", which the module as written does not hold alike; emitting the "
+          "rewritten module\n";
+  else if (rewritten.empty())
+    OS << "every site of " << M.getName()
+       << " was left alone; emitting the module as written\n";
   else
-    llvm::errs() << "[poseidon] " << M.getName() << ": " << rewritten.size()
-                 << " function(s) a rewrite reached; every other function as "
-                    "written\n";
+    OS << M.getName() << ": " << rewritten.size()
+       << " function(s) a rewrite reached; every other function as written\n";
+  return Error::success();
 }
 
 } // namespace poseidon

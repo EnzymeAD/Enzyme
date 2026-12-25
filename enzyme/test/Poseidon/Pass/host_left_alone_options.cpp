@@ -11,6 +11,13 @@
 // RUN: %{same}
 // RUN: FileCheck --check-prefix=VECLIB %s < %t/left.ll
 
+// REDEFINE: %{options} = -O2 -fsanitize=thread
+// RUN: %{same}
+// REDEFINE: %{options} = -O0 -fsanitize=thread
+// RUN: %{same}
+// REDEFINE: %{options} = -O2 -flto -fsanitize=thread
+// RUN: %{same}
+
 extern "C" double sin(double);
 
 __attribute__((poseidon_optimize)) double energy(double x, double y) {

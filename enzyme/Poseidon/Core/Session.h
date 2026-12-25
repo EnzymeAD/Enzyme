@@ -26,6 +26,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ValueHandle.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
@@ -86,8 +87,9 @@ struct AsWrittenModule {
 class Session : public AttachedStates {
 public:
   /// A session compiling with `O`; `PB` must outlive it.
-  Session(Options O, llvm::PassBuilder &PB, bool IsAsWritten = false)
-      : Opts(std::move(O)), PB(PB), IsAsWritten(IsAsWritten) {}
+  Session(Options O, llvm::PassBuilder &PB,
+          std::function<void(llvm::Module &)> TakeAsWritten = nullptr)
+      : Opts(std::move(O)), PB(PB), TakeAsWritten(std::move(TakeAsWritten)) {}
 
   /// The options of the compile, as given on its command line.
   const Options Opts;
@@ -95,9 +97,10 @@ public:
   /// leaves behind is cleaned up with this builder's function simplification
   /// pipeline, as the rest of the module was.
   llvm::PassBuilder &PB;
-  /// Whether this is the session of the module as written, compiled as a build
-  /// without a profile: it is not snapshotted and hands no launch over.
-  const bool IsAsWritten;
+  /// In the session of the module as written, which hands no launch over: takes
+  /// the module's contents at the end of Poseidon's last pass, so that the rest
+  /// of the pipeline finds nothing. Null in any other session.
+  const std::function<void(llvm::Module &)> TakeAsWritten;
   /// A user error ended Poseidon's work on the module: every later Poseidon
   /// pass of the compile leaves it as it is.
   bool Stopped = false;

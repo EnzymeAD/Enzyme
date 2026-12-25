@@ -22,6 +22,16 @@
 // RUN: %{use} -poseidon-profile-use=%t/i0 %t/other.o -o %t/use 2>&1 | FileCheck --check-prefix=TAKEN %s
 // RUN: %t/use | FileCheck --check-prefix=IDENTITY %s
 
+// A sanitizer instruments the functions a rewrite reached with the others.
+
+// REDEFINE: %{flags} = -O2
+// RUN: %{use} -poseidon-profile-use=%t/i2 -fsanitize=address -S -emit-llvm -o %t/asan.ll 2>&1 | FileCheck --check-prefix=TAKEN %s
+// RUN: FileCheck --check-prefix=ASAN %s < %t/asan.ll
+// ASAN: define {{.*}} @main(
+// ASAN: call {{.*}}double @_Z4hookd(
+// ASAN: call void @__asan_report_load8(
+// ASAN: ret i32 0
+
 // TAKEN: Applying solution for precision change
 // TAKEN: function(s) a rewrite reached; every other function as written
 // IDENTITY: -10.05 1 1 0

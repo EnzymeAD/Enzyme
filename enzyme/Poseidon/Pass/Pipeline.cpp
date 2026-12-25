@@ -462,7 +462,7 @@ public:
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     const Options &O = S.Opts;
-    if (S.Stopped || S.IsAsWritten || isOffloadHostHalf(M) || !hasSite(O, M))
+    if (S.Stopped || S.TakeAsWritten || isOffloadHostHalf(M) || !hasSite(O, M))
       return PreservedAnalyses::all();
     if (O.Profiling.usesProfile() && !O.Profiling.generatesProfile() &&
         !O.Solver.SolveJointly)
@@ -522,7 +522,7 @@ public:
     // half that failed.
     if (O.Profiling.generatesProfile())
       recordProfileTableSize(S.get<LaunchManifest>(), M);
-    if (T.isDevice() && !S.IsAsWritten && handsOverLaunches(O))
+    if (T.isDevice() && !S.TakeAsWritten && handsOverLaunches(O))
       if (Error E = writeLaunchManifest(S.Opts, S.get<LaunchManifest>(), M))
         return stopOnError(S, M, std::move(E));
     releaseDeviceMath(M);
@@ -544,10 +544,13 @@ public:
                             Phase == ThinOrFullLTOPhase::FullLTOPreLink;
     AsWrittenModule AsWritten = std::move(S.AsWritten);
     if (AsWritten.Copy && fromSource)
-      replaceWithAsWritten(
-          M, std::move(AsWritten), S, S.PB, Level, *Phase,
-          MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager(),
-          rewritten.getArrayRef());
+      if (Error E = replaceWithAsWritten(
+              M, std::move(AsWritten), S, Level, *Phase,
+              MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager(),
+              rewritten.getArrayRef()))
+        return stopOnError(S, M, std::move(E));
+    if (S.TakeAsWritten)
+      S.TakeAsWritten(M);
     return PreservedAnalyses::none();
   }
 
