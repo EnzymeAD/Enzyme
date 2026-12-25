@@ -170,6 +170,7 @@ static constexpr FPCoreOperator kOperators[] = {
     unary("acosh", Intrinsic::not_intrinsic, std::acosh, acoshf, mpfr_acosh),
     unary("atanh", Intrinsic::not_intrinsic, std::atanh, atanhf, mpfr_atanh),
     unary("erf", Intrinsic::not_intrinsic, std::erf, erff, mpfr_erf),
+    unary("erfc", Intrinsic::not_intrinsic, std::erfc, erfcf, mpfr_erfc),
     unary("lgamma", Intrinsic::not_intrinsic, std::lgamma, lgammaf,
           [](mpfr_ptr r, mpfr_srcptr x, mpfr_rnd_t rnd) {
             int sign;

@@ -94,6 +94,7 @@ inline constexpr MathFunction kMathFunctions[] = {
     {"ceil", true, true, true, true, false},
     {"floor", true, true, true, true, false},
     {"erf", true, true, true, true, false},
+    {"erfc", true, true, true, true, false},
     {"exp2", true, true, true, true, true},
     {"lgamma", true, true, true, true, false},
     {"log10", true, true, true, true, true},
@@ -108,7 +109,6 @@ inline constexpr MathFunction kMathFunctions[] = {
     {"remainder", true, true, true, true, false},
     {"fmin", false, false, true, true, false},
     {"fmax", false, false, true, true, false},
-    {"erfc", false, false, false, true, false},
     {"nearbyint", false, false, false, true, false},
 };
 

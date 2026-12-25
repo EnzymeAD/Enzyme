@@ -95,6 +95,8 @@ StringRef mathRowName(StringRef Name) {
       .Case("fmin", "minnum")
       // rint, but for the inexact exception.
       .Case("nearbyint", "rint")
+      // As tools/calibrate/herbie_platform.py prices it.
+      .Case("erfc", "erf")
       .Default(Name);
 }
 

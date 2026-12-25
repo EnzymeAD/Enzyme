@@ -44,7 +44,7 @@
 ; Herbie's constants lower to their binary64 values and a comparison to its
 ; IEEE fcmp (!= une, others ordered). LLVM 24 prints +qnan, +inf, f0x<bits>.
 
-!poseidon.test.fpcore = !{!0, !1, !2, !3, !4, !5}
+!poseidon.test.fpcore = !{!0, !1, !2, !3, !4, !5, !6}
 
 ; LOWER-LABEL: define double @fpcore.0(double %x, double %y)
 ; LOWER-NEXT: entry:
@@ -68,3 +68,6 @@
 ; LOWER-LABEL: define double @fpcore.5(double %x, double %y)
 ; LOWER: fcmp ole double %x, %y
 !5 = !{!"(if (<=.f64 x y) x y)"}
+; LOWER-LABEL: define double @fpcore.6(double %x, double %y)
+; LOWER: call double @erfc(double %x)
+!6 = !{!"(erfc.f64 x)"}
