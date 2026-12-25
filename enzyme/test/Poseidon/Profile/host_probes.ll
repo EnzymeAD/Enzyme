@@ -118,6 +118,13 @@
 ; CHECK-NEXT:   %[[ins3:.+]] = insertvalue { double, double, double, double } %[[ins2]], double %[[grad]], 3
 ; CHECK-NEXT:   ret { double, double, double, double } %[[ins3]]
 ; CHECK-NEXT: }
+
+; A product that may not be contracted is an operation of its own.
+; CHECK: define internal { double, double, double, double } @diffepreprocess_test_product(
+; CHECK: fmul double %x, %y, !enzyme_active
+; CHECK: call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_product, i64 0,
+; CHECK: fadd contract double
+; CHECK: call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_product, i64 1,
 ; CHECK: define internal { double, double } @diffepreprocess_muldd(double %x, double %y, double %{{.+}}) #{{[0-9]+}} {
 ; CHECK:        call void @__poseidon_log_value(ptr @poseidon.site.preprocess_muldd, i64 0, double %{{.+}}, i64 2, ptr %{{.+}})
 ; CHECK-NEXT:   %[[gradcall:.+]] = call fast { double } @fixgradient___poseidon_probe_preprocess_muldd_0(
@@ -189,6 +196,12 @@ entry:
   %1 = fadd fast double %0, %z
   ret double %1
 }
+define double @test_product(double %x, double %y, double %z) {
+entry:
+  %0 = fmul double %x, %y
+  %1 = fadd contract double %0, %z
+  ret double %1
+}
 define double @muldd(double %x, double %y) {
 entry:
   %mul = fmul fast double %x, %y
@@ -227,6 +240,11 @@ entry:
 define double @test_profile_fma(double %x, double %y, double %z) {
 entry:
   %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @test_fma, double %x, double %y, double %z)
+  ret double %0
+}
+define double @test_profile_product(double %x, double %y, double %z) {
+entry:
+  %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @test_product, double %x, double %y, double %z)
   ret double %0
 }
 

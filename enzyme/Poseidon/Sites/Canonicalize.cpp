@@ -29,7 +29,6 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -140,47 +139,35 @@ std::string canonicalFormHash(const Function &F) {
   return utohexstr(h, /*LowerCase=*/true, /*Width=*/16);
 }
 
-namespace {
-
-/// The operand of a fused multiply-add that is negated before the fusion.
-enum class Negate { None, X, Z };
-
-} // namespace
-
-/// Replaces `I` by fmuladd(X, Y, Z), with the operand `N` names negated first;
-/// the negation and the fmuladd carry the fast-math flags of `I`.
-static void fuseMulAdd(BinaryOperator *I, Value *X, Value *Y, Value *Z,
-                       Negate N) {
-  IRBuilder<> B(I);
-  B.setFastMathFlags(I->getFastMathFlags());
-  if (N == Negate::X)
-    X = B.CreateFNeg(X);
-  if (N == Negate::Z)
-    Z = B.CreateFNeg(Z);
-  Value *FMulAdd =
-      B.CreateIntrinsic(Intrinsic::fmuladd, I->getType(), {X, Y, Z});
-  I->replaceAllUsesWith(FMulAdd);
-  I->eraseFromParent();
+/// Whether `V` is a product that may be fused into its one user.
+static bool isFusableProduct(const Value *V) {
+  auto *Mul = dyn_cast<BinaryOperator>(V);
+  return Mul && Mul->getOpcode() == Instruction::FMul && Mul->hasOneUse() &&
+         Mul->hasAllowContract();
 }
 
-/// fmul+fadd and fmul+fsub where contraction is allowed become fmuladd.
+/// fmul+fadd and fmul+fsub where both allow contraction become fmuladd, which
+/// takes the fast-math flags of the sum.
 static void fuseMulAdds(Function &F) {
-  using namespace llvm::PatternMatch;
-
   for (Instruction &I : make_early_inc_range(instructions(F))) {
-    // `contract` alone licenses fusing a*b+c into one rounded fmuladd.
-    auto *BO = dyn_cast<BinaryOperator>(&I);
-    if (!BO || !isa<FPMathOperator>(BO) || !BO->hasAllowContract())
+    const bool sub = I.getOpcode() == Instruction::FSub;
+    if ((!sub && I.getOpcode() != Instruction::FAdd) || !I.hasAllowContract())
       continue;
-    Value *X, *Y, *Z;
-    auto product = m_OneUse(m_FMul(m_Value(X), m_Value(Y)));
-    if (match(BO, m_FAdd(product, m_Value(Z))) ||
-        match(BO, m_FAdd(m_Value(Z), product)))
-      fuseMulAdd(BO, X, Y, Z, Negate::None);
-    else if (match(BO, m_FSub(product, m_Value(Z))))
-      fuseMulAdd(BO, X, Y, Z, Negate::Z);
-    else if (match(BO, m_FSub(m_Value(Z), product)))
-      fuseMulAdd(BO, X, Y, Z, Negate::X);
+    const bool first = isFusableProduct(I.getOperand(0));
+    if (!first && !isFusableProduct(I.getOperand(1)))
+      continue;
+    auto *Mul = cast<BinaryOperator>(I.getOperand(first ? 0 : 1));
+    Value *X = Mul->getOperand(0), *Y = Mul->getOperand(1);
+    Value *Z = I.getOperand(first ? 1 : 0);
+    IRBuilder<> B(&I);
+    B.setFastMathFlags(I.getFastMathFlags());
+    if (sub) {
+      Value *&subtracted = first ? Z : X;
+      subtracted = B.CreateFNeg(subtracted);
+    }
+    I.replaceAllUsesWith(
+        B.CreateIntrinsic(Intrinsic::fmuladd, I.getType(), {X, Y, Z}));
+    I.eraseFromParent();
   }
 }
 
