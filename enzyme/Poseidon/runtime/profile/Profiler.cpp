@@ -433,9 +433,9 @@ void __poseidon_register_static(const char *funcName, const char *text) {
                 funcName, (const char *)ha, (const char *)hb);
 }
 
-// The kappa run's perturbation of a value of the host site
-// `site` (DeviceProfiler.h poseidonPerturbed); the identity unless this run
-// perturbs that site.
+// The kappa run's perturbation of a value of the host site `site`
+// (DeviceProfiler.h poseidonPerturbed); the identity unless this run perturbs
+// that site.
 double __poseidon_perturb(int site, double v) {
   return site == kappa.site && kappa.eps != 0.0
              ? poseidonPerturbed(v, kappa.eps)

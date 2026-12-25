@@ -31,7 +31,7 @@
 // CHECK-NEXT: p=199 weights ok sums 0 differ int64 0 differ int32 0 differ
 // CHECK-NEXT: ldexp 4053014 cases, 0 mismatches
 // CHECK-NEXT: pairs 4395312, representable 3294261, exact 3294261; not representable 1101051, rounded once 1101051
-// CHECK-NEXT: before: scales 735, differing 0; unscalings 415071, differing 0
+// CHECK-NEXT: FP32 formula: scales 735, differing 0; unscalings 415071, differing 0
 // CHECK-NEXT: unscaled: 0 0 0
 // CHECK-NEXT: PASS
 
@@ -239,7 +239,7 @@ static int tcecScaling() {
       unscaleBad += !same;
     }
   }
-  printf("before: scales %ld, differing %ld; unscalings %ld, differing %ld\n",
+  printf("FP32 formula: scales %ld, differing %ld; unscalings %ld, differing %ld\n",
          scaleCases, scaleBad, unscaleCases, unscaleBad);
   failed |= scaleBad != 0 || unscaleBad != 0;
 

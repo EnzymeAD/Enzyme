@@ -90,8 +90,7 @@ POSEIDON_HD inline double orderedUint64ToDouble(uint64_t bits) {
 // records of one function merge field by field with max and +.
 //
 // 0 is a strict identity: ~ordered(v) == 0 only for a positive NaN, which every
-// writer rejects first. An unset field (stored 0) decodes to the sentinel the
-// .fpprofile readers expect.
+// writer rejects first. An unset field decodes to a NaN.
 POSEIDON_HD inline uint64_t doubleToOrderedUint64Min(double val) {
   return ~doubleToOrderedUint64(val);
 }
