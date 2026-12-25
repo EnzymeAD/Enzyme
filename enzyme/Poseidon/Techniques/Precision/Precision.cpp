@@ -192,7 +192,7 @@ namespace {
 // Where a candidate's changes are applied: the site, or its clone under VMap.
 class ChangeTarget {
 public:
-  ChangeTarget(Session &S, Subgraph &subgraph, ValueToValueMapTy *VMap,
+  ChangeTarget(const Options &O, Subgraph &subgraph, ValueToValueMapTy *VMap,
                FPGraph *graph);
 
   // The operations `change` converts that are still to be changed, in the
@@ -210,7 +210,7 @@ public:
                     ArrayRef<Instruction *> sorted);
 
 private:
-  Session &S;
+  const Options &O;
   Subgraph &subgraph;
   ValueToValueMapTy *VMap;
   FPGraph *graph;
@@ -220,9 +220,9 @@ private:
 
 } // namespace
 
-ChangeTarget::ChangeTarget(Session &S, Subgraph &subgraph,
+ChangeTarget::ChangeTarget(const Options &O, Subgraph &subgraph,
                            ValueToValueMapTy *VMap, FPGraph *graph)
-    : S(S), subgraph(subgraph), VMap(VMap), graph(graph) {
+    : O(O), subgraph(subgraph), VMap(VMap), graph(graph) {
   if (!VMap) {
     operations = subgraph.operations;
     return;
@@ -259,17 +259,7 @@ ChangeTarget::operationsOf(const FormatChange &change) const {
 void ChangeTarget::expand(unsigned n, ArrayRef<Instruction *> sorted,
                           SmallVectorImpl<Value *> &components) {
   DenseMap<Value *, Value *> restoredValues;
-  Function *F = sorted.empty() ? nullptr : sorted.front()->getFunction();
-  applyExpansion(n, sorted, &restoredValues, &components,
-                 S.Opts.Diagnostics.Print);
-  // The pair narrowing preserves values only once every load of the buffer is
-  // a Dekker split, so it is tried after each pair change and declines until
-  // then. It runs here so that foldExpansionRoundtrip sees the join/split pair
-  // it cancels. A pricing clone is not a registered site, and the narrowing
-  // declines on it.
-  if (n == 2 && F && narrowToPairs(S, *F, *F, /*announce=*/!VMap))
-    foldExpansionRoundtrip(*F, /*foldedComponents=*/nullptr,
-                           S.Opts.Diagnostics.Print);
+  applyExpansion(n, sorted, &restoredValues, &components, O.Diagnostics.Print);
   if (VMap) {
     for (auto &[oldClonedI, restoredV] : restoredValues)
       if (clonedToOriginal.count(oldClonedI))
@@ -318,10 +308,10 @@ void ChangeTarget::changeFormat(FormatChange &change,
 // If `VMap` is passed, map `llvm::Value`s in `subgraph` to their cloned
 // values and change outputs in VMap to new casted outputs. Otherwise `graph`,
 // if passed, learns of each erased operation whose users read a new value.
-void PrecisionCandidate::apply(Session &S, Subgraph &subgraph,
+void PrecisionCandidate::apply(const Options &O, Subgraph &subgraph,
                                ValueToValueMapTy *VMap, FPGraph *graph,
                                SmallVectorImpl<Value *> *components) {
-  ChangeTarget target(S, subgraph, VMap, graph);
+  ChangeTarget target(O, subgraph, VMap, graph);
   SmallVector<Value *, 32> pairComponents, widerComponents;
   for (FormatChange &change : changes) {
     SetVector<Instruction *> insts = target.operationsOf(change);
@@ -651,7 +641,7 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
     ptHasExpansion |= expansionComponents(ch.newType) != 0;
     wantsPairs |= ch.newType == NumberFormat::Expansion2;
   }
-  pt.apply(S, subgraph, &VMap, /*graph=*/nullptr, &expandedComponents);
+  pt.apply(O, subgraph, &VMap, /*graph=*/nullptr, &expandedComponents);
   // An Expansion2 change that converts nothing (unsupported instructions)
   // leaves no components, and the untouched FP64 outputs are still the right
   // roots.
@@ -1755,7 +1745,7 @@ Error PrecisionUnit::materialize(size_t i) {
   // An operation this change erases may be an input of another subgraph whose
   // rewrite a later step materializes: the rewrite reads the value the
   // operation's users now read, as the units were priced.
-  candidates[i].apply(session(), *subgraph, nullptr, &graph());
+  candidates[i].apply(session().Opts, *subgraph, nullptr, &graph());
   return Error::success();
 }
 
@@ -1878,9 +1868,13 @@ public:
   }
 
   /// Narrows the shared staging and the FP64 PHIs of F that the applied
-  /// precision changes left reading narrower values, as pricing did.
+  /// precision changes left reading narrower values, as pricing did. The
+  /// changes of every unit are in: a buffer narrows only once all its readers
+  /// did.
   void siteApplied(Session &S, Function &F) const override {
     narrowSharedStaging(S, F, /*announce=*/true, ParamNarrowing::Both, F);
+    foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
+                           S.Opts.Diagnostics.Print);
     demoteFPCastPHIs(F);
   }
 };

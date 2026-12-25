@@ -40,6 +40,7 @@
 namespace poseidon {
 
 struct CostModelState;
+struct Options;
 class Session;
 
 /// A precision candidate: an assignment of the subgraph's operations to
@@ -71,7 +72,7 @@ struct PrecisionCandidate {
   /// Materializes the changes on `subgraph`, or, given `VMap`, on its clone.
   /// `components`, if given, receives the components of the two-component
   /// change and then those of the wider ones.
-  void apply(Session &S, Subgraph &subgraph,
+  void apply(const Options &O, Subgraph &subgraph,
              llvm::ValueToValueMapTy *VMap = nullptr, FPGraph *graph = nullptr,
              llvm::SmallVectorImpl<llvm::Value *> *components = nullptr);
 };

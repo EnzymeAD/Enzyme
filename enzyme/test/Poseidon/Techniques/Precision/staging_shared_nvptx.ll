@@ -34,8 +34,7 @@
 ; launch <<<1, 4>>>.
 
 ; F32-LOG: [poseidon] Selecting _Z5stagePKdS0_Pd:P0_0: All FP64(0%) + FP32(100%)
-; F32-LOG: [poseidon] narrowed shared staging buffer @_ZZ5stagePKdS0_PdE2sm (1 loads, 1 stores, stride 8->4)
-; F32-LOG: [poseidon] applied shared-staging narrowing in preprocess__Z5stagePKdS0_Pd_poseidon_body
+; F32-LOG: [poseidon] narrowed shared staging buffer @_ZZ5stagePKdS0_PdE2sm (1 loads, 1 stores, stride 8->4) in preprocess__Z5stagePKdS0_Pd_poseidon_body
 ; F32-LOG: [poseidon] Selecting _Z5splitPKdS0_PdPf:P0_0: All FP64(0%) + FP32(100%)
 ; F32-LOG-NOT: narrowed {{.*}}@_ZZ5splitPKdS0_PdPfE2sm
 ; F32-LABEL: define internal void @preprocess__Z5stagePKdS0_Pd_poseidon_body(

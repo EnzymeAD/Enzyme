@@ -40,18 +40,9 @@ enum class ParamNarrowing { Both, FP32, Pairs };
 /// formats `param` selects, then the buffers it reaches through the global to
 /// df64 pairs. `paramProxy` is the function the site arguments were recorded
 /// against: F at materialization, the site function when pricing a clone.
-/// `announce` prints what each narrowing did under -poseidon-print. True if any
-/// changed F.
-bool narrowSharedStaging(Session &S, llvm::Function &F, bool announce,
+/// `announce` prints what each narrowing did under -poseidon-print.
+void narrowSharedStaging(Session &S, llvm::Function &F, bool announce,
                          ParamNarrowing param, llvm::Function &paramProxy);
-
-/// The df64 narrowing of the buffers that reach F as parameters or through
-/// views, alone: each Dekker split of a staged load becomes a pair load and
-/// each store stores the pair. It preserves values only once every load of the
-/// buffer is split, so it runs after each two-component change. `Proxy` is
-/// as narrowSharedStaging's `paramProxy`; true if it changed F.
-bool narrowToPairs(Session &S, llvm::Function &F, llvm::Function &Proxy,
-                   bool announce);
 
 /// Under -poseidon-subgraph-merge-staging, merges every group of the
 /// subgraphs of F that touch a common staging buffer (a pointer argument or an

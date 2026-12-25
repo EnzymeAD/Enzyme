@@ -22,8 +22,7 @@
 ; <<<8, dim3(4, 4)>>> on an sm_120 GPU.
 
 ; F32: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
-; F32: [poseidon] narrowed multiview shared buffer @_ZZ9multiviewPKdS0_PdE2sm to fp32 (12 loads, 3 stores)
-; F32-NEXT: [poseidon] applied param-staged shared narrowing in preprocess__Z9multiviewPKdS0_Pd_poseidon_body
+; F32: [poseidon] narrowed multiview shared buffer @_ZZ9multiviewPKdS0_PdE2sm to fp32 (12 loads, 3 stores) in preprocess__Z9multiviewPKdS0_Pd_poseidon_body
 ; F32-LABEL: ; ModuleID =
 ; F32-LABEL: define internal void @preprocess__Z9multiviewPKdS0_Pd_poseidon_body(
 ; F32: [[X:%[0-9]+]] = load double, ptr

@@ -503,13 +503,12 @@ static void rewriteGlobalStaged(GlobalStagedAccess &acc, bool ds) {
 // Narrows the shared buffers F reaches through the global at one stride: to
 // FP32 when every reader of a staged load rounds it to FP32 (fptrunc or fcmp),
 // to df64 when every staged load is read by one Dekker split.
-static bool narrowGlobalStaging(const Session &S, const SiteLaunch &launch,
+static void narrowGlobalStaging(const Session &S, const SiteLaunch &launch,
                                 Function &F, bool ds, bool announce) {
   const Options &O = S.Opts;
   Module *M = F.getParent();
   // The FP32 narrowing runs first on the same buffers, so only it traces them.
   const bool trace = O.Diagnostics.Print && !ds;
-  bool anyChange = false;
 
   const Target &target = Target::of(*M);
   for (GlobalVariable &G : M->globals()) {
@@ -526,21 +525,20 @@ static bool narrowGlobalStaging(const Session &S, const SiteLaunch &launch,
       continue;
     }
     rewriteGlobalStaged(*acc, ds);
-    anyChange = true;
     if (!announce || !O.Diagnostics.Print)
       continue;
     if (ds)
       llvm::errs() << "[poseidon] narrowed shared staging (df64) @"
                    << G.getName() << " (" << acc->loads.size() << " loads, "
                    << acc->stores.size() << " stores, " << acc->memcpys.size()
-                   << " memcpys)\n";
+                   << " memcpys) in " << F.getName() << '\n';
     else
       llvm::errs() << "[poseidon] narrowed shared staging buffer @"
                    << G.getName() << " (" << acc->loads.size() << " loads, "
                    << acc->stores.size() << " stores, stride " << acc->strideK
-                   << "->" << acc->strideK / 2 << ")\n";
+                   << "->" << acc->strideK / 2 << ") in " << F.getName()
+                   << '\n';
   }
-  return anyChange;
 }
 
 //===----------------------------------------------------------------------===//
@@ -805,11 +803,10 @@ static void rewriteStaged(StagedAccess &acc, bool ds) {
 
 // Narrows the shared buffers that reach F as a pointer parameter or through
 // views of any shape, to FP32 or to df64 pairs.
-static bool narrowParamStaging(Session &S, Function &F, Function &Proxy,
+static void narrowParamStaging(Session &S, Function &F, Function &Proxy,
                                bool ds, bool announce) {
   const Options &O = S.Opts;
   Module *M = F.getParent();
-  bool anyChange = false;
 
   const Target &target = Target::of(*M);
   std::optional<SiteLaunch> launch;
@@ -823,55 +820,29 @@ static bool narrowParamStaging(Session &S, Function &F, Function &Proxy,
     if (!acc)
       continue;
     rewriteStaged(*acc, ds);
-    anyChange = true;
     if (announce && O.Diagnostics.Print)
       llvm::errs() << "[poseidon] narrowed "
                    << (acc->argIdx.empty() ? "multiview" : "param-staged")
                    << " shared buffer @" << G.getName() << " to "
                    << (ds ? "df64" : "fp32") << " (" << acc->loads.size()
-                   << " loads, " << acc->stores.size() << " stores)\n";
+                   << " loads, " << acc->stores.size() << " stores) in "
+                   << F.getName() << '\n';
   }
-  return anyChange;
 }
 
 //===----------------------------------------------------------------------===//
 // Entry points
 //===----------------------------------------------------------------------===//
 
-bool narrowToPairs(Session &S, Function &F, Function &Proxy, bool announce) {
-  return narrowParamStaging(S, F, Proxy, /*ds=*/true, announce);
-}
-
-bool narrowSharedStaging(Session &S, Function &F, bool announce,
+void narrowSharedStaging(Session &S, Function &F, bool announce,
                          ParamNarrowing param, Function &paramProxy) {
-  const Options &O = S.Opts;
-  const bool say = announce && O.Diagnostics.Print;
   const SiteLaunch launch(S, F, paramProxy);
-  bool changed = narrowGlobalStaging(S, launch, F, /*ds=*/false, announce);
-  if (changed && say)
-    llvm::errs() << "[poseidon] applied shared-staging narrowing in "
-                 << F.getName() << '\n';
-  if (param != ParamNarrowing::Pairs &&
-      narrowParamStaging(S, F, paramProxy, /*ds=*/false, announce)) {
-    changed = true;
-    if (say)
-      llvm::errs() << "[poseidon] applied param-staged shared narrowing in "
-                   << F.getName() << '\n';
-  }
-  if (param != ParamNarrowing::FP32 &&
-      narrowParamStaging(S, F, paramProxy, /*ds=*/true, announce)) {
-    changed = true;
-    if (say)
-      llvm::errs() << "[poseidon] applied param-staged df64 narrowing in "
-                   << F.getName() << '\n';
-  }
-  if (narrowGlobalStaging(S, launch, F, /*ds=*/true, announce)) {
-    changed = true;
-    if (say)
-      llvm::errs() << "[poseidon] applied shared-staging df64 narrowing in "
-                   << F.getName() << '\n';
-  }
-  return changed;
+  narrowGlobalStaging(S, launch, F, /*ds=*/false, announce);
+  if (param != ParamNarrowing::Pairs)
+    narrowParamStaging(S, F, paramProxy, /*ds=*/false, announce);
+  if (param != ParamNarrowing::FP32)
+    narrowParamStaging(S, F, paramProxy, /*ds=*/true, announce);
+  narrowGlobalStaging(S, launch, F, /*ds=*/true, announce);
 }
 
 //===----------------------------------------------------------------------===//
