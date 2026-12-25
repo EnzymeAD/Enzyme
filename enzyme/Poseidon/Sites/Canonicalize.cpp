@@ -28,7 +28,6 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
@@ -174,9 +173,7 @@ static void preprocess(Function *F) {
     for (auto &I : make_early_inc_range(BB)) {
       Value *X, *Y, *Z;
       if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
-        // `contract` alone licenses fusing a*b+c into one rounded fmuladd;
-        // `reassoc` is about regrouping across additions and is not needed.
-        // CUDA-default -ffp-contract=fast sets contract but not reassoc.
+        // `contract` alone licenses fusing a*b+c into one rounded fmuladd.
         if (!isa<FPMathOperator>(BO) || !BO->hasAllowContract())
           continue;
         if (match(BO, m_FAdd(m_OneUse(m_FMul(m_Value(X), m_Value(Y))),
@@ -280,17 +277,6 @@ Function *canonicalize(Function &F) {
   CanonicalizeLoops(NewF, FAM);
   RemoveRedundantPHI(NewF, FAM);
   run(LoopSimplifyPass());
-
-  for (auto &BB : *NewF) {
-    for (auto &I : make_early_inc_range(BB)) {
-      auto *MTI = dyn_cast<MemTransferInst>(&I);
-      if (!MTI)
-        continue;
-      if (auto *CI = dyn_cast<ConstantInt>(MTI->getOperand(2)))
-        if (CI->getValue() == 0)
-          MTI->eraseFromParent();
-    }
-  }
 
   if (verifyFunction(*NewF, &llvm::errs())) {
     llvm::errs() << *NewF << '\n';
