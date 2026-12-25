@@ -7,14 +7,14 @@
 
 // In C the marker, under each of its names, is a variadic function and reads
 // its list as in C++. It returns the call's value, and its target may be a
-// macro.
+// macro. The globals that mark the arguments may be static.
 
 #include <math.h>
 #include <stdio.h>
 
 #define LOOSE 1e-3
 
-int enzyme_dup, enzyme_const, poseidon_tau;
+static int enzyme_dup, enzyme_const, poseidon_tau;
 double __poseidon_optimize(void *, ...);
 double __poseidon_fp_optimize(void *, ...);
 double __enzyme_fp_optimize(void *, ...);

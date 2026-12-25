@@ -82,6 +82,10 @@ bool deferSite(const Options &O, llvm::CallBase *CI);
 /// The marker calls of the module, in module order.
 void collectMarkerCalls(llvm::Module &M,
                         llvm::SmallVectorImpl<llvm::CallBase *> &out);
+/// Keeps the loads of a static poseidon_tau or poseidon_shadow, by which a
+/// marker call is read, from folding to its initializer, as Enzyme does for its
+/// own markers.
+void keepMarkerGlobals(llvm::Module &M);
 /// Whether deferSite left the marked body `F` to the late run.
 bool isDeferredBody(const llvm::Function &F);
 

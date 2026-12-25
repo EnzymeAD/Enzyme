@@ -221,6 +221,13 @@ void collectMarkerCalls(Module &M, SmallVectorImpl<CallBase *> &out) {
   }
 }
 
+void keepMarkerGlobals(Module &M) {
+  for (StringRef name : {"poseidon_tau", "poseidon_shadow"})
+    if (GlobalVariable *GV = M.getGlobalVariable(name, /*AllowInternal=*/true);
+        GV && GV->hasLocalLinkage())
+      GV->setExternallyInitialized(true);
+}
+
 bool isDeferredBody(const Function &F) {
   return F.hasFnAttribute(kSiteDeferred);
 }

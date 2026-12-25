@@ -142,8 +142,10 @@ static Expected<bool> lowerAnnotatedSites(Session &S, Module &M) {
   Expected<bool> perCall = lowerPerCallSites(S.Opts, S.get<SiteRecords>(), M);
   if (!perCall || errors)
     return joinErrors(std::move(errors), perCall.takeError());
-  if (S.Opts.Profiling.profileAction())
+  if (S.Opts.Profiling.profileAction()) {
     recordMarkerIdentities(S.get<SiteRecords>(), M);
+    keepMarkerGlobals(M);
+  }
   return *perCall;
 }
 
