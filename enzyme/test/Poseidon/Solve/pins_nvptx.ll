@@ -12,13 +12,14 @@
 ; -poseidon-pin over sites with products.
 
 ; A site with algebraic, precision and product units
-; (Inputs/no_early_prune/reprice.ll): one value pins a unit of each kind, by ordinal
-; and again by the names the pin line prints, which applies the same steps; and
-; the errors of each kind. The steps apply in the order of the pruned solve
-; (-poseidon-early-prune: algebraic, product, precision), not the order of the items. P1's subgraph holds the product's reduction FMA,
-; which M0's raise replaces, so the two are never taken together. The poseidon
-; pass runs alone: the precision change calls libdevice float functions the
-; module does not define, which poseidon-finalize refuses.
+; (Inputs/no_early_prune/reprice.ll): one value pins a unit of each kind, by
+; ordinal and again by the names the pin line prints, which applies the same
+; steps; and the errors of each kind. The steps apply in the order of the pruned
+; solve (-poseidon-early-prune: algebraic, product, precision), not the order of
+; the items. P1's subgraph holds the product's reduction FMA, which M0's raise
+; replaces, so the two are never taken together. The poseidon pass runs alone:
+; the precision change calls libdevice float functions the module does not
+; define, which poseidon-finalize refuses.
 ; RUN: mkdir %t/kinds
 ; RUN: %{reprice} -poseidon-early-prune -poseidon-cache=%t/kinds/ord -poseidon-explain=%t/kinds/ex -poseidon-pin='A0_1,P0_0,M0_2' -S -poseidon-print -o %t/kinds/ord.ll > %t/kinds/ord.log 2>&1
 ; RUN: FileCheck --check-prefix=KINDS-ORD %s < %t/kinds/ord.log

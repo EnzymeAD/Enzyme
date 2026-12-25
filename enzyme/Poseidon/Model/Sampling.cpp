@@ -358,11 +358,10 @@ drawPoints(const Options &O, ArrayRef<Value *> inputs,
         pairs.push_back(pr);
   SmallVector<SubgraphSamples::Point, 4> points;
   if (!pairs.empty())
-    sampler.drawCoincident(
-        pairs,
-        static_cast<size_t>(kCancellationFraction *
-                            static_cast<double>(numSamples)),
-        points);
+    sampler.drawCoincident(pairs,
+                           static_cast<size_t>(kCancellationFraction *
+                                               static_cast<double>(numSamples)),
+                           points);
   sampler.drawIndependent(numSamples, points);
 
   if (O.Diagnostics.Print)

@@ -51,12 +51,10 @@ public:
   /// A cost change in cost-model units over the profiled run, on the axis; none
   /// when the axis cannot hold it.
   std::optional<DPCost> toDPCost(double delta) const;
-  /// The share of the profiled cost `cost` stands for, and the cost a share
-  /// stands for: fromShare(share(c)) == c. A share is a -poseidon-cost-budget,
-  /// which the flag check bounds by 2^30, or the share of a cost on the axis.
+  /// The share of the profiled cost `cost` stands for.
   double share(DPCost cost) const;
   /// The cost the share `share` of the profiled cost stands for, rounded to the
-  /// axis: fromShare(share(c)) == c.
+  /// axis; gives back a cost below 2^51 from its share().
   DPCost fromShare(double share) const;
 
 private:

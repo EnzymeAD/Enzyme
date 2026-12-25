@@ -148,11 +148,11 @@ static bool reads(const OptimizationUnit &later,
 // deltas taken off `cost` and `error`. `kept` receives the prior steps that
 // stay.
 //
-// Charging a displaced step back is exact because a step that consumes its
-// footprint is priced alone. A unit that consumes its footprint is refused
-// instead, since a prior step may be priced against the steps before it.
-// Without displacement the frontier keyed by cost evicts equal-cost prefixes
-// that later units would have extended.
+// A displaced step can be charged back because a step that consumes its
+// footprint is priced alone: exactly in cost, up to rounding in error. A unit
+// that consumes its footprint is refused instead, since a prior step may be
+// priced against the steps before it. Without displacement the frontier keyed
+// by cost evicts equal-cost prefixes that later units would have extended.
 static bool admit(ArrayRef<SolutionStep> prior, const OptimizationUnit &unit,
                   const CostScale &scale, SmallVectorImpl<SolutionStep> &kept,
                   DPCost &cost, double &error, DeferredError &deferred) {

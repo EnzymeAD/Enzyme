@@ -518,8 +518,6 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
   return changed;
 }
 
-// Selects the steps of `sites`, pinned or solved in one DP under `tau`, then
-// explains and materializes each site; true when a site changed.
 /// Calls the body `clone` was cut from in place of `clone`, a clone the solve
 /// applied nothing to; `print` says so on stderr.
 static void redirectNoopSite(SiteRecords &T, Function *clone, bool print) {
@@ -538,6 +536,8 @@ static void redirectNoopSite(SiteRecords &T, Function *clone, bool print) {
                  << orig->getName() << " (bit-transparent no-op)\n";
 }
 
+// Selects the steps of `sites`, pinned or solved in one DP under `tau`, then
+// explains and materializes each site; true when a site changed.
 static Expected<bool> solveAndApply(Session &S, Module &M,
                                     const StringSet<> &declared,
                                     ArrayRef<SiteState *> sites, double tau,
