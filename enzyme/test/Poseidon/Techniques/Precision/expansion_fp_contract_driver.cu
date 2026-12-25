@@ -20,8 +20,6 @@
 // Inputs/expansion_two_components gets its expansion in all three modes and the
 // kernel's FP32 FMAs are the expansion's own 15.
 
-#include "poseidon/poseidon.h"
-
 #define DEVICE __attribute__((device))
 template <typename R, typename... T> DEVICE R __poseidon_fp_optimize(void *, T...);
 DEVICE int enzyme_const;

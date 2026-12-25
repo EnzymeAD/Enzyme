@@ -1,13 +1,13 @@
 // REQUIRES: nvptx-device-profiler
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -Xclang -disable-llvm-passes -S -emit-llvm -I%poseidon_profile_inc %s -o %t/dev.ll
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -Xclang -disable-llvm-passes -S -emit-llvm %s -o %t/dev.ll
 // RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/use -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto=thin -x ir %t/dev.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" %s
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -S -emit-llvm -o - | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_fwddiff %s
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/use1 -S -emit-llvm -o - | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_fwddiff %s
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%gpu_arch -O2 -flto=thin -x ir %t/dev.ll %loadClangEnzyme -mllvm -enzyme-lto-prelink=1 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen1 -S -emit-llvm -o - | FileCheck --check-prefix=PGEN --implicit-check-not=__enzyme_fwddiff %s
-// RUN: %if nvptx-registered-target %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -I%poseidon_profile_inc %loadClangEnzyme %s -o - | FileCheck --check-prefix=PTX --implicit-check-not=jvp_body.left %s %}
+// RUN: %if nvptx-registered-target %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S %loadClangEnzyme %s -o - | FileCheck --check-prefix=PTX --implicit-check-not=jvp_body.left %s %}
 // RUN: not %opt %t/dev.ll %newLoadEnzyme -passes="poseidon,poseidon-deferred-sites" -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME --implicit-check-not=error: %s
 
 // A site whose body is the user's derivative request, in an LTO pre-link
@@ -15,8 +15,6 @@
 // option the compile stops and says why; with it the kernel calls the lowered
 // copy, or the profiled tangent. Outside LTO the copy a site left alone calls
 // is the module's own, with a name PTX can spell (PTX).
-
-#include "poseidon/poseidon.h"
 
 #define __device__ __attribute__((device))
 #define __global__ __attribute__((global))

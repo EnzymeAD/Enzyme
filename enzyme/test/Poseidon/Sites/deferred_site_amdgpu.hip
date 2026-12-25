@@ -1,6 +1,6 @@
 // REQUIRES: amdgpu-registered-target, rocm
 // DEFINE: %{clang} = %clang -x hip --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 \
-// DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
+// DEFINE:   %loadClangEnzyme %s
 // RUN: rm -rf %t && mkdir %t
 // RUN: %{clang} --offload-arch=gfx942 -S -emit-llvm -mllvm -poseidon-print -o %t/plain.ll 2>&1 | FileCheck --check-prefix=PLAIN %s
 // RUN: FileCheck --check-prefix=LEFT --implicit-check-not=jvp_body --implicit-check-not=__enzyme %s < %t/plain.ll
@@ -15,8 +15,6 @@
 // module's copy; the profiled code object links with its table exported.
 
 #include <hip/hip_runtime.h>
-
-#include "poseidon/poseidon.h"
 
 template <typename R, typename... T> __device__ R __enzyme_fwddiff(void *, T...);
 template <typename R, typename... T>

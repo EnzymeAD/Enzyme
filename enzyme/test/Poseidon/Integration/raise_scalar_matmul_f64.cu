@@ -3,10 +3,10 @@
 // memory, with no FP arithmetic of its own left.
 // REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm -poseidon-cache=%t/cg -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm -poseidon-cache=%t/cg %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/profiles %t/exe | FileCheck --check-prefix=PRIMAL %s
 // RUN: FileCheck --check-prefix=PROF %s < %t/profiles/scalar_matmul_body_f64.fpprofile
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -I%poseidon_profile_inc -S -emit-llvm %s -o %t/dev.ll
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm %s -o %t/dev.ll
 // RUN: %opt %t/dev.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-use=%t/profiles -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-cache= -poseidon-enable-matmul -poseidon-print -poseidon-matmul-library-calls=false -poseidon-cost-model=%gpu_cost_model -S 2>&1 | tee %t/use.out | FileCheck %s
 // RUN: FileCheck --check-prefix=NOFP %s < %t/use.out
 
@@ -14,8 +14,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cuda_runtime.h>
-
-#include "poseidon/poseidon.h"
 
 template <typename R, typename... T>
 __device__ R __poseidon_fp_optimize(void *, T...);

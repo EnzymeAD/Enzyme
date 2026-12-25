@@ -11,8 +11,6 @@
 #include <cstdio>
 #include <cuda_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 __global__ void waved(double *o, const double *a, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {

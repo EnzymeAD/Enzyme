@@ -2,9 +2,9 @@
 // and in an 8x4 one (the loop as written: FP64 rows, other rows untouched).
 // REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm -poseidon-cache=%t/cg -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/gen.exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm -poseidon-cache=%t/cg %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/gen.exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/profiles %t/gen.exe 8 | FileCheck --check-prefix=PROFILED %s
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 %loadClangEnzyme -mllvm -poseidon-profile-use=%t/profiles -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/c -mllvm -poseidon-enable-matmul -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-enable-algebraic=false -mllvm -poseidon-enable-precision=false -mllvm -poseidon-cost-model=%gpu_cost_model -mllvm -poseidon-print -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -o %t/opt.exe 2>&1 | FileCheck --check-prefix=RAISE %s
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -O2 %loadClangEnzyme -mllvm -poseidon-profile-use=%t/profiles -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/c -mllvm -poseidon-enable-matmul -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-enable-algebraic=false -mllvm -poseidon-enable-precision=false -mllvm -poseidon-cost-model=%gpu_cost_model -mllvm -poseidon-print %s -L%cuda_lib_dir -lcudart -o %t/opt.exe 2>&1 | FileCheck --check-prefix=RAISE %s
 // RUN: %t/opt.exe 8 | FileCheck --check-prefix=PROFILED %s
 // RUN: %t/opt.exe 4 | FileCheck --check-prefix=OTHER %s
 
@@ -12,8 +12,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cuda_runtime.h>
-
-#include "poseidon/poseidon.h"
 
 template <typename R, typename... T>
 __device__ R __poseidon_fp_optimize(void *, T...);

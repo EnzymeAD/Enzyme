@@ -1,7 +1,7 @@
 // REQUIRES: amdgpu-registered-target, offload-new-driver
 // RUN: rm -rf %t && mkdir -p %t/drv %t/opt %t/rdc
-// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/plain.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
-// RUN: %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/opt/k.o
+// RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme %s -o %t/plain.o | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not=ld.lld %s
+// RUN: %clang -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/opt/k.o
 // RUN: cd %t/opt && llvm-objdump --offloading k.o > /dev/null && llvm-readelf --dyn-syms k.o.*gfx942 | FileCheck --check-prefix=CO --implicit-check-not=__enzyme %s
 // RUN: %poseidon_clangxx -ffp-contract=on -x hip --offload-arch=gfx942 -nogpulib -nogpuinc -O2 -c -Xclang -mllvm -Xclang -enzyme-lto-prelink=1 %s -o %t/drv/k.o
 // RUN: cd %t/drv && llvm-objdump --offloading k.o > /dev/null && llvm-readelf --dyn-syms k.o.*gfx942 | FileCheck --check-prefix=CO --implicit-check-not=__enzyme %s
@@ -19,8 +19,6 @@
 
 #define __device__ __attribute__((device))
 #define __global__ __attribute__((global))
-
-#include "poseidon/poseidon.h"
 
 template <typename R, typename... T> __device__ R __enzyme_fwddiff(void *, T...);
 template <typename R, typename... T>
