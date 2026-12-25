@@ -56,15 +56,19 @@ struct AlgebraicCandidate {
   double accuracyCost = std::numeric_limits<double>::quiet_NaN();
   /// The FPCore expression, over the core's symbols.
   std::string expr;
+  /// `expr` parsed into the site's graph, which owns it; names the values the
+  /// site had before any rewrite.
+  FPNode *parsed;
   /// Its position among the alternatives Herbie returned for its core, the j of
   /// its A<i>_<j> id. Pricing drops candidates and a table hit prices none, so
   /// the position in `candidates` differs between the two.
   size_t ordinal = 0;
 
   /// A candidate of Herbie's relative cost `cost` and accuracy `accuracy`.
-  AlgebraicCandidate(double cost, double accuracy, std::string expression)
-      : herbieCost(cost), herbieAccuracy(accuracy),
-        expr(std::move(expression)) {}
+  AlgebraicCandidate(double cost, double accuracy, std::string expression,
+                     FPNode *parsed)
+      : herbieCost(cost), herbieAccuracy(accuracy), expr(std::move(expression)),
+        parsed(parsed) {}
 };
 
 /// How often the conversions on the boundary of a rewrite in another precision

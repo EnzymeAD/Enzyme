@@ -426,6 +426,8 @@ emitSharedElements(FPGraph &G, ArrayRef<FPNode *> elements,
       if (isLeaf(N))
         return N;
       const std::string &k = key(N);
+      // On a copy: the elements outlive this lowering.
+      N = G.create<FPNode>(*N);
       for (auto &operand : N->operands)
         operand = share(operand);
       if (counts[k] < 2)

@@ -209,39 +209,6 @@ static Expected<HerbieAnswers> askHerbie(Session &S,
   return H;
 }
 
-// Records `answer` in its core's unit `RU`: the status of the first answer,
-// and each expression not in `seen` as a candidate, priced relative to the
-// core as written.
-static void addAnswer(const HerbieCoreAnswer &answer, StringRef status,
-                      AlgebraicUnit &RU,
-                      std::unordered_set<std::string> &seen) {
-  if (!RU.herbieAnswered)
-    RU.herbieStatus = status.str();
-  if (!answer.Rewrites)
-    return;
-  RU.herbieAnswered = true;
-
-  const HerbieRewrites &rewrites = *answer.Rewrites;
-  const HerbieCostAccuracy &costAccuracy = rewrites.CostAccuracy;
-  const double bits = rewrites.Bits;
-  RU.herbieBits = bits;
-  const double initialCost = costAccuracy.Initial.Cost;
-  RU.initialHerbieAccuracy = 1.0 - costAccuracy.Initial.ErrorBits / bits;
-
-  auto add = [&](const HerbiePoint &point, const std::string &expr) {
-    if (!seen.insert(expr).second)
-      return;
-    AlgebraicCandidate candidate(point.Cost / initialCost,
-                                 1.0 - point.ErrorBits / bits, expr);
-    candidate.ordinal = RU.candidates.size();
-    RU.candidates.push_back(candidate);
-  };
-  add(costAccuracy.Best, rewrites.BestExpr);
-  for (const HerbieAlternative &alternative : costAccuracy.Alternatives)
-    if (alternative.Expr)
-      add(alternative.Point, *alternative.Expr);
-}
-
 // `expr`, an answer for the unit `RU` over the graph `G`, parsed: an array of
 // one element per output for an array core, a number for any other.
 static Expected<FPNode *> parseRewrite(StringRef expr, const AlgebraicUnit &RU,
@@ -261,35 +228,54 @@ static Expected<FPNode *> parseRewrite(StringRef expr, const AlgebraicUnit &RU,
   return parsed;
 }
 
-// An error at the site `F` if an expression of `answer`, for the unit `RU`
-// and read from `source` (its run's label and cache file), is one the model
-// cannot read: an answer is external input, checked before anything evaluates
-// or lowers it.
-static Error checkAnswer(const HerbieCoreAnswer &answer,
-                         const std::pair<std::string, std::string> &source,
-                         const AlgebraicUnit &RU, const Function &F,
-                         FPGraph &G) {
-  auto check = [&](const std::string &expr) -> Error {
-    Expected<FPNode *> parsed = parseRewrite(expr, RU, G);
-    if (parsed)
+// Records `answer`, read from `source` (its run's label and cache file), in its
+// core's unit `RU` of the site `F`: the status of the first answer, and each
+// expression not in `seen` as a candidate, priced relative to the core as
+// written. An answer is external input, so an expression the model cannot read
+// is an error.
+static Error addAnswer(const HerbieCoreAnswer &answer, StringRef status,
+                       const std::pair<std::string, std::string> &source,
+                       AlgebraicUnit &RU, const Function &F, FPGraph &G,
+                       std::unordered_set<std::string> &seen) {
+  if (!RU.herbieAnswered)
+    RU.herbieStatus = status.str();
+  if (!answer.Rewrites)
+    return Error::success();
+  RU.herbieAnswered = true;
+
+  const HerbieRewrites &rewrites = *answer.Rewrites;
+  const HerbieCostAccuracy &costAccuracy = rewrites.CostAccuracy;
+  const double bits = rewrites.Bits;
+  RU.herbieBits = bits;
+  const double initialCost = costAccuracy.Initial.Cost;
+  RU.initialHerbieAccuracy = 1.0 - costAccuracy.Initial.ErrorBits / bits;
+
+  auto add = [&](const HerbiePoint &point, const std::string &expr) -> Error {
+    if (!seen.insert(expr).second)
       return Error::success();
-    return userError(
-        F,
-        "the Herbie answer for " + source.first + " in " +
-            (source.second.empty() ? std::string("no cache file")
-                                   : source.second) +
-            " has, for core \"" + answer.Name +
-            "\", an expression Poseidon cannot model (" +
-            toString(parsed.takeError()) +
-            "); remove the file to search again, or turn algebraic rewriting "
-            "off with -poseidon-enable-algebraic=0");
+    Expected<FPNode *> parsed = parseRewrite(expr, RU, G);
+    if (!parsed)
+      return userError(
+          F,
+          "the Herbie answer for " + source.first + " in " +
+              (source.second.empty() ? std::string("no cache file")
+                                     : source.second) +
+              " has, for core \"" + answer.Name +
+              "\", an expression Poseidon cannot model (" +
+              toString(parsed.takeError()) +
+              "); remove the file to search again, or turn algebraic rewriting "
+              "off with -poseidon-enable-algebraic=0");
+    AlgebraicCandidate candidate(point.Cost / initialCost,
+                                 1.0 - point.ErrorBits / bits, expr, *parsed);
+    candidate.ordinal = RU.candidates.size();
+    RU.candidates.push_back(candidate);
+    return Error::success();
   };
-  if (Error E = check(answer.Rewrites->BestExpr))
+  if (Error E = add(costAccuracy.Best, rewrites.BestExpr))
     return E;
-  for (const HerbieAlternative &alternative :
-       answer.Rewrites->CostAccuracy.Alternatives)
+  for (const HerbieAlternative &alternative : costAccuracy.Alternatives)
     if (alternative.Expr)
-      if (Error E = check(*alternative.Expr))
+      if (Error E = add(alternative.Point, *alternative.Expr))
         return E;
   return Error::success();
 }
@@ -330,12 +316,10 @@ static Error collectHerbieRewrites(Session &S,
                        << "\": no output expression (status " << status
                        << "); no algebraic candidate from this core\n";
       }
-      if (answer.Rewrites)
-        if (Error E =
-                checkAnswer(answer, source, algebraicUnits[answer.Core], F, G))
-          return E;
-      addAnswer(answer, status, algebraicUnits[answer.Core],
-                seenExprs[answer.Core]);
+      if (Error E =
+              addAnswer(answer, status, source, algebraicUnits[answer.Core], F,
+                        G, seenExprs[answer.Core]))
+        return E;
     }
 
   for (const HerbieRunResult &Run : H.runs) {
@@ -1289,7 +1273,7 @@ private:
     std::optional<size_t> strayElement;
   };
 
-  // `candidate` parsed into elements, each set up to be priced.
+  // The elements of `candidate`, each set up to be priced.
   CandidatePricing prepare(const AlgebraicCandidate &candidate) const;
   // Whether `candidate`, priced as `P`, is kept, with its accuracy cost set;
   // else why it is dropped is recorded.
@@ -1310,8 +1294,8 @@ private:
 RewriteAccuracy::CandidatePricing
 RewriteAccuracy::prepare(const AlgebraicCandidate &candidate) const {
   CandidatePricing P;
-  FPNode *parsed = cantFail(parseRewrite(candidate.expr, RU, G));
-  for (auto [k, element] : enumerate(elementsOf(parsed))) {
+  SmallVector<FPNode *, 1> elements = elementsOf(candidate.parsed);
+  for (auto [k, element] : enumerate(elements)) {
     SmallPtrSet<const FPNode *, 32> seen;
     SmallPtrSet<Value *, 8> used;
     collectInputs(element, RU.subgraph->inputs, seen, used);
@@ -1392,8 +1376,6 @@ void RewriteAccuracy::price() {
     rootInputs.push_back(std::move(used));
   }
 
-  // Parsing extends the site's maps, so the candidates are read in order and
-  // only their elements are priced concurrently.
   SmallVector<CandidatePricing, 4> pricings;
   for (const AlgebraicCandidate &candidate : RU.candidates)
     pricings.push_back(prepare(candidate));
@@ -1423,12 +1405,12 @@ void RewriteAccuracy::price() {
 
 namespace {
 
-// A Herbie expression as a function of the values it reads, in a scratch
-// function of the site's module that is erased with it.
+// A rewrite as a function of the values it reads, in a scratch function of the
+// site's module that is erased with it.
 class ScratchFunction {
 public:
-  ScratchFunction(Module &M, const std::string &expr, const FastMathFlags &FMF,
-                  FPGraph &G, const SetVector<Value *> &subgraphInputs);
+  ScratchFunction(Module &M, const AlgebraicCandidate &rewrite,
+                  const FastMathFlags &FMF, FPGraph &G);
   ~ScratchFunction() { F->eraseFromParent(); }
 
   Function &function() const { return *F; }
@@ -1459,12 +1441,11 @@ static Type *scratchReturnType(ArrayRef<Type *> argTypes,
   return Type::getDoubleTy(Ctx);
 }
 
-ScratchFunction::ScratchFunction(Module &M, const std::string &expr,
-                                 const FastMathFlags &FMF, FPGraph &G,
-                                 const SetVector<Value *> &subgraphInputs) {
+ScratchFunction::ScratchFunction(Module &M, const AlgebraicCandidate &rewrite,
+                                 const FastMathFlags &FMF, FPGraph &G) {
   LLVMContext &Ctx = M.getContext();
   SmallSet<std::string, 8> argStrSet;
-  getUniqueArgs(expr, argStrSet);
+  getUniqueArgs(rewrite.expr, argStrSet);
 
   SetVector<Value *> args;
   SmallVector<Type *, 8> argTypes;
@@ -1475,8 +1456,7 @@ ScratchFunction::ScratchFunction(Module &M, const std::string &expr,
     leaves.push_back(argValue);
   }
 
-  FPNode *parsedNode =
-      cantFail(parseHerbieExpr(expr, G, nullptr, &subgraphInputs));
+  FPNode *parsedNode = rewrite.parsed;
   // An existing value a node was mapped back to is an argument no symbol names.
   SmallVector<FPNode *, 16> stack{parsedNode};
   SmallPtrSet<FPNode *, 16> seen;
@@ -1594,15 +1574,15 @@ double BoundaryWeights::operator()(const Instruction &I) const {
   return carriesConverted && returned.contains(&I) ? Boundary.output : 1.0;
 }
 
-// The cost of the Herbie expression `expr` that replaces `Site`, priced in a
-// scratch function of its module simplified by `PB`'s pipeline; a missing
-// cost-model row is an error at `Site`.
+// The cost of `rewrite`, which replaces `Site`, priced in a scratch function of
+// its module simplified by `PB`'s pipeline; a missing cost-model row is an
+// error at `Site`.
 static Expected<double> priceRewrite(CostModelState &CM, PassBuilder &PB,
-                                     const std::string &expr, Instruction &Site,
-                                     FPGraph &G, const FastMathFlags &FMF,
-                                     const SetVector<Value *> &subgraphInputs,
+                                     const AlgebraicCandidate &rewrite,
+                                     Instruction &Site, FPGraph &G,
+                                     const FastMathFlags &FMF,
                                      const BoundaryCastFreq &Boundary) {
-  ScratchFunction Scratch(*Site.getModule(), expr, FMF, G, subgraphInputs);
+  ScratchFunction Scratch(*Site.getModule(), rewrite, FMF, G);
   simplifyFunction(Scratch.function(), PB, OptimizationLevel::O3);
   BoundaryWeights weight(Scratch, Boundary);
   return compCost(CM, &Scratch.function(), weight, &Site);
@@ -1701,6 +1681,8 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
                 }) &&
          "a rewrite's outputs are in the site when it is materialized");
 
+  // Parsed anew: a step before this one may have replaced a value the
+  // candidate's symbols name.
   SmallVector<FPNode *, 1> elements = elementsOf(
       cantFail(parseRewrite(candidates[candidateIndex].expr, *this, G)));
 
@@ -1845,8 +1827,8 @@ Error AlgebraicUnit::price() {
   const BoundaryCastFreq Boundary = boundaryCastFreq(LI);
   for (AlgebraicCandidate &c : candidates) {
     Expected<double> cost =
-        priceRewrite(session().get<CostModelState>(), session().PB, c.expr,
-                     *output, st, FMF, subgraph->inputs, Boundary);
+        priceRewrite(session().get<CostModelState>(), session().PB, c, *output,
+                     st, FMF, Boundary);
     if (!cost)
       return cost.takeError();
     c.compCost = *cost;
