@@ -12,28 +12,31 @@
 
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Module.h"
 
 using namespace llvm;
 
-SmallSetVector<Function *, 4> poseidon::getMarkedFunctions(Module &M) {
-  SmallSetVector<Function *, 4> marked;
+SetVector<Function *> poseidon::getMarkedFunctions(Module &M) {
+  SetVector<Function *> Marked;
   GlobalVariable *GA = M.getGlobalVariable("llvm.global.annotations");
   if (!GA || !GA->hasInitializer())
-    return marked;
-  auto *entries = dyn_cast<ConstantArray>(GA->getInitializer());
-  if (!entries)
-    return marked;
-  for (Value *op : entries->operands()) {
+    return Marked;
+  auto *Entries = dyn_cast<ConstantArray>(GA->getInitializer());
+  if (!Entries)
+    return Marked;
+  for (Value *Op : Entries->operands()) {
     // The first field is the annotated value, the second its annotation.
-    auto *entry = dyn_cast<ConstantStruct>(op);
-    if (!entry || entry->getNumOperands() < 2)
+    auto *Entry = dyn_cast<ConstantStruct>(Op);
+    if (!Entry || Entry->getNumOperands() < 2)
       continue;
-    auto *F = dyn_cast<Function>(entry->getOperand(0)->stripPointerCasts());
-    StringRef annotation;
-    if (F && !F->isDeclaration() &&
-        getConstantStringInfo(entry->getOperand(1), annotation) &&
-        annotation == "poseidon_optimize")
-      marked.insert(F);
+    // Clang also annotates functions that are only declared here.
+    auto *F = dyn_cast<Function>(Entry->getOperand(0)->stripPointerCasts());
+    if (!F || F->isDeclaration())
+      continue;
+    StringRef Annotation;
+    if (getConstantStringInfo(Entry->getOperand(1), Annotation) &&
+        Annotation == "poseidon_optimize")
+      Marked.insert(F);
   }
-  return marked;
+  return Marked;
 }
