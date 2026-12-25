@@ -699,9 +699,6 @@ static KStreamLoop emitKStreamLoop(const RaiseContext &C, IRBuilder<> &B,
       cvt = emitRoundToTF32(PB, C.mod, cvt);
     return {cvt};
   };
-  // The block is the profiled M x N one, so a fill of at most M * N elements
-  // takes one element per thread.
-  const uint64_t blockArea = (uint64_t)m.M * (uint64_t)m.N;
   TileFill aFill{aSrcForIter,
                  h.aLeadingDimByte,
                  h.aStrideByte,
@@ -724,7 +721,7 @@ static KStreamLoop emitKStreamLoop(const RaiseContext &C, IRBuilder<> &B,
                  rangeChecked ? validN : nullptr};
   for (const TileFill *fill : {&aFill, &bFill})
     emitTileFill(bodyB, fillName, *fill, C.srcTy, C.opTy, tlin, bsz,
-                 fill->rows * fill->cols <= blockArea, payload);
+                 fill->rows * fill->cols <= h.blockThreads(), payload);
   bodyB.CreateCall(barrier.Fn, barrier.Args);
   return K;
 }
