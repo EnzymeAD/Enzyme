@@ -13,6 +13,9 @@ endif()
 set(POSEIDON_HERBIE_BINARY_PATH "${POSEIDON_HERBIE_BINARY}")
 if(POSEIDON_BUILD_HERBIE)
   include(ExternalProject)
+  # Names the checkout too: ExternalProject does not build again when only
+  # GIT_TAG changes.
+  set(_herbie_commit 884621aac3aa8a0b8f0801b67330d885ada158b0)
   # Racket packages of this checkout alone, not the user's.
   set(_raco ${CMAKE_COMMAND} -E env PLTADDONDIR=<SOURCE_DIR>/racket-packages
       raco)
@@ -26,13 +29,12 @@ if(POSEIDON_BUILD_HERBIE)
       --skip-installed)
   # Built from the source tree, not installed as a Racket package: the module
   # names raco exe embeds are then `syntax/platform-language`, the language
-  # herbie_platform.py names in the platforms it writes. A pinned commit has
-  # nothing to update.
+  # herbie_platform.py names in the platforms it writes.
   externalproject_add(
     herbie
     GIT_REPOSITORY https://github.com/herbie-fp/herbie
-    GIT_TAG 884621aac3aa8a0b8f0801b67330d885ada158b0
-    PREFIX ${POSEIDON_BINARY_DIR}/herbie-prefix
+    GIT_TAG ${_herbie_commit}
+    PREFIX ${POSEIDON_BINARY_DIR}/herbie-${_herbie_commit}
     UPDATE_COMMAND ""
     CONFIGURE_COMMAND ""
     BUILD_IN_SOURCE 1
@@ -53,8 +55,7 @@ if(POSEIDON_BUILD_HERBIE)
     INSTALL_COMMAND
       ${CMAKE_COMMAND} -E make_directory ${POSEIDON_BINARY_DIR}/herbie/install
     COMMAND
-      ${CMAKE_COMMAND} -E copy_directory
-      ${POSEIDON_BINARY_DIR}/herbie-prefix/src/herbie/herbie-compiled
+      ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/herbie-compiled
       ${POSEIDON_BINARY_DIR}/herbie/install/herbie)
   set(POSEIDON_HERBIE_BINARY_PATH
       "${POSEIDON_BINARY_DIR}/herbie/install/herbie/bin/herbie")
