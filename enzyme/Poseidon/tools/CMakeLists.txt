@@ -161,6 +161,14 @@ install(
   calibrate/ops_cpu.py calibrate/herbie_platform.py
   DESTINATION ${CMAKE_INSTALL_DATADIR}/poseidon/tools/calibrate
   COMPONENT poseidon-calibrate)
+install(
+  FILES ${POSEIDON_SOURCE_DIR}/runtime/DeviceApi.h
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/poseidon/runtime
+  COMPONENT poseidon-calibrate)
+install(
+  FILES ${POSEIDON_SOURCE_DIR}/runtime/profile/ProfileFormat.h
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/poseidon/runtime/profile
+  COMPONENT poseidon-calibrate)
 
 # --- poseidon-kappa and poseidon-explain
 

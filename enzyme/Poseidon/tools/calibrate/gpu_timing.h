@@ -8,9 +8,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The event timing ops_gpu.cu and stream.cu share, and the price in the unit
-// of the per-operation rows (machine-wide cycles at the device clock, times 2)
-// they derive from it.
+// The event timing every GPU calibrator uses, and the price in the unit of the
+// per-operation rows (machine-wide cycles at the device clock, times 2)
+// ops_gpu.cu and stream.cu derive from it.
 //
 //===----------------------------------------------------------------------===//
 

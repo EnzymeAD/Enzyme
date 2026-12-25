@@ -40,6 +40,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "gpu_timing.h"
 #include "operand_min.h"
 #include "runtime/gemm/GemmRuntime.h"
 #include "runtime/gemm/SchemeConstants.h"
@@ -107,25 +108,6 @@ struct Gemm {
 int N, Reps;
 double *dA, *dB, *dC;
 
-/// The mean time in milliseconds of `reps` calls of `fn`, after one warm-up.
-template <class Fn> float timeit(Fn fn, int reps) {
-  gpuEvent_t a, b;
-  POSEIDON_GPU_CHECK(gpuEventCreate(&a));
-  POSEIDON_GPU_CHECK(gpuEventCreate(&b));
-  fn();
-  POSEIDON_GPU_CHECK(gpuDeviceSynchronize());
-  POSEIDON_GPU_CHECK(gpuEventRecord(a));
-  for (int i = 0; i < reps; i++)
-    fn();
-  POSEIDON_GPU_CHECK(gpuEventRecord(b));
-  POSEIDON_GPU_CHECK(gpuEventSynchronize(b));
-  float ms;
-  POSEIDON_GPU_CHECK(gpuEventElapsedTime(&ms, a, b));
-  POSEIDON_GPU_CHECK(gpuEventDestroy(a));
-  POSEIDON_GPU_CHECK(gpuEventDestroy(b));
-  return ms / reps;
-}
-
 /// `n` device doubles drawn uniformly from [-1, 1].
 double *randomDevice(size_t n) {
   double *h = (double *)malloc(n * 8), *d;
@@ -157,8 +139,8 @@ const struct {
 /// constant extents is measured at them instead (fullRows).
 const int kRectCols = 12288;
 
-/// The time per MAC of `call` on a product with an M x K operand A and
-/// `cols` columns, its operands laid out as the recognizer dispatches a
+/// The time in nanoseconds per MAC of `call` on a product with an M x K operand
+/// A and `cols` columns, its operands laid out as the recognizer dispatches a
 /// reduction: A row-major, B and C column-major, C accumulated.
 template <class Call>
 double rectPerMac(const double *A, int M, int K, int cols, Call call) {
@@ -168,10 +150,10 @@ double rectPerMac(const double *A, int M, int K, int cols, Call call) {
   const Gemm g{C,           A,         B,         M, cols, K,
                /*lda=*/K,   /*ldb=*/K, /*ldc=*/M, 0, 1,    1,
                /*beta=*/1.0};
-  float t = timeit([&] { call(g); }, Reps);
+  double t = gpu_timing::timeNs([&] { call(g); }, Reps);
   POSEIDON_GPU_CHECK(gpuFree(B));
   POSEIDON_GPU_CHECK(gpuFree(C));
-  return (double)t / ((double)M * cols * K);
+  return t / ((double)M * cols * K);
 }
 
 /// Prints the native DGEMM row and the direct rows, one per mode, of a call
@@ -198,8 +180,8 @@ void dgemmAndDirectRows(const double *A, int M, int cols, int K,
 
 /// Prints the rows of (M, K): Ozaki-II, one per modulus count, the native
 /// DGEMM and the direct modes.
-void rectRows(int M, int K, float tRef) {
-  const double refPerMac = (double)tRef / ((double)N * N * N);
+void rectRows(int M, int K, double tRef) {
+  const double refPerMac = tRef / ((double)N * N * N);
   double *A = randomDevice((size_t)M * K);
   for (unsigned nm : kOzakiIIModuliCounts) {
     double rel =
@@ -221,8 +203,8 @@ void rectRows(int M, int K, float tRef) {
 /// the direct rows of a call of exactly these extents: a call with few columns
 /// does not amortize the conversion of A, and a DGEMM with few columns runs far
 /// below the square rate.
-void fullRows(int M, int Ncols, int K, float tRef) {
-  const double refPerMac = (double)tRef / ((double)N * N * N);
+void fullRows(int M, int Ncols, int K, double tRef) {
+  const double refPerMac = tRef / ((double)N * N * N);
   double *A = randomDevice((size_t)M * K);
   for (unsigned nm : kOzakiIIModuliCounts) {
     double rel =
@@ -244,19 +226,19 @@ void fullRows(int M, int Ncols, int K, float tRef) {
 /// Prints the row `family`,`key` at the time of `call` on the square product
 /// over `tRef`.
 template <class Call>
-void row(const char *family, const char *key, Call call, float tRef) {
+void row(const char *family, const char *key, Call call, double tRef) {
   const Gemm g = Gemm::square(dC, dA, dB, N);
-  float t = timeit([&] { call(g); }, Reps);
-  double rel = (double)t / (double)tRef;
+  double t = gpu_timing::timeNs([&] { call(g); }, Reps);
+  double rel = t / tRef;
   fprintf(stderr,
           "poseidon-calibrate-library: %s,%s  dispatch = %.4f ms  rel = %.6f "
           "(%.2fx vs FP64)\n",
-          family, key, t, rel, tRef / t);
+          family, key, t / 1e6, rel, tRef / t);
   printf("%s,%s,%.6f\n", family, key, rel);
 }
 
 /// The ozaki family: the square rows, or those of the shapes in argv[4...].
-int ozaki(int argc, char **argv, float tRef) {
+int ozaki(int argc, char **argv, double tRef) {
   if (argc > 4) {
     for (int i = 4; i < argc; ++i) {
       int M = 0, Ncols = 0, K = 0, end = 0;
@@ -293,7 +275,7 @@ int ozaki(int argc, char **argv, float tRef) {
 }
 
 /// The direct family: one row per reduced-precision mode.
-int direct(float tRef) {
+int direct(double tRef) {
   for (const auto &C : DirectClasses)
     row(
         "library_direct_rel", C.Class, [&](const Gemm &g) { g.direct(C.Mode); },
@@ -401,7 +383,7 @@ int main(int argc, char **argv) {
   if (!strcmp(family, "operand-min"))
     return operandMin(argc, argv);
 
-  float tRef = timeit(
+  double tRef = gpu_timing::timeNs(
       [] {
         const dim3 b(16, 16), g((N + 15) / 16, (N + 15) / 16);
         referenceGemm<<<g, b>>>(dC, dA, dB, N);
@@ -410,7 +392,7 @@ int main(int argc, char **argv) {
   fprintf(
       stderr,
       "poseidon-calibrate-library: N=%d reps=%d  scalar-FP64 ref = %.4f ms\n",
-      N, Reps, tRef);
+      N, Reps, tRef / 1e6);
   if (!strcmp(family, "ozaki"))
     return ozaki(argc, argv, tRef);
   if (!strcmp(family, "direct"))

@@ -37,6 +37,7 @@
 #include <cstring>
 #include <cuda_runtime.h>
 
+#include "gpu_timing.h"
 #include "operand_min.h"
 
 #ifndef CAL_M
@@ -158,28 +159,16 @@ int main(int argc, char **argv) {
   free(h);
   CK(cudaDeviceSynchronize());
 
-  // A profiling run launches the site once; a timed run warms it up so.
-  matmul_opt<<<GG, GB>>>(C, A, B);
-  CK(cudaDeviceSynchronize());
-  CK(cudaGetLastError());
   if (profiling) {
+    matmul_opt<<<GG, GB>>>(C, A, B);
+    CK(cudaDeviceSynchronize());
+    CK(cudaGetLastError());
     printf("profiling run done (%dx%dx%d)\n", CAL_M, CAL_N, CAL_K);
     return 0;
   }
 
-  cudaEvent_t t0, t1;
-  CK(cudaEventCreate(&t0));
-  CK(cudaEventCreate(&t1));
-  CK(cudaEventRecord(t0));
-  for (int r = 0; r < reps; ++r)
-    matmul_opt<<<GG, GB>>>(C, A, B);
-  CK(cudaEventRecord(t1));
-  CK(cudaEventSynchronize(t1));
-  float ms;
-  CK(cudaEventElapsedTime(&ms, t0, t1));
-  CK(cudaGetLastError());
-
+  double ns = gpu_timing::timeNs([&] { matmul_opt<<<GG, GB>>>(C, A, B); }, reps);
   printf("shape = %dx%dx%d\nreps = %d\ntime_ms = %.6f\n", CAL_M, CAL_N, CAL_K,
-         reps, ms / reps);
+         reps, ns / 1e6);
   return 0;
 }

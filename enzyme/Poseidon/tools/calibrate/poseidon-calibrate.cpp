@@ -1037,9 +1037,13 @@ private:
   }
 
   int build(ArrayRef<std::string> Flags, StringRef Exe, StringRef Log) const {
-    SmallVector<std::string, 32> Argv = {Clang,  "-x",
-                                         "cuda", "--cuda-gpu-arch=" + Arch,
-                                         "-O3",  "-Wno-unknown-cuda-version"};
+    SmallVector<std::string, 32> Argv = {Clang,
+                                         "-x",
+                                         "cuda",
+                                         "--cuda-gpu-arch=" + Arch,
+                                         "-O3",
+                                         "-Wno-unknown-cuda-version",
+                                         "-I" + shipped("")};
     Argv.append(Flags.begin(), Flags.end());
     Argv.append({Src, "-o", Exe.str()});
     SmallVector<StringRef, 32> Args(Argv.begin(), Argv.end());
