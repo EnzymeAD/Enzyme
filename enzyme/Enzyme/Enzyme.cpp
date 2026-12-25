@@ -3649,8 +3649,10 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 }
 
 bool registerFixupJuliaPass(llvm::StringRef Name, llvm::ModulePassManager &MPM);
+
 #ifdef ENZYME_POSEIDON
 void registerPoseidon(llvm::PassBuilder &PB, bool augment);
+bool registerPoseidonPass(llvm::StringRef Name, llvm::ModulePassManager &MPM);
 #endif
 
 extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
@@ -3671,6 +3673,11 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         if (registerFixupJuliaPass(Name, MPM)) {
           return true;
         }
+#ifdef ENZYME_POSEIDON
+        if (registerPoseidonPass(Name, MPM)) {
+          return true;
+        }
+#endif
         if (Name == "preserve-nvvm") {
           MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
           return true;

@@ -245,7 +245,6 @@ class DeferredSiteNewPM final : public PassParent<DeferredSiteNewPM> {
   friend PassParent<DeferredSiteNewPM>;
 
 private:
-  PassBuilder *PB;
   OptimizationLevel Level;
   // None when run by pipeline name, which does not say the phase.
   std::optional<ThinOrFullLTOPhase> Phase;
@@ -253,9 +252,9 @@ private:
 
 public:
   using Result = PreservedAnalyses;
-  DeferredSiteNewPM(PassBuilder *PB, OptimizationLevel Level,
+  DeferredSiteNewPM(OptimizationLevel Level,
                     std::optional<ThinOrFullLTOPhase> Phase = std::nullopt)
-      : PB(PB), Level(Level), Phase(Phase) {}
+      : Level(Level), Phase(Phase) {}
 
   // The canonical prefix, over the deferred bodies only: nothing follows this
   // pass, so a module-wide run would change the code of every other function.
@@ -287,11 +286,12 @@ public:
   // Re-runs the function simplification pipeline over the kernels that carried
   // a marker: nothing later simplifies what this pass produced, and the marker
   // held the site's argument storage in memory for the whole pipeline.
-  void resimplify(ArrayRef<Function *> kernels, LocalAnalysisManagers &AMs) {
+  void resimplify(PassBuilder &PB, ArrayRef<Function *> kernels,
+                  LocalAnalysisManagers &AMs) {
     if (Level == OptimizationLevel::O0 || kernels.empty())
       return;
-    FunctionPassManager FPM = PB->buildFunctionSimplificationPipeline(
-        Level, ThinOrFullLTOPhase::None);
+    FunctionPassManager FPM =
+        PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None);
     for (Function *F : kernels)
       FPM.run(*F, AMs.FAM);
   }
@@ -299,9 +299,9 @@ public:
   // Runs Enzyme once more, by its registered pipeline name, to lower the
   // reverse-mode request profile generation emits for a deferred clone; nothing
   // later in the pipeline would.
-  void runEnzyme(Module &M, LocalAnalysisManagers &AMs) {
+  void runEnzyme(PassBuilder &PB, Module &M, LocalAnalysisManagers &AMs) {
     ModulePassManager MPM;
-    cantFail(PB->parsePassPipeline(MPM, "enzyme"));
+    cantFail(PB.parsePassPipeline(MPM, "enzyme"));
     MPM.run(M, AMs.MAM);
   }
 
@@ -314,7 +314,7 @@ public:
     if (S.Stopped)
       return PreservedAnalyses::all();
     const Options &O = S.Opts;
-    LocalAnalysisManagers AMs(*PB, S);
+    LocalAnalysisManagers AMs(S.PB, S);
 
     SmallVector<Function *, 4> bodies;
     SmallPtrSet<Function *, 4> bodySet;
@@ -383,7 +383,7 @@ public:
     runAlwaysInliner(M, AMs.MAM);
 
     if (instrumented) {
-      runEnzyme(M, AMs);
+      runEnzyme(S.PB, M, AMs);
       runAlwaysInliner(M, AMs.MAM);
     }
 
@@ -392,7 +392,7 @@ public:
       if (auto *F = dyn_cast_or_null<Function>(handle))
         if (!F->isDeclaration() && F->getParent() == &M)
           live.push_back(F);
-    resimplify(live, AMs);
+    resimplify(S.PB, live, AMs);
 
     return PreservedAnalyses::none();
   }
@@ -489,7 +489,6 @@ class FinalizeNewPM final : public PassParent<FinalizeNewPM> {
   friend PassParent<FinalizeNewPM>;
 
 private:
-  PassBuilder *PB = nullptr;
   OptimizationLevel Level = OptimizationLevel::O3;
   // None when run by pipeline name, which does not say the phase.
   std::optional<ThinOrFullLTOPhase> Phase;
@@ -498,9 +497,8 @@ private:
 public:
   using Result = PreservedAnalyses;
   FinalizeNewPM() = default;
-  FinalizeNewPM(PassBuilder *PB, OptimizationLevel Level,
-                ThinOrFullLTOPhase Phase)
-      : PB(PB), Level(Level), Phase(Phase) {}
+  FinalizeNewPM(OptimizationLevel Level, ThinOrFullLTOPhase Phase)
+      : Level(Level), Phase(Phase) {}
 
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
@@ -549,10 +547,15 @@ public:
     });
     for (Function *F : rewritten)
       inlineDeviceMath(*F);
-    if (std::unique_ptr<Module> Copy = std::move(S.AsWritten))
-      if (PB)
-        replaceWithAsWritten(M, std::move(Copy), S, *PB, Level, *Phase,
-                             rewritten.getArrayRef());
+    // Only a compile from source, also one that writes LTO bitcode, has a
+    // module as written; an LTO link does not.
+    const bool fromSource = Phase == ThinOrFullLTOPhase::None ||
+                            Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
+                            Phase == ThinOrFullLTOPhase::FullLTOPreLink;
+    std::unique_ptr<Module> Copy = std::move(S.AsWritten);
+    if (Copy && fromSource)
+      replaceWithAsWritten(M, std::move(Copy), S, S.PB, Level, *Phase,
+                           rewritten.getArrayRef());
     return PreservedAnalyses::none();
   }
 
@@ -670,23 +673,6 @@ static void registerPasses(PassBuilder &PB, bool augment) {
         MAM.registerPass([&] { return SessionAnalysis(O, PB); });
       });
 
-  PB.registerPipelineParsingCallback(
-      [&PB](StringRef Name, ModulePassManager &MPM,
-            ArrayRef<PassBuilder::PipelineElement>) {
-        if (Name == "poseidon") {
-          MPM.addPass(PoseidonNewPM());
-          return true;
-        }
-        if (Name == "poseidon-finalize") {
-          MPM.addPass(FinalizeNewPM());
-          return true;
-        }
-        if (Name == "poseidon-deferred-sites") {
-          MPM.addPass(DeferredSiteNewPM(&PB, OptimizationLevel::O3));
-          return true;
-        }
-        return false;
-      });
   if (!augment)
     return;
 
@@ -711,19 +697,12 @@ static void registerPasses(PassBuilder &PB, bool augment) {
     Sites.addPass(AlwaysInlinerPass());
     MPM.addPass(SiteGateNewPM(std::move(Prefix), std::move(Sites)));
   };
-  PassBuilder *PBp = &PB;
   // DeferredSiteNewPM precedes FinalizeNewPM so that FinalizeNewPM's check for
-  // unlowered requests sees the second Enzyme run of a deferred site. The
-  // module as written is compiled with the default pipeline of the phase the
-  // module is in: a compile from source, also one that writes LTO bitcode. An
-  // LTO link has no module as written.
-  auto loadFinalize = [PBp](ModulePassManager &MPM, OptimizationLevel Level,
-                            ThinOrFullLTOPhase Phase) {
-    const bool fromSource = Phase == ThinOrFullLTOPhase::None ||
-                            Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
-                            Phase == ThinOrFullLTOPhase::FullLTOPreLink;
-    MPM.addPass(DeferredSiteNewPM(PBp, Level, Phase));
-    MPM.addPass(FinalizeNewPM(fromSource ? PBp : nullptr, Level, Phase));
+  // unlowered requests sees the second Enzyme run of a deferred site.
+  auto loadFinalize = [](ModulePassManager &MPM, OptimizationLevel Level,
+                         ThinOrFullLTOPhase Phase) {
+    MPM.addPass(DeferredSiteNewPM(Level, Phase));
+    MPM.addPass(FinalizeNewPM(Level, Phase));
   };
 
   PB.registerOptimizerEarlyEPCallback(
@@ -744,8 +723,25 @@ static void registerPasses(PassBuilder &PB, bool augment) {
 
 } // namespace poseidon
 
+bool registerPoseidonPass(StringRef Name, ModulePassManager &MPM) {
+  if (Name == "poseidon") {
+    MPM.addPass(poseidon::PoseidonNewPM());
+    return true;
+  }
+  if (Name == "poseidon-finalize") {
+    MPM.addPass(poseidon::FinalizeNewPM());
+    return true;
+  }
+  if (Name == "poseidon-deferred-sites") {
+    MPM.addPass(poseidon::DeferredSiteNewPM(OptimizationLevel::O3));
+    return true;
+  }
+  return false;
+}
+
 // Clang on LLVM main registers a plugin given with -fpass-plugin twice, by its
-// name and as a clang plugin.
+// name and as a clang plugin. Only the first call finds the name "poseidon"
+// unregistered.
 void registerPoseidon(PassBuilder &PB, bool augment) {
   ModulePassManager MPM;
   if (errorToBool(PB.parsePassPipeline(MPM, "poseidon")))
