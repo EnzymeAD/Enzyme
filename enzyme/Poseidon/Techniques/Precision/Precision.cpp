@@ -289,6 +289,11 @@ void ChangeTarget::changeFormat(FormatChange &change,
   for (Instruction *I : sorted)
     changePrecision(I, change, oldToNew);
 
+  if (!sorted.empty() &&
+      minSubnormalOf(change.newType) > minSubnormalOf(change.oldType))
+    testOperandsForZeroIn(
+        sorted, storageTypeOf(sorted.front()->getContext(), change.newType));
+
   for (auto &KV : oldToNew) {
     auto *oldI = cast<Instruction>(KV.first);
     Value *newV = KV.second;

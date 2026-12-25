@@ -79,6 +79,12 @@ restoreOutside(llvm::Instruction *I,
                llvm::function_ref<bool(llvm::Instruction *)> inside,
                llvm::function_ref<llvm::Value *(llvm::IRBuilder<> &)> restore);
 
+/// Makes the tests for zero of the operands `changed`, which computes in `Ty`,
+/// takes from outside it read them in `Ty` too: an operand can round to zero
+/// there, and a test that guards a division by it then has to see the zero.
+void testOperandsForZeroIn(llvm::ArrayRef<llvm::Instruction *> changed,
+                           llvm::Type *Ty);
+
 /// Materialize `instsToChange`, in an order where an operation follows its
 /// operands, as an n-component expansion and erase them, with the FP64 PHIs the
 /// expansion carries. `restoredValues`, if given, receives each erased value
@@ -105,8 +111,8 @@ struct DekkerSplit {
   void replaceWith(llvm::Value *hiV, llvm::Value *loV);
 };
 
-/// Whether the user of U compares it against zero, which reads the same from
-/// its rounding to FP32 unless that underflows.
+/// Whether the user of U compares it, or its rounding to FP32, against zero,
+/// which reads the same from the rounding unless that underflows.
 bool comparesToZero(const llvm::Use &U);
 
 /// The Dekker splits that read V, one per FP32 rounding of V, into `splits`;

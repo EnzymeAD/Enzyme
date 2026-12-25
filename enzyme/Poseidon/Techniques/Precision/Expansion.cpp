@@ -211,6 +211,9 @@ void DekkerSplit::replaceWith(Value *hiV, Value *loV) {
 }
 
 bool comparesToZero(const Use &U) {
+  if (auto *FT = dyn_cast<FPTruncInst>(U.getUser()))
+    return FT->getType()->isFloatTy() && !FT->use_empty() &&
+           all_of(FT->uses(), comparesToZero);
   auto *C = dyn_cast<FCmpInst>(U.getUser());
   auto *Other =
       C ? dyn_cast<ConstantFP>(C->getOperand(1 - U.getOperandNo())) : nullptr;
@@ -223,6 +226,8 @@ bool matchDekkerSplits(Value *V, bool allowZeroCompare,
   SmallVector<FPTruncInst *, 4> his;
   SmallVector<BinaryOperator *, 4> loss;
   for (Use &U : V->uses()) {
+    if (allowZeroCompare && comparesToZero(U))
+      continue;
     auto *FT = dyn_cast<FPTruncInst>(U.getUser());
     auto *BO = dyn_cast<BinaryOperator>(U.getUser());
     if (FT && FT->getType()->isFloatTy())
@@ -230,7 +235,7 @@ bool matchDekkerSplits(Value *V, bool allowZeroCompare,
     else if (BO && BO->getOpcode() == Instruction::FSub &&
              BO->getOperand(0) == V && BO->getType()->isDoubleTy())
       loss.push_back(BO);
-    else if (!allowZeroCompare || !comparesToZero(U))
+    else
       return false;
   }
   if (his.empty() || his.size() != loss.size())
@@ -450,6 +455,25 @@ Value *restoreOutside(Instruction *I, function_ref<bool(Instruction *)> inside,
   return restored;
 }
 
+void testOperandsForZeroIn(ArrayRef<Instruction *> changed, Type *Ty) {
+  const SmallPtrSet<const Value *, 16> inside(changed.begin(), changed.end());
+  SetVector<Value *> operands;
+  for (Instruction *I : changed)
+    for (Value *operand : I->operands())
+      if (operand->getType()->isFloatingPointTy() && !isa<Constant>(operand) &&
+          !inside.contains(operand))
+        operands.insert(operand);
+  for (Value *operand : operands)
+    for (Use &U : make_early_inc_range(operand->uses())) {
+      auto *cmp = dyn_cast<FCmpInst>(U.getUser());
+      if (!cmp || !comparesToZero(U))
+        continue;
+      IRBuilder<> B(cmp);
+      cmp->setOperand(1 - U.getOperandNo(), ConstantFP::getZero(Ty));
+      U.set(B.CreateFPTrunc(operand, Ty, "poseidon.fpcast"));
+    }
+}
+
 // Gives every use of a converted instruction outside the conversion the
 // instruction's restore, recorded in `restoredValues` if given.
 static void restoreExternalUses(ExpansionMap &expansionMap,
@@ -573,6 +597,13 @@ void applyExpansion(unsigned n, ArrayRef<Instruction *> instsToChange,
     for (unsigned c = 0; c < n; ++c)
       d.phis[c]->addIncoming(inExpansion.x[c], d.block);
   }
+
+  SmallVector<Instruction *, 8> expanded;
+  copy_if(instsToChange, std::back_inserter(expanded),
+          [&](Instruction *I) { return expansionMap.count(I); });
+  if (!expanded.empty())
+    testOperandsForZeroIn(expanded,
+                          Type::getFloatTy(expanded.front()->getContext()));
 
   const SetVector<PHINode *> kept = phisToKeep(expansionMap, n);
   restoreExternalUses(expansionMap, changed, restoredValues);
