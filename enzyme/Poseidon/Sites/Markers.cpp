@@ -45,14 +45,14 @@ bool isMarkerCall(StringRef calleeName) {
 }
 
 /// The index of the operand of the marker call `CI` that names its body.
-static unsigned markerFunctionIndex(const CallInst *CI) {
+static unsigned markerFunctionIndex(const CallBase *CI) {
   return CI->hasStructRetAttr() ? 1 : 0;
 }
 
 /// The body a marker names, or null, without diagnostics: a malformed marker
 /// is reported once, by the handler that lowers it. An empty body is returned
 /// as found; only markerTarget refuses it.
-Function *markerTargetOrNull(CallInst *CI) {
+Function *markerTargetOrNull(CallBase *CI) {
   Value *fn = CI->getArgOperand(markerFunctionIndex(CI));
   while (!isa<Function>(fn)) {
     if (auto *ci = dyn_cast<CastInst>(fn)) {
@@ -75,7 +75,7 @@ Value *activityArg(LLVMContext &C, StringRef name) {
   return MetadataAsValue::get(C, MDString::get(C, name));
 }
 
-Expected<Function *> markerTarget(CallInst *CI) {
+Expected<Function *> markerTarget(CallBase *CI) {
   Function *F = markerTargetOrNull(CI);
   if (!F) {
     std::string buf;
@@ -174,10 +174,10 @@ bool callsEnzymeRequest(Function &F) {
   while (!work.empty()) {
     Function *cur = work.pop_back_val();
     for (Instruction &I : instructions(*cur)) {
-      auto *CI = dyn_cast<CallInst>(&I);
-      if (!CI)
+      auto *CB = dyn_cast<CallBase>(&I);
+      if (!CB)
         continue;
-      Function *callee = getFunctionFromCall(CI);
+      Function *callee = getFunctionFromCall(CB);
       if (!callee)
         continue;
       // Poseidon's own request is emitted over an instrumented clone, never
@@ -193,7 +193,7 @@ bool callsEnzymeRequest(Function &F) {
 
 /// True when this site belongs to the late run. Marks the body the first time,
 /// so that both phases and both passes agree without re-deciding.
-bool deferSite(const Options &O, CallInst *CI) {
+bool deferSite(const Options &O, CallBase *CI) {
   Function *F = markerTargetOrNull(CI);
   if (!F || F->empty())
     return false;
@@ -209,12 +209,12 @@ bool deferSite(const Options &O, CallInst *CI) {
   return true;
 }
 
-void collectMarkerCalls(Module &M, SmallVectorImpl<CallInst *> &out) {
+void collectMarkerCalls(Module &M, SmallVectorImpl<CallBase *> &out) {
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;
     for (Instruction &I : instructions(F))
-      if (auto *CI = dyn_cast<CallInst>(&I))
+      if (auto *CI = dyn_cast<CallBase>(&I))
         if (Function *callee = getFunctionFromCall(CI))
           if (isMarkerCall(callee->getName()))
             out.push_back(CI);
@@ -252,11 +252,16 @@ bool isActivityMarker(Value *V, StringRef name) {
   return activityMarkerName(V) == name;
 }
 
+bool isActivityMarker(Value *V) {
+  std::optional<StringRef> name = activityMarkerName(V);
+  return name && isMarkerName(*name);
+}
+
 bool isAccuracyTarget(double tau) { return tau > 0.0 && std::isfinite(tau); }
 
 /// The accuracy target `value` gives the site `F`; an error at `CI` unless it
 /// is a floating-point constant that isAccuracyTarget.
-static Expected<double> readTarget(CallInst *CI, Value *value,
+static Expected<double> readTarget(CallBase *CI, Value *value,
                                    const Function &F) {
   auto *CFP = dyn_cast<ConstantFP>(value);
   if (!CFP)
@@ -275,7 +280,7 @@ static Expected<double> readTarget(CallInst *CI, Value *value,
 /// Reads poseidon_tau and the target after it, wherever they stand among the
 /// arguments of the marker call `CI` of `F` from `first` on, into `out`, and
 /// the positions of the other arguments into `list`.
-static Error splitTarget(CallInst *CI, const Function &F, unsigned first,
+static Error splitTarget(CallBase *CI, const Function &F, unsigned first,
                          MarkerArgs &out, SmallVectorImpl<unsigned> &list) {
   for (unsigned i = first; i < CI->arg_size(); ++i) {
     if (!isActivityMarker(CI->getArgOperand(i), "poseidon_tau")) {
@@ -302,7 +307,7 @@ static Error splitTarget(CallInst *CI, const Function &F, unsigned first,
 /// Converts argument `i` of `CI`, passed for a parameter of type `T`, back from
 /// what C's default argument promotions made of it, which only the arguments
 /// after the parameters of a variadic declaration undergo.
-static void undoPromotion(CallInst *CI, unsigned i, Type *T) {
+static void undoPromotion(CallBase *CI, unsigned i, Type *T) {
   if (i < CI->getFunctionType()->getNumParams())
     return;
   Value *V = CI->getArgOperand(i);
@@ -330,7 +335,7 @@ struct ArgumentMarkers {
 /// on, leaving `i` at the argument they precede. An error if they cannot be
 /// read.
 static Expected<ArgumentMarkers>
-readArgumentMarkers(CallInst *CI, ArrayRef<unsigned> list, size_t &i) {
+readArgumentMarkers(CallBase *CI, ArrayRef<unsigned> list, size_t &i) {
   ArgumentMarkers markers;
   Value *res = CI->getArgOperand(list[i]);
   while (std::optional<StringRef> name = activityMarkerName(res)) {
@@ -372,7 +377,7 @@ readArgumentMarkers(CallInst *CI, ArrayRef<unsigned> list, size_t &i) {
 /// the next parameter of `F`, with the activity `markers` give it or its type
 /// implies, stepping `i` over its shadow. An error if the argument does not fit
 /// the parameter, needs a marker or lacks its shadow.
-static Error readArgument(CallInst *CI, Function *F, ArrayRef<unsigned> list,
+static Error readArgument(CallBase *CI, Function *F, ArrayRef<unsigned> list,
                           size_t &i, ArgumentMarkers markers, MarkerArgs &out) {
   size_t param = out.primalArgs.size();
   if (param >= F->getFunctionType()->getNumParams())
@@ -417,14 +422,14 @@ static Error readArgument(CallInst *CI, Function *F, ArrayRef<unsigned> list,
   return Error::success();
 }
 
-Error otherValueError(CallInst &CI, const Function &F) {
+Error otherValueError(CallBase &CI, const Function &F) {
   const std::string name = displayName(F);
   return userError(CI, "this call uses the value of " + name +
                            " as another type than it returns; give the call " +
                            name + "'s return type");
 }
 
-Expected<MarkerArgs> parseMarker(CallInst *CI, Function *F) {
+Expected<MarkerArgs> parseMarker(CallBase *CI, Function *F) {
   MarkerArgs out;
   out.function = markerFunctionIndex(CI);
   const bool sret = F->hasParamAttribute(0, Attribute::StructRet);
@@ -442,10 +447,8 @@ Expected<MarkerArgs> parseMarker(CallInst *CI, Function *F) {
   SmallVector<unsigned, 16> list;
   if (Error E = splitTarget(CI, *F, out.function + 1, out, list))
     return std::move(E);
-  out.automatic = llvm::none_of(list, [&](unsigned i) {
-    std::optional<StringRef> name = activityMarkerName(CI->getArgOperand(i));
-    return name && isMarkerName(*name);
-  });
+  out.automatic = llvm::none_of(
+      list, [&](unsigned i) { return isActivityMarker(CI->getArgOperand(i)); });
 
   size_t expected = F->getFunctionType()->getNumParams() - sret;
   if (out.automatic && list.size() != expected)

@@ -46,9 +46,9 @@ bool Site::deferred() const {
 }
 
 static void collectMarkers(Module &M, SmallVectorImpl<Site> &out) {
-  SmallVector<CallInst *, 4> calls;
+  SmallVector<CallBase *, 4> calls;
   collectMarkerCalls(M, calls);
-  for (CallInst *CI : calls)
+  for (CallBase *CI : calls)
     out.push_back({Site::Form::Marker, markerTargetOrNull(CI), CI});
 }
 
@@ -364,6 +364,22 @@ SmallVector<CallBase *, 4> callsOf(Value &F) {
   return out;
 }
 
+CallBase *replaceCall(CallBase *CB, Function &F, ArrayRef<Value *> args) {
+  IRBuilder<> Builder(CB);
+  CallBase *call;
+  if (auto *II = dyn_cast<InvokeInst>(CB))
+    call = Builder.CreateInvoke(&F, II->getNormalDest(), II->getUnwindDest(),
+                                args);
+  else
+    call = Builder.CreateCall(&F, args);
+  call->setCallingConv(F.getCallingConv());
+  call->setDebugLoc(CB->getDebugLoc());
+  if (!CB->use_empty())
+    CB->replaceAllUsesWith(call);
+  CB->eraseFromParent();
+  return call;
+}
+
 void releaseHostBody(Function &B) {
   B.removeFnAttr(kSiteBody);
   removeFromUsedLists(*B.getParent(), [&](Constant *C) {
@@ -405,7 +421,7 @@ Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
     return false;
   const bool active = O.Profiling.profileAction();
 
-  SmallVector<CallInst *, 4> markers;
+  SmallVector<CallBase *, 4> markers;
   collectMarkerCalls(M, markers);
 
   bool changed = false;
@@ -429,7 +445,7 @@ Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
       continue;
     }
     auto both = llvm::find_if(
-        markers, [F = F](CallInst *CI) { return markerTargetOrNull(CI) == F; });
+        markers, [F = F](CallBase *CI) { return markerTargetOrNull(CI) == F; });
     if (both != markers.end()) {
       errors = joinErrors(std::move(errors),
                           annotatedCallError(**both, displayName(*F)));

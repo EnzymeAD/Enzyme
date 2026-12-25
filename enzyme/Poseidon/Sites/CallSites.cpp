@@ -38,7 +38,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/Cloning.h"
-#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <optional>
@@ -103,29 +102,11 @@ static void emitMarkerCall(CallBase *call, Function *fn, double tau,
 
 /// The marker call `CI` made a call of `callee`, the function it names or the
 /// copy made for it, with the primal values `args` gives.
-static void callAsWritten(CallInst *CI, Function *callee,
+static void callAsWritten(CallBase *CI, Function *callee,
                           const MarkerArgs &args) {
-  CallInst *direct = IRBuilder<>(CI).CreateCall(callee, args.primalArgs);
+  CallBase *direct = replaceCall(CI, *callee, args.primalArgs);
   direct->setAttributes(
-      callee->getAttributes().removeFnAttributes(CI->getContext()));
-  direct->setCallingConv(callee->getCallingConv());
-  direct->setDebugLoc(CI->getDebugLoc());
-  if (!CI->use_empty())
-    CI->replaceAllUsesWith(direct);
-  CI->eraseFromParent();
-}
-
-/// Makes each invoke of a marker a call, as Enzyme does with its requests.
-static void callInvokedMarkers(Module &M) {
-  SmallVector<InvokeInst *, 4> invokes;
-  for (Function &F : M)
-    for (Instruction &I : instructions(F))
-      if (auto *II = dyn_cast<InvokeInst>(&I))
-        if (Function *callee = getFunctionFromCall(II);
-            callee && isMarkerCall(callee->getName()))
-          invokes.push_back(II);
-  for (InvokeInst *II : invokes)
-    changeToCall(II);
+      callee->getAttributes().removeFnAttributes(callee->getContext()));
 }
 
 /// The copy of `fn` made for its `k`-th call in `caller`, whose name without
@@ -182,13 +163,12 @@ static std::optional<std::string> callRefusal(Function &F, bool automatic,
 /// and is read here as well as where it is lowered: a mistake among the other
 /// calls stops the compile before then.
 Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
-  callInvokedMarkers(M);
-  SmallVector<CallInst *, 4> markers;
+  SmallVector<CallBase *, 4> markers;
   collectMarkerCalls(M, markers);
   const bool hostHalf = isOffloadHostHalf(M);
   const bool active = O.Profiling.profileAction();
   struct PerCall {
-    CallInst *CI;
+    CallBase *CI;
     Function *fn;
     MarkerArgs args;
     bool stays;
@@ -198,7 +178,7 @@ Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
   // copies leave out of their names.
   DenseMap<Function *, SmallVector<double, 2>> targets;
   Error errors = Error::success();
-  for (CallInst *CI : markers) {
+  for (CallBase *CI : markers) {
     Function *fn = markerTargetOrNull(CI);
     if (!fn)
       continue;

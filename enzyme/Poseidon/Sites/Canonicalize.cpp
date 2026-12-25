@@ -47,7 +47,6 @@
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
-#include "llvm/Transforms/Utils/LowerInvoke.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 using namespace llvm;
@@ -270,7 +269,6 @@ Function *canonicalize(Function &F) {
   SimplifyMPIQueries(*NewF, FAM);
   LowerDesulAtomicFetchOper(*NewF);
   run(PromotePass());
-  run(LowerInvokePass());
   run(UnreachableBlockElimPass());
   run(PromotePass());
   run(SROAPass(SROAOptions::ModifyCFG));

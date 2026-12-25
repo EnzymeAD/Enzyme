@@ -53,7 +53,7 @@ struct Site {
   /// the host function's outlined body.
   llvm::Function *fn;
   /// The marker call of a Form::Marker site.
-  llvm::CallInst *marker = nullptr;
+  llvm::CallBase *marker = nullptr;
   /// The site's own accuracy target, of a kernel's annotation or a host
   /// function's. A marker's is part of its argument list, read with it.
   std::optional<double> target;
@@ -85,6 +85,9 @@ void outlineHostFunction(SiteRecords &T, llvm::Function &F,
                          std::optional<double> tau);
 /// The calls whose callee is `F` itself.
 llvm::SmallVector<llvm::CallBase *, 4> callsOf(llvm::Value &F);
+/// Replaces `CB` by a call of `F` with `args`, an invoke if CB is one.
+llvm::CallBase *replaceCall(llvm::CallBase *CB, llvm::Function &F,
+                            llvm::ArrayRef<llvm::Value *> args);
 /// The host body `B` handed back to the optimizer: out of llvm.compiler.used
 /// and without the mark its clones would inherit.
 void releaseHostBody(llvm::Function &B);

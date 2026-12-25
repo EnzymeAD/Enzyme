@@ -87,9 +87,9 @@ static std::string siteIdentity(const SiteRecords &T, const Function &body) {
 }
 
 void recordMarkerIdentities(SiteRecords &T, Module &M) {
-  SmallVector<CallInst *, 4> markers;
+  SmallVector<CallBase *, 4> markers;
   collectMarkerCalls(M, markers);
-  for (CallInst *CI : markers)
+  for (CallBase *CI : markers)
     if (Function *target = markerTargetOrNull(CI))
       T.Identities.insert({target, functionIdentity(*target)});
 }

@@ -75,26 +75,7 @@ static void noteRewritten(Session &S, Function &F) {
 static void emitSiteCall(CallBase *CI, Function *F,
                          SmallVectorImpl<Value *> &primalArgs,
                          SmallVectorImpl<CallBase *> &calls) {
-  IRBuilder<> Builder(CI);
-  auto *II = dyn_cast<InvokeInst>(CI);
-  CallBase *optCall =
-      II ? (CallBase *)Builder.CreateInvoke(F->getFunctionType(), F,
-                                            II->getNormalDest(),
-                                            II->getUnwindDest(), primalArgs)
-         : Builder.CreateCall(F->getFunctionType(), F, primalArgs);
-  // The caller extends a narrow integer argument where the callee relies on it.
-  for (Argument &A : F->args())
-    for (Attribute::AttrKind extension : {Attribute::SExt, Attribute::ZExt})
-      if (A.hasAttribute(extension))
-        optCall->addParamAttr(A.getArgNo(), extension);
-  optCall->setCallingConv(F->getCallingConv());
-  optCall->setDebugLoc(CI->getDebugLoc());
-
-  if (!CI->use_empty())
-    CI->replaceAllUsesWith(optCall);
-  CI->eraseFromParent();
-
-  calls.push_back(optCall);
+  calls.push_back(replaceCall(CI, *F, primalArgs));
 }
 
 /// A profile-use compile pointed at a directory no profiling run wrote into
@@ -304,7 +285,7 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
   return Error::success();
 }
 
-static Expected<bool> optimizeMarker(Session &S, CallInst *CI,
+static Expected<bool> optimizeMarker(Session &S, CallBase *CI,
                                      SmallVectorImpl<CallBase *> &calls) {
   Expected<Function *> F = markerTarget(CI);
   if (!F)

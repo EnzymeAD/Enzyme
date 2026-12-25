@@ -25,7 +25,6 @@
 
 namespace llvm {
 class CallBase;
-class CallInst;
 class Function;
 class LLVMContext;
 class Module;
@@ -48,16 +47,18 @@ bool isMarkerCall(llvm::StringRef calleeName);
 constexpr llvm::StringLiteral kAutodiffRequest = "__enzyme_autodiff_poseidon";
 
 /// The function the marker call `CI` names, or null, without a diagnostic.
-llvm::Function *markerTargetOrNull(llvm::CallInst *CI);
+llvm::Function *markerTargetOrNull(llvm::CallBase *CI);
 /// The function the marker call `CI` names; an error if it names none or one
 /// without a body.
-llvm::Expected<llvm::Function *> markerTarget(llvm::CallInst *CI);
+llvm::Expected<llvm::Function *> markerTarget(llvm::CallBase *CI);
 /// The argument of a marker call or an Enzyme request that says what the
 /// argument after it is, as enzyme_dup does.
 llvm::Value *activityArg(llvm::LLVMContext &C, llvm::StringRef name);
 
 /// Whether `V`, an argument of a marker call, is the activity marker `name`.
 bool isActivityMarker(llvm::Value *V, llvm::StringRef name);
+/// Whether `V`, an argument of a marker call, is an activity marker.
+bool isActivityMarker(llvm::Value *V);
 
 /// Whether `tau` is an accuracy target: positive and finite.
 bool isAccuracyTarget(double tau);
@@ -77,10 +78,10 @@ asWrittenCopy(llvm::Function &body,
 bool callsEnzymeRequest(llvm::Function &F);
 /// Whether the marker call `CI` is the late run's, its body still being a
 /// derivative request; marks the body so that both runs agree.
-bool deferSite(const Options &O, llvm::CallInst *CI);
+bool deferSite(const Options &O, llvm::CallBase *CI);
 /// The marker calls of the module, in module order.
 void collectMarkerCalls(llvm::Module &M,
-                        llvm::SmallVectorImpl<llvm::CallInst *> &out);
+                        llvm::SmallVectorImpl<llvm::CallBase *> &out);
 /// Whether deferSite left the marked body `F` to the late run.
 bool isDeferredBody(const llvm::Function &F);
 
@@ -120,11 +121,11 @@ struct MarkerArgs {
 /// promotions of a C call undone in `CI`; an error at `CI` if the marker cannot
 /// be read, passes an argument of another type than its parameter's, or does
 /// not take the struct F returns through memory.
-llvm::Expected<MarkerArgs> parseMarker(llvm::CallInst *CI, llvm::Function *F);
+llvm::Expected<MarkerArgs> parseMarker(llvm::CallBase *CI, llvm::Function *F);
 
 /// The error at the marker call `CI`, which takes a value of another type than
 /// `F` returns.
-llvm::Error otherValueError(llvm::CallInst &CI, const llvm::Function &F);
+llvm::Error otherValueError(llvm::CallBase &CI, const llvm::Function &F);
 
 } // namespace poseidon
 

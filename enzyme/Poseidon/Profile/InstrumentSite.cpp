@@ -12,6 +12,7 @@
 
 #include "Core/Session.h"
 #include "Core/Technique.h"
+#include "LibraryFuncs.h"
 #include "Sites/Annotations.h"
 #include "Sites/CallSites.h"
 #include "Sites/Canonicalize.h"
@@ -35,7 +36,9 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Function.h"
@@ -116,11 +119,52 @@ static CallInst *emitAutodiffRequest(IRBuilder<> &B, Type *ret,
   return B.CreateCall(FT, autodiff, args);
 }
 
+/// Puts `request`, emitted in front of the site's call `CB`, in the place of CB
+/// and returns what stands there. Enzyme makes an invoke of a request a call,
+/// so an invoke invokes a function that holds the request.
+static CallBase *replaceByRequest(CallBase *CB, CallInst *request) {
+  request->setDebugLoc(CB->getDebugLoc());
+  if (!isa<InvokeInst>(CB)) {
+    CB->replaceAllUsesWith(request);
+    CB->eraseFromParent();
+    return request;
+  }
+  SmallVector<Value *, 16> args;
+  SmallVector<Type *, 16> types;
+  for (Value *A : request->args())
+    if (!isActivityMarker(A) && !isa<Constant>(A)) {
+      args.push_back(A);
+      types.push_back(A->getType());
+    }
+  Function *caller = CB->getFunction();
+  Function *holder = Function::Create(
+      FunctionType::get(request->getType(), types, false),
+      GlobalValue::InternalLinkage, "poseidon.request", caller->getParent());
+  // What decides how a vector is passed.
+  for (StringRef target : {"target-cpu", "target-features"})
+    if (Attribute A = caller->getFnAttribute(target); A.isValid())
+      holder->addFnAttr(A);
+  IRBuilder<> B(BasicBlock::Create(holder->getContext(), "entry", holder));
+  for (Use &U : request->args())
+    if (auto *read = dyn_cast<Instruction>(U.get());
+        read && isActivityMarker(read))
+      U.set(B.Insert(read->clone()));
+  request->removeFromParent();
+  B.Insert(request);
+  for (auto [value, param] : zip(args, holder->args()))
+    request->replaceUsesOfWith(value, &param);
+  if (request->getType()->isVoidTy())
+    B.CreateRetVoid();
+  else
+    B.CreateRet(request);
+  return replaceCall(CB, *holder, args);
+}
+
 /// Profile generation. The marker becomes an ordinary reverse-mode derivative
 /// request over the instrumented clone: the custom derivative on each probe is
 /// what puts the gradient record inside the reverse pass, so the host's AD
 /// needs no profiling mode of its own.
-static Expected<bool> profileMarker(Session &S, CallInst *CI,
+static Expected<bool> profileMarker(Session &S, CallBase *CI,
                                     DenseMap<Function *, Function *> &clones,
                                     unsigned &nextSiteId) {
   Expected<Function *> target = markerTarget(CI);
@@ -144,8 +188,13 @@ static Expected<bool> profileMarker(Session &S, CallInst *CI,
     }
   }
   if (!marker->madeShadows.empty()) {
+    auto *call = dyn_cast<CallInst>(CI);
+    if (!call)
+      return userError(*CI, perCallSiteName(F->getName()) +
+                                " is reached through an invoke, so this call "
+                                "cannot be a Poseidon site");
     Expected<CallInst *> shadowed =
-        withShadows(CI, *clone, *marker, S.Opts.Diagnostics.Print);
+        withShadows(call, *clone, *marker, S.Opts.Diagnostics.Print);
     if (!shadowed)
       return shadowed.takeError();
     CI = *shadowed;
@@ -190,12 +239,9 @@ static Expected<bool> profileMarker(Session &S, CallInst *CI,
   CallInst *adCall = emitAutodiffRequest(Builder, CI->getType(), args, FT);
   adCall->getCalledFunction()->setCallingConv(CI->getCallingConv());
   adCall->setCallingConv(CI->getCallingConv());
-  adCall->setDebugLoc(CI->getDebugLoc());
   adCall->setAttributes(
       AttributeList::get(C, old.getFnAttrs(), old.getRetAttrs(), argAttrs));
-
-  CI->replaceAllUsesWith(adCall);
-  CI->eraseFromParent();
+  replaceByRequest(CI, adCall);
   return true;
 }
 
@@ -714,10 +760,7 @@ struct HostSiteData {
 /// instrumented clone: the runtime finds the allocation each pointer argument
 /// points into and hands back its shadow, and a floating-point return is seeded
 /// by the request itself.
-static void emitProfiledHostCall(CallBase *CB, const HostSiteData &D) {
-  auto *CI = dyn_cast<CallInst>(CB);
-  if (!CI)
-    CI = changeToCall(cast<InvokeInst>(CB));
+static void emitProfiledHostCall(CallBase *CI, const HostSiteData &D) {
   Module &M = *CI->getModule();
   LLVMContext &C = M.getContext();
   Type *PtrTy = getInt8PtrTy(C);
@@ -763,10 +806,7 @@ static void emitProfiledHostCall(CallBase *CB, const HostSiteData &D) {
     }
   }
   CallInst *adCall = emitAutodiffRequest(B, CI->getType(), args);
-  adCall->setDebugLoc(CI->getDebugLoc());
-  popStackArrays(*adCall, pushed);
-  CI->replaceAllUsesWith(adCall);
-  CI->eraseFromParent();
+  popStackArrays(*replaceByRequest(CI, adCall), pushed);
 }
 
 static bool profileHostBody(Session &S, Function &B, unsigned &nextSiteId) {
@@ -1310,12 +1350,49 @@ static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
   return NC;
 }
 
+/// Whether an exception runs code of `F` besides code that frees memory. Enzyme
+/// drops the unwind edges of a function it differentiates.
+static bool handlesExceptions(Function &F) {
+  const TargetLibraryInfoImpl Impl{Triple(F.getParent()->getTargetTriple())};
+  const TargetLibraryInfo TLI(Impl);
+  SmallSetVector<BasicBlock *, 8> blocks;
+  for (BasicBlock &BB : F)
+    if (BB.isEHPad())
+      blocks.insert(&BB);
+  for (unsigned i = 0; i < blocks.size(); ++i) {
+    BasicBlock *BB = blocks[i];
+    for (Instruction &I : *BB) {
+      auto *II = dyn_cast<IntrinsicInst>(&I);
+      auto *CB = dyn_cast<CallBase>(&I);
+      const bool onlyFrees =
+          isa<ResumeInst>(I) || (II && II->isAssumeLikeIntrinsic()) ||
+          (CB && isDeallocationFunction(getFuncNameFromCall(CB), TLI));
+      if (!onlyFrees && I.mayHaveSideEffects())
+        return true;
+    }
+    for (BasicBlock *Succ : successors(BB))
+      blocks.insert(Succ);
+  }
+  return false;
+}
+
 /// Instruments the site and makes the call that reaches it a derivative
 /// request; whether it did. Markers of one body share `clones`' instrumented
 /// clone, and the clones made take their ids from `nextSiteId`.
 static Expected<bool> profileSite(Session &S, const Site &site,
                                   DenseMap<Function *, Function *> &clones,
                                   unsigned &nextSiteId) {
+  CallBase *at = site.marker;
+  if (site.form == Site::Form::HostBody)
+    if (SmallVector<CallBase *, 4> calls = callsOf(*site.fn); !calls.empty())
+      at = calls.front();
+  if (at && site.fn && handlesExceptions(*site.fn))
+    return userError(*at,
+                     perCallSiteName(siteKeyOfBody(*site.fn)) +
+                         " catches exceptions or runs destructors when one is "
+                         "thrown, which its profiling run cannot, so it cannot "
+                         "be a Poseidon site; declare the functions it calls "
+                         "noexcept or handle the exception in its caller");
   switch (site.form) {
   case Site::Form::Marker:
     return profileMarker(S, site.marker, clones, nextSiteId);
