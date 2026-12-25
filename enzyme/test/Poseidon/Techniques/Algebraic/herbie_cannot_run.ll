@@ -59,6 +59,16 @@
 ; RETRY: Applying solution for (- (sqrt (+ (* v0 v0) (* v1 v1))) v0) --(1)-> (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)){{$}}
 ; RETRY: [poseidon] Herbie answers: 1 fresh, 0 from the cache{{$}}
 
+; A Herbie killed at its wall budget gives no candidates and nothing is cached.
+; The budget is a minute or more, so the stand-in sends its alarm itself.
+; RUN: printf '#!/bin/sh\nsleep 1\nkill -ALRM $PPID\nexec sleep 60\n' > %t/budget.sh && chmod +x %t/budget.sh
+; RUN: %{opt} -poseidon-enable-algebraic=true -poseidon-herbie-binary=%t/budget.sh -poseidon-herbie-processes=1 -poseidon-herbie-threads=1 -poseidon-herbie-subgraph-timeout=1 -poseidon-cache=%t/budget -poseidon-print 2>&1 | FileCheck --check-prefix=BUDGET --implicit-check-not="crashed" --implicit-check-not="[poseidon] Saved Herbie output" %s
+; RUN: not ls %t/budget/herbie_default_*.json
+
+; BUDGET: [poseidon] Herbie subgraph 0 of preprocess_tester: 2 FPCore(s) in 1 process(es) of 1 worker(s), per-core timeout 1 s, wall budget 62 s
+; BUDGET-NEXT: warning: {{.*}}preprocess_tester{{.*}}: Poseidon: Herbie subgraph 0 of preprocess_tester was stopped after {{[0-9.e+-]+}} s, its wall budget of 62 s, so the subgraph has no algebraic candidates in this compile and nothing is cached; raise -poseidon-herbie-subgraph-timeout, or set it to 0 to wait for as long as Herbie takes{{$}}
+; BUDGET: [poseidon] no rewrite applied for preprocess_tester; calling original body tester (bit-transparent no-op)
+
 ; An answer with a core stopped by the per-core --timeout is used but not
 ; cached; a complete answer is cached and serves the next compile.
 ; RUN: env FAKE_HERBIE_DIR=%t/timeout %{opt} -poseidon-enable-algebraic=true -poseidon-herbie-binary=%S/../../Inputs/fake-herbie.sh -poseidon-herbie-processes=1 -poseidon-cache=%t/to -poseidon-print 2>&1 | FileCheck --check-prefix=CORE-TIMEOUT --implicit-check-not="[poseidon] Saved Herbie output" %s
