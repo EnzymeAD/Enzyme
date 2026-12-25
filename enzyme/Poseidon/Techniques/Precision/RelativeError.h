@@ -17,9 +17,13 @@
 #include "Core/FPNode.h"
 #include "Core/NumberFormat.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/Support/Error.h"
 
 #include <limits>
@@ -86,20 +90,42 @@ public:
   ReadErrors(FPGraph &G, RelativeCostParts &parts) : G(G), parts(parts) {}
   OperandMoment of(llvm::Instruction *I, FPNode *node, unsigned i);
 
-  /// How many reads by `I` of one value of `V` add up in one result: 1 unless
-  /// `I` is in loops that `V` comes from outside of and that carry its result
-  /// round, and otherwise how often such a loop runs per entry, on average.
-  /// These reads share one rounding, so their second moments add up to that
-  /// many times the sum over the executions.
-  double repeats(llvm::Instruction *I, llvm::Value *V);
+  /// How many results of `I`, the operation of `node`, that share one rounding
+  /// to `f` of `V`, an operand or `I` itself, can add up in one value: how
+  /// often the loops run per entry, on average, whose iterations round `V`
+  /// alike and may sum the results of `I`. Their second moments add up to at
+  /// most that many times the sum over the executions.
+  double repeats(llvm::Instruction *I, FPNode *node, llvm::Value *V,
+                 NumberFormat f);
 
 private:
+  struct Accesses {
+    llvm::SmallVector<llvm::LoadInst *, 4> Loads;
+    llvm::SmallVector<llvm::Instruction *, 4> Writes;
+  };
+
   llvm::LoopInfo &loops();
+  /// The loads and the writes of the program in `Object`.
+  const Accesses &accessesOf(const llvm::Value *Object);
+  /// Whether `V` may differ from one iteration of `L` to another. A load does
+  /// if `L` writes to the object it reads: pointers to different objects are
+  /// taken not to alias, which counts more reads as one value's.
+  bool variesIn(const llvm::Loop &L, const llvm::Value *V);
+  /// Whether rounding `V`, an operand of `I` or `I` itself, to `f` can make the
+  /// same error in every iteration of `L`.
+  bool roundsAlikeIn(const llvm::Loop &L, llvm::Instruction *I,
+                     const FPNode &node, llvm::Value *V, NumberFormat f);
+  /// Whether what `I` computes in different iterations of `L` may add up in
+  /// one value: one that a loop carries, or that memory holds.
+  bool addsUpIn(const llvm::Loop &L, llvm::Instruction *I);
 
   FPGraph &G;
   RelativeCostParts &parts;
   std::optional<llvm::DominatorTree> DT;
   std::optional<llvm::LoopInfo> LI;
+  llvm::DenseMap<const llvm::Value *, Accesses> Memory;
+  llvm::DenseMap<const llvm::Loop *, llvm::SmallPtrSet<const llvm::Value *, 32>>
+      Varying;
 };
 
 /// Whether the profile saw a magnitude of `value` past the largest one `f`

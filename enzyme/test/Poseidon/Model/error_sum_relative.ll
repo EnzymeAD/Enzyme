@@ -17,7 +17,9 @@
 ; charged as a term, at SumSqGrad(f) x (max|x| x max|z|)^2, not at the fma's
 ; small result. In fmaown the addend c has the fma as its only use, in its
 ; block, so x * z = f - c bounds the product's moment by
-; 2 (SumSqSens(f) + SumSqSens(c)), far below the range bound.
+; 2 (SumSqSens(f) + SumSqSens(c)), far below the range bound. Both operations
+; of either read z, whose one rounding costs the square of the sum of the root
+; costs: (2 + 1)^2 x u^2/3 in fmaown.
 ; In zread m * zero is always 0: lowering it alone (30%) converts m, which
 ; the fma still reads in FP64, so m's rounding reaches the output only through
 ; that read, at its SumSqSens 0, not at m's own SumSqSens of 16.
@@ -36,11 +38,11 @@
 ; CHECK: preprocess_cancel: tau=1.000000e-03 {{.*}} accCost=0.000000e+00
 ; CHECK: [poseidon] pin: {{$}}
 ; CHECK-LABEL: Optimizing preprocess_fmac
-; CHECK: relative accuracy cost of 'All FP64(0%) + FP32(100%)': own 2.368476e-15, first order 1.184238e-15, range bound 1.423929e-08; fma addends: own 0, carried 0, zero 0, range 2
-; CHECK: preprocess_fmac: tau=1.000000e-03 {{.*}} accCost=1.423929e-08 rel=8.437800e-05
+; CHECK: relative accuracy cost of 'All FP64(0%) + FP32(100%)': own 2.368476e-15, first order 2.372028e-12, range bound 1.424166e-08; fma addends: own 0, carried 0, zero 0, range 2
+; CHECK: preprocess_fmac: tau=1.000000e-03 {{.*}} accCost=1.424404e-08 rel=8.439205e-05
 ; CHECK-LABEL: Optimizing preprocess_fmaown
-; CHECK: relative accuracy cost of 'All FP64(0%) + FP32(100%)': own 2.368476e-15, first order 2.368476e-15, range bound 9.473903e-15; fma addends: own 2, carried 0, zero 0, range 0
-; CHECK: preprocess_fmaown: tau=1.000000e-03 {{.*}} accCost=1.421085e-14 rel=8.429370e-08
+; CHECK: relative accuracy cost of 'All FP64(0%) + FP32(100%)': own 2.368476e-15, first order 4.736952e-15, range bound 1.184238e-14; fma addends: own 2, carried 0, zero 0, range 0
+; CHECK: preprocess_fmaown: tau=1.000000e-03 {{.*}} accCost=1.894781e-14 rel=9.733398e-08
 ; CHECK-LABEL: Optimizing preprocess_zread
 ; CHECK: relative accuracy cost of 'All FP64(70%) + FP32(30%)': own 0.000000e+00, first order 0.000000e+00, range bound 0.000000e+00
 ; CHECK-LABEL: Optimizing preprocess_fprod
