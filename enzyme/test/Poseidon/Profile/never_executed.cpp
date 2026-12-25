@@ -2,6 +2,7 @@
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate=%t/prof -poseidon-cache=%t/c %s -o %t/gen
 // RUN: cd %t && env -u POSEIDON_PROFILE_DIR %t/gen > /dev/null 2> %t/gen.err
 // RUN: not ls %t/poseidon.profile
+// RUN: rm -r %t/prof && env POSEIDON_PROFILE_DIR= %t/gen > /dev/null 2>&1
 // RUN: env POSEIDON_PROFILE_DIR=%t/env %t/gen > /dev/null 2>&1
 // RUN: ls %t/env | FileCheck --check-prefix=DIR %s
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c -S -emit-llvm %s -o - | FileCheck --check-prefix=DEFAULT %s
@@ -18,7 +19,8 @@
 
 // -poseidon-profile-generate=<dir> names where profiles go unless
 // POSEIDON_PROFILE_DIR overrides it, as -fprofile-generate=<dir> and
-// LLVM_PROFILE_FILE do; without a directory the build defines none.
+// LLVM_PROFILE_FILE do (empty is unset); without a directory the build defines
+// none.
 // A site the run never executed still gets a profile (header and
 // Executed = 0), left as written by profile use with a note, and is no site
 // for a kappa run. Records are in slot order (the profile's bytes key the DP

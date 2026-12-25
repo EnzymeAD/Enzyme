@@ -123,8 +123,7 @@ public:
       profileFail("out of memory.");
     va_end(args);
   }
-  Text(const Text &) = delete;
-  Text &operator=(const Text &) = delete;
+  Text(Text &&other) : text(other.text) { other.text = nullptr; }
   ~Text() { free(text); }
   operator const char *() const { return text; }
   char *data() { return text; }
@@ -231,7 +230,7 @@ extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
 // The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
 // the program was built with, else the default.
 inline const char *profileDirectory() {
-  if (const char *dir = getenv("POSEIDON_PROFILE_DIR"))
+  if (const char *dir = getenv("POSEIDON_PROFILE_DIR"); dir && *dir)
     return dir;
   if (__poseidon_profile_dir)
     return __poseidon_profile_dir;
@@ -257,11 +256,11 @@ inline void profileMkdirP(const char *dir) {
 }
 
 // A profile that cannot be written is a profile the solve will not find, so
-// the run stops. Called with errno from the failed open.
-[[noreturn]] inline void profileOpenFatal(const char *path,
-                                          const char *funcName) {
+// the run stops. Called with errno from what failed.
+[[noreturn]] inline void profileWriteFatal(const char *path,
+                                           const char *funcName) {
   const char *slash = strrchr(path, '/');
-  profileFail("could not open profile file for writing:\n"
+  profileFail("could not write profile file:\n"
               "  %s\n"
               "  (%s; path component is %zu bytes)\n"
               "  function: %s\n"
@@ -271,35 +270,73 @@ inline void profileMkdirP(const char *dir) {
               funcName);
 }
 
-// The file `path`, written whole or not at all: through a file of this process
-// that replaces it by rename once this object goes, so that processes writing
-// the same profile concurrently (the ranks of an MPI job) leave one of their
-// files, not an interleaving of several. A file that cannot be written stops
-// the run. Its numbers are spelled as in C, whatever locale the program set.
+// Creates the file `path` holding `text`; false if there is one already. That
+// is one step for every process that sees the directory, on this host or
+// another. A file that cannot be written stops the run.
+inline bool profileCreate(const char *path, const char *text,
+                          const char *what) {
+  FILE *file = fopen(path, "wx");
+  if (!file && errno == EEXIST)
+    return false;
+  if (!file)
+    profileWriteFatal(path, what);
+  if (fputs(text, file) < 0 || fclose(file) != 0) {
+    const int error = errno;
+    unlink(path);
+    errno = error;
+    profileWriteFatal(path, what);
+  }
+  return true;
+}
+
+// Creates a file beside `path` holding `text`, under a name no other process
+// has; returns the name.
+inline Text profileCreateBeside(const char *path, const char *text,
+                                const char *what) {
+  for (int n = 0;; ++n) {
+    Text name("%s.%d.%d.tmp", path, (int)getpid(), n);
+    if (profileCreate(name, text, what))
+      return name;
+  }
+}
+
+// The file `path`, written whole or not at all once this object goes: through
+// a file that replaces it by rename, so that processes writing the same
+// profile concurrently (the ranks of an MPI job) leave one of their files, not
+// an interleaving of several. A file that cannot be written stops the run. Its
+// numbers are spelled as in C, whatever locale the program set.
 class ProfileOutput {
 public:
   ProfileOutput(const char *name, const char *what)
-      : path("%s", name), tmp("%s.%d.tmp", name, (int)getpid()), what(what),
-        locale(uselocale(newlocale(LC_ALL_MASK, "C", nullptr))) {
-    errno = 0;
-    file = fopen(tmp, "w");
+      : path("%s", name), what(what),
+        locale(uselocale(newlocale(LC_ALL_MASK, "C", nullptr))),
+        file(open_memstream(&text, &size)) {
     if (!file)
-      profileOpenFatal(tmp, what);
+      profileFail("out of memory.");
   }
   ProfileOutput(const ProfileOutput &) = delete;
   ProfileOutput &operator=(const ProfileOutput &) = delete;
   ~ProfileOutput() {
-    const bool written = !ferror(file);
-    if (fclose(file) != 0 || !written || rename(tmp, path) != 0)
-      profileOpenFatal(path, what);
-    uselocale(locale);
+    if (fclose(file) != 0)
+      profileFail("out of memory.");
+    freelocale(uselocale(locale));
+    const Text tmp = profileCreateBeside(path, text, what);
+    if (rename(tmp, path) != 0) {
+      const int error = errno;
+      unlink(tmp);
+      errno = error;
+      profileWriteFatal(path, what);
+    }
+    free(text);
   }
   operator FILE *() const { return file; }
 
 private:
-  const Text path, tmp;
+  const Text path;
   const char *what;
   const locale_t locale;
+  char *text = nullptr;
+  size_t size = 0;
   FILE *file;
 };
 
@@ -317,8 +354,9 @@ template <typename F> bool profileReadLines(const char *path, F use) {
       break;
   }
   free(line);
+  const bool read = !ferror(in);
   fclose(in);
-  return true;
+  return read;
 }
 
 // The environment variable `name` as a strict decimal integer; `dflt` when it
@@ -357,7 +395,7 @@ inline void profileReplaceKappa(const char *path, const char *lines) {
     return !strncmp(line, key, strlen(key));
   };
   bool placed = false;
-  profileReadLines(path, [&](const char *line) {
+  const bool read = profileReadLines(path, [&](const char *line) {
     if (starts(line, kProfileKeyKappa))
       return true;
     const bool after = starts(line, kProfileKeyCanonicalHash);
@@ -372,6 +410,10 @@ inline void profileReplaceKappa(const char *path, const char *lines) {
     }
     return true;
   });
+  if (!read)
+    profileFail("could not read the profile %s to add its condition number "
+                "(%s); it is left as it is.",
+                path, strerror(errno));
   if (!placed)
     fputs(lines, out);
 }
