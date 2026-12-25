@@ -1,8 +1,8 @@
-// REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
+// REQUIRES: cuda-toolkit || (amdgpu-registered-target && rocm)
 // DEFINE: %{gen} = %loadClangEnzyme -O1 -S -emit-llvm -mllvm -poseidon-profile-generate
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if nvptx-device-profiler %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib %{gen} -mllvm -poseidon-cache=%t/n %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=WARN %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=GENIR -D'PTR=ptr' -DSCOPE=device %s < %t/nvptx.ll %}
+// RUN: %if cuda-toolkit %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib %{gen} -mllvm -poseidon-cache=%t/n %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=WARN %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=GENIR -D'PTR=ptr' -DSCOPE=device %s < %t/nvptx.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 %{gen} -mllvm -poseidon-cache=%t/a %s -o %t/amdgpu.ll 2>&1 | FileCheck --check-prefix=WARN %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=GENIR -D'PTR=ptr addrspace(1)' -DSCOPE=agent %s < %t/amdgpu.ll %}
 

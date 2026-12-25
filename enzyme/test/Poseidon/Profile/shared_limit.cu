@@ -1,12 +1,12 @@
-// REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
+// REQUIRES: cuda-toolkit || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate
 // DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -mllvm -poseidon-cache=%t/nvptx -mllvm -poseidon-print -DFIT=3072 %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN -DFIT=3072 %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=IR,IR-NVPTX -DFIT=3072 -DBYTES=24576 %s < %t/nvptx.ll %}
-// RUN: %if nvptx-device-profiler %{ cat %t/nvptx/launches_*.json | FileCheck --check-prefix=DESC -DFIT=3072 %s %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -mllvm -poseidon-cache=%t/nvptx-over -DFIT=6144 %s -o %t/nvptx-over.ll 2>&1 | FileCheck --check-prefix=OVER --implicit-check-not=error: -DLIMIT=49152 %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=WRITTEN --implicit-check-not=buf_shadow --implicit-check-not=diffe %s < %t/nvptx-over.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -mllvm -poseidon-cache=%t/nvptx -mllvm -poseidon-print -DFIT=3072 %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN -DFIT=3072 %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=IR,IR-NVPTX -DFIT=3072 -DBYTES=24576 %s < %t/nvptx.ll %}
+// RUN: %if cuda-toolkit %{ cat %t/nvptx/launches_*.json | FileCheck --check-prefix=DESC -DFIT=3072 %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -mllvm -poseidon-cache=%t/nvptx-over -DFIT=6144 %s -o %t/nvptx-over.ll 2>&1 | FileCheck --check-prefix=OVER --implicit-check-not=error: -DLIMIT=49152 %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=WRITTEN --implicit-check-not=buf_shadow --implicit-check-not=diffe %s < %t/nvptx-over.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} -mllvm -poseidon-cache=%t/amdgpu -mllvm -poseidon-print -DFIT=4096 %s -o %t/amdgpu.ll 2>&1 | FileCheck --check-prefix=GEN -DFIT=4096 %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=IR,IR-AMDGPU -DFIT=4096 -DBYTES=32768 %s < %t/amdgpu.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ cat %t/amdgpu/launches_*.json | FileCheck --check-prefix=DESC -DFIT=4096 %s %}

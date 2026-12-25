@@ -1,4 +1,4 @@
-// REQUIRES: nvptx-device-profiler
+// REQUIRES: cuda-toolkit
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: ls %t/cache | FileCheck --check-prefix=FILE %s

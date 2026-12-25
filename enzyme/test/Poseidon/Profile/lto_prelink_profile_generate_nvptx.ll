@@ -1,4 +1,4 @@
-; REQUIRES: nvptx-device-profiler
+; REQUIRES: cuda-toolkit
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/full -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
 ; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto=thin -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s

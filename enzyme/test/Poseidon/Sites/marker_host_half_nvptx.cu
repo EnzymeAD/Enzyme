@@ -1,4 +1,4 @@
-// REQUIRES: nvptx-device-profiler
+// REQUIRES: cuda-toolkit
 // DEFINE: %{clang} = %clang -x cuda -nocudainc -nocudalib -O1 -S -emit-llvm \
 // DEFINE:   %s
 // DEFINE: %{host} = %{clang} --cuda-host-only -mllvm -poseidon-compilation-id=u

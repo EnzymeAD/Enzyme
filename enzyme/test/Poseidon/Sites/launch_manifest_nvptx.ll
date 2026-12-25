@@ -65,13 +65,13 @@
 ; LAUNCH: call noundef i32 @cudaLaunchKernel(ptr noundef @_Z28__device_stub__matmul_kernelPKdS0_PdS1_, {{.*}}, ptr noundef %[[ARGS]], i64 noundef %[[SHMEM]], ptr noundef %[[STREAM]])
 
 ; The same for the descriptor of a profiled kernel whose annotation is then removed.
-; RUN: %if nvptx-device-profiler %{ grep -v llvm.global.annotations %S/../Inputs/stale_cache/matmul_annotated_device.ll > %t/write/plain.ll %}
-; RUN: %if nvptx-device-profiler %{ %opt %S/../Inputs/stale_cache/matmul_annotated_device.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
-; RUN: %if nvptx-device-profiler %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-GEN %s %}
-; RUN: %if nvptx-device-profiler %{ %opt %t/write/plain.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
-; RUN: %if nvptx-device-profiler %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s %}
-; RUN: %if nvptx-device-profiler %{ %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/write/gen -S -emit-llvm -o %t/write/gen-after.ll %}
-; RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/gen-after.ll %}
+; RUN: %if cuda-toolkit %{ grep -v llvm.global.annotations %S/../Inputs/stale_cache/matmul_annotated_device.ll > %t/write/plain.ll %}
+; RUN: %if cuda-toolkit %{ %opt %S/../Inputs/stale_cache/matmul_annotated_device.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
+; RUN: %if cuda-toolkit %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-GEN %s %}
+; RUN: %if cuda-toolkit %{ %opt %t/write/plain.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
+; RUN: %if cuda-toolkit %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s %}
+; RUN: %if cuda-toolkit %{ %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/write/gen -S -emit-llvm -o %t/write/gen-after.ll %}
+; RUN: %if cuda-toolkit %{ FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/gen-after.ll %}
 
 ; WRITE-GEN:      "library calls": [],
 ; WRITE-GEN-NEXT: "profile generation": [
@@ -170,10 +170,10 @@
 ; A manifest that cannot be written (the cache lies under a regular file) is an
 ; error for a dispatched product and for a profiled kernel, and nothing for a
 ; compile that records no descriptor.
-; RUN: %if nvptx-device-profiler %{ mkdir %t/unwritable && echo > %t/unwritable/file %}
-; RUN: %if nvptx-device-profiler %{ not %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unwritable/file/c -poseidon-print 2>&1 | FileCheck --check-prefix=UNWRITABLE-LIBRARY-CALL -DCACHE=%t/unwritable/file/c %s %}
-; RUN: %if nvptx-device-profiler %{ not %opt %S/../Inputs/stale_cache/matmul_annotated_device.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/unwritable/file/c -poseidon-print -S -o /dev/null 2>&1 | FileCheck --check-prefix=UNWRITABLE-PROFILE -DCACHE=%t/unwritable/file/c %s %}
-; RUN: %if nvptx-device-profiler %{ %opt %{dev} %{pass} -poseidon-enable-matmul=false %{flags} -poseidon-cache=%t/unwritable/file/c -poseidon-print 2>&1 | FileCheck --check-prefix=UNWRITABLE-NONE %s %}
+; RUN: %if cuda-toolkit %{ mkdir %t/unwritable && echo > %t/unwritable/file %}
+; RUN: %if cuda-toolkit %{ not %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unwritable/file/c -poseidon-print 2>&1 | FileCheck --check-prefix=UNWRITABLE-LIBRARY-CALL -DCACHE=%t/unwritable/file/c %s %}
+; RUN: %if cuda-toolkit %{ not %opt %S/../Inputs/stale_cache/matmul_annotated_device.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/unwritable/file/c -poseidon-print -S -o /dev/null 2>&1 | FileCheck --check-prefix=UNWRITABLE-PROFILE -DCACHE=%t/unwritable/file/c %s %}
+; RUN: %if cuda-toolkit %{ %opt %{dev} %{pass} -poseidon-enable-matmul=false %{flags} -poseidon-cache=%t/unwritable/file/c -poseidon-print 2>&1 | FileCheck --check-prefix=UNWRITABLE-NONE %s %}
 
 ; UNWRITABLE-LIBRARY-CALL: Applying solution for matmul[0] -> ozaki-ii nm=12 wmma m16n16k16 s8/s32 (#7){{$}}
 ; UNWRITABLE-LIBRARY-CALL-NOT: wrote descriptor

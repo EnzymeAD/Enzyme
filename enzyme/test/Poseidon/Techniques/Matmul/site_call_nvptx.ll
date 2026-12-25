@@ -33,9 +33,9 @@
 ; MIDDLE-ONCE: define {{.*}} @middle(
 ; MIDDLE-ONCE: call void @preprocess_gemm_body(
 
-; The threads of a block fill one tile of each operand, each from the address its
-; own call passes, so they all have to pass one matrix. The host reads the operands
-; of a library call from the launch.
+; The threads of a block fill one tile of each operand, each from the address
+; its own call passes, so they all have to pass one matrix. The host reads the
+; operands of a library call from the launch.
 ; RUN: cat %t/body.ll %t/thread.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=THREAD-LIB,THREAD --implicit-check-not='wrote descriptor' %s
 ; RUN: cat %t/body.ll %t/thread.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=THREAD-RAISE,THREAD %s
 ; RUN: cat %t/body.ll %t/through.ll | %{raise} -o - 2>&1 | FileCheck --check-prefix=THROUGH %s

@@ -1,4 +1,4 @@
-// REQUIRES: nvptx-device-profiler
+// REQUIRES: cuda-toolkit
 // DEFINE: %{flags} =
 // DEFINE: %{clang} = %clang -x cuda -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-print %{flags} %s
 // DEFINE: %{device} = %{clang} --cuda-device-only

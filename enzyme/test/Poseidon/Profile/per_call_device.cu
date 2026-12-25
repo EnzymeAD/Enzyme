@@ -1,46 +1,46 @@
-// REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
+// REQUIRES: cuda-toolkit || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc
 // DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm -I%poseidon_profile_inc
 // DEFINE: %{gen} = %loadClangEnzyme -mllvm -poseidon-profile-generate
 // DEFINE: %{use} = %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-c -mllvm -poseidon-print %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=IR-NVPTX %s < %t/nvptx.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=BODY-NVPTX %s < %t/nvptx.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{use} -mllvm -poseidon-cache=%t/nvptx-u %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-rc -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-GEN %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{use} -mllvm -poseidon-cache=%t/nvptx-ru -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-USE %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-c -mllvm -poseidon-print %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=IR-NVPTX %s < %t/nvptx.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=BODY-NVPTX %s < %t/nvptx.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{use} -mllvm -poseidon-cache=%t/nvptx-u %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-rc -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-GEN %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{use} -mllvm -poseidon-cache=%t/nvptx-ru -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-USE %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} %{gen} -mllvm -poseidon-cache=%t/amdgpu-c -mllvm -poseidon-print %s -o %t/amdgpu.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=IR-AMDGPU %s < %t/amdgpu.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=BODY-AMDGPU %s < %t/amdgpu.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} %{use} -mllvm -poseidon-cache=%t/amdgpu-u %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %{amdgpu} %{gen} -mllvm -poseidon-cache=%t/amdgpu-rc -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-GEN %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %{amdgpu} %{use} -mllvm -poseidon-cache=%t/amdgpu-ru -DREFUSED %s -o /dev/null 2>&1 | FileCheck --check-prefixes=REFUSED,REFUSED-USE %s %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -DBY_VALUE -mllvm -poseidon-cache=%t/nvptx-vc -mllvm -poseidon-print %s -o %t/nvptx-v.ll 2>&1 | FileCheck --check-prefix=VAL-GEN --implicit-check-not=warning: %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=VAL-IR-NVPTX %s < %t/nvptx-v.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=VAL-BODY-NVPTX %s < %t/nvptx-v.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{use} -DBY_VALUE -mllvm -poseidon-cache=%t/nvptx-vu %s -o /dev/null 2>&1 | FileCheck --check-prefix=VAL-USE %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{gen} -DBY_VALUE -mllvm -poseidon-cache=%t/nvptx-vc -mllvm -poseidon-print %s -o %t/nvptx-v.ll 2>&1 | FileCheck --check-prefix=VAL-GEN --implicit-check-not=warning: %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=VAL-IR-NVPTX %s < %t/nvptx-v.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=VAL-BODY-NVPTX %s < %t/nvptx-v.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{use} -DBY_VALUE -mllvm -poseidon-cache=%t/nvptx-vu %s -o /dev/null 2>&1 | FileCheck --check-prefix=VAL-USE %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} %{gen} -DBY_VALUE -mllvm -poseidon-cache=%t/amdgpu-vc -mllvm -poseidon-print %s -o %t/amdgpu-v.ll 2>&1 | FileCheck --check-prefix=VAL-GEN --implicit-check-not=warning: %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=VAL-IR-AMDGPU %s < %t/amdgpu-v.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=VAL-BODY-AMDGPU %s < %t/amdgpu-v.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} %{use} -DBY_VALUE -mllvm -poseidon-cache=%t/amdgpu-vu %s -o /dev/null 2>&1 | FileCheck --check-prefix=VAL-USE %s %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -O1 %{use} -DLOCALS %s -o %t/nvptx-l.ll 2>&1 | FileCheck --check-prefix=LOC %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=LOC-IR,LOC-IR-NVPTX %s < %t/nvptx-l.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -O1 %{gen} -DLOCALS -mllvm -poseidon-cache=%t/nvptx-lc -mllvm -poseidon-print %s -o %t/nvptx-lgen.ll 2>&1 | FileCheck --check-prefix=LOC-GEN %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=LOC-GENIR-NVPTX %s < %t/nvptx-lgen.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -O1 %{use} -DLOCALS %s -o %t/nvptx-l.ll 2>&1 | FileCheck --check-prefix=LOC %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=LOC-IR,LOC-IR-NVPTX %s < %t/nvptx-l.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -O1 %{gen} -DLOCALS -mllvm -poseidon-cache=%t/nvptx-lc -mllvm -poseidon-print %s -o %t/nvptx-lgen.ll 2>&1 | FileCheck --check-prefix=LOC-GEN %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=LOC-GENIR-NVPTX %s < %t/nvptx-lgen.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} -O1 %{use} -DLOCALS %s -o %t/amdgpu-l.ll 2>&1 | FileCheck --check-prefix=LOC %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=LOC-IR,LOC-IR-AMDGPU %s < %t/amdgpu-l.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} -O1 %{gen} -DLOCALS -mllvm -poseidon-cache=%t/amdgpu-lc -mllvm -poseidon-print %s -o %t/amdgpu-lgen.ll 2>&1 | FileCheck --check-prefix=LOC-GEN %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=LOC-GENIR-AMDGPU %s < %t/amdgpu-lgen.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -O1 %{gen} -DSEEDS -mllvm -poseidon-print -mllvm -poseidon-cache=%t/seeds %s -o %t/seeds.ll 2>&1 | FileCheck --check-prefix=SEED %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=SEED-IR %s < %t/seeds.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=SEED-SHADOW,SEED-BOTH %s < %t/seeds.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=SEED-SHADOW,SEED-STEP %s < %t/seeds.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -O1 %{gen} -DFUNCTOR -mllvm -poseidon-print -mllvm -poseidon-cache=%t/functor %s -o %t/functor.ll 2>&1 | FileCheck --check-prefix=FUNCTOR %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=FUNCTOR-IR %s < %t/functor.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -DTYPES -mllvm -poseidon-cache=%t/types %s -o - | FileCheck --check-prefix=TYPES %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="&e" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="r" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -O1 %{gen} -DSEEDS -mllvm -poseidon-print -mllvm -poseidon-cache=%t/seeds %s -o %t/seeds.ll 2>&1 | FileCheck --check-prefix=SEED %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=SEED-IR %s < %t/seeds.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=SEED-SHADOW,SEED-BOTH %s < %t/seeds.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=SEED-SHADOW,SEED-STEP %s < %t/seeds.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -O1 %{gen} -DFUNCTOR -mllvm -poseidon-print -mllvm -poseidon-cache=%t/functor %s -o %t/functor.ll 2>&1 | FileCheck --check-prefix=FUNCTOR %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=FUNCTOR-IR %s < %t/functor.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{gen} -DTYPES -mllvm -poseidon-cache=%t/types %s -o - | FileCheck --check-prefix=TYPES %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="&e" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="r" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
 
 // A pointer into an object of unknown extent gets a local shadow (private on
 // AMDGPU) over the constant range the call reaches, zero and seeded where it

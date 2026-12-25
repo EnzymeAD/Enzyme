@@ -1,15 +1,15 @@
-// REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
+// REQUIRES: cuda-toolkit || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm
 // DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm
 // DEFINE: %{gen} = %loadClangEnzyme -mllvm -poseidon-profile-generate
 // DEFINE: %{use} = %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx -mllvm -poseidon-print %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
-// RUN: %if nvptx-device-profiler %{ cat %t/nvptx/launches_*.json | FileCheck --check-prefix=DESC %s %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=GENIR-NVPTX %s < %t/nvptx.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{use} -mllvm -poseidon-print %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-wrapper -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{use} -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx -mllvm -poseidon-print %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
+// RUN: %if cuda-toolkit %{ cat %t/nvptx/launches_*.json | FileCheck --check-prefix=DESC %s %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=GENIR-NVPTX %s < %t/nvptx.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{use} -mllvm -poseidon-print %s -o /dev/null 2>&1 | FileCheck --check-prefix=USE %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{gen} -mllvm -poseidon-cache=%t/nvptx-wrapper -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} %{use} -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} %{gen} -mllvm -poseidon-cache=%t/amdgpu -mllvm -poseidon-print %s -o %t/amdgpu.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ cat %t/amdgpu/launches_*.json | FileCheck --check-prefix=DESC %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefix=GENIR-AMDGPU %s < %t/amdgpu.ll %}

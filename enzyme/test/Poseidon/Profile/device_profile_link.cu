@@ -1,4 +1,4 @@
-// REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
+// REQUIRES: cuda-toolkit || (amdgpu-registered-target && rocm)
 // DEFINE: %{nvptx} = %clang -x cuda -ffp-contract=on -nocudainc -nocudalib -S -emit-llvm \
 // DEFINE:   -I%poseidon_profile_inc %loadClangEnzyme %s
 // DEFINE: %{amdgpu} = %clang -x hip --rocm-path=%rocm_path -cuid=0 -I%poseidon_profile_inc \
@@ -6,33 +6,33 @@
 // DEFINE: %{gen} = -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/c
 // DEFINE: %{rt} = FileCheck --check-prefix=RT --implicit-check-not='declare {{.*}}@poseidon' %s
 // RUN: rm -rf %t && mkdir -p %t && echo fatbin > %t/k.fatbin
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=DEV,DEV-NVPTX %s < %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{rt} -DFN=__poseidon_device_log_value < %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{rt} -DFN=__poseidon_device_log_grad < %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{rt} -DFN=__poseidon_device_log_block_dims < %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{rt} -DFN=__poseidon_device_publish_static < %t/nvptx-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 %{gen} -mllvm -poseidon-compilation-id=nosite -DNO_SITE -o %t/nvptx-nosite.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=NOSITE,NOSITE-NVPTX %s < %t/nvptx-nosite.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-host.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=HOST -DRT=cuda %s < %t/nvptx-host.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only -fgpu-rdc -O0 %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-rdc.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=RDC -DKIND=2 --implicit-check-not=RegisterVar %s < %t/nvptx-rdc.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -o %t/nvptx-plain-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin -o %t/nvptx-plain-host.ll %}
-// RUN: %if nvptx-device-profiler %{ cat %t/nvptx-plain-dev.ll %t/nvptx-plain-host.ll | FileCheck --check-prefixes=PLAIN,PLAIN-NVPTX --implicit-check-not=__poseidon_profile --implicit-check-not=@poseidon %s %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -DUNIT --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -o %t/unit-plain-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -DUNIT --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ grep -v -e '^%[0-9]* = type' -e '^$' %t/unit-plain-dev.ll > %t/unit-plain-dev.cmp %}
-// RUN: %if nvptx-device-profiler %{ grep -v -e '^%[0-9]* = type' -e '^%%struct.DeviceProfileTable = type' -e '^$' -e '__poseidon_profile_table' %t/unit-gen-dev.ll > %t/unit-gen-dev.cmp %}
-// RUN: %if nvptx-device-profiler %{ diff %t/unit-plain-dev.cmp %t/unit-gen-dev.cmp %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=UNIT-DEV %s < %t/unit-gen-dev.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -DUNIT --cuda-host-only -O2 -o %t/unit-plain-host.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -DUNIT --cuda-host-only -O2 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-host.ll %}
-// RUN: %if nvptx-device-profiler %{ not diff -u %t/unit-plain-host.ll %t/unit-gen-host.ll > %t/unit-host.diff %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=UNIT-HOST %s < %t/unit-host.diff %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -DUNIT --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-host-bin.ll %}
-// RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=UNIT-REG %s < %t/unit-gen-host-bin.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=DEV,DEV-NVPTX %s < %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{rt} -DFN=__poseidon_device_log_value < %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{rt} -DFN=__poseidon_device_log_grad < %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{rt} -DFN=__poseidon_device_log_block_dims < %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{rt} -DFN=__poseidon_device_publish_static < %t/nvptx-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 %{gen} -mllvm -poseidon-compilation-id=nosite -DNO_SITE -o %t/nvptx-nosite.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefixes=NOSITE,NOSITE-NVPTX %s < %t/nvptx-nosite.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-host.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=HOST -DRT=cuda %s < %t/nvptx-host.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -fgpu-rdc -O0 %{gen} -mllvm -poseidon-compilation-id=scale -o %t/nvptx-rdc.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=RDC -DKIND=2 --implicit-check-not=RegisterVar %s < %t/nvptx-rdc.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -o %t/nvptx-plain-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin -o %t/nvptx-plain-host.ll %}
+// RUN: %if cuda-toolkit %{ cat %t/nvptx-plain-dev.ll %t/nvptx-plain-host.ll | FileCheck --check-prefixes=PLAIN,PLAIN-NVPTX --implicit-check-not=__poseidon_profile --implicit-check-not=@poseidon %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -DUNIT --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -o %t/unit-plain-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -DUNIT --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-dev.ll %}
+// RUN: %if cuda-toolkit %{ grep -v -e '^%[0-9]* = type' -e '^$' %t/unit-plain-dev.ll > %t/unit-plain-dev.cmp %}
+// RUN: %if cuda-toolkit %{ grep -v -e '^%[0-9]* = type' -e '^%%struct.DeviceProfileTable = type' -e '^$' -e '__poseidon_profile_table' %t/unit-gen-dev.ll > %t/unit-gen-dev.cmp %}
+// RUN: %if cuda-toolkit %{ diff %t/unit-plain-dev.cmp %t/unit-gen-dev.cmp %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=UNIT-DEV %s < %t/unit-gen-dev.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -DUNIT --cuda-host-only -O2 -o %t/unit-plain-host.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -DUNIT --cuda-host-only -O2 -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-host.ll %}
+// RUN: %if cuda-toolkit %{ not diff -u %t/unit-plain-host.ll %t/unit-gen-host.ll > %t/unit-host.diff %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=UNIT-HOST %s < %t/unit-host.diff %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -DUNIT --cuda-host-only -O0 -Xclang -fcuda-include-gpubinary -Xclang %t/k.fatbin -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/u -o %t/unit-gen-host-bin.ll %}
+// RUN: %if cuda-toolkit %{ FileCheck --check-prefix=UNIT-REG %s < %t/unit-gen-host-bin.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --offload-arch=%amdgpu_arch --cuda-device-only -O2 -S -emit-llvm %{gen} -mllvm -poseidon-compilation-id=scale -o %t/amdgpu-dev.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ FileCheck --check-prefixes=DEV,DEV-AMDGPU %s < %t/amdgpu-dev.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{rt} -DFN=__poseidon_device_log_value < %t/amdgpu-dev.ll %}

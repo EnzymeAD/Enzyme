@@ -20,11 +20,11 @@
 // RUN: %if amdgpu-registered-target && rocm %{ not grep -vxF -f %t/amdgpu.defined %t/amdgpu.expected %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} -emit-llvm -Xclang -disable-llvm-passes %s -o %t/amdgpu.plain.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ not grep __poseidon_device_math %t/amdgpu.plain.ll %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} -emit-llvm -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen %s -o %t/gen.ll %}
-// RUN: %if nvptx-device-profiler %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' > %t/waved.body %}
-// RUN: %if nvptx-device-profiler %{ cat %t/waved.body %S/Inputs/device_math_defined/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
-// RUN: %if nvptx-device-profiler %{ %{nvptx} %{wuse} -mllvm -poseidon-cache=%t/defined -mllvm -poseidon-print %s -o %t/defined.ptx 2>&1 | FileCheck --check-prefix=WAVED %s %}
-// RUN: %if nvptx-device-profiler %{ not %{nvptx} -nocudalib %{wuse} -mllvm -poseidon-cache=%t/undefined %s -o /dev/null 2>&1 | FileCheck --check-prefix=NOLIB %s %}
+// RUN: %if cuda-toolkit %{ %{nvptx} -emit-llvm -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen %s -o %t/gen.ll %}
+// RUN: %if cuda-toolkit %{ sed -n 's/^@poseidon.static.preprocess__Z5wavedPdPKdi_poseidon_body = .*c"\(.*\)\\00".*/\1/p' %t/gen.ll | sed 's/\\0A/\n/g' > %t/waved.body %}
+// RUN: %if cuda-toolkit %{ cat %t/waved.body %S/Inputs/device_math_defined/records > %t/prof/_Z5wavedPdPKdi.fpprofile %}
+// RUN: %if cuda-toolkit %{ %{nvptx} %{wuse} -mllvm -poseidon-cache=%t/defined -mllvm -poseidon-print %s -o %t/defined.ptx 2>&1 | FileCheck --check-prefix=WAVED %s %}
+// RUN: %if cuda-toolkit %{ not %{nvptx} -nocudalib %{wuse} -mllvm -poseidon-cache=%t/undefined %s -o /dev/null 2>&1 | FileCheck --check-prefix=NOLIB %s %}
 
 // Under a profile action a device compile defines every function of the Device
 // column of kMathFunctions, for a rewrite or a derivative to call: on AMDGPU
