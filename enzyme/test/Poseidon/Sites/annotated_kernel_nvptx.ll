@@ -29,7 +29,7 @@
 ; RUN: FileCheck --check-prefix=TAU-ERR %s < %t/tau.err
 ; RUN: FileCheck --check-prefix=TAU-IR %s < %t/tau.out
 
-; A kernel carrying POSEIDON_OPTIMIZE is a site whose computation is its whole
+; A kernel carrying poseidon_optimize is a site whose computation is its whole
 ; body, with no marker call and no shadow arguments (same code and profile as
 ; expansion_two_components_nvptx.ll), also when named by -poseidon-kernels. A
 ; run that applies nothing or inlines prints nothing, checked only where LLVM
@@ -169,7 +169,7 @@ source_filename = "annotated_kernel.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [20 x i8] c"annotated_kernel.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @fms_kernel, ptr @.str, ptr @.str.1, i32 2, ptr null }], section "llvm.metadata"
 
@@ -178,7 +178,7 @@ source_filename = "attr_tau.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.file = private unnamed_addr constant [12 x i8] c"attr_tau.cu\00", section "llvm.metadata"
 @.loose = private unnamed_addr constant { double } { double 1.000000e-07 }, section "llvm.metadata"
 @.tight = private unnamed_addr constant { double } { double 1.000000e-12 }, section "llvm.metadata"

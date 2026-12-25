@@ -12,7 +12,7 @@
 
 target triple = "x86_64-unknown-linux-gnu"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [6 x i8] c"t.cpp\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @site, ptr @.str, ptr @.str.1, i32 1, ptr null }], section "llvm.metadata"
 

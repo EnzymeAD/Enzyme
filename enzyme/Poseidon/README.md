@@ -11,12 +11,12 @@ target has is listed under [How it works](#how-it-works).
 
 ## Build
 
-Poseidon needs LLVM 21 or newer, built with clang, and MPFR and GMP. Its
-algebraic rewrites run Herbie: `-DPOSEIDON_HERBIE_BINARY=<herbie>` names a
-prebuilt one, and `-DPOSEIDON_BUILD_HERBIE=ON` builds it from source, which
-takes Rust and Racket. A build without Herbie proposes no algebraic rewrites
-and says so in a remark (`-Rpass-missed=poseidon`); asking for them with
-`-poseidon-enable-algebraic` is then an error, unless the `-poseidon-cache`
+Poseidon is tested with LLVM 21 and newer, built with clang, and needs MPFR and
+GMP. Its algebraic rewrites run Herbie: `-DPOSEIDON_HERBIE_BINARY=<herbie>`
+names a prebuilt one, and `-DPOSEIDON_BUILD_HERBIE=ON` builds it from source,
+which takes Rust and Racket. A build without Herbie proposes no algebraic
+rewrites and says so in a remark (`-Rpass-missed=poseidon`); asking for them
+with `-poseidon-enable-algebraic` is then an error, unless the `-poseidon-cache`
 directory holds Herbie's answers from another build.
 
 The CUDA runtimes are built when CMake finds a CUDA compiler
@@ -46,10 +46,8 @@ GEMM runtimes and a CMake package.
 ### 1. Mark the code to optimize
 
 ```c++
-#include "poseidon/poseidon.h"
-
-POSEIDON_OPTIMIZE void step(const double *x, double *y, int n) { ... }
-POSEIDON_OPTIMIZE_TAU(1e-10) __global__ void force(const double *p, double *f) { ... }
+__attribute__((poseidon_optimize)) void step(const double *x, double *y, int n) { ... }
+__attribute__((poseidon_optimize(1e-10))) __global__ void force(const double *p, double *f) { ... }
 
 extern int poseidon_tau;
 template <typename R, typename... T> R __poseidon_optimize(void *, T...);
@@ -57,13 +55,16 @@ template <typename R, typename... T> R __poseidon_optimize(void *, T...);
 double r = __poseidon_optimize<double>((void *)energy, poseidon_tau, 1e-6, x, n);
 ```
 
-A site is a function marked `POSEIDON_OPTIMIZE` (a host or device function, a
-kernel or a lambda), or one call of a function made through
-`__poseidon_optimize`. The program declares `__poseidon_optimize` as it does
-`__enzyme_autodiff`; in C, as `double __poseidon_optimize(void *, ...);`.
-`POSEIDON_OPTIMIZE_TAU` and `poseidon_tau`, which may also follow the
-arguments, give a site an accuracy target of its own. The older names
-`__poseidon_fp_optimize` and `__enzyme_fp_optimize` still work.
+A site is a function with the attribute `poseidon_optimize` (a host or device
+function, a kernel or a lambda), or one call of a function made through
+`__poseidon_optimize`. The attribute comes with Enzyme's clang plugin; C++ also
+spells it `[[poseidon::optimize]]` and, with an accuracy target,
+`[[poseidon_optimize(1e-10)]]`. The program declares `__poseidon_optimize` as
+it does `__enzyme_autodiff`; in C, as
+`double __poseidon_optimize(void *, ...);`. The attribute's argument and
+`poseidon_tau`, which may also follow the arguments, give a site an accuracy
+target of its own, a constant. The older names `__poseidon_fp_optimize` and
+`__enzyme_fp_optimize` still work.
 `-poseidon-kernels=<regex>` makes every matching kernel a site without a
 change to the source.
 
@@ -103,10 +104,10 @@ The run writes the profile of each site to `./poseidon.profile`, to the
 directory `-poseidon-profile-generate=<dir>` names, or to the one
 `POSEIDON_PROFILE_DIR` names when the program runs. A small problem is
 enough when its values are of the kind the large ones compute. A program
-that declares its result with `poseidon_metric(name, value)` runs under
-`poseidon-kappa -- ./app small-input` instead, which measures each site's
-condition number against that result in 1 + 3 x <sites> more runs. Profiling
-host code needs glibc.
+that declares its result with `poseidon_metric(name, value)`, from
+`poseidon/poseidon.h`, runs under `poseidon-kappa -- ./app small-input`
+instead, which measures each site's condition number against that result in
+1 + 3 x <sites> more runs. Profiling host code needs glibc.
 
 ### 4. Optimize
 
@@ -244,7 +245,7 @@ every kind of candidate has.
 
 Poseidon adds its passes ahead of Enzyme's, at five extension points of the new
 pass manager. At PipelineStart, before the inliner can fold a site into its
-callers, a `POSEIDON_OPTIMIZE` host function is outlined as a site, a device
+callers, a `poseidon_optimize` host function is outlined as a site, a device
 function's site is handed to the kernels that call it, and the launch stubs of
 the host half of a CUDA or HIP compile are rewritten from the launch manifest
 (below). At OptimizerEarly, in a module with a site, the canonical prefix runs

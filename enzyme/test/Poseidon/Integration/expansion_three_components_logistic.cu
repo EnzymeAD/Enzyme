@@ -16,12 +16,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cuda_runtime.h>
-#include <poseidon/poseidon.h>
 
 constexpr int kSteps = 24;
 
-POSEIDON_OPTIMIZE __global__ void logistic_kernel(const double *x0,
-                                                  double *out) {
+__attribute__((poseidon_optimize)) __global__ void
+logistic_kernel(const double *x0, double *out) {
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
   double x = x0[i];
 #pragma unroll

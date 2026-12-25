@@ -16,7 +16,7 @@
 ; CHECK-DAG: error: <unknown>:0:0: in function marker_automatic double (double): Poseidon: the accuracy target [[V]] of body is not a positive finite number
 ; CHECK: 3 errors generated.
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.file = private unnamed_addr constant [7 x i8] c"tau.cc\00", section "llvm.metadata"
 @.tau = private unnamed_addr constant { double } { double @TAU@ }, section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @annotated, ptr @.str, ptr @.file, i32 1, ptr @.tau }], section "llvm.metadata"

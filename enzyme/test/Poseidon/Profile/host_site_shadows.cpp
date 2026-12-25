@@ -47,10 +47,10 @@ int main() {
   return y[3] > 1.0;
 }
 #elif defined(FLUX)
-#include "poseidon/poseidon.h"
 #include <cstdio>
 
-POSEIDON_OPTIMIZE void flux(const double *x, double *y, int m) {
+__attribute__((poseidon_optimize)) void flux(const double *x, double *y,
+                                             int m) {
   for (int f = 0; f < m; ++f) {
     double g = x[f] * 0.75 + 0.125;
     y[2 * f] += g;
@@ -68,7 +68,6 @@ int main() {
   printf("%g %g\n", y[0], y[63]);
 }
 #else
-#include "poseidon/poseidon.h"
 #include <cstdio>
 #include <new>
 #include <sys/mman.h>
@@ -76,7 +75,8 @@ int main() {
 
 constexpr int n = 64;
 
-POSEIDON_OPTIMIZE void scale(const double *x, double *y, int m) {
+__attribute__((poseidon_optimize)) void scale(const double *x, double *y,
+                                              int m) {
   for (int i = 0; i < m; ++i)
     y[i] = x[i] * x[i] + x[i];
 }

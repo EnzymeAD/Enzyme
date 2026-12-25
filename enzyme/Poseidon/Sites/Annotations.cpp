@@ -1,4 +1,4 @@
-//===- Annotations.cpp - functions and kernels marked POSEIDON_OPTIMIZE ---===//
+//===- Annotations.cpp - functions and kernels marked poseidon_optimize ---===//
 //
 //                             Enzyme Project
 //
@@ -32,12 +32,12 @@ using namespace llvm;
 
 namespace poseidon {
 
-// Attribute sites: a function or kernel carrying POSEIDON_OPTIMIZE
-// (__attribute__((annotate("poseidon", 0)))) is a site whose annotated
-// computation is its whole body. POSEIDON_OPTIMIZE_TAU(t) passes the site's
-// accuracy target as the annotation's one argument instead.
+// Attribute sites: a function or kernel marked poseidon_optimize is a site
+// whose annotated computation is its whole body. Clang/PoseidonClang.cpp turns
+// the attribute into an annotation whose one argument is the site's accuracy
+// target or, without one, the int 0.
 
-static constexpr StringLiteral kAnnotation = "poseidon";
+static constexpr StringLiteral kAnnotation = "poseidon_optimize";
 
 void warnSite(Function &F, const Twine &message) {
   if (F.hasFnAttribute(kNotASite))
@@ -48,8 +48,8 @@ void warnSite(Function &F, const Twine &message) {
 
 namespace {
 
-/// What the argument global of a Poseidon annotation says: POSEIDON_OPTIMIZE's
-/// int 0, POSEIDON_OPTIMIZE_TAU's one double, or neither.
+/// What the argument global of a Poseidon annotation says: the int 0, the
+/// target as one double, or neither.
 struct AnnotationArgument {
   enum { NoTarget, Target, Malformed } Kind;
   double Tau = 0.0;
@@ -203,7 +203,7 @@ void noteSiteTarget(const Options &O, const Function &F,
                  << shortDouble(*tau) << '\n';
 }
 
-// Device-function sites: POSEIDON_OPTIMIZE on a function a kernel calls (a
+// Device-function sites: poseidon_optimize on a function a kernel calls (a
 // lambda a generic launch helper runs, say) makes that kernel a site.
 
 /// What `K` reaches through direct calls of defined functions, not looking
@@ -321,7 +321,7 @@ Expected<bool> propagateDeviceSites(const Options &O, Module &M) {
       std::optional<double> own = annotated.lookup(&K);
       if (tau && (!own || *own != *tau))
         diagnose(K,
-                 displayName(K) + " carries POSEIDON_OPTIMIZE and calls " +
+                 displayName(K) + " carries poseidon_optimize and calls " +
                      names +
                      ", which carry it too; the kernel's own annotation and "
                      "target apply",
@@ -331,7 +331,7 @@ Expected<bool> propagateDeviceSites(const Options &O, Module &M) {
     if (why) {
       const std::string message =
           displayName(K) + " calls " + names +
-          ", which carry POSEIDON_OPTIMIZE, and " + *why +
+          ", which carry poseidon_optimize, and " + *why +
           ", so it is no wrapper around the call and not their site; move "
           "that work out of the kernel, or annotate the kernel instead";
       if (O.Profiling.profileAction())
@@ -358,12 +358,12 @@ Expected<bool> propagateDeviceSites(const Options &O, Module &M) {
 }
 
 Error annotatedCallError(CallBase &call, StringRef name) {
-  return userError(call, name + " carries POSEIDON_OPTIMIZE, so every call of "
+  return userError(call, name + " carries poseidon_optimize, so every call of "
                                 "it is already a site; remove this "
                                 "__poseidon_optimize or the annotation");
 }
 
-/// The module's POSEIDON_OPTIMIZE annotations removed, with what only they
+/// The module's poseidon_optimize annotations removed, with what only they
 /// referred to.
 bool dropSiteAnnotations(Module &M) {
   GlobalVariable *GA;

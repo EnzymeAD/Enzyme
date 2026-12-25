@@ -17,13 +17,15 @@
 
 #include "poseidon/poseidon.h"
 
-POSEIDON_OPTIMIZE __global__ void gauss(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) __global__ void gauss(const double *x,
+                                                         double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
     y[i] = exp(-0.5 * x[i] * x[i]) * cos(4.0 * x[i]);
 }
 
-POSEIDON_OPTIMIZE __global__ void wave(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) __global__ void wave(const double *x,
+                                                        double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
     y[i] = sin(x[i]) * x[i] + 1.0;

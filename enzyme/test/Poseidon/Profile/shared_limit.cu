@@ -1,6 +1,6 @@
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
-// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate
-// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate
+// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate
+// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate
 // RUN: rm -rf %t && mkdir %t
 // RUN: %if nvptx-device-profiler %{ %{nvptx} -mllvm -poseidon-cache=%t/nvptx -mllvm -poseidon-print -DFIT=3072 %s -o %t/nvptx.ll 2>&1 | FileCheck --check-prefix=GEN -DFIT=3072 %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=IR,IR-NVPTX -DFIT=3072 -DBYTES=24576 %s < %t/nvptx.ll %}
@@ -18,8 +18,6 @@
 // doubles reach it exactly and are profiled; with more the kernel is left as
 // written, with a warning (OVER).
 
-#include "poseidon/poseidon.h"
-
 #ifdef __NVPTX__
 #define THREAD_X __nvvm_read_ptx_sreg_tid_x()
 #define BLOCK_X __nvvm_read_ptx_sreg_ntid_x()
@@ -29,8 +27,8 @@
 #endif
 
 template <int N>
-__attribute__((global)) POSEIDON_OPTIMIZE void stage(const double *x,
-                                                     double *y) {
+__attribute__((global)) __attribute__((poseidon_optimize)) void
+stage(const double *x, double *y) {
   __attribute__((shared)) double buf[N];
   for (int i = THREAD_X; i < N; i += BLOCK_X)
     buf[i] = x[i] * x[i];
@@ -41,7 +39,7 @@ __attribute__((global)) POSEIDON_OPTIMIZE void stage(const double *x,
 template __attribute__((global)) void stage<FIT>(const double *, double *);
 
 // GEN: {{^}}[poseidon] _Z5stageILi[[FIT]]EEvPKdPd: site 0, 2 shadow buffer(s), output(s) 1{{$}}
-// OVER: shared_limit.cu:[[@LINE-12]]:48: warning: Poseidon: void stage<6144>(double const*, double*) would declare 98304 bytes of static shared memory once profiled, with a shadow next to each floating-point shared buffer, above the [[LIMIT]] a kernel can declare; the kernel is not profiled and stays as written
+// OVER: shared_limit.cu:[[@LINE-11]]:1: warning: Poseidon: void stage<6144>(double const*, double*) would declare 98304 bytes of static shared memory once profiled, with a shadow next to each floating-point shared buffer, above the [[LIMIT]] a kernel can declare; the kernel is not profiled and stays as written
 // WRITTEN: define {{.*}}void @_Z5stageILi6144EEvPKdPd(
 // IR: @[[SHADOW:_ZZ5stageILi[0-9]+EEvPKdPdE3buf_shadow]] = {{.*}}addrspace(3) global {{\[}}[[FIT]] x double] undef,
 // IR: @_ZZ5stageILi[[FIT]]EEvPKdPdE3buf = {{.*}}addrspace(3) global {{\[}}[[FIT]] x double] undef, {{.*}}!enzyme_shadow ![[SHMD:[0-9]+]]{{$}}

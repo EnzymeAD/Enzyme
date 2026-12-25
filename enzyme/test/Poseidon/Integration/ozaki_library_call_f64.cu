@@ -13,13 +13,12 @@
 #include <cstdlib>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
-#include <poseidon/poseidon.h>
 
 constexpr int N = 256;
 
-POSEIDON_OPTIMIZE __global__ void gemm_kernel(double *__restrict__ C,
-                                              const double *__restrict__ A,
-                                              const double *__restrict__ B) {
+__attribute__((poseidon_optimize)) __global__ void
+gemm_kernel(double *__restrict__ C, const double *__restrict__ A,
+            const double *__restrict__ B) {
   int row = blockIdx.y * blockDim.y + threadIdx.y;
   int col = blockIdx.x * blockDim.x + threadIdx.x;
   if (row >= N || col >= N)

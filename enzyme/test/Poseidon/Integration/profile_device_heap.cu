@@ -11,8 +11,6 @@
 #include <cstdlib>
 #include <cuda_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 #define CK(x)                                                                  \
   do {                                                                         \
     cudaError_t e = (x);                                                       \
@@ -76,7 +74,8 @@ int main() {
   const auto QRead = Reshape(Q, np, d, 1, ne);
   const auto G = Reshape(Gp, np, d, nd);
   auto yDev = Reshape(y, nd, 1, ne);
-  forall_2D(ne, 1, nd, [=] __host__ __device__(int e) POSEIDON_OPTIMIZE {
+  forall_2D(ne, 1, nd, [=] __host__ __device__(int e)
+                           __attribute__((poseidon_optimize)) {
     for (int i = threadIdx.y; i < nd; i += blockDim.y) {
       double sum = 0.;
       for (int m = 0; m < d; m++)

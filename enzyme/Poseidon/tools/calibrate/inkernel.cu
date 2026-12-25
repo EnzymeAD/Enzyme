@@ -16,7 +16,7 @@
 // times the result, so what is measured is the code a real solve emits. The
 // GEMM is a naive dense one (A contiguous along K, one thread per output
 // element, 16x16 blocks, `#pragma unroll 1` over the reduction), and without
-// the plugin the annotation is inert, so the same kernel is the scalar-FP64
+// the plugin the attribute is inert, so the same kernel is the scalar-FP64
 // denominator. The product is C = A * B, C of CAL_M x CAL_N, K = CAL_K
 // (each 2048 by default); B is strided along K (row-major), or with
 // -DCAL_B_COL_MAJOR=1 contiguous along K (column-major).
@@ -38,7 +38,6 @@
 #include <cuda_runtime.h>
 
 #include "operand_min.h"
-#include "poseidon/poseidon.h"
 
 #ifndef CAL_M
 #define CAL_M 2048
@@ -66,8 +65,8 @@
 /// The GEMM site. Its profile is recorded at small extents, since
 /// reverse-mode AD of a long reduction does not survive at the timed size, and
 /// decides only which candidates exist, never what they measure.
-POSEIDON_OPTIMIZE __global__ void matmul_opt(double *C, const double *A,
-                                             const double *B) {
+__attribute__((poseidon_optimize)) __global__ void
+matmul_opt(double *C, const double *A, const double *B) {
   int row = blockIdx.x * blockDim.x + threadIdx.x;
   int col = blockIdx.y * blockDim.y + threadIdx.y;
   if (row >= CAL_M || col >= CAL_N)

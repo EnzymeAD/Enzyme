@@ -1,9 +1,9 @@
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/plain.ll
-// RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-print -mllvm -poseidon-cache=%t/u %s -o %t/left.ll 2>&1 | FileCheck --check-prefix=LEFT %s
+// RUN: %clang -x c++ -O2 -S -emit-llvm %loadClangEnzyme %s -o %t/plain.ll
+// RUN: %clang -x c++ -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-print -mllvm -poseidon-cache=%t/u %s -o %t/left.ll 2>&1 | FileCheck --check-prefix=LEFT %s
 // RUN: diff %t/plain.ll %t/left.ll
 //
-// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc -DDIRECT %s -lstdc++ -lm -o %t/stock
+// RUN: %clang -x c++ -O2 -ffp-contract=on -DDIRECT %s -lstdc++ -lm -o %t/stock
 // RUN: %t/stock > %t/stock.out
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/cg %s -o %t/gen
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen > /dev/null
@@ -15,7 +15,6 @@
 // profile compiles it; when one is rewritten, every function the rewrite
 // reached (both callers of sq) comes from the rewritten module.
 
-#include "poseidon/poseidon.h"
 #include <cstdio>
 
 extern int poseidon_tau;
@@ -36,7 +35,9 @@ double qpoint(const double *g) {
   return 2.0 * v;
 }
 
-POSEIDON_OPTIMIZE double sq(double x, double y) { return x * x + y * y; }
+__attribute__((poseidon_optimize)) double sq(double x, double y) {
+  return x * x + y * y;
+}
 
 __attribute__((noinline)) double first(int n) {
   double s = 0.0;

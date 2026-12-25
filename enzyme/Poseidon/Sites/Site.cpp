@@ -69,7 +69,7 @@ static void collectKernels(const Options &O, Module &M,
         warnSite(*fn, displayName(*fn) +
                           " is a device function no kernel of this "
                           "translation unit calls, so it is left as written; "
-                          "on the device, put POSEIDON_OPTIMIZE on a kernel "
+                          "on the device, put poseidon_optimize on a kernel "
                           "or on a function a kernel calls");
       continue;
     }
@@ -396,7 +396,7 @@ static bool isLambdaCallOperator(const Function &F) {
 }
 
 /// The host half of a CUDA or HIP compilation holds no host site: a function
-/// carrying POSEIDON_OPTIMIZE there compiles as written.
+/// carrying poseidon_optimize there compiles as written.
 Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
   if (Target::of(M).isDevice() || isOffloadHostHalf(M))
     return false;
@@ -421,7 +421,7 @@ Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
       warnSite(*F, displayName(*F) +
                        " is a lambda and this compilation has no GPU kernel "
                        "that calls it, so it is left as written; "
-                       "POSEIDON_OPTIMIZE on a lambda marks the kernels that "
+                       "poseidon_optimize on a lambda marks the kernels that "
                        "call it in a CUDA or HIP compilation");
       continue;
     }

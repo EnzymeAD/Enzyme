@@ -54,12 +54,14 @@ void first(const double *x, double *y, int n);
 void second(const double *x, double *y, int n);
 
 #if defined(FIRST)
-POSEIDON_OPTIMIZE void first(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void first(const double *x, double *y,
+                                              int n) {
   for (int i = 0; i < n; ++i)
     y[i] = x[i] * x[i] + 0.5;
 }
 #elif defined(SECOND)
-POSEIDON_OPTIMIZE void second(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void second(const double *x, double *y,
+                                               int n) {
   for (int i = 0; i < n; ++i)
     y[i] += x[i] * 0.25;
 }

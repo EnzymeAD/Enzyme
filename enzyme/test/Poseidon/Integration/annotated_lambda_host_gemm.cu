@@ -1,4 +1,4 @@
-// A forall_2D body with POSEIDON_OPTIMIZE_TAU through poseidon-clang++: the
+// A forall_2D body with poseidon_optimize through poseidon-clang++: the
 // dense product over DeviceTensor captures is recognized with extents read from
 // the lambda's fields and dispatched by the stub, which checks each tensor's
 // leading extent at the launch; a padded tensor runs the kernel as written.
@@ -16,8 +16,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <cuda_runtime.h>
-
-#include "poseidon/poseidon.h"
 
 #define CK(x)                                                                  \
   do {                                                                         \
@@ -69,7 +67,8 @@ void reduce(int np, int ldq, int ne, int nd, double *Q, double *Gp, double *y,
   const auto G = Reshape(Gp, np, d, nd);
   auto yDev = Reshape(y, nd, qSize, ne);
   forall_2D(ne, qSize, blockY,
-            [=] __host__ __device__ POSEIDON_OPTIMIZE_TAU(1e-12)(int e) {
+            [=] __host__ __device__
+                __attribute__((poseidon_optimize(1e-12)))(int e) {
               for (int i = threadIdx.y; i < nd; i += blockDim.y) {
                 double sum = 0.;
                 for (int m = 0; m < d; m++)

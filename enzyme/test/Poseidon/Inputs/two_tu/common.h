@@ -1,5 +1,4 @@
 #pragma once
-#include "poseidon/poseidon.h"
 #include <cuda_runtime.h>
 
 extern __device__ int poseidon_tau;

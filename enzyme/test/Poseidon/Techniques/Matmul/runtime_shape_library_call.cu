@@ -1,5 +1,5 @@
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
-// DEFINE: %{compile} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
+// DEFINE: %{compile} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
 // DEFINE: %{prof} = %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile
 // DEFINE: %{kernel} = _ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~0cd909cd70b69825.fpprofile
 // DEFINE: %{hipkernel} = _ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~caa5c2a240f1bcf9.fpprofile
@@ -16,19 +16,17 @@
 // RUN: %if cuda-toolkit %{ cp %{prof} %t/field/_ZL10CuKernel2DIZ6reduceiiisPdS0_S0_iEUliE_EviT_~111ca53155b4cfe8.fpprofile %}
 // RUN: %if cuda-toolkit %{ %{compile} -DDT=short -mllvm -poseidon-profile-use=%t/field -mllvm -poseidon-cache=%t/cfield -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv 2>&1 | FileCheck --check-prefix=FIELD --implicit-check-not='wrote descriptor' --implicit-check-not='library-call' %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ cp %{prof} %t/hip/%{hipkernel} %}
-// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k.co 2>&1 | FileCheck --check-prefix=HIP -DARCH=gfx942 %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP -DARCH=gfx90a %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx942 %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx90a %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k.co 2>&1 | FileCheck --check-prefix=HIP -DARCH=gfx942 %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP -DARCH=gfx90a %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx942 %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx90a %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ sed "s/^CanonicalHash = .*/CanonicalHash = 35f30366bcfd6f97/" %{prof} > %t/hipguard/%{hipkernel} %}
-// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hipguard -Xclang -mllvm -Xclang -poseidon-cache=%t/cguard -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -DGUARD %s -o %t/kguard.co 2>&1 | FileCheck --check-prefix=HIP-GUARD --implicit-check-not='recognized GEMM' %s %}
+// RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hipguard -Xclang -mllvm -Xclang -poseidon-cache=%t/cguard -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -DGUARD %s -o %t/kguard.co 2>&1 | FileCheck --check-prefix=HIP-GUARD --implicit-check-not='recognized GEMM' %s %}
 
 // The reduce of Integration/annotated_lambda_host_gemm.hip, a product of
 // run-time extents, compiled as CUDA and as HIP with the CUDA build's profile
 // (Inputs/host_gemm_hip): its pricing (COLS), its AMDGPU recognition (HIP), and
 // the stores and 16-bit dimensions a library call refuses.
-
-#include "poseidon/poseidon.h"
 
 #ifdef __HIP__
 #include <hip/hip_runtime.h>
@@ -87,7 +85,7 @@ void reduce(int np, int ldq, int ne, DT nd, double *Q, double *Gp, double *y,
   const auto QRead = Reshape(Q, ldq, d, qSize, ne);
   const auto G = Reshape(Gp, np, d, nd);
   auto yDev = Reshape(y, nd, qSize, ne);
-  auto body = [=] HD POSEIDON_OPTIMIZE_TAU(TAU)(int e) {
+  auto body = [=] HD __attribute__((poseidon_optimize(TAU))) (int e) {
     for (int i = TID(y); i < nd; i += NTID(y)) {
       double sum = 0.;
       for (int m = 0; m < d; m++)

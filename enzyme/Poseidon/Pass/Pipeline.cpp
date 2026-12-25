@@ -402,7 +402,7 @@ public:
 
 AnalysisKey DeferredSiteNewPM::Key;
 
-// POSEIDON_OPTIMIZE on a host function is lowered at PipelineStart, before the
+// poseidon_optimize on a host function is lowered at PipelineStart, before the
 // inliner can fold the function into its callers, and on a device function it
 // is handed to the kernels that call it while those calls still exist.
 class LowerSitesNewPM final : public PassParent<LowerSitesNewPM> {

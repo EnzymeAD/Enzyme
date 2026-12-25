@@ -1,20 +1,19 @@
 // REQUIRES: nvptx-device-profiler
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN %s
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-print %s -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: ls %t/cache | FileCheck --check-prefix=FILE %s
 // RUN: cat %t/cache/launches_*.json | FileCheck --check-prefix=DESC %s
-// RUN: not %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -DSCALE %s -o /dev/null 2>&1 | FileCheck --check-prefix=NODIR %s
-// RUN: %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -mllvm -poseidon-launch-dir=%t/l -DSCALE %s -o /dev/null
+// RUN: not %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -DSCALE %s -o /dev/null 2>&1 | FileCheck --check-prefix=NODIR %s
+// RUN: %clang -x cuda -nocudainc -nocudalib --cuda-device-only --cuda-gpu-arch=%gpu_arch -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache= -mllvm -poseidon-launch-dir=%t/l -DSCALE %s -o /dev/null
 // RUN: ls %t/l | FileCheck --check-prefix=FILE %s
 
 // A kernel name longer than a file name may be is kept whole in the unit's
 // launch manifest, a file named after the source; with the cache disabled the
 // manifest of an annotated kernel needs -poseidon-launch-dir (NODIR).
 
-#include "poseidon/poseidon.h"
-
 #ifdef SCALE
-POSEIDON_OPTIMIZE __attribute__((global)) void scale(double *x, int n) {
+__attribute__((poseidon_optimize)) __attribute__((global)) void scale(double *x,
+                                                                      int n) {
   x[n] = x[n] * x[n] + 1.0;
 }
 #else
@@ -40,7 +39,7 @@ void reduce_quadrature_values_to_element_degrees_of_freedom_with_a_name_as_long_
   DeviceTensor<2> QR{nq * ne, Q, {nq, ne}};
   DeviceTensor<2> GR{nq * nd, G, {nq, nd}};
   DeviceTensor<2> Y{nd * ne, y, {nd, ne}};
-  auto body = [=] HD (int e) POSEIDON_OPTIMIZE_TAU(1e-9) {
+  auto body = [=] HD (int e) __attribute__((poseidon_optimize(1e-9))) {
     for (int i = __nvvm_read_ptx_sreg_tid_y(); i < nd;
          i += __nvvm_read_ptx_sreg_ntid_y()) {
       double sum = 0.0;

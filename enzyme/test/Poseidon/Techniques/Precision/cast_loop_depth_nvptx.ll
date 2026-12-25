@@ -18,7 +18,7 @@
 source_filename = "cast_depth.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
-@.str = hidden unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = hidden unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str1 = hidden unnamed_addr constant [14 x i8] c"cast_depth.cu\00", section "llvm.metadata"
 @.args = hidden unnamed_addr constant { i32 } zeroinitializer, section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @_Z10cast_depthiiPKdS0_Pd, ptr @.str, ptr @.str1, i32 8, ptr @.args }], section "llvm.metadata"

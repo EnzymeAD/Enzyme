@@ -1,20 +1,18 @@
 // REQUIRES: cuda-toolkit
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -DUNANNOTATED %s -o %t/unannotated.ll
-// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/plain.ll 2>&1 | FileCheck --check-prefix=WARN %s
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -DUNANNOTATED %s -o %t/unannotated.ll
+// RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme %s -o %t/plain.ll 2>&1 | FileCheck --check-prefix=WARN %s
 // RUN: diff %t/unannotated.ll %t/plain.ll
 // RUN: FileCheck %s < %t/plain.ll
 
 // Without a profile action an annotated lambda compiles as if not annotated:
 // not forced inline, and not a second use costing the last-call bonus.
 
-#include "poseidon/poseidon.h"
-
 #ifdef UNANNOTATED
 #define SITE
 #else
-#define SITE POSEIDON_OPTIMIZE
+#define SITE __attribute__((poseidon_optimize))
 #endif
 #define HD __attribute__((host, device))
 

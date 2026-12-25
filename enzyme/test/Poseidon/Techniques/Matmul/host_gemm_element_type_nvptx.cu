@@ -4,7 +4,7 @@
 // RUN: cp %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~f33fa5d595998a55.fpprofile
 // RUN: sed 's/^CanonicalHash = .*/CanonicalHash = a225a267b58a203f/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPfS0_S0_iEUliE_EviT_~a3cb65c01991466d.fpprofile
 // RUN: cp %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_PfiEUliE_EviT_~ed62f5c54f9e31d4.fpprofile
-// DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
+// DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
 // RUN: %{cc} -mllvm -poseidon-cache=%t/double 2>&1 | FileCheck --check-prefix=DOUBLE %s
 // RUN: %{cc} -mllvm -poseidon-cache=%t/float -DREAL=float 2>&1 | FileCheck --check-prefix=FLOAT --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -mllvm -poseidon-cache=%t/stored -DSTORED=float 2>&1 | FileCheck --check-prefix=STORED --implicit-check-not='wrote descriptor' %s
@@ -16,8 +16,6 @@
 // computed in doubles but stored to floats it is refused, since the call
 // stores the product as computed. The profile of Inputs/host_gemm_hip is used,
 // with the float body's hash for it.
-
-#include "poseidon/poseidon.h"
 
 #define HD __attribute__((host, device))
 #ifndef REAL
@@ -63,7 +61,7 @@ void reduce(int np, int ldq, int ne, int nd, REAL *Q, REAL *Gp, STORED *y,
   const auto QRead = Reshape(Q, ldq, d, qSize, ne);
   const auto G = Reshape(Gp, np, d, nd);
   auto yDev = Reshape(y, nd, qSize, ne);
-  auto body = [=] HD POSEIDON_OPTIMIZE_TAU(1e-12)(int e) {
+  auto body = [=] HD __attribute__((poseidon_optimize(1e-12))) (int e) {
     for (int i = __nvvm_read_ptx_sreg_tid_y(); i < nd;
          i += __nvvm_read_ptx_sreg_ntid_y()) {
       REAL sum = 0.;

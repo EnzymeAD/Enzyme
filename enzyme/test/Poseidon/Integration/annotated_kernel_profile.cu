@@ -1,15 +1,15 @@
 // REQUIRES: cuda-device
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
 // RUN: cat %t/cache/launches_*.json | FileCheck --check-prefix=DESC %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/profiles %t/exe | FileCheck --check-prefix=PRIMAL %s
 // RUN: cat %t/profiles/*.fpprofile | FileCheck %s
-// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache2 -DNULL_SPACE -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/null
+// RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache2 -DNULL_SPACE %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/null
 // RUN: env POSEIDON_PROFILE_DIR=%t/null_profiles %t/null | FileCheck --check-prefix=NULL-PRIMAL %s
 // RUN: cat %t/null_profiles/*.fpprofile | FileCheck --check-prefix=NULL %s
 // RUN: cat %t/null_profiles/*.fpprofile | FileCheck --check-prefix=NULL-NONE %s
 
-// A kernel with POSEIDON_OPTIMIZE alone: its launch stub sizes, allocates and
+// A kernel with poseidon_optimize alone: its launch stub sizes, allocates and
 // seeds the shadows (outputSeed of each element's index); the profile has
 // non-zero gradients, the result is right. NULL_SPACE: a 1D stiffness apply
 // y = G^T W G x through shared memory, G the derivative of a quadratic
@@ -19,8 +19,6 @@
 #include <cstdio>
 #include <cuda_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 #ifdef NULL_SPACE
 constexpr int D = 3, Q = 4, NE = 16;
 
@@ -28,8 +26,8 @@ struct Basis {
   double G[Q][D], W[Q];
 };
 
-POSEIDON_OPTIMIZE __global__ void stiffness(double *y, const double *x, Basis b,
-                                            int ne) {
+__attribute__((poseidon_optimize)) __global__ void
+stiffness(double *y, const double *x, Basis b, int ne) {
   __shared__ double s[Q];
   for (int e = blockIdx.x; e < ne; e += gridDim.x) {
     for (int q = threadIdx.x; q < Q; q += blockDim.x) {
@@ -79,8 +77,8 @@ int main() {
   return 0;
 }
 #else
-POSEIDON_OPTIMIZE __global__ void axpb(double *o, const double *a,
-                                       const double *b, int n) {
+__attribute__((poseidon_optimize)) __global__ void
+axpb(double *o, const double *a, const double *b, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     double x = a[i], y = b[i];

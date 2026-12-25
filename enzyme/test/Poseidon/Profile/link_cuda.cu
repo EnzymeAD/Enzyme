@@ -10,7 +10,8 @@
 #include <cuda_runtime.h>
 #include <poseidon/poseidon.h>
 
-POSEIDON_OPTIMIZE __global__ void scale(const double *x, double *y) {
+__attribute__((poseidon_optimize)) __global__ void scale(const double *x,
+                                                         double *y) {
   y[threadIdx.x] = x[threadIdx.x] * 0.1 + 1.0;
 }
 

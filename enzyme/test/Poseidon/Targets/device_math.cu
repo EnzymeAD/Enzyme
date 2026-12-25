@@ -50,18 +50,17 @@
 #include <hip/hip_runtime.h>
 #endif
 
-#ifdef AS_WRITTEN
-#define POSEIDON_OPTIMIZE __attribute__((annotate("poseidon")))
-#else
+#ifndef AS_WRITTEN
 #include "poseidon/poseidon.h"
 #endif
 #ifdef NO_SITE
-#undef POSEIDON_OPTIMIZE
-#define POSEIDON_OPTIMIZE
+#define SITE
+#else
+#define SITE __attribute__((poseidon_optimize))
 #endif
 
 #ifdef __HIP__
-POSEIDON_OPTIMIZE __global__ void wave(double *o, const double *a, int n) {
+SITE __global__ void wave(double *o, const double *a, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     double x = a[i];
@@ -69,7 +68,7 @@ POSEIDON_OPTIMIZE __global__ void wave(double *o, const double *a, int n) {
   }
 }
 #else
-POSEIDON_OPTIMIZE __global__ void wave(float *o, const float *a, int n) {
+SITE __global__ void wave(float *o, const float *a, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     float x = a[i];

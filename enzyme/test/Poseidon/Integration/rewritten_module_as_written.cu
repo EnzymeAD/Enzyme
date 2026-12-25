@@ -16,13 +16,12 @@
 // Next to a site rewritten to FP32, a kernel that is no site and an unreached
 // site are as written: libdevice's square root inlined as in the plain build.
 
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 #include <cuda_runtime.h>
 
-POSEIDON_OPTIMIZE_TAU(1e-6)
-__global__ void site(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize(1e-6))) __global__ void
+site(const double *x, double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     double a = x[i];
@@ -36,8 +35,8 @@ __global__ void other(const double *x, double *y, int n) {
     y[i] = sqrt(x[i]) + y[i];
 }
 
-POSEIDON_OPTIMIZE __global__ void unprofiled(const double *x, double *y,
-                                             int n) {
+__attribute__((poseidon_optimize)) __global__ void
+unprofiled(const double *x, double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
     y[i] = sqrt(x[i]) * y[i];

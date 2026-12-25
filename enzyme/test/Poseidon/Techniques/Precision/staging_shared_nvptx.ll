@@ -95,7 +95,7 @@ target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64
 target triple = "nvptx64-nvidia-cuda"
 @_ZZ5stagePKdS0_PdE2sm = internal unnamed_addr addrspace(3) global [4 x double] undef, align 8
 @_ZZ5splitPKdS0_PdPfE2sm = internal unnamed_addr addrspace(3) global [4 x double] undef, align 8
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str1 = private unnamed_addr constant [61 x i8] c"Techniques/Precision/Inputs/staging_global/staged_kernels.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [2 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @_Z5stagePKdS0_Pd, ptr @.str, ptr @.str1, i32 9, ptr null }, { ptr, ptr, ptr, i32, ptr } { ptr @_Z5splitPKdS0_PdPf, ptr @.str, ptr @.str1, i32 24, ptr null }], section "llvm.metadata"
 
@@ -302,7 +302,7 @@ attributes #5 = { convergent nounwind "uniform-work-group-size" }
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
 @_ZZ5guardPKdS0_PdE2sm = internal unnamed_addr addrspace(3) global [4 x double] undef, align 8
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str1 = private unnamed_addr constant [60 x i8] c"Techniques/Precision/Inputs/staging_guard/guarded_kernel.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @_Z5guardPKdS0_Pd, ptr @.str, ptr @.str1, i32 9, ptr null }], section "llvm.metadata"
 

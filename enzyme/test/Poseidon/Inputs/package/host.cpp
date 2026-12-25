@@ -1,7 +1,8 @@
 #include "poseidon/poseidon.h"
 #include <cstdio>
 
-POSEIDON_OPTIMIZE void wave(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void wave(const double *x, double *y,
+                                             int n) {
   for (int i = 0; i < n; ++i)
     y[i] = 0.5 * x[i] * x[i] + x[i] - 1.0;
 }

@@ -2,7 +2,7 @@
 // RUN: rm -rf %t && mkdir %t
 // RUN: %clang -x cuda --cuda-gpu-arch=%gpu_arch -fcuda-rdc -O2 -ffp-contract=on \
 // RUN:     %loadClangEnzyme -mllvm --poseidon-profile-generate -mllvm --poseidon-cache=%t/cache \
-// RUN:     -I%poseidon_profile_inc %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
+// RUN:     %s -L%cuda_lib_dir -lcudart -lstdc++ -lm -o %t/exe
 // RUN: env POSEIDON_PROFILE_DIR=%t/small %t/exe 1024 | FileCheck --check-prefix=PRIMAL-SMALL %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/large %t/exe 4096 | FileCheck --check-prefix=PRIMAL-LARGE %s
 // RUN: FileCheck --check-prefix=SMALL %s < %t/small/_Z6gatheri5TableiPKiPd.fpprofile
@@ -16,15 +16,13 @@
 #include <cstdlib>
 #include <cuda_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 struct Table {
   const double *x;
   const double *c;
 };
 
-POSEIDON_OPTIMIZE __global__ void gather(int n, Table t, int m, const int *idx,
-                                         double *y) {
+__attribute__((poseidon_optimize)) __global__ void
+gather(int n, Table t, int m, const int *idx, double *y) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
     y[i] = t.c[i % 4] * t.x[idx[i]] + y[i] * t.c[(i + 1) % 4];

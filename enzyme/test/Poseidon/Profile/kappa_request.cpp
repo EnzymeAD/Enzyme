@@ -47,12 +47,14 @@
 #include <cstdio>
 #include <vector>
 
-POSEIDON_OPTIMIZE void gauss(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void gauss(const double *x, double *y,
+                                              int n) {
   for (int i = 0; i < n; ++i)
     y[i] = std::exp(-0.5 * x[i] * x[i]) * std::cos(4.0 * x[i]);
 }
 
-POSEIDON_OPTIMIZE void wave(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void wave(const double *x, double *y,
+                                             int n) {
   for (int i = 0; i < n; ++i)
     y[i] = std::sin(x[i]) * x[i] + 1.0;
 }
@@ -117,8 +119,8 @@ int main(int argc, char **argv) {
 // FAILED: [poseidon] baseline run 2 -> noise floor
 // FAILED-NEXT: poseidon-kappa: error: the second unperturbed run (exit 3) wrote no metric; its output follows
 // FAILED-NEXT: no second run
-// USE: kappa_request.cpp:[[#@LINE-70]]:1: error: Poseidon: the profiling run declared a metric with poseidon_metric and did not measure the condition number of preprocess__Z5gaussPKdPdi_poseidon_body against it ({{.*}}/plain/_Z5gaussPKdPdi.fpprofile); run the profiling build again under 'poseidon-kappa -- <program> [args...]', or with POSEIDON_KAPPA=0 to solve each site against its own target
-// USE-NEXT: POSEIDON_OPTIMIZE void gauss(const double *x, double *y, int n) {
+// USE: kappa_request.cpp:[[#@LINE-71]]:1: error: Poseidon: the profiling run declared a metric with poseidon_metric and did not measure the condition number of preprocess__Z5gaussPKdPdi_poseidon_body against it ({{.*}}/plain/_Z5gaussPKdPdi.fpprofile); run the profiling build again under 'poseidon-kappa -- <program> [args...]', or with POSEIDON_KAPPA=0 to solve each site against its own target
+// USE-NEXT: int n) {
 // USAGE: That takes 1 + <sites> x
 // USAGE-NEXT: <steps> more runs, at the perturbation steps
 // POSEIDON_KAPPA_LADDER lists

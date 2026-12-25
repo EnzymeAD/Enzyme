@@ -1,12 +1,12 @@
 // REQUIRES: amdgpu-registered-target, rocm
 // RUN: rm -rf %t && mkdir -p %t/fpc %t/use %t/refused %t/fpc.thin %t/use.thin %t/quiet
 // RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c %loadClangEnzyme -DNO_SITE %s -o %t/fpc/k.o
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-print %s -o %t/use/k.o 2>&1 | FileCheck --check-prefix=SOLVE %s
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DONE_SITE -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.quiet %s -o %t/quiet/k.o 2>&1 | count 0
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DONE_SITE -DSITE_TAU=1e-18 -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.quiet.refused %s -o %t/quiet/refused.o 2>&1 | count 0
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-print %s -o %t/use/k.o 2>&1 | FileCheck --check-prefix=SOLVE %s
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DONE_SITE %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.quiet %s -o %t/quiet/k.o 2>&1 | count 0
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DONE_SITE -DSITE_TAU=1e-18 %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.quiet.refused %s -o %t/quiet/refused.o 2>&1 | count 0
 // RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -foffload-lto=thin -c %loadClangEnzyme -DNO_SITE %s -o %t/fpc.thin/k.o
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -foffload-lto=thin -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.thin -Xclang -mllvm -Xclang -poseidon-print %s -o %t/use.thin/k.o 2>&1 | FileCheck --check-prefix=SOLVE %s
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DSITE_TAU=1e-18 -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.refused -Xclang -mllvm -Xclang -poseidon-print %s -o %t/refused/k.o 2>&1 | FileCheck --check-prefix=REFUSED %s
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -foffload-lto=thin -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.thin -Xclang -mllvm -Xclang -poseidon-print %s -o %t/use.thin/k.o 2>&1 | FileCheck --check-prefix=SOLVE %s
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path -cuid=0 -O2 -ffp-contract=on -c -DSITE_TAU=1e-18 %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/Inputs/rewritten_lto_hip -Xclang -mllvm -Xclang -poseidon-early-prune -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_gfx942_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -Xclang -mllvm -Xclang -poseidon-cache=%t/c.refused -Xclang -mllvm -Xclang -poseidon-print %s -o %t/refused/k.o 2>&1 | FileCheck --check-prefix=REFUSED %s
 // DEFINE: %{dir} =
 // DEFINE: %{isa} = cd %t/%{dir} && llvm-objdump --offloading k.o && llvm-objdump -d --no-leading-addr k.o.*gfx942 | sed -E -e 's#// [0-9A-F]+: #// #' -e 's#^.*/(k\.o\.)#\1#' > %t/%{dir}.isa
 // DEFINE: %{fns} = awk '/^<.*>:$/{print "NAME " $0; p = $0 ~ /^<_Z(5other|10unprofiled)PKdPdi>:$/} p' %t/%{dir}.isa > %t/%{dir}.fns
@@ -39,17 +39,18 @@
 
 #include <hip/hip_runtime.h>
 
-#ifdef NO_SITE
-#define POSEIDON_OPTIMIZE
-#define POSEIDON_OPTIMIZE_TAU(tau)
-#else
-#include "poseidon/poseidon.h"
-#endif
 #ifndef SITE_TAU
 #define SITE_TAU 1e-6
 #endif
+#ifdef NO_SITE
+#define SITE
+#define SITE_WITH_TARGET
+#else
+#define SITE __attribute__((poseidon_optimize))
+#define SITE_WITH_TARGET __attribute__((poseidon_optimize(SITE_TAU)))
+#endif
 
-POSEIDON_OPTIMIZE_TAU(SITE_TAU)
+SITE_WITH_TARGET
 __global__ void site(const double *x, double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
@@ -65,8 +66,7 @@ __global__ void other(const double *x, double *y, int n) {
 }
 
 #ifndef ONE_SITE
-POSEIDON_OPTIMIZE __global__ void unprofiled(const double *x, double *y,
-                                             int n) {
+SITE __global__ void unprofiled(const double *x, double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
     y[i] = sqrt(x[i]) * y[i];
@@ -75,12 +75,12 @@ POSEIDON_OPTIMIZE __global__ void unprofiled(const double *x, double *y,
 
 // SOLVE: [poseidon] site site(double const*, double*, int): accuracy target 1e-06
 // SOLVE: [poseidon] pin: _Z4sitePKdPdi:P0=All FP64(0%) + FP32(100%)
-// SOLVE: rewritten_module_lto_amdgpu.hip:[[@LINE-10]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_Z10unprofiledPKdPdi.fpprofile:
+// SOLVE: rewritten_module_lto_amdgpu.hip:[[@LINE-9]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_Z10unprofiledPKdPdi.fpprofile:
 // SOLVE: [poseidon] {{.*}}rewritten_module_lto_amdgpu.hip: 1 function(s) a rewrite reached; every other function as written
 
 // REFUSED: [poseidon] site site(double const*, double*, int): accuracy target 1e-18
 // REFUSED: [poseidon] pin: {{$}}
-// REFUSED: rewritten_module_lto_amdgpu.hip:[[@LINE-15]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_Z10unprofiledPKdPdi.fpprofile:
+// REFUSED: rewritten_module_lto_amdgpu.hip:[[@LINE-14]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_Z10unprofiledPKdPdi.fpprofile:
 // REFUSED: [poseidon] every site of {{.*}}rewritten_module_lto_amdgpu.hip was left alone; emitting the module as written
 
 // FNS: NAME <_Z4sitePKdPdi>:

@@ -1,7 +1,7 @@
 // REQUIRES: amdgpu-registered-target, rocm
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only -foffload-lto -cuid=0 -O2 -c -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -Xclang -mllvm -Xclang -poseidon-cache=%t/c %s -o %t/dev.bc
-// RUN: llvm-dis %t/dev.bc -o - | FileCheck --implicit-check-not='c"poseidon\00"' %s
+// RUN: %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only -foffload-lto -cuid=0 -O2 -c -emit-llvm %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -Xclang -mllvm -Xclang -poseidon-cache=%t/c %s -o %t/dev.bc
+// RUN: llvm-dis %t/dev.bc -o - | FileCheck --implicit-check-not='c"poseidon_optimize\00"' %s
 
 // A HIP device half as bitcode the device linker reads back: once Enzyme's
 // argument-less annotations and the site's leave, llvm.global.annotations takes
@@ -9,9 +9,8 @@
 
 #include <hip/hip_runtime.h>
 
-#include "poseidon/poseidon.h"
-
-POSEIDON_OPTIMIZE_TAU(1e-9) __global__ void scale(double *x, double a) {
+__attribute__((poseidon_optimize(1e-9))) __global__ void scale(double *x,
+                                                               double a) {
   x[0] = sqrt(a * x[0]) + 1.0;
 }
 

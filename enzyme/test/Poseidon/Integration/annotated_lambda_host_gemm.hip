@@ -20,8 +20,6 @@
 #include <cstring>
 #include <hip/hip_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 #define CK(x)                                                                  \
   do {                                                                         \
     hipError_t e = (x);                                                        \
@@ -72,7 +70,8 @@ void reduce(int np, int ldq, int ne, int nd, double *Q, double *Gp, double *y,
   const auto G = Reshape(Gp, np, d, nd);
   auto yDev = Reshape(y, nd, qSize, ne);
   forall_2D(ne, qSize, blockY,
-            [=] __host__ __device__ POSEIDON_OPTIMIZE_TAU(1e-12)(int e) {
+            [=] __host__ __device__
+                __attribute__((poseidon_optimize(1e-12)))(int e) {
               for (int i = threadIdx.y; i < nd; i += blockDim.y) {
                 double sum = 0.;
                 for (int m = 0; m < d; m++)

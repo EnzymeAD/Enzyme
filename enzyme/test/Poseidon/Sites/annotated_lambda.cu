@@ -1,6 +1,6 @@
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
-// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm -I%poseidon_profile_inc
-// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm -I%poseidon_profile_inc
+// DEFINE: %{nvptx} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib -O2 -S -emit-llvm
+// DEFINE: %{amdgpu} = %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only -cuid=0 -O2 -S -emit-llvm
 // DEFINE: %{gen} = %loadClangEnzyme -mllvm -poseidon-profile-generate
 // DEFINE: %{use} = %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 // RUN: rm -rf %t && mkdir %t
@@ -17,11 +17,9 @@
 // RUN: %if amdgpu-registered-target && rocm %{ not %{amdgpu} %{gen} -mllvm -poseidon-cache=%t/amdgpu-wrapper -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %{amdgpu} %{use} -DNOT_A_WRAPPER %s -o /dev/null 2>&1 | FileCheck --check-prefix=WRAPPER %s %}
 
-// POSEIDON_OPTIMIZE on a forall lambda makes every kernel that calls it a site
+// poseidon_optimize on a forall lambda makes every kernel that calls it a site
 // with the lambda's target; profile generation shadows each data pointer field
 // of the by-value lambda and seeds the one written.
-
-#include "poseidon/poseidon.h"
 
 #ifdef __NVPTX__
 #define THREAD_Y __nvvm_read_ptx_sreg_tid_y()
@@ -56,7 +54,7 @@ __attribute__((global)) static void Kernel2D(int N, BODY body) {
 }
 
 // A kernel that computes more than the lambda cannot be its site.
-// WRAPPER: annotated_lambda.cu:[[@LINE+4]]:{{[0-9]+}}: error: Poseidon: void Scaled<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, double*, reduce(int, int, int, double*, double*, double*)::'lambda'(int)) calls reduce(int, int, int, double*, double*, double*)::'lambda'(int)::operator()(int) const, which carry POSEIDON_OPTIMIZE, and does floating-point work outside them (in void Scaled<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, double*, reduce(int, int, int, double*, double*, double*)::'lambda'(int))), so it is no wrapper around the call and not their site; move that work out of the kernel, or annotate the kernel instead
+// WRAPPER: annotated_lambda.cu:[[@LINE+4]]:{{[0-9]+}}: error: Poseidon: void Scaled<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, double*, reduce(int, int, int, double*, double*, double*)::'lambda'(int)) calls reduce(int, int, int, double*, double*, double*)::'lambda'(int)::operator()(int) const, which carry poseidon_optimize, and does floating-point work outside them (in void Scaled<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, double*, reduce(int, int, int, double*, double*, double*)::'lambda'(int))), so it is no wrapper around the call and not their site; move that work out of the kernel, or annotate the kernel instead
 // WRAPPER-NOT: error:
 // WRAPPER: {{^}}1 error generated when compiling for {{.*}}
 template <typename BODY>
@@ -72,7 +70,7 @@ void reduce(int nq, int ne, int nd, double *Q, double *G, double *y) {
   DeviceTensor<2> QR{nq * ne, Q, {nq, ne}};
   DeviceTensor<2> GR{nq * nd, G, {nq, nd}};
   DeviceTensor<2> Y{nd * ne, y, {nd, ne}};
-  auto body = [=] HD POSEIDON_OPTIMIZE_TAU(1e-9) (int e) {
+  auto body = [=] HD __attribute__((poseidon_optimize(1e-9))) (int e) {
     FOREACH_Y(i, nd) {
       double sum = 0.0;
       for (int p = 0; p < nq; ++p)
@@ -89,11 +87,12 @@ void reduce(int nq, int ne, int nd, double *Q, double *G, double *y) {
 }
 
 // An annotated device function no kernel calls is not a site.
-POSEIDON_OPTIMIZE __attribute__((device)) double unused(double x) {
+__attribute__((poseidon_optimize)) __attribute__((device)) double
+unused(double x) {
   return x * x;
 }
 
-// GEN: annotated_lambda.cu:[[@LINE-4]]:{{[0-9]+}}: warning: Poseidon: unused(double) is a device function no kernel of this translation unit calls, so it is left as written; on the device, put POSEIDON_OPTIMIZE on a kernel or on a function a kernel calls
+// GEN: annotated_lambda.cu:[[@LINE-4]]:{{[0-9]+}}: warning: Poseidon: unused(double) is a device function no kernel of this translation unit calls, so it is left as written; on the device, put poseidon_optimize on a kernel or on a function a kernel calls
 // GEN: [poseidon] block-geometry probe placed in 1 profiled function(s)
 // GEN-NEXT: [poseidon] _ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_: site 0, 3 shadow buffer(s), output(s) 1[+64]
 // GEN-NOT: [poseidon] {{.*}}Scaled
@@ -148,6 +147,6 @@ POSEIDON_OPTIMIZE __attribute__((device)) double unused(double x) {
 // GENIR-AMDGPU: {{^}}}
 
 // USE: [poseidon] site void Kernel2D<reduce(int, int, int, double*, double*, double*)::'lambda'(int)>(int, reduce(int, int, int, double*, double*, double*)::'lambda'(int)): accuracy target 1e-09
-// USE-NEXT: annotated_lambda.cu:[[@LINE-100]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14.fpprofile:
+// USE-NEXT: annotated_lambda.cu:[[@LINE-101]]:{{[0-9]+}}: warning: Poseidon: no profile at {{.*}}/_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14.fpprofile:
 // USE: [poseidon] every site of {{.*}}annotated_lambda.cu was left alone; emitting the module as written
 // USE-NEXT: 2 warnings generated when compiling for {{.*}}

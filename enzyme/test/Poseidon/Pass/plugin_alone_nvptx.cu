@@ -14,7 +14,8 @@
 
 #include <poseidon/poseidon.h>
 
-POSEIDON_OPTIMIZE __attribute__((global)) void k(double *y, const double *x) {
+__attribute__((poseidon_optimize)) __attribute__((global)) void
+k(double *y, const double *x) {
   double t = x[0] * x[0];
   y[0] = t + 1.0;
   y[1] = x[1] * x[1] + 2.0;

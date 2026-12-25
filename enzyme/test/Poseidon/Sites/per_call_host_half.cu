@@ -6,7 +6,7 @@
 // DEFINE: %{bodies} = sed -n -e '/^define dso_local/,/^}/{' -e '/__poseidon_profile_init_device/d' \
 // DEFINE:   -e 's/ #[0-9][0-9]*//g' -e p -e '}'
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -DDIRECT -o %t/nvptx-plain.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -DDIRECT '-Dposeidon_optimize=annotate("poseidon_optimize", 0)' -o %t/nvptx-plain.ll %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/nvptx-u -o %t/nvptx-use.ll 2>&1 | FileCheck --allow-empty --check-prefix=HOST %s %}
 // RUN: %if cuda-toolkit %{ diff %t/nvptx-plain.ll %t/nvptx-use.ll %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-g -mllvm -poseidon-print -o %t/nvptx-gen.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
@@ -16,7 +16,7 @@
 // RUN: %if cuda-toolkit %{ %{bodies} %t/nvptx-gen.ll > %t/nvptx-gen.body %}
 // RUN: %if cuda-toolkit %{ diff %t/nvptx-plain.body %t/nvptx-gen.body %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-d -mllvm -poseidon-print -o %t/nvptx-dev.ll 2>&1 | FileCheck --check-prefix=DEV %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only -DDIRECT -o %t/amdgpu-plain.ll %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only -DDIRECT '-Dposeidon_optimize=annotate("poseidon_optimize", 0)' -o %t/amdgpu-plain.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/amdgpu-u -o %t/amdgpu-use.ll 2>&1 | FileCheck --allow-empty --check-prefix=HOST %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/amdgpu-plain.ll %t/amdgpu-use.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/amdgpu-g -mllvm -poseidon-print -o %t/amdgpu-gen.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
@@ -64,7 +64,9 @@ HD KEEP double qpoint(const double *g) {
   return 2.0 * v;
 }
 
-POSEIDON_OPTIMIZE HD double area(double r) { return 3.14159 * r * r; }
+__attribute__((poseidon_optimize)) HD double area(double r) {
+  return 3.14159 * r * r;
+}
 
 double host_only(const double *g) {
   double a[4] = {g[3], g[2], g[1], g[0]}, v;
@@ -115,7 +117,7 @@ int main() {
 // BIND: define weak {{.*}}void @__poseidon_profile_init_device()
 
 // The call in qpoint is lowered twice: in qpoint and where k inlines it.
-// DEV: per_call_host_half.cu:[[@LINE-51]]:{{[0-9]+}}: warning: Poseidon: area(double) is a device function no kernel of this translation unit calls, so it is left as written; on the device, put POSEIDON_OPTIMIZE on a kernel or on a function a kernel calls
+// DEV: per_call_host_half.cu:[[@LINE-53]]:{{[0-9]+}}: warning: Poseidon: area(double) is a device function no kernel of this translation unit calls, so it is left as written; on the device, put poseidon_optimize on a kernel or on a function a kernel calls
 // DEV: [poseidon] vol(double const*, double*) at call 0 in qpoint(double const*): 2 shadow object(s), output(s) 1
 // DEV-NEXT: [poseidon] vol(double const*, double*) at call 0 in qpoint(double const*): 2 shadow object(s), output(s) 1
 // DEV-NEXT: [poseidon] block-geometry probe placed in 1 profiled function(s)

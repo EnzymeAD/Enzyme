@@ -16,12 +16,12 @@
 // the user cache, where a compile finds it and reads every row it needs. Timed
 // in a chain through itself, fneg folds away and is measured as nothing.
 
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
-POSEIDON_OPTIMIZE_TAU(1e-3) void wave(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize(1e-3))) void wave(const double *x, double *y,
+                                                   int n) {
   for (int i = 0; i < n; ++i)
     y[i] = std::exp(-0.5 * x[i] * x[i]) * std::cos(4.0 * x[i]);
 }

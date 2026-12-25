@@ -1,5 +1,5 @@
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %loadClangEnzyme %s -lstdc++ -lm -o %t/stock
+// RUN: %clang -x c++ -O2 -ffp-contract=on %loadClangEnzyme %s -lstdc++ -lm -o %t/stock
 // RUN: %t/stock > %t/stock.out
 // RUN: FileCheck --check-prefix=STOCK %s < %t/stock.out
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/cg -poseidon-print %s -o %t/gen 2>&1 | FileCheck --check-prefix=GEN %s
@@ -20,13 +20,12 @@
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-use=%t/prof0 -poseidon-early-prune -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -poseidon-cache=%t/c20 %s -poseidon-print -o %t/use20 2>&1 | FileCheck --check-prefix=LEVEL %s
 // RUN: %t/use0 > %t/use0.out
 // RUN: diff %t/use.out %t/use0.out
-// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DNONCONST %s -o /dev/null 2>&1 | FileCheck --check-prefix=NONCONST %s
-// RUN: not %clang -x c++ -O1 -S -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DMARKED %s -o /dev/null 2>&1 | FileCheck --check-prefix=MARKED %s
+// RUN: not %clang -x c++ -O1 -S %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DNONCONST %s -o /dev/null 2>&1 | FileCheck --check-prefix=NONCONST %s
+// RUN: not %clang -x c++ -O1 -S %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -DMARKED %s -o /dev/null 2>&1 | FileCheck --check-prefix=MARKED %s
 
 // __poseidon_optimize makes one call the site, with its own profile, target and
 // rewritten copy; only the call of sq whose range FP32 holds is rewritten.
 
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 
@@ -36,7 +35,7 @@ template <typename R, typename... T> R __poseidon_optimize(void *, T...);
 double sq(const double *v) { return v[0] * v[0] + v[1] * v[1]; }
 
 #ifdef MARKED
-POSEIDON_OPTIMIZE
+__attribute__((poseidon_optimize))
 #endif
 void wave(const double *x, double *y, int n) {
   for (int i = 0; i < n; ++i)
@@ -104,4 +103,4 @@ int main(int argc, char **argv) {
 // LEVEL-NOT: Applying solution
 
 // NONCONST: error: {{.*}}Poseidon: the accuracy target of wave(double const*, double*, int) must be a compile-time floating-point constant
-// MARKED: error: {{.*}}Poseidon: wave(double const*, double*, int) carries POSEIDON_OPTIMIZE, so every call of it is already a site; remove this __poseidon_optimize or the annotation
+// MARKED: error: {{.*}}Poseidon: wave(double const*, double*, int) carries poseidon_optimize, so every call of it is already a site; remove this __poseidon_optimize or the annotation

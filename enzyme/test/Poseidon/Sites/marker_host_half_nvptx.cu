@@ -1,6 +1,6 @@
 // REQUIRES: nvptx-device-profiler
 // DEFINE: %{clang} = %clang -x cuda -nocudainc -nocudalib -O1 -S -emit-llvm \
-// DEFINE:   -I%poseidon_profile_inc %s
+// DEFINE:   %s
 // DEFINE: %{host} = %{clang} --cuda-host-only -mllvm -poseidon-compilation-id=u
 // RUN: rm -rf %t && mkdir %t
 // RUN: %{clang} --cuda-device-only --cuda-gpu-arch=%gpu_arch %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-compilation-id=u -mllvm -poseidon-cache=%t/c -o %t/dev.ll 2>&1 \
@@ -23,8 +23,6 @@
 // function with the primal values, silently, in every mode; the launch stub of
 // an annotated kernel is rewritten for profiling as without the marker calls.
 
-#include "poseidon/poseidon.h"
-
 #define __global__ __attribute__((global))
 
 #include "Inputs/kernel_stub_runtime.h"
@@ -44,7 +42,8 @@ template <typename R, typename... T> R __enzyme_fp_optimize(void *, T...);
 // STUB-NEXT: [[ST:%[0-9]+]] = load ptr, ptr [[STREAM]]
 // STUB-NEXT: call void @__poseidon_launch_profiled(ptr {{.*}}@_Z19__device_stub__kickPdPKdd, i32 0, ptr {{.*}}[[GRID]], ptr {{.*}}[[BLOCK]], i64 [[SM]], ptr [[ST]], i32 3, ptr {{.*}}[[ARGS]], i32 2, ptr {{.*}}@poseidon.ptr._Z4kickPdPKdd, ptr {{.*}}@poseidon.off._Z4kickPdPKdd, ptr {{.*}}@poseidon.seed._Z4kickPdPKdd)
 // STUB-NEXT: ret void
-POSEIDON_OPTIMIZE __global__ void kick(double *v, const double *a, double dt) {
+__attribute__((poseidon_optimize)) __global__ void
+kick(double *v, const double *a, double dt) {
   v[0] += a[0] * dt;
 }
 

@@ -1,4 +1,4 @@
-//===- Annotations.h - functions and kernels marked POSEIDON_OPTIMIZE -----===//
+//===- Annotations.h - functions and kernels marked poseidon_optimize -----===//
 //
 //                             Enzyme Project
 //
@@ -82,7 +82,7 @@ llvm::Expected<bool> propagateDeviceSites(const Options &O, llvm::Module &M);
 /// The error at `call`, a __poseidon_optimize of the annotated function `name`.
 llvm::Error annotatedCallError(llvm::CallBase &call, llvm::StringRef name);
 
-/// Removes the module's POSEIDON_OPTIMIZE annotations and what only they
+/// Removes the module's poseidon_optimize annotations and what only they
 /// referred to; whether any was removed.
 bool dropSiteAnnotations(llvm::Module &M);
 

@@ -115,15 +115,15 @@ __global__ void mass(const double *B, const double *D, double *Y) {
 int main() { return 0; }
 #else
 #ifndef NO_SITE
-POSEIDON_OPTIMIZE
+__attribute__((poseidon_optimize))
 #endif
 __attribute__((global)) void scale(double *x, double a) {
   x[0] = a * x[0] + 1.0;
 }
 
 #ifdef LOOP
-POSEIDON_OPTIMIZE __attribute__((global)) void sum(const double *x,
-                                                   double *y) {
+__attribute__((poseidon_optimize)) __attribute__((global)) void
+sum(const double *x, double *y) {
   double s = 0.0;
   for (int i = 0; s < 10.0; ++i)
     s += x[i] * x[i];

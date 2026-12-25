@@ -1,5 +1,5 @@
 // REQUIRES: amdgpu-registered-target, rocm
-// DEFINE: %{clang} = %clang -S -emit-llvm -I%poseidon_profile_inc \
+// DEFINE: %{clang} = %clang -S -emit-llvm \
 // DEFINE:   %loadClangEnzyme -mllvm -poseidon-profile-generate \
 // DEFINE:   -mllvm -poseidon-cache=%t/c
 // RUN: rm -rf %t && mkdir %t
@@ -20,10 +20,8 @@
 #include <hip/hip_runtime.h>
 #endif
 
-#include "poseidon/poseidon.h"
-
 #ifndef MAIN_ONLY
-POSEIDON_OPTIMIZE __global__ void scale(double *x, double a) {
+__attribute__((poseidon_optimize)) __global__ void scale(double *x, double a) {
   x[0] = a * x[0] + 1.0;
 }
 

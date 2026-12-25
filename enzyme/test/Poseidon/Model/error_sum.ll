@@ -197,14 +197,13 @@ declare double @__poseidon_fp_optimize(double (double, double, double)*, ...)
 attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- dot.cpp
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 
 constexpr int n = 512, k = 64;
 
-POSEIDON_OPTIMIZE void dot(const double *x, const double *w, double *y,
-                           int n, int k) {
+__attribute__((poseidon_optimize)) void dot(const double *x, const double *w,
+                                            double *y, int n, int k) {
   for (int i = 0; i < n; ++i) {
     double acc = 0.0;
 #pragma clang loop unroll(disable) vectorize(disable)

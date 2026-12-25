@@ -1,6 +1,6 @@
 // REQUIRES: amdgpu-registered-target, rocm
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c -I%poseidon_profile_inc %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-generate -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-print %s -o %t/gen.co 2>&1 | FileCheck --check-prefix=GEN %s
+// RUN: %clang -x hip --offload-arch=%amdgpu_arch --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-generate -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-print %s -o %t/gen.co 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: llvm-readelf --notes %t/gen.co | FileCheck %s
 // RUN: llvm-readelf --symbols %t/gen.co | FileCheck --check-prefix=SYM --implicit-check-not=clEi %s
 
@@ -11,8 +11,6 @@
 
 #include <hip/hip_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 template <typename BODY> __global__ void forall(int n, BODY body) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
@@ -20,7 +18,7 @@ template <typename BODY> __global__ void forall(int n, BODY body) {
 }
 
 template <int K> void stage(int n, const double *x, double *y) {
-  auto body = [=] __device__(int i) POSEIDON_OPTIMIZE {
+  auto body = [=] __device__(int i) __attribute__((poseidon_optimize)) {
     __shared__ double buf[2048];
     buf[threadIdx.x] = x[i] * x[i] + K;
     __syncthreads();
@@ -31,7 +29,7 @@ template <int K> void stage(int n, const double *x, double *y) {
 template void stage<1>(int, const double *, double *);
 
 template <int K> void istage(int n, const int *a, int *b) {
-  auto body = [=] __device__(int i) POSEIDON_OPTIMIZE {
+  auto body = [=] __device__(int i) __attribute__((poseidon_optimize)) {
     __shared__ int buf[5120];
     buf[threadIdx.x] = a[i] * a[i] + K;
     __syncthreads();

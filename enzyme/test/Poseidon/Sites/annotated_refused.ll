@@ -12,7 +12,7 @@
 ; RUN: not %opt %t/byref.ll %newLoadEnzyme -passes="poseidon" %{use} -poseidon-cache=%t/c -disable-output 2>&1 | FileCheck --check-prefix=BYREF %s
 ; RUN: not %opt %t/callform.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{use} -poseidon-cache=%t/cf -S -o /dev/null 2>&1 | FileCheck --check-prefix=CALLFORM %s
 
-; A function carrying POSEIDON_OPTIMIZE that cannot be a site. On the host
+; A function carrying poseidon_optimize that cannot be a site. On the host
 ; (host.ll) every such function is an error under profile generation or use,
 ; and is compiled as written, marked as no site, without either; clang reports
 ; every error, where the opt of LLVM 21 and 22 stops at the first.
@@ -41,13 +41,13 @@
 ; BYREF: error: {{.*}}Poseidon: k uses its aggregate parameter 1 otherwise than by loading or copying from it, so it cannot be a Poseidon site; copy the parameter into a local object first
 
 ; Naming an annotated function in the call form as well is an error at the call.
-; CALLFORM: error: {{.*}}in function site {{.*}}Poseidon: tester carries POSEIDON_OPTIMIZE, so every call of it is already a site; remove this __poseidon_optimize or the annotation
+; CALLFORM: error: {{.*}}in function site {{.*}}Poseidon: tester carries poseidon_optimize, so every call of it is already a site; remove this __poseidon_optimize or the annotation
 
 ;--- host.ll
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [9 x i8] c"host.cpp\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [5 x { ptr, ptr, ptr, i32, ptr }] [
   { ptr, ptr, ptr, i32, ptr } { ptr @pair, ptr @.str, ptr @.str.1, i32 15, ptr null },
@@ -93,7 +93,7 @@ done:
 ;--- value.ll
 target triple = "nvptx64-nvidia-cuda"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [5 x i8] c"k.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @k, ptr @.str, ptr @.str.1, i32 1, ptr null }], section "llvm.metadata"
 
@@ -108,7 +108,7 @@ target triple = "amdgcn-amd-amdhsa"
 
 %pair = type { ptr, double }
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [6 x i8] c"k.hip\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @k, ptr @.str, ptr @.str.1, i32 1, ptr null }], section "llvm.metadata"
 
@@ -127,7 +127,7 @@ declare void @keep(ptr addrspace(4))
 ;--- callform.ll
 target triple = "x86_64-unknown-linux-gnu"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [9 x i8] c"host.cpp\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @tester, ptr @.str, ptr @.str.1, i32 3, ptr null }], section "llvm.metadata"
 

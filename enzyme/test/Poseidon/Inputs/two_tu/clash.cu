@@ -1,9 +1,9 @@
 // One static kernel name in two units (compiled with -DVARIANT=1 and 2), with
 // different bodies.
-#include "poseidon/poseidon.h"
 #include <cuda_runtime.h>
 
-POSEIDON_OPTIMIZE __global__ static void step(double *x, int n) {
+__attribute__((poseidon_optimize)) __global__ static void step(double *x,
+                                                               int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n)
 #if VARIANT == 1

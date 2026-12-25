@@ -7,11 +7,11 @@
 // A host call to erf is erf, not the float form of "er": Herbie gets (erf ...),
 // the erf row prices it (8, fadd 4) and the float site calls erff (2 + 1 + 2).
 
-#include "poseidon/poseidon.h"
 #include <math.h>
 #include <stdio.h>
 
-POSEIDON_OPTIMIZE void kernel(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void kernel(const double *x, double *y,
+                                               int n) {
   for (int i = 0; i < n; ++i)
     y[i] = erf(x[i]) + x[i];
 }

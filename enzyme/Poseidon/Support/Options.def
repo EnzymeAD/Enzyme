@@ -75,7 +75,7 @@ POSEIDON_PROFILING_OPTION(
 POSEIDON_PROFILING_OPTION(
     Kernels, String, "", "poseidon-kernels", User, Other, "regex",
     "Treat every kernel whose name matches this regular expression as an "
-    "optimization site, as if it carried POSEIDON_OPTIMIZE ('all' matches "
+    "optimization site, as if it carried poseidon_optimize ('all' matches "
     "every kernel; empty disables)")
 POSEIDON_PROFILING_OPTION(
     MinCostShare, Number, 0.01, "poseidon-min-cost-share", Hidden, Other,

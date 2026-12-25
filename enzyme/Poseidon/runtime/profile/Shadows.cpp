@@ -8,7 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Profile generation of POSEIDON_OPTIMIZE functions on the host.
+// Profile generation of poseidon_optimize functions on the host.
 //
 // A host site's reverse pass takes one shadow per pointer argument, sized to
 // the allocation the argument points into, as a profiled kernel launch does.
@@ -273,7 +273,7 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           "argument %d%s%s%s of %s points to %p, which the profiler did not "
           "see allocated. It sizes a site's shadows from heap allocations, and "
           "from the globals and the stack objects passed directly to a call in "
-          "a translation unit that defines a POSEIDON_OPTIMIZE function. "
+          "a translation unit that defines a poseidon_optimize function. "
           "Allocate this array on the heap, or give its shadow in an explicit "
           "list of __poseidon_optimize: enzyme_dup before the pointer and the "
           "shadow after it.",

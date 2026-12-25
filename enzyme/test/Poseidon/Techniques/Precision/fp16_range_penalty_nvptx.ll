@@ -56,7 +56,7 @@
 source_filename = "fp16_range/fp16_range.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str1 = private unnamed_addr constant [25 x i8] c"fp16_range/fp16_range.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @_Z10fms_kernelPKdS0_Pd, ptr @.str, ptr @.str1, i32 6, ptr null }], section "llvm.metadata"
 

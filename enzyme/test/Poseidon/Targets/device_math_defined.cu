@@ -33,9 +33,7 @@
 // compile's static header and hand-written records) calls __nv_expf, which is
 // an error without the device library.
 
-#include <poseidon/poseidon.h>
-
-POSEIDON_OPTIMIZE __attribute__((global)) void waved(double *o, const double *a, int n) {
+__attribute__((poseidon_optimize)) __attribute__((global)) void waved(double *o, const double *a, int n) {
   for (int i = 0; i < n; ++i) {
     double x = a[i];
     o[i] = exp(-x) * x + x;

@@ -7,7 +7,9 @@
 
 #include <poseidon/poseidon.h>
 
-POSEIDON_OPTIMIZE double poly(double x) { return (x * x + 1.0) * x; }
+__attribute__((poseidon_optimize)) double poly(double x) {
+  return (x * x + 1.0) * x;
+}
 
 // GEN: call {{.*}}@__poseidon_log_value(
 // GEN: call {{.*}}@__poseidon_log_grad(

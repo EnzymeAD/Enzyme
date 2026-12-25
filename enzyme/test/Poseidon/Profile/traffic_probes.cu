@@ -1,5 +1,5 @@
 // REQUIRES: nvptx-device-profiler || (amdgpu-registered-target && rocm)
-// DEFINE: %{gen} = %loadClangEnzyme -O1 -S -emit-llvm -I%poseidon_profile_inc -mllvm -poseidon-profile-generate
+// DEFINE: %{gen} = %loadClangEnzyme -O1 -S -emit-llvm -mllvm -poseidon-profile-generate
 // RUN: rm -rf %t && mkdir %t
 // RUN: %if nvptx-device-profiler %{ %clang -x cuda --cuda-device-only --cuda-gpu-arch=%gpu_arch -nocudainc -nocudalib %{gen} -mllvm -poseidon-cache=%t/n %s -o %t/nvptx.ll %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=GENIR -D'PTR=ptr' -DSCOPE=device %s < %t/nvptx.ll %}
@@ -22,16 +22,14 @@
 #define atomicAdd __nvvm_atom_add_gen_d
 #endif
 
-#include "poseidon/poseidon.h"
-
 struct View {
   const double *a;
   double *b;
   int n;
 };
 
-POSEIDON_OPTIMIZE __global__ void traffic(const int *idx, const double *x,
-                                          double *y, View v, double *sum) {
+__attribute__((poseidon_optimize)) __global__ void
+traffic(const int *idx, const double *x, double *y, View v, double *sum) {
   __shared__ double s[32];
   int i = TID;
   s[i] = x[idx[i]];

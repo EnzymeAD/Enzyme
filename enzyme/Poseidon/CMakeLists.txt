@@ -8,9 +8,6 @@
 if(NOT ENZYME_ENABLE_PLUGINS)
   message(FATAL_ERROR "ENZYME_POSEIDON needs ENZYME_ENABLE_PLUGINS")
 endif()
-if(LLVM_VERSION_MAJOR LESS 21)
-  message(FATAL_ERROR "ENZYME_POSEIDON needs LLVM 21 or newer")
-endif()
 # The driver runs the clang of LLVM_DIR and parses command lines with its
 # driver library, and the device profilers and HIP runtimes are compiled by it.
 if(NOT Clang_FOUND OR NOT EXISTS ${LLVM_TOOLS_BINARY_DIR}/clang++)
@@ -358,6 +355,11 @@ foreach(plugin LLVMEnzyme ClangEnzyme LLDEnzyme)
       PRIVATE ${MPFR_LIB_PATH} ${POSEIDON_GMP_LIB})
   endif()
 endforeach()
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  target_sources(
+    ClangEnzyme-${LLVM_VERSION_MAJOR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Clang/PoseidonClang.cpp)
+endif()
 
 install(
   DIRECTORY ${POSEIDON_INCLUDE_DIR}/poseidon

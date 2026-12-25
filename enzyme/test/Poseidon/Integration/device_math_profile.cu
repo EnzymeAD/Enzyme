@@ -12,9 +12,8 @@
 #include <cstdio>
 #include <cuda_runtime.h>
 
-#include "poseidon/poseidon.h"
-
-POSEIDON_OPTIMIZE __global__ void wave(float *o, const float *a, int n) {
+__attribute__((poseidon_optimize)) __global__ void wave(float *o,
+                                                        const float *a, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     float x = a[i];

@@ -8,9 +8,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The annotations that mark the code Poseidon optimizes, and poseidon_metric.
-// A site is code whose floating-point operations Poseidon profiles and
-// rewrites: a function marked POSEIDON_OPTIMIZE or POSEIDON_OPTIMIZE_TAU, or
+// poseidon_metric, and how a program marks the code Poseidon optimizes, which
+// takes no header. A site is code whose floating-point operations Poseidon
+// profiles and rewrites: a function with the attribute poseidon_optimize, or
 // one call made through __poseidon_optimize. A site without an accuracy target
 // of its own is solved under the compile's -poseidon-tau or
 // -poseidon-cost-budget.
@@ -22,18 +22,6 @@
 
 // No warnings of a program's own compile flags in here.
 #pragma GCC system_header
-
-/// Marks the function it precedes as a site: a host or device function, a CUDA
-/// or HIP kernel, or a lambda. POSEIDON_OPTIMIZE_TAU(t) also gives the site
-/// the relative accuracy target t, a constant.
-//
-// Both forms carry one argument so that every Poseidon entry of
-// llvm.global.annotations has one type: clang types the array after its first
-// entry, and on AMDGPU an entry without arguments has another. The int 0 is no
-// accuracy target.
-#define POSEIDON_OPTIMIZE __attribute__((annotate("poseidon", 0)))
-#define POSEIDON_OPTIMIZE_TAU(t)                                               \
-  __attribute__((annotate("poseidon", (double)(t))))
 
 /// __poseidon_optimize makes one call of a function a site. The program
 /// declares it, as it declares __enzyme_autodiff, and nothing defines it:

@@ -35,30 +35,33 @@
 #define __global__ __attribute__((global))
 
 #if defined(BOUNDS)
-POSEIDON_OPTIMIZE __global__ void unbounded(double *y, const double *x, int n) {
+__attribute__((poseidon_optimize)) __global__ void
+unbounded(double *y, const double *x, int n) {
   int i = __nvvm_read_ptx_sreg_tid_x();
   if (i < n)
     y[i] = x[i] * x[i] + y[i];
 }
 
-POSEIDON_OPTIMIZE __attribute__((global, launch_bounds(256))) void
+__attribute__((poseidon_optimize))
+__attribute__((global, launch_bounds(256))) void
 bounded(double *y, const double *x, int n) {
   int i = __nvvm_read_ptx_sreg_tid_x();
   if (i < n)
     y[i] = x[i] * x[i] + y[i];
 }
 #elif defined(LOCAL)
-POSEIDON_OPTIMIZE __global__ static void step(double *x, int n) {
+__attribute__((poseidon_optimize)) __global__ static void step(double *x,
+                                                               int n) {
   x[n] = x[n] * x[n] + 1.0;
 }
 
 namespace {
-POSEIDON_OPTIMIZE __global__ void scale(double *x, int n) {
+__attribute__((poseidon_optimize)) __global__ void scale(double *x, int n) {
   x[n] = x[n] / (x[n] + 2.0);
 }
 } // namespace
 
-POSEIDON_OPTIMIZE __global__ void shared(double *x, int n) {
+__attribute__((poseidon_optimize)) __global__ void shared(double *x, int n) {
   x[n] = x[n] * 0.5 + x[n];
 }
 #elif defined(VIEW)
@@ -77,8 +80,8 @@ template <int D> struct DeviceTensor {
   HD double &operator()(int a, int b) const { return data[a + sizes[0] * b]; }
 };
 
-POSEIDON_OPTIMIZE __global__ void param_view(double *y, const double *x, int nd,
-                                             int ne) {
+__attribute__((poseidon_optimize)) __global__ void
+param_view(double *y, const double *x, int nd, int ne) {
   DeviceTensor<2> Y(y, nd, ne);
   int e = __nvvm_read_ptx_sreg_ctaid_x();
   for (int i = __nvvm_read_ptx_sreg_tid_x(); i < nd;
@@ -94,7 +97,7 @@ template <typename BODY> __global__ static void CuKernel1D(int N, BODY body) {
 }
 
 void capture_view(int nd, int ne, const double *x, double *y) {
-  auto body = [=] HD(int e) POSEIDON_OPTIMIZE {
+  auto body = [=] HD(int e) __attribute__((poseidon_optimize)) {
     DeviceTensor<2> Y(y, nd, ne);
     for (int i = __nvvm_read_ptx_sreg_tid_x(); i < nd;
          i += __nvvm_read_ptx_sreg_ntid_x())
@@ -112,11 +115,12 @@ extern "C" int cudaLaunchKernel(const void *func, dim3 gridDim, dim3 blockDim,
                                 void **args, unsigned long sharedMem,
                                 cudaStream_t stream);
 
-POSEIDON_OPTIMIZE __global__ void scale(double *x, double a) {
+__attribute__((poseidon_optimize)) __global__ void scale(double *x, double a) {
   x[0] = a * x[0] + 1.0;
 }
 
-POSEIDON_OPTIMIZE __global__ void norm2(const double *a, double *y) {
+__attribute__((poseidon_optimize)) __global__ void norm2(const double *a,
+                                                         double *y) {
   double s = 0.0;
   for (int k = 0; k < 16; ++k)
     s += a[k] * a[k];

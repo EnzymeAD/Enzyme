@@ -30,12 +30,13 @@
 #include <cstdio>
 #include <vector>
 
-POSEIDON_OPTIMIZE void ran(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void ran(const double *x, double *y, int n) {
   for (int i = 0; i < n; ++i)
     y[i] = std::exp(-0.5 * x[i] * x[i]) * std::cos(4.0 * x[i]) + 1.0;
 }
 
-POSEIDON_OPTIMIZE void skipped(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) void skipped(const double *x, double *y,
+                                                int n) {
   for (int i = 0; i < n; ++i)
     y[i] = std::sin(x[i]) * x[i] + 1.0;
 }

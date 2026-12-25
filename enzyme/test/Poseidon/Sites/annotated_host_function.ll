@@ -7,7 +7,7 @@
 ; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -S -o %t/off.ll 2>&1 | FileCheck --check-prefix=OFF-ERR --implicit-check-not=warning: %s
 ; RUN: FileCheck --check-prefix=OFF --implicit-check-not=_poseidon_body %s < %t/off.ll
 
-; POSEIDON_OPTIMIZE on a host function makes it a wrapper around its outlined
+; poseidon_optimize on a host function makes it a wrapper around its outlined
 ; body. Generating, each call is a reverse-mode request whose shadows the
 ; runtime finds from each pointer's allocation (stack objects registered per
 ; call, globals before main); an FP return is seeded, an FP scalar active.
@@ -119,7 +119,7 @@
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [9 x i8] c"host.cpp\00", section "llvm.metadata"
 @.args = private unnamed_addr constant { double } { double 1.000000e-07 }, section "llvm.metadata"
 @table = internal global [4 x double] zeroinitializer

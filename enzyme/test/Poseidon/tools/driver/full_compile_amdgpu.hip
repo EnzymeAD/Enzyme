@@ -26,8 +26,6 @@
 
 #include <hip/hip_runtime.h>
 
-#include "poseidon/poseidon.h"
-
 #ifdef DEFERRED
 template <typename R, typename... T> __device__ R __enzyme_fwddiff(void *, T...);
 template <typename R, typename... T>
@@ -55,7 +53,8 @@ __global__ void jvp(const double *x, const double *dx, double *y, double *dy) {
   dy[0] = dyl;
 }
 #else
-POSEIDON_OPTIMIZE __global__ void site(const double *x, double *y, int n) {
+__attribute__((poseidon_optimize)) __global__ void site(const double *x,
+                                                        double *y, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) {
     double a = x[i];
@@ -119,4 +118,4 @@ void launch_site(const double *x, double *y, int n) {
 // PKGDEFERRED-DAG: {{ }}-Xclang -mllvm -Xclang -enzyme-lto-prelink=1 {{.*}}-fgpu-rdc -x hip --offload-arch=[[ARCH]] --rocm-path={{[^ ]+}} -fplugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin={{[^ ]+}}/ClangEnzyme-{{[0-9]+}}.so -I{{[^ ]+}}/include -MD -MT CMakeFiles/k_rdc.dir/k.cpp.o {{.*}} -c {{[^ ]+}}/k.cpp{{$}}
 
 // DEFERRED-PKG: FAILED: {{(\[code=[0-9]+\] )?}}CMakeFiles/{{k|k_rdc}}.dir/k.cpp.o
-// DEFERRED-PKG: k.cpp:[[@LINE-80]]:28: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1)
+// DEFERRED-PKG: k.cpp:[[@LINE-81]]:28: error: Poseidon: the marked body jvp_body still holds an __enzyme_* request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1)

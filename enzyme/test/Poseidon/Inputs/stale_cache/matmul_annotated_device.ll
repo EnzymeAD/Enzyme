@@ -1,14 +1,14 @@
 ; The product of matmul_device.ll written as an annotated kernel: the
-; reduction loop is the kernel's own body and POSEIDON_OPTIMIZE is the
-; "poseidon" entry of llvm.global.annotations. Same kernel name and launch
-; arguments as the stub in Inputs/library_call/ozaki_stub_host.ll.
+; reduction loop is the kernel's own body and poseidon_optimize is the entry of
+; llvm.global.annotations. Same kernel name and launch arguments as the stub in
+; Inputs/library_call/ozaki_stub_host.ll.
 
 ; ModuleID = 'tcec_matmul.cu'
 source_filename = "tcec_matmul.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
 target triple = "nvptx64-nvidia-cuda"
 
-@.str = private unnamed_addr constant [9 x i8] c"poseidon\00", section "llvm.metadata"
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
 @.str.1 = private unnamed_addr constant [15 x i8] c"tcec_matmul.cu\00", section "llvm.metadata"
 @llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @_Z13matmul_kernelPKdS0_PdS1_, ptr @.str, ptr @.str.1, i32 1, ptr null }], section "llvm.metadata"
 
