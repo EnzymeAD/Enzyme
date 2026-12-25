@@ -59,8 +59,6 @@ Function *markerTargetOrNull(CallInst *CI) {
       fn = ci->getOperand(0);
     } else if (auto *ce = dyn_cast<ConstantExpr>(fn); ce && ce->isCast()) {
       fn = ce->getOperand(0);
-    } else if (auto *ba = dyn_cast<BlockAddress>(fn)) {
-      fn = ba->getFunction();
     } else if (auto *ga = dyn_cast<GlobalAlias>(fn)) {
       fn = ga->getAliasee();
     } else {

@@ -171,13 +171,9 @@ std::optional<std::string> hostSiteRefusal(Function &F) {
   return std::nullopt;
 }
 
-/// The body a site's call targets must not reach codegen as a call: under
-/// -fcuda-rdc a call that is not folded back is a real ABI call, and the kernel
-/// entry then pays its register and frame budget, which lowers occupancy or
-/// makes a large block's launch fail. Marked on the solve path for both
-/// annotation forms, so that a site the solve leaves unchanged is inlined
-/// exactly like one it rewrote.
 void markOutlineTransparent(Function *body) {
+  // A kernel pays the registers and the stack frame of a call left in its code,
+  // which lowers occupancy or makes the launch of a large block fail.
   body->removeFnAttr(Attribute::NoInline);
   body->removeFnAttr(Attribute::OptimizeNone);
   body->addFnAttr(Attribute::AlwaysInline);
@@ -266,10 +262,6 @@ outlineInto(Function &F, Function &B,
   return call;
 }
 
-/// Make the kernel a wrapper around its own body so that both phases see the
-/// structure they already handle: a function holding the annotated computation,
-/// reached through one call whose arguments are the site's inputs. Returns that
-/// call; an error, before any change, if the kernel cannot be a site.
 Expected<CallInst *> outlineKernelBody(SiteRecords &T, Function &K,
                                        Function *&bodyOut) {
   if (K.isVarArg() || !K.getReturnType()->isVoidTy())
@@ -290,8 +282,8 @@ Expected<CallInst *> outlineKernelBody(SiteRecords &T, Function &K,
                                 "parameter into a local object first");
       params[A.getArgNo()] = getInt8PtrTy(M.getContext());
     }
-  // Named alike with and without -fgpu-rdc, which profile generation adds and
-  // a solve need not: the profile is found by this name.
+  // Named alike with and without -fgpu-rdc, in which the profiling and the
+  // optimized build may differ: the profile is found by this name.
   Function *B = Function::Create(
       FunctionType::get(K.getReturnType(), params, false),
       GlobalValue::InternalLinkage,

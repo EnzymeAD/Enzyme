@@ -399,8 +399,7 @@ struct ExtentWalk {
         claim(off, dest ? MI->getDestAlign()
                         : cast<MemTransferInst>(MI)->getSourceAlign());
       } else if (auto *II = dyn_cast<IntrinsicInst>(I);
-                 II &&
-                 (II->isLifetimeStartOrEnd() || II->isAssumeLikeIntrinsic())) {
+                 II && II->isAssumeLikeIntrinsic()) {
         continue;
       } else if (isa<ICmpInst>(I)) {
         continue;
@@ -529,8 +528,8 @@ bool isByValueParam(const Argument &A) {
 }
 
 /// Whether nothing the body does writes the memory `A` points to. The readonly
-/// attribute is not enough: under -fgpu-rdc, which profile generation adds, a
-/// kernel is weak_odr and nothing infers it.
+/// attribute is not enough: under -fgpu-rdc a kernel is weak_odr and nothing
+/// infers it.
 static bool onlyRead(const Argument &A) {
   if (isReadOnly(A.getParent(), A.getArgNo()))
     return true;

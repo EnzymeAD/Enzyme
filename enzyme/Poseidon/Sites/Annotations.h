@@ -34,7 +34,6 @@ class Module;
 namespace poseidon {
 
 struct Options;
-struct SiteRecords;
 
 /// The attribute stays on the kernel after its site has been lowered, and the
 /// pass reaches a module more than once, so a lowered kernel has to say so or

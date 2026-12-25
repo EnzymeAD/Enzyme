@@ -50,8 +50,8 @@ std::optional<size_t> slotOf(const llvm::Instruction *I);
 /// The slot of `I`, which has one.
 size_t requireSlot(const llvm::Instruction *I);
 
-/// The passes of the canonical prefix before and after its always-inliner (none
-/// before it at O0).
+/// Adds the passes of the canonical prefix that run before its always-inliner;
+/// none at O0.
 void addCanonicalPreInline(llvm::FunctionPassManager &FPM,
                            llvm::OptimizationLevel Level);
 /// Adds the passes of the canonical prefix that run after its always-inliner.

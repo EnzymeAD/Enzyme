@@ -98,7 +98,8 @@ enum class LaunchKind {
 };
 
 /// Whether the host half of this compile rewrites launch stubs from a manifest:
-/// under profile generation, and under profile use with library call.
+/// under profile generation, and under profile use when library calls are
+/// enabled.
 bool handsOverLaunches(const Options &O);
 
 /// Records "<wrapperName><payload>" as the `kind` descriptor of that kernel in

@@ -147,7 +147,8 @@ bool deviceCallsMathLibrary(llvm::StringRef op, llvm::Type *Ty);
 
 /// The libm name behind a CUDA libdevice or ROCm ocml entry point Poseidon
 /// handles, for both the f64 and the f32 form ("__nv_sqrt", "__nv_sqrtf" and
-/// "__ocml_sqrt_f64" all give "sqrt"); none for any other function.
+/// "__ocml_sqrt_f64" all give "sqrt"); empty for a function of either library
+/// Poseidon does not handle, none for any other name.
 std::optional<llvm::StringRef> deviceMathName(llvm::StringRef fnName);
 
 /// `funcName`, a libm, libdevice or ocml function, at `newType`; empty if it is

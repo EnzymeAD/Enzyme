@@ -33,9 +33,8 @@ using namespace llvm;
 namespace poseidon {
 
 // Attribute sites: a function or kernel marked poseidon_optimize is a site
-// whose annotated computation is its whole body. Clang/PoseidonClang.cpp turns
-// the attribute into an annotation whose one argument is the site's accuracy
-// target or, without one, the int 0.
+// whose annotated computation is its whole body. The annotation's one argument
+// is the site's accuracy target or, without one, the int 0.
 
 static constexpr StringLiteral kAnnotation = "poseidon_optimize";
 
@@ -271,8 +270,7 @@ static void annotateLike(Function &K, Function &fn) {
     ops[0] = ConstantExpr::getPointerCast(&K, ops[0]->getType());
     copy = ConstantStruct::get(ST->getType(), ops);
   }
-  if (!copy)
-    return;
+  assert(copy && "the function has an annotation to copy");
   entries.push_back(copy);
   replaceAnnotations(M, GA, entries);
 }
@@ -363,8 +361,6 @@ Error annotatedCallError(CallBase &call, StringRef name) {
                                 "__poseidon_optimize or the annotation");
 }
 
-/// The module's poseidon_optimize annotations removed, with what only they
-/// referred to.
 bool dropSiteAnnotations(Module &M) {
   GlobalVariable *GA;
   ConstantArray *arr = globalAnnotations(M, GA);
