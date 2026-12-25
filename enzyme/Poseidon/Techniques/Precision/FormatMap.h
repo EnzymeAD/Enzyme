@@ -10,9 +10,12 @@
 #define POSEIDON_TECHNIQUES_PRECISION_FORMAT_MAP_H
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Instructions.h"
+
+#include <optional>
 
 namespace llvm {
 class Function;
@@ -51,6 +54,14 @@ struct LocalArrays {
 /// Then converts a value to FP32 once for the arms of a branch that each
 /// convert it. True when `F` changed.
 bool settleFormats(llvm::Function &F, llvm::PassBuilder &PB);
+
+/// The FP32 value `V` extends; null if it extends none.
+llvm::Value *extendedFP32(llvm::Value *V);
+/// FP64 constant `V` in FP32, exactly or, given `Rounding`, rounded so within
+/// the normal range; null if it has no such value.
+llvm::Constant *
+constantInFP32(llvm::Value *V,
+               std::optional<llvm::RoundingMode> Rounding = std::nullopt);
 
 /// Marks `V`, if an instruction, as the conversion of an operand to the format
 /// a precision change computes in; settleFormats tells it by that from a

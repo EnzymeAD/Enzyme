@@ -349,31 +349,6 @@ void PrecisionCandidate::apply(const Options &O, Subgraph &subgraph,
   }
 }
 
-// The FP32 value V extends, if V is such an extension.
-static Value *floatExtSource(Value *V) {
-  if (auto *FE = dyn_cast<FPExtInst>(V))
-    if (FE->getOperand(0)->getType()->isFloatTy())
-      return FE->getOperand(0);
-  return nullptr;
-}
-
-// V as a float constant, if it is one exactly.
-static Constant *floatConstant(Value *V) {
-  if (isa<PoisonValue>(V))
-    return PoisonValue::get(Type::getFloatTy(V->getContext()));
-  if (isa<UndefValue>(V))
-    return UndefValue::get(Type::getFloatTy(V->getContext()));
-  auto *CFP = dyn_cast<ConstantFP>(V);
-  if (!CFP || !CFP->getType()->isDoubleTy())
-    return nullptr;
-  APFloat v = CFP->getValueAPF();
-  bool losesInfo = false;
-  v.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &losesInfo);
-  if (losesInfo)
-    return nullptr;
-  return ConstantFP::get(V->getContext(), v);
-}
-
 // The FP64 PHIs of F, in order, that the largest such set closes over: every
 // incoming is a member, a float extension or a float constant.
 static SmallVector<PHINode *, 16> demotablePhis(Function &F) {
@@ -392,8 +367,8 @@ static SmallVector<PHINode *, 16> demotablePhis(Function &F) {
       if (!demotable.count(P))
         continue;
       if (all_of(P->incoming_values(), [&](Value *IV) {
-            return demotable.count(IV) || floatExtSource(IV) ||
-                   floatConstant(IV);
+            return demotable.count(IV) || extendedFP32(IV) ||
+                   constantInFP32(IV);
           }))
         continue;
       demotable.erase(P);
@@ -429,9 +404,9 @@ static bool demoteFPCastPHIs(Function &F) {
       if (auto *IVP = dyn_cast<PHINode>(IV))
         fv = floatPhiOf.lookup(IVP);
       if (!fv)
-        fv = floatExtSource(IV);
+        fv = extendedFP32(IV);
       if (!fv)
-        fv = floatConstant(IV);
+        fv = constantInFP32(IV);
       assert(fv && "demoteFPCastPHIs: non-leaf incoming survived closure");
       NP->addIncoming(fv, P->getIncomingBlock(i));
     }
