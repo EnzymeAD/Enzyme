@@ -88,10 +88,12 @@ double relativeRoundingMoment(NumberFormat f, const FPNode &value) {
 
 double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
                     double sqGrad, double sqSensSubnormal) {
+  // An infinity is no error of first order, however little depends on `value`.
+  if (overflowsIn(f, value))
+    return std::numeric_limits<double>::infinity();
   const NumberFormatInfo &info = rangeFormat(f);
   double moment = relativeRoundingMoment(f, value);
-  if (moment < 1.0 || !info.Semantics || !value.profiledRange() ||
-      overflowsIn(f, value))
+  if (moment < 1.0 || !info.Semantics || !value.profiledRange())
     return moment * sqSens;
   const fltSemantics &sem = info.Semantics();
   double u = std::ldexp(1.0, -int(significandBits(f)));

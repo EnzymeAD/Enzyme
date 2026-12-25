@@ -47,7 +47,8 @@ double relativeRoundingMoment(NumberFormat f, const FPNode &value);
 /// `sqSens` from values below a float's normal range (each NaN if not known). A
 /// value below the normal range of `f` loses at most the least normal value,
 /// whether it is flushed or kept as a subnormal, and at most itself: one that
-/// underflows at some executions is not charged whole at all of them.
+/// underflows at some executions is not charged whole at all of them. +inf for
+/// a value that overflows `f`.
 double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
                     double sqGrad, double sqSensSubnormal);
 /// The accuracy cost of rounding the result of `value` to `f`.
