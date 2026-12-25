@@ -17,6 +17,7 @@
 #include "Support/Options.h"
 #include "Support/Utils.h"
 #include "Targets/Target.h"
+#include "runtime/profile/ProfileFormat.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -532,7 +533,8 @@ void writeReductionTrips(const Options &O, Function &F, raw_ostream &OS) {
       O, F, SE, LI,
       [&](Loop *, ScalarLoopHandle &h, NumberFormat, unsigned trip) {
         if (std::optional<size_t> slot = slotOf(h.fma)) {
-          OS << "ReductionTrip = " << *slot << ' ' << trip << '\n';
+          OS << kProfileKeyReductionTrip << " = " << *slot << ' ' << trip
+             << '\n';
           ++trips;
         }
       });

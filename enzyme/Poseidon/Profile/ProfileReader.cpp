@@ -290,21 +290,21 @@ private:
 
 Error ProfileParser::header(StringRef Key, StringRef Value,
                             SiteProfileHeader &Header) {
-  if (Key == "MaxBlockDims")
+  if (Key == kProfileKeyMaxBlockDims)
     return integers<uint32_t>(Value, Key, Header.maxBlockDim);
-  if (Key == "MaxGridDims")
+  if (Key == kProfileKeyMaxGridDims)
     return integers<uint32_t>(Value, Key, Header.maxGridDim);
-  if (Key == "LaunchCount") {
+  if (Key == kProfileKeyLaunchCount) {
     Expected<uint64_t> Count = integer<uint64_t>(Value, Key);
     if (!Count)
       return Count.takeError();
     Header.launchCount = *Count;
-  } else if (Key == "ReductionTrip") {
+  } else if (Key == kProfileKeyReductionTrip) {
     size_t Trip[2];
     if (Error E = integers<size_t>(Value, Key, Trip))
       return E;
     if (Trip[1] > std::numeric_limits<unsigned>::max())
-      return refusal("ReductionTrip trip count " + Twine(Trip[1]) +
+      return refusal(Twine(Key) + " trip count " + Twine(Trip[1]) +
                      " is out of range");
     Header.redTrip[Trip[0]] = Trip[1];
   } else if (Key == kProfileKeyCanonicalHash) {

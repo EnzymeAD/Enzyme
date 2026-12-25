@@ -208,11 +208,11 @@ static void writeRow(ProfileTables &t, int fi) {
   ProfileOutput out(Text("%s/%s%s", profileDir, funcName, kProfileFileSuffix),
                     funcName);
   const uint32_t *block = &t.block[fi * 3], *grid = &t.grid[fi * 3];
-  fprintf(out,
-          "MaxBlockDims = %u %u %u\nMaxGridDims = %u %u %u\n"
-          "LaunchCount = %llu\n",
-          block[0], block[1], block[2], grid[0], grid[1], grid[2],
-          t.launches[fi]);
+  fprintf(out, "%s = %u %u %u\n", kProfileKeyMaxBlockDims, block[0], block[1],
+          block[2]);
+  fprintf(out, "%s = %u %u %u\n", kProfileKeyMaxGridDims, grid[0], grid[1],
+          grid[2]);
+  fprintf(out, "%s = %llu\n", kProfileKeyLaunchCount, t.launches[fi]);
   // Compile-time static data, already newline-terminated header lines.
   fputs(t.header(fi), out);
   for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {

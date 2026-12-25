@@ -176,6 +176,10 @@ inline constexpr char kProfileKeyCanonicalHash[] = "CanonicalHash";
 inline constexpr char kProfileKeyKappa[] = "Kappa";
 inline constexpr char kProfileKeyKappaMark[] = "KappaMark";
 inline constexpr char kProfileKeyExecuted[] = "Executed";
+inline constexpr char kProfileKeyMaxBlockDims[] = "MaxBlockDims";
+inline constexpr char kProfileKeyMaxGridDims[] = "MaxGridDims";
+inline constexpr char kProfileKeyLaunchCount[] = "LaunchCount";
+inline constexpr char kProfileKeyReductionTrip[] = "ReductionTrip";
 inline constexpr char kProfileKeyTrafficArray[] = "TrafficArray";
 inline constexpr char kProfileKeyTraffic[] = "Traffic";
 // The words of a KappaMark line, which poseidon-kappa writes and the pass
