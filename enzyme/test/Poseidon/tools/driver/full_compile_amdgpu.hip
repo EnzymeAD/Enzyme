@@ -89,7 +89,7 @@ void launch_site(const double *x, double *y, int n) {
 // DEV: %[[A:[0-9]+]] = load double, ptr {{(addrspace\(1\) )?}}%{{[0-9]+}}, align 8
 // DEV: %[[T:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[A]], double 3.000000e+00, double 5.000000e-01)
 // DEV: %[[TP:[0-9]+]] = {{(tail )?}}call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[T]])
-// DEV: store double %[[A]], ptr addrspace(5) %[[OPS0:[0-9]+]], align 8
+// DEV: store double 3.000000e+00, ptr addrspace(5) %[[OPS0:[0-9]+]], align 8
 // DEV: %[[OPS0G:[0-9]+]] = addrspacecast ptr addrspace(5) %[[OPS0]] to ptr
 // DEV: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @[[SITE]] to ptr), i64 0, double %[[TP]], i64 3, ptr %[[OPS0G]])
 // DEV: %[[R:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[TP]], double %[[A]], double 1.000000e+00)

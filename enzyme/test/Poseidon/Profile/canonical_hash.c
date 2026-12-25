@@ -6,6 +6,8 @@
 // RUN: %{use} -DRENAMED 2>&1 | count 0
 // RUN: %{use} -DVALUE="z * (y + x[0])" 2>&1 | count 0
 // RUN: %{use} -O0 2>&1 | count 0
+// RUN: %{use} -g -Rpass-analysis=poseidon -DVALUE="z * (y + x[0])" 2>&1 | FileCheck --check-prefix=RANGES %s
+// RUN: %{use} -g -Rpass-analysis=poseidon -O0 2>&1 | FileCheck --check-prefix=RANGES %s
 // RUN: not %{use} -DVALUE="(x[0] + z) * y" 2>&1 | FileCheck %s
 // RUN: not %{use} -DVALUE="(x[0] + 3.0) * z" 2>&1 | FileCheck %s
 // RUN: not %{use} -DVALUE="(x[0] + y) * (x[0] + y)" 2>&1 | FileCheck %s
@@ -15,7 +17,8 @@
 // A profile is refused once an operation takes another operand: an argument, a
 // constant, another operation, another element or another array. It holds after
 // an edit that leaves the operations and their operands as they were, and at
-// another -O level.
+// another -O level, and a factor then keeps the range it was recorded with.
+// RANGES: Poseidon profile of {{.*}}: y in [0.6, 0.6], z in [1.7, 1.7]; 1 executions
 // CHECK: Poseidon: the profile of preprocess_f_poseidon_body was recorded against a different canonical form
 
 #include <stdlib.h>

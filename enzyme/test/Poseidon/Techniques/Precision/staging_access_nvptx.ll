@@ -148,8 +148,8 @@ CanonicalHash = 223e01e7103daf9c
 	SumAbsGrad = 4.0
 	Exec = 4
 	NumOperands = 3
-	Operand[0] = [3.0, 6.0, 3.0]
-	Operand[1] = [3.0, 3.0, 3.0]
+	Operand[0] = [3.0, 3.0, 3.0]
+	Operand[1] = [3.0, 6.0, 3.0]
 	Operand[2] = [2.0, 2.0, 2.0]
 3
 	MinRes = 12.0

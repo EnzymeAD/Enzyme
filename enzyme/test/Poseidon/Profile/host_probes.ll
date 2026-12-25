@@ -44,9 +44,9 @@
 ; CHECK-NEXT:   %[[alloca:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[maxnum:.+]] = call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0:[0-9]+]]
 ; CHECK-NEXT:   %[[probed:.+]] = call fast double @__poseidon_probe_preprocess_test_maxnum_zero_0_aug(double %[[maxnum]])
-; CHECK-NEXT:   store double %x, ptr %[[alloca]], align 8
 ; CHECK-NEXT:   %[[gep:.+]] = getelementptr {{\[2 x double\]|i8}}, ptr %[[alloca]], {{i32 0, i32 1|i64 8}}
-; CHECK-NEXT:   store double 0.000000e+00, ptr %[[gep]], align 8
+; CHECK-NEXT:   store double %x, ptr %[[gep]], align 8
+; CHECK-NEXT:   store double 0.000000e+00, ptr %[[alloca]], align 8
 ; CHECK-NEXT:   call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_maxnum_zero, i64 0, double %[[probed]], i64 2, ptr %[[alloca]])
 ; CHECK: define internal { double, double } @diffepreprocess_test_maxnum_zero_reversed(
 ; CHECK-NEXT: entry:
@@ -70,9 +70,9 @@
 ; CHECK-NEXT:   %[[alloca2:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[maxnum:.+]] = call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK-NEXT:   %[[probed0:.+]] = call fast double @__poseidon_probe_preprocess_test_combined_0_aug(double %[[maxnum]])
-; CHECK-NEXT:   store double %x, ptr %[[alloca0]], align 8
 ; CHECK-NEXT:   %[[gep0:.+]] = getelementptr {{\[2 x double\]|i8}}, ptr %[[alloca0]], {{i32 0, i32 1|i64 8}}
-; CHECK-NEXT:   store double 0.000000e+00, ptr %[[gep0]], align 8
+; CHECK-NEXT:   store double %x, ptr %[[gep0]], align 8
+; CHECK-NEXT:   store double 0.000000e+00, ptr %[[alloca0]], align 8
 ; CHECK-NEXT:   call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_combined, i64 0, double %[[probed0]], i64 2, ptr %[[alloca0]])
 ; CHECK-NEXT:   %[[minnum:.+]] = call {{.*}}double @llvm.minnum.f64(double %[[probed0]], double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx1:[0-9]+]]
 ; CHECK-NEXT:   %[[probed1:.+]] = call fast double @__poseidon_probe_preprocess_test_combined_1_aug(double %[[minnum]])

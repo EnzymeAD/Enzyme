@@ -238,12 +238,17 @@ size_t instrumentForProfiling(Function &clone, unsigned siteId,
   Type *SizeTy = Type::getInt64Ty(Ctx);
   Type *Int32Ty = Type::getInt32Ty(Ctx);
 
-  SmallVector<std::pair<Instruction *, size_t>, 32> targets;
+  struct ProfiledOperation {
+    Instruction *I;
+    size_t slot;
+    bool swapsOperands;
+  };
+  SmallVector<ProfiledOperation, 32> targets;
   for (Instruction &I : instructions(clone)) {
     if (!isOptimizable(I))
       continue;
     if (std::optional<size_t> slot = slotOf(&I))
-      targets.emplace_back(&I, *slot);
+      targets.push_back({&I, *slot, profileSwapsOperands(I)});
   }
   if (targets.empty())
     return 0;
@@ -255,7 +260,7 @@ size_t instrumentForProfiling(Function &clone, unsigned siteId,
   FunctionCallee logValue = getProfilerHook(M, P.LogValue, logValueType(Ctx));
 
   IRBuilder<> allocaB(&*clone.getEntryBlock().getFirstInsertionPt());
-  for (auto &[I, idx] : targets) {
+  for (auto &[I, idx, swapsOperands] : targets) {
     auto operands = fpOperands(*I);
     unsigned numOperands = size(operands);
     ArrayType *operandArrayType = ArrayType::get(DoubleTy, numOperands);
@@ -268,6 +273,9 @@ size_t instrumentForProfiling(Function &clone, unsigned siteId,
     Value *loggedValue = B.CreateFPExt(probed, DoubleTy);
 
     for (auto operand : enumerate(operands)) {
+      const unsigned at = operand.index() < 2 && swapsOperands
+                              ? 1 - operand.index()
+                              : operand.index();
       Value *origOp = operand.value();
       Value *operandValue = nullptr;
       if (origOp->getType()->isFloatingPointTy())
@@ -276,9 +284,9 @@ size_t instrumentForProfiling(Function &clone, unsigned siteId,
         operandValue = B.CreateSIToFP(origOp, DoubleTy);
       else
         llvm_unreachable("isOptimizable admits only FP and integer operands");
-      Value *ptr = B.CreateGEP(operandArrayType, operandArray,
-                               {ConstantInt::get(Int32Ty, 0),
-                                ConstantInt::get(Int32Ty, operand.index())});
+      Value *ptr = B.CreateGEP(
+          operandArrayType, operandArray,
+          {ConstantInt::get(Int32Ty, 0), ConstantInt::get(Int32Ty, at)});
       B.CreateStore(operandValue, ptr);
     }
     Value *operandPtr = B.CreateGEP(

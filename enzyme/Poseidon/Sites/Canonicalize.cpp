@@ -156,8 +156,27 @@ static void printOperand(raw_ostream &os, const Value *V,
     os << '+' << offset;
 }
 
+/// The type and source (printOperand) of each operand of `I`.
+static SmallVector<std::string, 3> describeOperands(const Instruction &I) {
+  const DataLayout &DL = I.getModule()->getDataLayout();
+  SmallVector<std::string, 3> operands;
+  for (const Use &op : fpOperands(I)) {
+    raw_string_ostream os(operands.emplace_back());
+    op->getType()->print(os);
+    os << ' ';
+    printOperand(os, op, DL);
+  }
+  return operands;
+}
+
+bool profileSwapsOperands(const Instruction &I) {
+  if (!I.isCommutative())
+    return false;
+  SmallVector<std::string, 3> operands = describeOperands(I);
+  return operands[1] < operands[0];
+}
+
 std::string canonicalFormHash(const Function &F) {
-  const DataLayout &DL = F.getParent()->getDataLayout();
   std::string form;
   raw_string_ostream os(form);
   for (const Instruction &I : instructions(F)) {
@@ -165,15 +184,8 @@ std::string canonicalFormHash(const Function &F) {
       continue;
     os << requireSlot(&I) << '|' << I.getOpcodeName() << '|';
     I.getType()->print(os);
-    SmallVector<std::string, 3> operands;
-    for (const Use &op : fpOperands(I)) {
-      raw_string_ostream operand(operands.emplace_back());
-      op->getType()->print(operand);
-      operand << ' ';
-      printOperand(operand, op, DL);
-    }
-    // The order of two factors or summands varies with the optimization level.
-    if (I.isCommutative() && operands[1] < operands[0])
+    SmallVector<std::string, 3> operands = describeOperands(I);
+    if (profileSwapsOperands(I))
       std::swap(operands[0], operands[1]);
     for (const std::string &operand : operands)
       os << '|' << operand;

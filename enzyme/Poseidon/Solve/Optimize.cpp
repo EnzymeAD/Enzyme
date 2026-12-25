@@ -32,6 +32,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -102,6 +103,17 @@ static Error readSiteProfile(Session &S, Function &F, SiteProfileData &P) {
     return E;
   if (Error E = requireCanonicalHash(P.header, canonicalHash, F))
     return E;
+  for (const Instruction &I : instructions(F)) {
+    std::optional<size_t> slot = slotOf(&I);
+    auto record = slot ? P.map.find(*slot) : P.map.end();
+    if (record == P.map.end() || record->second.minOperands.size() < 2 ||
+        !profileSwapsOperands(I))
+      continue;
+    ProfileInfo &info = record->second;
+    for (auto *bound :
+         {&info.minOperands, &info.maxOperands, &info.minMagOperands})
+      std::swap((*bound)[0], (*bound)[1]);
+  }
   if (P.map.empty())
     diagnose(F, "the profile " + P.path + " records no operation of the site",
              DS_Warning);

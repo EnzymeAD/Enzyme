@@ -37,6 +37,12 @@ llvm::Function *canonicalize(llvm::Function &F);
 /// numbered against, and profile-use refuses a form that does not match it.
 std::string canonicalFormHash(const llvm::Function &F);
 
+/// Whether the profile lists the first two operands of `I`, an instruction of a
+/// canonical clone, the other way round. The order of two factors or summands
+/// varies with the source and the optimization level, so the digest and the
+/// profile have them in the order of what the digest says of them.
+bool profileSwapsOperands(const llvm::Instruction &I);
+
 /// The metadata a canonical clone's optimizable instruction carries its slot
 /// in: the rank among optimizable instructions, which the profile-generate and
 /// profile-use compiles share.
