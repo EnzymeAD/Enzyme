@@ -1169,6 +1169,74 @@ cc_binary(
     ],
 )
 
+cc_library(
+    name = "PoseidonHerbie",
+    srcs = [
+        "Poseidon/Support/CacheKey.cpp",
+        "Poseidon/Techniques/Algebraic/HerbieRun.cpp",
+    ],
+    hdrs = [
+        "Poseidon/Support/CacheKey.h",
+        "Poseidon/Support/Options.def",
+        "Poseidon/Support/Options.h",
+        "Poseidon/Techniques/Algebraic/HerbieRun.h",
+    ],
+    includes = ["Poseidon"],
+    # No Herbie is configured at build time: run-herbie takes herbie-binary.
+    local_defines = ['POSEIDON_HERBIE_DEFAULT_BINARY=\\"\\"'],
+    deps = ["@llvm-project//llvm:Support"],
+)
+
+gentbl_cc_library(
+    name = "PoseidonPassesIncGen",
+    strip_include_prefix = "Poseidon/MLIR",
+    tbl_outs = [
+        (
+            [
+                "-gen-pass-decls",
+                "-name=Poseidon",
+            ],
+            "Poseidon/MLIR/Passes.h.inc",
+        ),
+    ],
+    tblgen = "@llvm-project//mlir:mlir-tblgen",
+    td_file = "Poseidon/MLIR/Passes.td",
+    deps = ["@llvm-project//mlir:PassBaseTdFiles"],
+)
+
+cc_library(
+    name = "PoseidonMLIR",
+    srcs = [
+        "Poseidon/MLIR/ArithMathFPCore.cpp",
+        "Poseidon/MLIR/Chains.cpp",
+        "Poseidon/MLIR/HerbieResults.cpp",
+        "Poseidon/MLIR/PoseidonProfile.cpp",
+        "Poseidon/MLIR/PoseidonRewrite.cpp",
+    ],
+    hdrs = [
+        "Poseidon/MLIR/Chains.h",
+        "Poseidon/MLIR/FPCoreInterface.h",
+        "Poseidon/MLIR/HerbieResults.h",
+        "Poseidon/MLIR/Passes.h",
+    ],
+    includes = ["Poseidon/MLIR"],
+    deps = [
+        # By repository name: where Poseidon is built from a second copy of
+        # this repository, next to the @enzyme it is used with, it uses that
+        # one's dialect.
+        "@enzyme//:EnzymeMLIR",
+        ":PoseidonHerbie",
+        ":PoseidonPassesIncGen",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LinalgDialect",
+        "@llvm-project//mlir:MathDialect",
+        "@llvm-project//mlir:Pass",
+    ],
+)
+
 exports_files(["run_lit.sh"])
 
 refresh_compile_commands(

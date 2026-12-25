@@ -1,0 +1,32 @@
+{
+ "tests": [
+  {
+   "name": "sqrt_difference/0",
+   "status": "imp-start",
+   "prec": "binary64",
+   "bits": 64,
+   "output": "(fdim.f64 (sqrt.f64 (+.f64 x0 #s(literal 1 binary64))) (sqrt.f64 x0))",
+   "cost-accuracy": [
+    [1.0, 30.0],
+    [1.2, 0.1],
+    [
+     [0.8, 9.0, "(*.f64 #s(literal 1/2 binary64) (pow.f64 x0 #s(literal -1/2 binary64)))"],
+     [2.5, 0.25, "(/.f64 #s(literal 1 binary64) (+.f64 (sqrt.f64 (+.f64 x0 #s(literal 1 binary64))) (sqrt.f64 x0)))"],
+     [2.0, 0.25, "(/.f64 #s(literal 1 binary64) (+.f64 (sqrt.f64 x0) (sqrt.f64 (+.f64 #s(literal 1 binary64) x0))))"]
+    ]
+   ]
+  },
+  {
+   "name": "quarter/0",
+   "status": "imp-start",
+   "prec": "binary64",
+   "bits": 64,
+   "output": "(*.f64 (*.f64 x0 #s(literal 1/4 binary64)) (+.f64 x0 #s(literal 1/4 binary64)))",
+   "cost-accuracy": [
+    [1.0, 2.0],
+    [1.0, 0.5],
+    []
+   ]
+  }
+ ]
+}

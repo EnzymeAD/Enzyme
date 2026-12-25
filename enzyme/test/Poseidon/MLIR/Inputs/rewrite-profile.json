@@ -1,0 +1,20 @@
+{
+  "sqrt_difference/0": {"ranges": {"x0": [1e8, 1e15]},
+                        "sensitivity": {"SumSens": 2.5e-4, "SumGrad": -4, "SumAbsGrad": 4,
+                                        "NonFinite": 0}},
+  "two_inputs/0": {"ranges": {"x0": [-1.5, 2.5], "x1": [0.1, 4]},
+                   "sensitivity": {"SumSens": 1, "SumGrad": 1, "SumAbsGrad": 1, "NonFinite": 0}},
+  "one_value/0": {"ranges": {"x0": [2, 2]},
+                  "sensitivity": {"SumSens": 1, "SumGrad": 1, "SumAbsGrad": 1, "NonFinite": 0}},
+  "unbounded/0": {"ranges": {"x0": ["-inf", 1]},
+                  "sensitivity": {"SumSens": 1, "SumGrad": 1, "SumAbsGrad": 1, "NonFinite": 0}},
+  "unmeasured/0": {"ranges": {"x0": ["nan", "nan"]},
+                   "sensitivity": {"SumSens": 1, "SumGrad": 1, "SumAbsGrad": 1, "NonFinite": 0}},
+  "unobserved/0": {"ranges": {"x0": [1, 2]},
+                   "sensitivity": {"SumSens": 0, "SumGrad": 0, "SumAbsGrad": 0, "NonFinite": 0}},
+  "nonfinite_output/0": {"ranges": {"x0": [1e200, 1e300]},
+                         "sensitivity": {"SumSens": 0, "SumGrad": 0, "SumAbsGrad": 0,
+                                         "NonFinite": 4}},
+  "missing/0": {"ranges": {"x0": [0, 1]},
+                "sensitivity": {"SumSens": 1, "SumGrad": 1, "SumAbsGrad": 1, "NonFinite": 0}}
+}
