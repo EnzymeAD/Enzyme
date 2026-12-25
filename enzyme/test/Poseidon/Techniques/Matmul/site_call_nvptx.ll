@@ -12,13 +12,13 @@
 ; RUN: cat %t/body.ll %t/guarded.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=LIB,GUARDED --implicit-check-not='wrote descriptor' %s
 ; RUN: cat %t/body.ll %t/guarded.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=RAISE,GUARDED %s
 ; LIB: not every thread of its kernel guarded_kernel reaches the site once, and the library call takes the place of the whole launch
-; RAISE: not every thread of the block reaches the site in guarded_kernel once, so it has no in-kernel raise
+; RAISE: not offered: in-kernel raise: not every thread of the block reaches the site in guarded_kernel once{{$}}
 ; GUARDED: define {{.*}} @guarded_kernel(
 ; GUARDED: call void @gemm_body(
 
 ; The call of another function with the site's arguments is not the site.
 ; RUN: cat %t/body.ll %t/other.ll | %{raise} -o - 2>&1 | FileCheck --check-prefix=OTHER %s
-; OTHER: not every thread of the block reaches the site in other_kernel once, so it has no in-kernel raise
+; OTHER: not offered: in-kernel raise: not every thread of the block reaches the site in other_kernel once{{$}}
 ; OTHER: call void @record(
 ; OTHER: call void @gemm_body(
 
@@ -27,11 +27,30 @@
 ; RUN: cat %t/body.ll %t/middle.ll | %{raise} -o - 2>&1 | FileCheck --check-prefix=MIDDLE %s
 ; RUN: cat %t/body.ll %t/middle.ll | sed '/^again:/,/^}/{/@middle/d}' | %{raise} -o - 2>&1 | FileCheck --check-prefix=MIDDLE-ONCE %s
 ; MIDDLE-LIB: it is called from middle, which is not a kernel the host launches
-; MIDDLE: not every thread of the block reaches the site in middle once, so it has no in-kernel raise
+; MIDDLE: not offered: in-kernel raise: not every thread of the block reaches the site in middle once{{$}}
 ; MIDDLE: define {{.*}} @middle(
 ; MIDDLE: call void @gemm_body(
 ; MIDDLE-ONCE: define {{.*}} @middle(
 ; MIDDLE-ONCE: call void @preprocess_gemm_body(
+
+; The threads of a block fill one tile of each operand, each from the address its
+; own call passes, so they all have to pass one matrix. The host reads the operands
+; of a library call from the launch.
+; RUN: cat %t/body.ll %t/thread.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=THREAD-LIB,THREAD --implicit-check-not='wrote descriptor' %s
+; RUN: cat %t/body.ll %t/thread.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=THREAD-RAISE,THREAD %s
+; RUN: cat %t/body.ll %t/through.ll | %{raise} -o - 2>&1 | FileCheck --check-prefix=THROUGH %s
+; RUN: cat %t/body.ll %t/block.ll | %{raise} -o - 2>&1 | FileCheck --check-prefix=BLOCK --implicit-check-not='not offered' %s
+; RUN: cat %t/body.ll %t/block.ll | sed '/@block_kernel/s/readonly //' | %{raise} -o - 2>&1 | FileCheck --check-prefix=COPY %s
+; THREAD-LIB: an operand or dimension of the product is not an argument of the kernel thread_kernel, from which the host reads it
+; THREAD-RAISE: not offered: in-kernel raise: the threads of a block may not read one matrix A, whose address depends on threadIdx.x in thread_kernel{{$}}
+; THREAD: define {{.*}} @thread_kernel(
+; THREAD: call void @gemm_body(
+; THROUGH: not offered: in-kernel raise: the threads of a block may not read one matrix B, whose address depends on %{{.+}} in through_kernel{{$}}
+; THROUGH: define {{.*}} @shifted(
+; THROUGH: call void @gemm_body(
+; BLOCK: define {{.*}} @block_kernel(
+; BLOCK: call void @preprocess_gemm_body(
+; COPY: not offered: in-kernel raise: the threads of a block may not read one matrix A, whose address depends on %operands in block_kernel{{$}}
 
 ; What is offered and applied for one kernel's call of a body is not reused for
 ; another's: the later kernels keep their other work, offset and condition, and
@@ -182,6 +201,57 @@ define dso_local ptx_kernel void @work_kernel(ptr noundef %A, ptr noundef %B, pt
 define dso_local ptx_kernel void @offset_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C) #1 {
   %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
   %off = getelementptr inbounds i8, ptr %A, i64 2048
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %off, i32 %const, ptr %B, i32 %const, ptr %C)
+  ret void
+}
+
+//--- thread.ll
+define dso_local ptx_kernel void @thread_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  %tx = tail call noundef i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %off = getelementptr inbounds [8 x i8], ptr %A, i32 %tx
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %off, i32 %const, ptr %B, i32 %const, ptr %C)
+  ret void
+}
+
+//--- through.ll
+define dso_local void @shifted(ptr noundef %A, ptr noundef %B, i32 noundef %shift, ptr noundef %C) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  %off = getelementptr inbounds [8 x i8], ptr %B, i32 %shift
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %A, i32 %const, ptr %off, i32 %const, ptr %C)
+  ret void
+}
+
+define dso_local ptx_kernel void @through_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C) #1 {
+entry:
+  %ty = tail call noundef i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %some = icmp ult i32 %ty, 8
+  br i1 %some, label %first, label %second
+
+first:
+  store double 0.000000e+00, ptr %C, align 8
+  br label %second
+
+second:
+  %which = phi i32 [ 0, %entry ], [ 256, %first ]
+  call void @shifted(ptr %A, ptr %B, i32 %which, ptr %C)
+  ret void
+}
+
+//--- block.ll
+%struct.Operands = type { ptr, ptr, ptr }
+
+declare noundef i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+
+define dso_local ptx_kernel void @block_kernel(ptr noundef readonly byval(%struct.Operands) align 8 %operands) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  %A = load ptr, ptr %operands, align 8
+  %B.field = getelementptr inbounds nuw i8, ptr %operands, i64 8
+  %B = load ptr, ptr %B.field, align 8
+  %C.field = getelementptr inbounds nuw i8, ptr %operands, i64 16
+  %C = load ptr, ptr %C.field, align 8
+  %bz = tail call noundef i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %off = getelementptr inbounds [2048 x i8], ptr %A, i32 %bz
   call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %off, i32 %const, ptr %B, i32 %const, ptr %C)
   ret void
 }

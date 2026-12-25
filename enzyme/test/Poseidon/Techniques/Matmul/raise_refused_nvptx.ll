@@ -21,7 +21,7 @@
 ; CHECK: [poseidon] matmul[0] candidates
 ; CHECK-NEXT: (no candidates emitted)
 ; CHECK: [poseidon] preprocess_tri_body: tau={{[^ ]+}} S={{[^ ]+}} A0=0.000000e+00 selected cost=0.000000e+00 accCost=0.000000e+00 rel=0.000000e+00
-; CHECK: [poseidon] preprocess_gemm_body: not every thread of the block reaches the site in _Z13guard_kernelPKdS0_PdS1_ once, so it has no in-kernel raise
+; CHECK: [poseidon]   not offered: in-kernel raise: not every thread of the block reaches the site in _Z13guard_kernelPKdS0_PdS1_ once{{$}}
 ; CHECK: [poseidon] preprocess_gemm_body: tau={{[^ ]+}} S={{[^ ]+}} A0=0.000000e+00 selected cost=0.000000e+00 accCost=0.000000e+00 rel=0.000000e+00
 ; CHECK-DAG: [poseidon] matmul[0] 16x16x16: in-kernel direct raise m16n16k16 f16/f32 not proposed: it needs 50176 B of static shared memory against a 49152 B cap (48128 B already live in the enclosing kernel + 2048 B for the raise: 1024 B D tile (16x16 f32) + 512 B A tile + 512 B B tile)
 ; CHECK-DAG: [poseidon] matmul[0] 16x16x16: in-kernel TCEC n=2 m16n16k16 f16/f32 not proposed: it needs 52224 B of static shared memory

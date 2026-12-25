@@ -35,8 +35,11 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/PostDominators.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -514,21 +517,92 @@ bool reachedOncePerThread(const CallBase &call) {
   return true;
 }
 
-// Whether every thread of the block reaches the site exactly once, as the block
-// barriers the raise puts inside it need.
-static bool siteReachedByWholeBlock(const Session &S,
-                                    const RecognizedMatmul &m) {
-  const Function &F = *m.scalarLoop().fma->getFunction();
-  const CallBase *site = siteCallOf(S.get<SiteRecords>(), F);
+// A value that `v` is computed from and that may differ between the threads of
+// a block that run `v`, followed through every call up to the kernels; null
+// when all of them compute one value.
+static const Value *threadDependence(const SiteRecords &sites, const Value *v) {
+  SmallSetVector<const Value *, 16> values;
+  values.insert(v);
+  for (size_t i = 0; i < values.size(); ++i) {
+    const Value *x = values[i];
+    const LaunchValue launch = launchGeometryOf(x).Kind;
+    if (isa<Constant>(x) || launch == LaunchValue::BlockIndex ||
+        launch == LaunchValue::BlockDim)
+      continue;
+    if (auto *A = dyn_cast<Argument>(x)) {
+      const Function &F = *A->getParent();
+      // A thread may have written to its own copy.
+      if (A->hasPassPointeeByValueCopyAttr() && !A->onlyReadsMemory())
+        return A;
+      if (Target::of(F).isKernel(F))
+        continue;
+      if (siteCallOf(sites, F)) {
+        const Value *passed = siteArg(sites, &F, A->getArgNo());
+        if (!passed)
+          return A;
+        values.insert(passed);
+        continue;
+      }
+      for (const User *caller : F.users())
+        values.insert(cast<CallBase>(caller)->getArgOperand(A->getArgNo()));
+      continue;
+    }
+    // Without a data race the threads load one value from one address. A phi
+    // may differ by the path a thread took.
+    const auto *load = dyn_cast<LoadInst>(x);
+    if (!(load && load->isSimple()) &&
+        !isa<BinaryOperator, CastInst, CmpInst, GetElementPtrInst, SelectInst,
+             MinMaxIntrinsic>(x))
+      return x;
+    for (const Value *operand : cast<Instruction>(x)->operand_values())
+      values.insert(operand);
+  }
+  return nullptr;
+}
+
+// Why the block cannot compute the product as one at the call of its site, none
+// when it can: the barriers the raise puts into the site need every thread
+// there exactly once, and the threads fill one tile of A and one of B, each
+// from its own address less its own row or column.
+static std::optional<std::string>
+inKernelSiteRefusal(const Session &S, const RecognizedMatmul &m) {
+  const ScalarLoopHandle &h = m.scalarLoop();
+  const SiteRecords &sites = S.get<SiteRecords>();
+  const CallBase *site = siteCallOf(sites, *h.fma->getFunction());
   assert(site && "a site is solved for a call");
-  if (reachedOncePerThread(*site))
-    return true;
-  if (S.Opts.Diagnostics.Print)
-    llvm::errs() << "[poseidon] " << F.getName()
-                 << ": not every thread of the block reaches the site in "
-                 << site->getFunction()->getName()
-                 << " once, so it has no in-kernel raise\n";
-  return false;
+  if (!reachedOncePerThread(*site))
+    return ("not every thread of the block reaches the site in " +
+            site->getFunction()->getName() + " once")
+        .str();
+  for (auto [operand, start] :
+       {std::pair("A", h.aStartSCEV), std::pair("B", h.bStartSCEV)}) {
+    const Value *differs = nullptr;
+    SCEVExprContains(start, [&](const SCEV *part) {
+      const auto *leaf = dyn_cast<SCEVUnknown>(part);
+      if (leaf &&
+          launchGeometryOf(leaf->getValue()).Kind != LaunchValue::ThreadIndex)
+        differs = threadDependence(sites, leaf->getValue());
+      return differs != nullptr;
+    });
+    if (!differs)
+      continue;
+    std::string why;
+    raw_string_ostream OS(why);
+    OS << "the threads of a block may not read one matrix " << operand
+       << ", whose address depends on ";
+    const LaunchGeometry launch = launchGeometryOf(differs);
+    if (launch.Kind == LaunchValue::ThreadIndex)
+      OS << "threadIdx."
+         << "xyz"[launch.Axis];
+    else
+      differs->printAsOperand(OS, /*PrintType=*/false);
+    const auto *I = dyn_cast<Instruction>(differs);
+    OS << " in "
+       << (I ? I->getFunction() : cast<Argument>(differs)->getParent())
+              ->getName();
+    return why;
+  }
+  return std::nullopt;
 }
 
 static InKernelSite inKernelSite(const Session &S, const RecognizedMatmul &m) {
@@ -1158,9 +1232,10 @@ static Error generateMatmulCandidates(Session &S,
           {"in-kernel raise", "a block of " + std::to_string(threads) +
                                   " threads has no full warp, which a "
                                   "tensor-core operation needs"});
-    if (threads >= kWarpSize && m.scalarLoop().inKernelRaisable &&
-        siteReachedByWholeBlock(S, m)) {
-      if (Error E = proposeInKernelRaises(P, inKernelSite(S, m), cm))
+    if (threads >= kWarpSize && m.scalarLoop().inKernelRaisable) {
+      if (std::optional<std::string> why = inKernelSiteRefusal(S, m))
+        cm.dropped.push_back({"in-kernel raise", *why});
+      else if (Error E = proposeInKernelRaises(P, inKernelSite(S, m), cm))
         return E;
     }
     if (S.Opts.Matmul.LibraryCalls) {
