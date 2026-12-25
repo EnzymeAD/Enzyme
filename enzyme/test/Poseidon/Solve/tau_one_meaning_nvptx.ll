@@ -22,7 +22,7 @@
 ; RUN: %{opt} %s -o /dev/null -poseidon-tau=1e-4 -poseidon-matmul-sample-log-bits=0 -poseidon-solve-jointly -poseidon-cache=%t/c6 -poseidon-explain=%t/x6 2>&1 | FileCheck --check-prefix=SUM %s
 ; RUN: %{err} %t/x5/matmul_body.explain.json | FileCheck --check-prefix=SUM-EXPLAIN %s
 ; RUN: %{err} %t/x6/matmul_body.explain.json | FileCheck --check-prefix=SUM-EXPLAIN %s
-; RUN: %{opt} %s -o /dev/null -poseidon-tau=2.909958e-4 -poseidon-cache=%t/c7 -poseidon-explain=%t/x7 2>&1 | FileCheck --check-prefix=SHARE %s
+; RUN: %{opt} %s -o /dev/null -poseidon-tau=3.137970e-4 -poseidon-cache=%t/c7 -poseidon-explain=%t/x7 2>&1 | FileCheck --check-prefix=SHARE %s
 ; RUN: %{err} %t/x7/matmul_body.explain.json | FileCheck --check-prefix=SHARE-EXPLAIN %s
 ; RUN: mkdir %t/squares
 ; RUN: sed -e '/SumSens = /h' -e '/SumAbsGrad = /{p;s/SumAbsGrad/SumSqGrad/p;g;s/SumSens/SumSqSens/}' %S/Inputs/tau_one_meaning/matmul_body.fpprofile > %t/squares/matmul_body.fpprofile
@@ -43,21 +43,21 @@
 
 ; The site's modelled error sums its units; alone or jointly the same pair is
 ; selected. Just above the FP16 raise's own error the TCEC raise is taken.
-; SUM: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=2.628106e-14 selected cost=-1.051897e-01 accCost=4.434190e+00 rel=8.692653e-05{{$}}
+; SUM: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=3.685940e-14 selected cost=-9.355469e-01 accCost=4.244367e+00 rel=8.320530e-05{{$}}
 ; SUM: [poseidon] pin: matmul_body:M0=wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; SUM-EXPLAIN: site 8.692653e-05 product 8.692588e-05
+; SUM-EXPLAIN: site 8.320530e-05 product 8.320427e-05
 ; SHARE-NOT: M0=wmma
-; SHARE: [poseidon] preprocess_matmul_body: tau=2.909958e-04 {{.*}} rel=9.751496e-08{{$}}
+; SHARE: [poseidon] preprocess_matmul_body: tau=3.137970e-04 {{.*}} rel=9.719878e-08{{$}}
 ; SHARE: [poseidon] pin: matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; SHARE-EXPLAIN: site 9.751496e-08 product 9.686266e-08
+; SHARE-EXPLAIN: site 9.719878e-08 product 9.616654e-08
 
 ; With the squared sums SumSqGrad and SumSqSens (squares: those of SumAbsGrad
 ; and SumSens) a product's term is the square of its relative error and the
 ; site's error the root of the sum of the units' squares.
-; SQUARES: [poseidon] domain error matmul in=f16 acc=f32 p95_relErr=1.080034e-04 (sumcost={{[0-9.e+-]+}})
-; SQUARES: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=8.950759e-30 selected cost=-1.047433e-01 accCost=2.856921e-10 rel=7.483730e-08{{$}}
+; SQUARES: [poseidon] domain error matmul in=f16 acc=f32 p95_relErr=1.024177e-04 (sumcost={{[0-9.e+-]+}})
+; SQUARES: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=1.636886e-29 selected cost=-9.212612e-01 accCost=2.836289e-10 rel=7.456659e-08{{$}}
 ; SQUARES: [poseidon] pin: matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; SQUARES-EXPLAIN: site 7.483730e-08 product 7.383845e-08 precision 1.218625e-08 root-sum-of-squares 7.483730e-08{{$}}
+; SQUARES-EXPLAIN: site 7.456659e-08 product 7.246076e-08 precision 1.759584e-08 root-sum-of-squares 7.456659e-08{{$}}
 
 source_filename = "tcec_matmul.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
