@@ -53,7 +53,7 @@ using namespace llvm;
 
 namespace poseidon {
 
-static std::string mmaShapeSuffix(unsigned M, unsigned N, unsigned K) {
+std::string mmaShapeSuffix(unsigned M, unsigned N, unsigned K) {
   return ("m" + Twine(M) + "n" + Twine(N) + "k" + Twine(K)).str();
 }
 
@@ -1282,8 +1282,7 @@ std::string MatmulUnit::selectionText(size_t i) const {
 }
 
 std::string MatmulUnit::choiceText(size_t i) const {
-  return "matmul[" + std::to_string(matmul->id) + "] -> " +
-         matmulOptionLabel(candidates[i]) + " (#" + std::to_string(i) + ")";
+  return selectionText(i) + " (#" + std::to_string(i) + ")";
 }
 
 std::optional<double> MatmulUnit::targetScale() const {

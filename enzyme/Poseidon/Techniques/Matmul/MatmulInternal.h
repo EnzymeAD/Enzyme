@@ -44,6 +44,9 @@ inline const llvm::Instruction &anchorOf(const RecognizedMatmul &m) {
   return *m.footprint.front();
 }
 
+/// "m<M>n<N>k<K>", a tile as labels, cost rows and intrinsics spell it.
+std::string mmaShapeSuffix(unsigned M, unsigned N, unsigned K);
+
 /// The threads that execute one tensor-core operation of the in-kernel raise
 /// together.
 constexpr unsigned kWarpSize = 32;

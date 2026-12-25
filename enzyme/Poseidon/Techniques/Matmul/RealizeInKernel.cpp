@@ -115,8 +115,7 @@ static Intrinsic::ID resolveWmmaIntrinsic(const Twine &name) {
 // f16, f32, f64); a combination NVPTX has no intrinsic for is a fatal error.
 static Wmma declareWmma(Module *M, unsigned m, unsigned n, unsigned k,
                         StringRef operand, StringRef accumulator) {
-  const std::string shape =
-      ("m" + Twine(m) + "n" + Twine(n) + "k" + Twine(k)).str();
+  const std::string shape = mmaShapeSuffix(m, n, k);
   const std::string a = operand.str(), d = accumulator.str();
   // An F16 product names its C/D precision pair; the other operand types
   // imply theirs and name only themselves.

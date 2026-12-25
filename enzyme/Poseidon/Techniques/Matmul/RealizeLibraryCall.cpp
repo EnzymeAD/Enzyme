@@ -351,33 +351,31 @@ struct LaunchDesc : GemmBodyNote {
 };
 } // namespace
 
-// The entry points of runtime/gemm/LibraryCalls.def.
-static const char *libraryCallSymbol(Scheme s) {
-  switch (s) {
-#define POSEIDON_GEMM_ENTRY(Entry, Symbol)                                     \
-  case Scheme::Entry:                                                          \
-    return #Symbol;
-#define POSEIDON_GEMM_ENTRY_MODE(Entry, Symbol, Mode)                          \
-  POSEIDON_GEMM_ENTRY(Entry, Symbol)
-#include "runtime/gemm/LibraryCalls.def"
-  }
-  llvm_unreachable("unknown Scheme");
-}
+namespace {
+// An entry point of runtime/gemm/LibraryCalls.def.
+struct LibraryEntry {
+  const char *symbol;
+  // Whether it takes a last Mode parameter, the descriptor's modulus field.
+  bool hasMode;
+};
+} // namespace
 
-// Whether the entry takes a last Mode parameter, the descriptor's modulus
-// field.
-static bool libraryCallHasMode(Scheme s) {
+static LibraryEntry libraryEntry(Scheme s) {
   switch (s) {
 #define POSEIDON_GEMM_ENTRY(Entry, Symbol)                                     \
   case Scheme::Entry:                                                          \
-    return false;
+    return {#Symbol, false};
 #define POSEIDON_GEMM_ENTRY_MODE(Entry, Symbol, Mode)                          \
   case Scheme::Entry:                                                          \
-    return true;
+    return {#Symbol, true};
 #include "runtime/gemm/LibraryCalls.def"
   }
   llvm_unreachable("unknown Scheme");
 }
+static const char *libraryCallSymbol(Scheme s) {
+  return libraryEntry(s).symbol;
+}
+static bool libraryCallHasMode(Scheme s) { return libraryEntry(s).hasMode; }
 
 static FunctionCallee getLibraryCallee(Module &M, Scheme scheme) {
   LLVMContext &C = M.getContext();

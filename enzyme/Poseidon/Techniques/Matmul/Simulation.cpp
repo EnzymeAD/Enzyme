@@ -74,24 +74,24 @@ struct SplitOperand {
   int scale = 0;
   std::vector<float> hi, lo;
 
-  SplitOperand(const double *X, unsigned vectors, unsigned K, bool columns,
-               unsigned ld, double operandMin) {
+  SplitOperand(const double *X, size_t vectors, size_t K, bool columns,
+               double operandMin) {
     auto kept = [&](float h) {
       return std::fabs(h) < operandMin ? std::copysign(0.f, h) : h;
     };
     double maxAbs = 0.0;
-    for (unsigned i = 0; i < vectors * K; ++i)
+    for (size_t i = 0; i < vectors * K; ++i)
       maxAbs = std::max(maxAbs, std::fabs(X[i]));
     scale = tcecScaleExponent(maxAbs);
-    hi.resize((size_t)vectors * K);
-    lo.resize((size_t)vectors * K);
-    for (unsigned r = 0; r < vectors; ++r)
-      for (unsigned k = 0; k < K; ++k) {
-        double x = columns ? X[(size_t)k * ld + r] : X[(size_t)r * ld + k];
+    hi.resize(vectors * K);
+    lo.resize(vectors * K);
+    for (size_t r = 0; r < vectors; ++r)
+      for (size_t k = 0; k < K; ++k) {
+        double x = X[columns ? k * vectors + r : r * K + k];
         float v = (float)tcecScale(x, scale);
         float h = toHalf(v);
-        hi[(size_t)r * K + k] = kept(h);
-        lo[(size_t)r * K + k] = kept(toHalf((v - h) * 2048.f));
+        hi[r * K + k] = kept(h);
+        lo[r * K + k] = kept(toHalf((v - h) * 2048.f));
       }
   }
 };
@@ -99,8 +99,8 @@ struct SplitOperand {
 
 void simulateTcecDgemm(const double *A, const double *B, unsigned M, unsigned N,
                        unsigned K, double operandMin, double *C) {
-  const SplitOperand a(A, M, K, /*columns=*/false, K, operandMin);
-  const SplitOperand b(B, N, K, /*columns=*/true, N, operandMin);
+  const SplitOperand a(A, M, K, /*columns=*/false, operandMin);
+  const SplitOperand b(B, N, K, /*columns=*/true, operandMin);
   for (unsigned i = 0; i < M; ++i)
     for (unsigned j = 0; j < N; ++j) {
       const float *ah = &a.hi[(size_t)i * K], *al = &a.lo[(size_t)i * K];
