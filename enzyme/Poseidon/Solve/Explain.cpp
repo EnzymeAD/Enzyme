@@ -967,7 +967,7 @@ json::Object Explainer::toJSON() {
   putNum(scaleObj, "baseline_accuracy_cost", rec.baseline);
   putNum(scaleObj, "profiled_cost", rec.profiledCost);
   if (from.kappa) {
-    scaleObj["kappa"] = *from.kappa;
+    putNum(scaleObj, "kappa", *from.kappa);
     scaleObj["kappa_mark"] = kappaMarkName(from.kappaMark);
     scaleObj["kappa_factor"] = st.scaleFactor;
   }

@@ -15,10 +15,11 @@
 ; RUN: cp %t/kappa/*.fpprofile %t/nokappa/ && cp %t/kappa/*.fpprofile %t/diverged/ && cp %t/kappa/*.fpprofile %t/noise/
 ; RUN: sed -i -e "s/^Kappa = .*/Kappa = 0/" -e "s/^KappaMark = ok/KappaMark = below-noise/" %t/noise/matmul_body.fpprofile %t/noise/fms_body.fpprofile
 ; RUN: sed -i "/^Kappa/d" %t/nokappa/matmul_body.fpprofile %t/nokappa/fms_body.fpprofile
-; RUN: sed -i "s/^KappaMark = ok/KappaMark = diverged/" %t/diverged/matmul_body.fpprofile
+; RUN: sed -i -e "s/^Kappa = .*/Kappa = inf/" -e "s/^KappaMark = ok/KappaMark = diverged/" %t/diverged/matmul_body.fpprofile
 ; RUN: %{opt} -poseidon-profile-use=%t/kappa -poseidon-early-prune -poseidon-enable-precision=true -poseidon-precision-expansions=true -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false -poseidon-cache=%t/c1 2>&1 | FileCheck --check-prefix=KAPPA %s
 ; RUN: %{opt} -poseidon-profile-use=%t/nokappa -poseidon-early-prune -poseidon-enable-precision=true -poseidon-precision-expansions=true -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false -poseidon-cache=%t/c2 2>&1 | FileCheck --check-prefix=PLAIN %s
-; RUN: %{opt} -poseidon-profile-use=%t/diverged -poseidon-early-prune -poseidon-enable-precision=false -poseidon-cache=%t/c3 2>&1 | FileCheck --check-prefix=DIVERGED %s
+; RUN: %{opt} -poseidon-profile-use=%t/diverged -poseidon-early-prune -poseidon-enable-precision=false -poseidon-cache=%t/c3 -poseidon-explain=%t/ex 2>&1 | FileCheck --check-prefix=DIVERGED %s
+; RUN: %python -m json.tool %t/ex/matmul_body.explain.json | FileCheck --check-prefix=EXPLAINED %s
 ; RUN: %{opt} -poseidon-profile-use=%t/diverged -poseidon-early-prune -poseidon-enable-precision=false -poseidon-tau=1e-3 -poseidon-cache=%t/c5 2>&1 | FileCheck --check-prefix=DIVERGED %s
 ; RUN: %{opt} -poseidon-profile-use=%t/diverged -poseidon-early-prune -poseidon-enable-precision=false -poseidon-solve-jointly -poseidon-cache=%t/c6 2>&1 | FileCheck --check-prefix=DIVERGED %s
 ; RUN: %{opt} -poseidon-profile-use=%t/noise -poseidon-early-prune -poseidon-enable-precision=true -poseidon-precision-expansions=true -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false -poseidon-cache=%t/c4 > %t/noise.log 2>&1
@@ -59,9 +60,13 @@
 ; A site whose kappa run diverged is left as written under a budget, a target
 ; and a joint solve.
 ; DIVERGED: warning: {{.*}}Poseidon: the profiling runs of preprocess_matmul_body diverged under the smallest perturbation, so no candidate can be traded against its accuracy and the site is left as written{{$}}
-; DIVERGED: [poseidon] preprocess_matmul_body: measured condition number 1.000000e+03 (diverged), profiled sensitivity 4.903078e+04, error scale 1.000000e+00
+; DIVERGED: [poseidon] preprocess_matmul_body: measured condition number INF (diverged), profiled sensitivity 4.903078e+04, error scale 1.000000e+00
 ; DIVERGED-NOT: Applying solution for matmul
 ; DIVERGED: no rewrite applied for preprocess_matmul_body
+
+; The explanation has no number for it, only its mark.
+; EXPLAINED: "kappa_factor": 1,
+; EXPLAINED-NEXT: "kappa_mark": "diverged",
 
 source_filename = "tcec_matmul.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
