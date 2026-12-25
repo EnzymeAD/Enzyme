@@ -8,6 +8,7 @@
 
 #include "Canonicalize.h"
 
+#include "Core/FPCore.h"
 #include "Core/FPNode.h"
 #include "Enzyme/FunctionUtils.h"
 #include "Enzyme/Utils.h"
@@ -69,6 +70,13 @@ size_t requireSlot(const Instruction *I) {
   return *slot;
 }
 
+/// Whether the derivative of `I` is zero wherever it is defined. Enzyme has no
+/// rule for such a function: only its value may be marked active.
+static bool roundsToInteger(const Instruction &I) {
+  return is_contained({"ceil", "floor", "rint", "round", "trunc"},
+                      fpcoreName(I));
+}
+
 void setSlotMetadata(Function &F) {
   // A slot is the rank among optimizable instructions, which the
   // profile-generate and profile-use compiles share; the instrumentation shifts
@@ -76,7 +84,8 @@ void setSlotMetadata(Function &F) {
   size_t slotIdx = 0;
   for (Instruction &I : instructions(F)) {
     if (isOptimizable(I)) {
-      I.setMetadata("enzyme_active", MDNode::get(I.getContext(), {}));
+      I.setMetadata(roundsToInteger(I) ? "enzyme_active_val" : "enzyme_active",
+                    MDNode::get(I.getContext(), {}));
       I.setMetadata(
           kSlotMD,
           MDNode::get(I.getContext(),
