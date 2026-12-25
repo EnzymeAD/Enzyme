@@ -11,6 +11,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
@@ -21,20 +22,20 @@ using namespace llvm;
 
 namespace poseidon {
 
-// The blocks reached from the entry of `F` through the edges `Taken` admits,
-// each given by its branch and successor number.
-static BlockSet
-reached(const Function &F,
-        function_ref<bool(const Instruction &, unsigned)> Taken) {
+// On the terminator of a block that never ran. A branch weight of 0 does not
+// say so: the program can bring its own.
+static constexpr StringLiteral kUnexecuted = "poseidon.unexecuted";
+
+// The blocks reached from the entry of `F` through blocks `Runs` admits.
+static BlockSet reached(const Function &F,
+                        function_ref<bool(const BasicBlock &)> Runs) {
   BlockSet Found;
   SmallVector<const BasicBlock *, 16> Work{&F.getEntryBlock()};
   Found.insert(Work.front());
-  while (!Work.empty()) {
-    const Instruction &T = *Work.pop_back_val()->getTerminator();
-    for (unsigned i = 0, e = T.getNumSuccessors(); i != e; ++i)
-      if (Taken(T, i) && Found.insert(T.getSuccessor(i)).second)
-        Work.push_back(T.getSuccessor(i));
-  }
+  while (!Work.empty())
+    for (const BasicBlock *Next : successors(Work.pop_back_val()))
+      if (Runs(*Next) && Found.insert(Next).second)
+        Work.push_back(Next);
   return Found;
 }
 
@@ -44,9 +45,8 @@ void markUnexecuted(Function &F, BlockSet Never, const BlockSet &Ran,
     return;
   for (bool Grew = true; Grew;) {
     Grew = false;
-    const BlockSet Reached = reached(F, [&](const Instruction &T, unsigned i) {
-      return !Never.contains(T.getSuccessor(i));
-    });
+    const BlockSet Reached =
+        reached(F, [&](const BasicBlock &BB) { return !Never.contains(&BB); });
     for (const BasicBlock &BB : F) {
       if (BB.isEntryBlock() || Ran.contains(&BB) || Never.contains(&BB))
         continue;
@@ -60,6 +60,8 @@ void markUnexecuted(Function &F, BlockSet Never, const BlockSet &Ran,
 
   for (BasicBlock &BB : F) {
     Instruction &T = *BB.getTerminator();
+    if (Never.contains(&BB))
+      T.setMetadata(kUnexecuted, MDNode::get(F.getContext(), {}));
     const unsigned N = T.getNumSuccessors();
     if (N < 2 ||
         isa<InvokeInst, IndirectBrInst, CallBrInst, CatchSwitchInst>(T))
@@ -95,15 +97,19 @@ void shareEntryCount(Function &F) {
 }
 
 BlockSet unexecutedBlocks(const Function &F) {
-  const BlockSet Reached = reached(F, [](const Instruction &T, unsigned i) {
-    SmallVector<uint32_t, 4> Weights;
-    return !extractBranchWeights(T, Weights) || Weights[i] != 0;
+  const BlockSet Reached = reached(F, [](const BasicBlock &BB) {
+    return !BB.getTerminator()->hasMetadata(kUnexecuted);
   });
   BlockSet Never;
   for (const BasicBlock &BB : F)
     if (!Reached.contains(&BB))
       Never.insert(&BB);
   return Never;
+}
+
+void forgetUnexecuted(Function &F) {
+  for (BasicBlock &BB : F)
+    BB.getTerminator()->setMetadata(kUnexecuted, nullptr);
 }
 
 } // namespace poseidon

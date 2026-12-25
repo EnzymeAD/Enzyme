@@ -45,12 +45,13 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
   double Most = 0.0;
   for (BasicBlock &BB : F)
     for (Instruction &I : BB)
-      if (std::optional<size_t> Slot = slotOf(&I))
-        if (auto It = P.map.find(*Slot); It != P.map.end()) {
-          double &Count = Runs[&BB];
+      if (std::optional<size_t> Slot = slotOf(&I)) {
+        // The profile has no record of an instruction that never ran.
+        double &Count = Runs[&BB];
+        if (auto It = P.map.find(*Slot); It != P.map.end())
           Count = std::max(Count, (double)It->second.exec);
-          Most = std::max(Most, Count);
-        }
+        Most = std::max(Most, Count);
+      }
 
   DominatorTree DT(F);
   PostDominatorTree PDT(F);

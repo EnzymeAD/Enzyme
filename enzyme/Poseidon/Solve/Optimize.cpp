@@ -499,6 +499,7 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
     for (const Technique *T : techniques())
       T->siteApplied(S, At);
 
+  forgetUnexecuted(F);
   // The emitted site is cleaned up without the target, which versions a loop
   // on a loop-invariant condition: that keeps a comparison of an operand left
   // in FP64 out of the loop of a rewrite to FP32, where the target's pipeline
