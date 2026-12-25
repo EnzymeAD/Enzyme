@@ -199,8 +199,12 @@ Error applyLibraryCall(Session &S, const RecognizedMatmul &m,
                          "kernel's launch takes one; leave out "
                          "-poseidon-matmul-library-calls for this body");
   M.GemmBodies[F] = {note, v};
-  if (!note.standalone)
+  if (!note.standalone) {
     fissionGemmForLibraryCall(S.Opts, *F, m, note);
+    // The body reads the product from C, which it only wrote.
+    F->removeFnAttr(Attribute::Memory);
+    F->removeParamAttr(note.cParam, Attribute::WriteOnly);
+  }
   return Error::success();
 }
 

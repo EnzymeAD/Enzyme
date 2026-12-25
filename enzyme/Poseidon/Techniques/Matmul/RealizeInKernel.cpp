@@ -1030,6 +1030,12 @@ void materializeInKernel(const RecognizedMatmul &m, const MatmulCandidate &t) {
   emitMmaChain(C, bodyB, K, barrier);
   auto [readback, raiseEnd] = emitStoreAndReadback(C, K, barrier);
   replaceLoopResult(h, loopLatch, raiseEnd, readback);
+
+  // The raise synchronizes the block through scratch in shared memory.
+  Function &F = *preheader->getParent();
+  F.removeFnAttr(Attribute::NoSync);
+  F.removeFnAttr(Attribute::Memory);
+  F.setConvergent();
 }
 
 } // namespace poseidon

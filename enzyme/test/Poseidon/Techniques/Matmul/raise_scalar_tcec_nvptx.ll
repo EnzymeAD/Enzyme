@@ -28,6 +28,7 @@
 ; CHECK-NEXT: tcec n=2 wmma m16n16k16 f16/f32: {{.*}}cost=-3.866624e+06
 ; CHECK-NEXT: tcec n=3 wmma m16n16k16 f16/f32: {{.*}}cost=-3.801088e+06
 ; CHECK: Applying solution for matmul[0] -> tcec n=3 wmma m16n16k16 f16/f32 (#2)
+; CHECK: ; Function Attrs: alwaysinline convergent mustprogress nofree norecurse nounwind{{$}}
 ; CHECK-LABEL: define {{.*}} @preprocess_matmul_body(
 ; The fill stores each operand as three f16 slices.
 ; CHECK-DAG: [[A0P:%[0-9]+]] = getelementptr {{.*}}@__poseidon_tcec_preprocess_matmul_body_a0_f16_16x16 to ptr)
