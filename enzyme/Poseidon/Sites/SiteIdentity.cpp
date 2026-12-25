@@ -21,7 +21,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/Regex.h"
 
 #include <cstdlib>
 
@@ -45,16 +44,28 @@ const Function *siteOriginOf(const SiteRecords &T, const Function &clone) {
 
 /// Whether the Itanium mangling of `symbol` says it names an entity of internal
 /// linkage, or one local to such an entity, by either of the two forms the ABI
-/// gives it: an 'L' before an unscoped or local name (`_ZL4stepPdi`, and
-/// `Z...L` inside a mangled template argument), or the anonymous namespace
-/// `_GLOBAL__N_`. The linkage cannot be read instead: a device compile without
-/// -fgpu-rdc gives a static or anonymous-namespace kernel external linkage
-/// under its own name, since the host runtime looks a kernel up by name. Nor
-/// can the demangler: ItaniumPartialDemangler consumes the 'L' and keeps no
-/// node for it.
+/// gives it: an 'L' before the last part of a name (`_ZL4stepPdi`,
+/// `_ZN2nsL4stepEPdi`, and `Z...L` inside a mangled template argument), or the
+/// anonymous namespace `_GLOBAL__N_`. The linkage cannot be read instead: a
+/// device compile without -fgpu-rdc gives a static or anonymous-namespace
+/// kernel external linkage under its own name, since the host runtime looks a
+/// kernel up by name. Nor can the demangler: ItaniumPartialDemangler consumes
+/// the 'L' and keeps no node for it.
 static bool mangledAsInternal(StringRef symbol) {
-  static const Regex internal("(^_Z|Z)L[0-9]|_GLOBAL__N_");
-  return symbol.starts_with("_Z") && internal.match(symbol);
+  if (!symbol.starts_with("_Z"))
+    return false;
+  if (symbol.contains("_GLOBAL__N_"))
+    return true;
+  for (size_t at = symbol.find('Z'); at != StringRef::npos;
+       at = symbol.find('Z', at + 1)) {
+    StringRef name = symbol.drop_front(at + 1);
+    if (name.consume_front("N"))
+      for (size_t length; !name.consumeInteger(10, length);)
+        name = name.drop_front(std::min(length, name.size()));
+    if (name.consume_front("L") && !name.empty() && isDigit(name.front()))
+      return true;
+  }
+  return false;
 }
 
 std::string functionIdentity(const Function &F, StringRef name) {

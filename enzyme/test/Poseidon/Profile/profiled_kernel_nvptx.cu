@@ -61,6 +61,13 @@ __attribute__((poseidon_optimize)) __global__ void scale(double *x, int n) {
 }
 } // namespace
 
+namespace ns {
+__attribute__((poseidon_optimize)) __attribute__((used)) static __global__ void
+half(double *x, int n) {
+  x[n] = x[n] * 0.5 - x[n];
+}
+} // namespace ns
+
 __attribute__((poseidon_optimize)) __global__ void shared(double *x, int n) {
   x[n] = x[n] * 0.5 + x[n];
 }
@@ -149,10 +156,12 @@ __attribute__((poseidon_optimize)) __global__ void norm2(const double *a,
 // BOUNDS-DAG: attributes #[[BND]] = {{{.*}}"nvvm.maxntid"="256"
 // LOCAL-DAG: c"_ZL4stepPdi~[[STEP:[0-9a-f]+]]\00"
 // LOCAL-DAG: c"_ZN12_GLOBAL__N_15scaleEPdi~[[SCALE:[0-9a-f]+]]\00"
+// LOCAL-DAG: c"_ZN2nsL4halfEPdi~[[HALF:[0-9a-f]+]]\00"
 // LOCAL-DAG: c"_Z6sharedPdi\00"
 // LOCAL: target triple
 // LOCAL-DAG: c"_ZL4stepPdi~[[STEP]]\00"
 // LOCAL-DAG: c"_ZN12_GLOBAL__N_15scaleEPdi~[[SCALE]]\00"
+// LOCAL-DAG: c"_ZN2nsL4halfEPdi~[[HALF]]\00"
 // LOCAL-DAG: c"_Z6sharedPdi\00"
 // VIEW-DAG: [poseidon] _Z10param_viewPdPKdii: site {{[0-9]+}}, 2 shadow buffer(s), output(s) 0{{$}}
 // VIEW-DAG: [poseidon] _ZL10CuKernel1DIZ12capture_viewiiPKdPdEUliE_EviT_: site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1[+0]{{$}}
