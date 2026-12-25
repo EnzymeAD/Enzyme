@@ -145,33 +145,33 @@
 define double @test_maxnum_zero(double %x) {
 entry:
   %cmp = fcmp ogt double %x, 0.0
-  %result = select i1 %cmp, double %x, double 0.0
+  %result = select nnan nsz i1 %cmp, double %x, double 0.0
   ret double %result
 }
 define double @test_maxnum_zero_reversed(double %x) {
 entry:
   %cmp = fcmp olt double %x, 0.0
-  %result = select i1 %cmp, double 0.0, double %x
+  %result = select nnan nsz i1 %cmp, double 0.0, double %x
   ret double %result
 }
 define double @test_maxnum_general(double %x, double %y) {
 entry:
   %cmp = fcmp ogt double %x, %y
-  %result = select i1 %cmp, double %x, double %y
+  %result = select nnan nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_minnum_general(double %x, double %y) {
 entry:
   %cmp = fcmp olt double %x, %y
-  %result = select i1 %cmp, double %x, double %y
+  %result = select nnan nsz i1 %cmp, double %x, double %y
   ret double %result
 }
 define double @test_combined(double %x, double %y, double %z) {
 entry:
   %cmp1 = fcmp ogt double %x, 0.0
-  %max_x = select i1 %cmp1, double %x, double 0.0
+  %max_x = select nnan nsz i1 %cmp1, double %x, double 0.0
   %cmp2 = fcmp olt double %max_x, %y
-  %min_xy = select i1 %cmp2, double %max_x, double %y
+  %min_xy = select nnan nsz i1 %cmp2, double %max_x, double %y
   %result = fadd fast double %min_xy, %z
   ret double %result
 }

@@ -169,6 +169,17 @@ static void fuseMulAdd(BinaryOperator *I, Value *X, Value *Y, Value *Z,
   I->eraseFromParent();
 }
 
+/// Whether maxnum or minnum may replace `Select`, which picks the larger or the
+/// smaller operand of `Cmp`. The intrinsic drops a NaN operand and may return
+/// either of two zeros; the select returns its false value for both, which is
+/// the same only for a bound that is neither or under the fast-math flags.
+static bool isMinMaxNum(const SelectInst &Select, const FCmpInst &Cmp) {
+  const auto *Bound = dyn_cast<ConstantFP>(Select.getFalseValue());
+  return (Cmp.hasNoNaNs() || Select.hasNoNaNs() ||
+          (Bound && !Bound->isNaN())) &&
+         (Select.hasNoSignedZeros() || (Bound && !Bound->isZero()));
+}
+
 /// fmul+fadd and fmul+fsub where contraction is allowed become fmuladd, and an
 /// fcmp+select that picks the larger or the smaller operand becomes
 /// maxnum/minnum.
@@ -206,7 +217,8 @@ static void preprocess(Function *F) {
       Value *FalseVal = Select->getFalseValue();
       CmpPredicate Pred;
       Value *CmpLHS, *CmpRHS;
-      if (!match(Cond, m_FCmp(Pred, m_Value(CmpLHS), m_Value(CmpRHS))))
+      if (!match(Cond, m_FCmp(Pred, m_Value(CmpLHS), m_Value(CmpRHS))) ||
+          !isMinMaxNum(*Select, *cast<FCmpInst>(Cond)))
         continue;
       IRBuilder<> B(Select);
       Value *Result = nullptr;
