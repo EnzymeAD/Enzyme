@@ -21,7 +21,8 @@
 // IR-NOT: call
 // IR: ret void
 // IR: define {{.*}} @int_join(
-// IR: call double @__poseidon_pair_join_integer(float
+// The operands of the addition are swapped, as Reassociate may leave them.
+// IR: call double @__poseidon_pair_join_integer(float %hi, float %lo)
 
 // OUT: narrow 0, widen 0, split 0, join 0 differ
 // OUT-NEXT: 0x0p+0: 0x0p+0 0x0p+0 (0x0p+0, 0x0p+0) 0x0p+0
@@ -68,9 +69,9 @@ define void @f64_split(double %v, ptr %p) {
 }
 
 define double @f64_join(float %hi, float %lo) {
-  %wide.hi = fpext float %hi to double
+  %wide.hi = fpext float %hi to double, !poseidon.pair.high !0
   %wide.lo = fpext float %lo to double
-  %r = fadd double %wide.hi, %wide.lo, !poseidon.pair.join !0
+  %r = fadd double %wide.lo, %wide.hi, !poseidon.pair.join !0
   ret double %r
 }
 

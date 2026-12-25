@@ -36,6 +36,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 
@@ -132,6 +133,9 @@ static Ops ops(IRBuilder<> &B) { return Ops(IRArith{B}); }
 // The metadata on the FP64 restore of a pair, which a Dekker split recovers
 // exactly.
 static constexpr StringLiteral kPairJoin = "poseidon.pair.join";
+// The metadata on the widened high component such a restore adds: passes may
+// swap the operands of an addition.
+static constexpr StringLiteral kPairHigh = "poseidon.pair.high";
 
 // Only the component counts whose routines are transcribed exist.
 static void checkComponents(unsigned n) {
@@ -198,8 +202,12 @@ Value *emitExpansionToFP(IRBuilder<> &B, const ExpansionValue &v,
   if (v.n() != 2)
     return joined;
   // foldExpansionRoundtrip folds only tagged restores.
-  if (auto *I = dyn_cast<Instruction>(joined))
-    I->setMetadata(kPairJoin, MDNode::get(I->getContext(), {}));
+  if (auto *I = dyn_cast<Instruction>(joined)) {
+    MDNode *Tag = MDNode::get(I->getContext(), {});
+    I->setMetadata(kPairJoin, Tag);
+    if (auto *High = dyn_cast<Instruction>(I->getOperand(0)))
+      High->setMetadata(kPairHigh, Tag);
+  }
   return joined;
 }
 
@@ -262,7 +270,11 @@ bool isExpansionJoin(const Instruction &I, Value *&Hi, Value *&Lo) {
     return false;
   auto *WideHi = dyn_cast<FPExtInst>(I.getOperand(0));
   auto *WideLo = dyn_cast<FPExtInst>(I.getOperand(1));
-  if (!WideHi || !WideLo || WideHi == WideLo)
+  if (!WideHi || !WideLo)
+    return false;
+  if (!WideHi->getMetadata(kPairHigh))
+    std::swap(WideHi, WideLo);
+  if (!WideHi->getMetadata(kPairHigh) || WideLo->getMetadata(kPairHigh))
     return false;
   Hi = WideHi->getOperand(0);
   Lo = WideLo->getOperand(0);
