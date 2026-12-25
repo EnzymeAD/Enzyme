@@ -54,7 +54,8 @@
 // writes, two device pointers a constant distance apart share one shadow, and
 // an object holding pointers is passed as a constant.
 // On NVPTX, an object the call writes is seeded only if something after the
-// call (or the call again) may read it (SEEDS); the address of an empty
+// call (or the call again) may read it, and one of several such objects only in
+// a run that seeds it (SEEDS); the address of an empty
 // functor, poison when lowered, is passed as a constant (FUNCTOR).
 // Each scalar an output holds gets a seed of its own type, and no two the same,
 // so that no sum of the outputs cancels a value (TYPES).
@@ -135,8 +136,8 @@ GLOBAL void k_region(const double *u, mixed *r) {
 
 // A struct the call fills and copies out, whole and in part.
 // TYPES-LABEL: define {{.*}} @_Z6k_copyPKdP5mixedPf(
-// TYPES: call void @llvm.memcpy{{.*}} @[[COPY]], i64 32,
-// TYPES: store i32 {{-?[1-9][0-9]*}}, ptr
+// TYPES: select i1 {{.*}}, ptr addrspace(1) @{{poseidon.unseeded[.0-9]*}}, ptr addrspace(1) @[[COPY]]
+// TYPES: select i1 {{.*}}, i32 0, i32 {{-?[1-9][0-9]*}}
 GLOBAL void k_copy(const double *u, mixed *r, float *f) {
   __poseidon_optimize<void>((void *)copy, u + THREAD_X, r + THREAD_X,
                             f + THREAD_X);
@@ -402,7 +403,7 @@ DEVICE void scan(const double *x, double *y, int n) {
 DEVICE __attribute__((noinline)) double chain(const double *x, int n) {
   return n > 0 ? x[0] + chain(x + 1, n - 1) : 0.0;
 }
-DEVICE void climb(const double *x, double *y) { *y = 2.0 * chain(x, 3); }
+DEVICE void climb(const double *x, double *y, int n) { *y = 2.0 * chain(x, n); }
 
 GLOBAL void k_refused(const double *x, double *y, int n) {
   int i = THREAD_X;
@@ -412,7 +413,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
   __poseidon_optimize<void>((void *)leak, x + 8 * i, &s);
   y[i + 1] = s;
   __poseidon_optimize<void>((void *)scan, x + 8 * i, y + 8 * i, n);
-  __poseidon_optimize<void>((void *)climb, x + 8 * i, &s);
+  __poseidon_optimize<void>((void *)climb, x + 8 * i, &s, n);
   y[i + 2] = s;
 }
 #endif
@@ -427,9 +428,9 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // REFUSED-DAG: per_call_device.cu:[[@LINE-20]]:13: error: Poseidon: sum(double const*, double*, int) at call 0 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call indexes with a value that is not a constant; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
 // REFUSED-DAG: per_call_device.cu:[[@LINE-21]]:13: error: Poseidon: leak(double const*, double*) at call 1 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to sink(double const*), whose body the pass cannot see; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
 // REFUSED-DAG: per_call_device.cu:[[@LINE-22]]:13: error: Poseidon: scan(double const*, double*, int) at call 2 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call indexes with a value that is not a constant; argument 2 is a pointer the call indexes with a value that is not a constant; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
-// REFUSED-DAG: per_call_device.cu:[[@LINE-23]]:13: error: Poseidon: climb(double const*, double*) at call 3 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to chain(double const*, int), which passes it on to itself at another offset; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
-// REFUSED-GEN: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
-// REFUSED-USE: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
+// REFUSED-DAG: per_call_device.cu:[[@LINE-23]]:13: error: Poseidon: climb(double const*, double*, int) at call 3 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to chain(double const*, int), which passes it on to itself at another offset; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
+// REFUSED-GEN: {{^}}1 warning and 4 errors generated when compiling for {{.+}}.{{$}}
+// REFUSED-USE: {{^}}1 warning and 4 errors generated when compiling for {{.+}}.{{$}}
 // USE-NOT: {{qf|body|lean}}({{.*}}) at call 0 in {{.*}} cannot be a Poseidon site
 // USE-DAG: per_call_device.cu:[[@LINE-125]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z7k_inoutPKdPdi.0.fpprofile:
 // USE-DAG: per_call_device.cu:[[@LINE-119]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z5k_outPKdPdi.0.fpprofile:
@@ -1130,10 +1131,12 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 
 // SEED-DAG: [poseidon] both(double const*, double*, double*) at call 0 in k(double*, int): 3 shadow object(s), output(s) 2, not read after the call: 1
 // SEED-DAG: [poseidon] step(double*, double*) at call 1 in k(double*, int): 2 shadow object(s), output(s) 0 1
-// The seeds of t, s and y, and no other.
+// The seeds of t, s and y, and no other; those of step, which has two outputs,
+// only in a run that seeds the output.
 // SEED-IR-LABEL: define {{.*}} @_Z1kPdi(
-// SEED-IR-COUNT-3: store i64 {{-?[1-9][0-9]*}}
-// SEED-IR-NOT: store i64 {{-?[1-9][0-9]*}}
+// SEED-IR: store i64 {{-?[1-9][0-9]*}}
+// SEED-IR-COUNT-2: select i1 %{{[0-9]+}}, i64 0, i64 {{-?[1-9][0-9]*}}
+// SEED-IR-NOT: i64 {{-?[1-9][0-9]*}}, ptr
 // SEED-IR: {{^}}}
 // SEED-SHADOW-LABEL: define {{.*}} @_Z1kPdi(
 // SEED-SHADOW-SAME: ptr {{.*}}%[[X:[0-9]+]], i32
@@ -1156,8 +1159,14 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // SEED-BOTH: {{^}}}
 // SEED-STEP: %[[SV:[0-9]+]] = load double, ptr %[[X]],
 // SEED-STEP-NEXT: store double %[[SV]], ptr %[[S]],
-// SEED-STEP: store i64 {{-?[1-9][0-9]*}}, ptr %[[DS]],
-// SEED-STEP-NEXT: store i64 {{-?[1-9][0-9]*}}, ptr %[[DY]],
+// SEED-STEP: %[[S0:[0-9]+]] = tail call i32 @__poseidon_device_seeds_output(i32 0)
+// SEED-STEP-NEXT: %[[U0:[0-9]+]] = icmp eq i32 %[[S0]], 0
+// SEED-STEP-NEXT: %[[V0:[0-9]+]] = select i1 %[[U0]], i64 0, i64 {{-?[1-9][0-9]*}}
+// SEED-STEP-NEXT: store i64 %[[V0]], ptr %[[DS]],
+// SEED-STEP-NEXT: %[[S1:[0-9]+]] = tail call i32 @__poseidon_device_seeds_output(i32 1)
+// SEED-STEP-NEXT: %[[U1:[0-9]+]] = icmp eq i32 %[[S1]], 0
+// SEED-STEP-NEXT: %[[V1:[0-9]+]] = select i1 %[[U1]], i64 0, i64 {{-?[1-9][0-9]*}}
+// SEED-STEP-NEXT: store i64 %[[V1]], ptr %[[DY]],
 // SEED-STEP-NEXT: call {{.*}} @diffe{{.*}}_Z4stepPdS_.poseidon._Z1kPdi.1(ptr %[[S]], ptr %[[DS]], ptr %[[Y]], ptr %[[DY]])
 // SEED-STEP-NOT: load {{.*}}, ptr %[[S]],
 // SEED-STEP: %[[YV:[0-9]+]] = load double, ptr %[[Y]],

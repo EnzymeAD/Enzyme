@@ -132,6 +132,8 @@ struct GPUProfileSlot {
   // squares.
   double sumSqGrad;
   double sumSqSens;
+  // The part of sumSqSens from values below the normal range of a float.
+  double sumSqSensSubnormal;
   uint64_t exec;
   uint32_t numOperands;
 };
@@ -187,6 +189,8 @@ struct DeviceProfileTable {
   // the metric: the probes record nothing and the tables above are null. Zero
   // in an unbound table, so a probe there still reports it.
   int metricOnly;
+  // One plus the number of the output this run seeds alone; 0 seeds them all.
+  int seededOutput;
 };
 
 #endif // POSEIDON_RUNTIME_PROFILE_DEVICE_PROFILER_H

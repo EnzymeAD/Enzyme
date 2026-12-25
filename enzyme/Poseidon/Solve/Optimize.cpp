@@ -10,6 +10,7 @@
 
 #include "Core/Session.h"
 #include "Core/Technique.h"
+#include "Core/Unexecuted.h"
 #include "Explain.h"
 #include "Model/CostModel.h"
 #include "Pins.h"
@@ -74,13 +75,15 @@ resolveErrorSum(const Options &O, const SiteProfileData &P, const Function &F) {
     return ErrorSum::Signed;
   if (O.Model.ErrorSum == "absolute")
     return ErrorSum::Absolute;
-  assert(O.Model.ErrorSum == "squares" && "validateOptions checked the value");
+  assert((O.Model.ErrorSum == "squares" || O.Model.ErrorSum == "relative") &&
+         "validateOptions checked the value");
   if (!squares && !P.map.empty())
-    return userError(F,
-                     "-poseidon-error-sum=squares sums squared errors, which "
-                     "needs the SumSqGrad and SumSqSens lines " +
-                         P.path + " does not have; re-run profile generation");
-  return ErrorSum::Squares;
+    return userError(F, "-poseidon-error-sum=" + O.Model.ErrorSum +
+                            " sums squared errors, which needs the SumSqGrad "
+                            "and SumSqSens lines " +
+                            P.path +
+                            " does not have; re-run profile generation");
+  return O.Model.ErrorSum == "squares" ? ErrorSum::Squares : ErrorSum::Relative;
 }
 
 // Reads the site's profile, checked against the canonical form its slots were
@@ -118,9 +121,15 @@ static Error readSiteProfile(Session &S, Function &F, SiteProfileData &P) {
   if (P.map.empty())
     diagnose(F, "the profile " + P.path + " records no operation of the site",
              DS_Warning);
-  if (!O.Profiling.OutputProfiles.empty())
-    if (Error E = mergeOutputProfiles(P.map, O.Profiling.OutputProfiles,
-                                      siteProfileFile(S.get<SiteRecords>(), F),
+  P.outputPaths = outputProfilePaths(P.path, P.header);
+  const bool named = !O.Profiling.OutputProfiles.empty();
+  if (named) {
+    P.outputPaths.clear();
+    for (const std::string &dir : O.Profiling.OutputProfiles)
+      P.outputPaths.push_back(siteProfilePath(S, F, dir));
+  }
+  if (!P.outputPaths.empty())
+    if (Error E = mergeOutputProfiles(P.map, P.outputPaths, /*seeded=*/!named,
                                       canonicalHash, F, O.Diagnostics.Print))
       return E;
   // Before anything reads a gradient: the floor is written back into the
@@ -128,7 +137,7 @@ static Error readSiteProfile(Session &S, Function &F, SiteProfileData &P) {
   applySensitivityFloor(P.map, F.getName(), O.Diagnostics.Print);
   // Per-output accounting weighs each output on its own scale and takes no
   // condition number.
-  if (O.Profiling.OutputProfiles.empty())
+  if (P.outputPaths.empty())
     if (Error E = requireMeasuredKappa(P.header, P.path, F))
       return E;
   if (O.Diagnostics.Print && P.header.launchCount > 0) {
@@ -159,13 +168,15 @@ static Error putOnApplicationScale(Session &S, Function &F,
   for (const auto &kv : profileMap)
     siteSumSens += second ? kv.second.sumSqSens : kv.second.sumSens;
   // Per-output weights are already divided by each output's own total.
-  if (!O.Profiling.OutputProfiles.empty()) {
+  if (!P.outputPaths.empty()) {
     if (profileHeader.kappa)
       return userError(
           F, Twine("the profile of ") + F.getName() +
                  " carries a measured condition number, which scales one "
-                 "site-wide error and so cannot be combined with "
-                 "-poseidon-output-profiles; leave out one or the other");
+                 "site-wide error and so cannot be combined with the profiles "
+                 "of single outputs in " +
+                 sys::path::parent_path(P.outputPaths.front()) +
+                 "; leave out one or the other");
     siteSumSens = 1.0;
   }
 
@@ -337,6 +348,7 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   st.errorSum = *errorSum;
   SolvedFrom &from = st.get<SolvedFrom>();
   from.profilePath = profile.path;
+  from.outputPaths = profile.outputPaths;
   from.canonicalHash = profile.canonicalHash;
   bool recognized = false;
   for (const Technique *T : techniques())
@@ -368,13 +380,19 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   else
     from.trafficCost = trafficCost(*from.streamPrices, profile.header.traffic);
 
-  buildSubgraphs(O, profile.map, st);
+  from.blockRuns = blockRuns(F, profile);
+  SmallVector<Subgraph, 0> lone = buildSubgraphs(O, profile.map, st);
 
   if (Error E = attachProfile(O, profile.map, st.errorSum, st, st.subgraphs))
     return std::move(E);
   shapeSubgraphs(O, F, st.subgraphs);
+  if (O.Solver.WholeSitePrices && !st.subgraphs.empty()) {
+    if (Error E = attachProfile(O, profile.map, st.errorSum, st, lone))
+      return std::move(E);
+    st.subgraphs.append(lone.begin(), lone.end());
+  }
   for (Subgraph &subgraph : st.subgraphs)
-    subgraph.moment = st.moment();
+    subgraph.errorSum = st.errorSum;
 
   if (st.subgraphs.empty() && !recognized)
     return false;
@@ -436,7 +454,7 @@ SmallVector<SolutionStep> stepsToApply(ArrayRef<SolutionStep> steps) {
 // Materializes the steps of `steps` that stepsToApply keeps, which it
 // returns.
 static Expected<SmallVector<SolutionStep>>
-applySolution(const Options &O, ArrayRef<SolutionStep> steps) {
+applySolution(const Options &O, SiteImage &At, ArrayRef<SolutionStep> steps) {
   SmallVector<SolutionStep> applied = stepsToApply(steps);
   if (steps.empty())
     return applied;
@@ -456,9 +474,9 @@ applySolution(const Options &O, ArrayRef<SolutionStep> steps) {
       continue;
     }
     ++next;
-    if (Error E = unit.materialize(step.candidateIndex))
-      return std::move(E);
   }
+  if (Error E = applySteps(At, applied))
+    return std::move(E);
   return applied;
 }
 
@@ -467,7 +485,8 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
                                           SiteState &st,
                                           ArrayRef<SolutionStep> steps) {
   const Options &O = S.Opts;
-  Expected<SmallVector<SolutionStep>> applied = applySolution(O, steps);
+  SiteImage At(st);
+  Expected<SmallVector<SolutionStep>> applied = applySolution(O, At, steps);
   if (!applied)
     return applied.takeError();
   const bool changed = !steps.empty();
@@ -476,21 +495,9 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
   if (O.Diagnostics.Print)
     llvm::errs() << "[poseidon] Finished optimizing " << F.getName() << '\n';
 
-  if (changed) {
-    // Intermediate operations cannot be erased safely.
-    SetVector<Instruction *> replaced;
-    for (const Subgraph &subgraph : st.subgraphs)
-      if (subgraph.outputsRewritten == subgraph.outputs.size())
-        replaced.insert(subgraph.operations.begin(), subgraph.operations.end());
-    SmallVector<Instruction *, 8> sorted;
-    topoSort(replaced, sorted);
-    // One that another subgraph reads is still used, and stays.
-    for (Instruction *I : reverse(sorted))
-      if (I->use_empty())
-        I->eraseFromParent();
+  if (changed)
     for (const Technique *T : techniques())
-      T->siteApplied(S, F);
-  }
+      T->siteApplied(S, At);
 
   // The emitted site is cleaned up without the target, which versions a loop
   // on a loop-invariant condition: that keeps a comparison of an operand left
@@ -508,6 +515,7 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
     F.removeFnAttr(Attribute::NoInline);
     F.removeFnAttr(Attribute::OptimizeNone);
     F.addFnAttr(Attribute::AlwaysInline);
+    shareEntryCount(F);
   }
 
   if (O.Diagnostics.Print) {

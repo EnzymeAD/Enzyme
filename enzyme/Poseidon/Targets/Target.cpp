@@ -151,10 +151,12 @@ const Target &hostTarget() {
 }
 
 const ProbeABI &hostProbes() {
-  static const ProbeABI P{"__poseidon_log_value", "__poseidon_log_grad",
-                          "__poseidon_perturb",   "__poseidon_perturbf",
-                          /*BlockDims=*/"",
-                          /*PublishStatic=*/"",   "__poseidon_register_static"};
+  static const ProbeABI P{
+      "__poseidon_log_value",   "__poseidon_log_grad",
+      "__poseidon_perturb",     "__poseidon_perturbf",
+      /*BlockDims=*/"",
+      /*PublishStatic=*/"",     "__poseidon_register_static",
+      "__poseidon_seeds_output"};
   return P;
 }
 
@@ -166,6 +168,7 @@ const ProbeABI &deviceProbes() {
                           "__poseidon_device_log_block_dims",
                           "__poseidon_device_publish_static",
                           /*RegisterStatic=*/"",
+                          "__poseidon_device_seeds_output",
                           "__poseidon_device_overlapping_arguments",
                           "__poseidon_device_log_access"};
   return P;

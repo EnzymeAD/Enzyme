@@ -25,7 +25,9 @@
 // gradients or the sum of their magnitudes, both in the first moment, or the
 // sum of their squares in the second. Without it the profile decides: the
 // squares when it records them, else the magnitudes, which every profile
-// records.
+// records. "relative" is the second moment priced to first order instead of
+// by sampling: a precision candidate's every rounding is relative to the
+// value it rounds and weighted by that value's summed (gradient x value)^2.
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,13 +45,15 @@ namespace poseidon {
 enum class ErrorMoment { First, Second };
 
 /// How an operation's rounding errors are summed over its executions: weighted
-/// by the signed sum of its gradients, by the sum of their magnitudes, or
-/// squared and weighted by the sum of their squares.
-enum class ErrorSum { Signed, Absolute, Squares };
+/// by the signed sum of its gradients, by the sum of their magnitudes,
+/// squared and weighted by the sum of their squares, or as relative roundings
+/// weighted by the sum of the squared sensitivities of the values they round.
+enum class ErrorSum { Signed, Absolute, Squares, Relative };
 
 /// The moment the sum `s` is in.
 inline ErrorMoment momentOf(ErrorSum s) {
-  return s == ErrorSum::Squares ? ErrorMoment::Second : ErrorMoment::First;
+  return s == ErrorSum::Squares || s == ErrorSum::Relative ? ErrorMoment::Second
+                                                           : ErrorMoment::First;
 }
 
 /// The value of -poseidon-error-sum that names `s`.
@@ -61,6 +65,8 @@ inline const char *errorSumName(ErrorSum s) {
     return "absolute";
   case ErrorSum::Squares:
     return "squares";
+  case ErrorSum::Relative:
+    return "relative";
   }
   llvm_unreachable("every error sum has a name");
 }

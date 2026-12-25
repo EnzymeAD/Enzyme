@@ -64,6 +64,8 @@ struct ProbeABI {
   /// A site's static profile header: published by the site's kernel on the
   /// device, registered by a constructor on the host.
   llvm::StringRef PublishStatic, RegisterStatic;
+  /// (output): whether the run seeds that output of a call site.
+  llvm::StringRef SeedsOutput;
   /// (site name, argument, argument): stops the profiling run at a device call
   /// site whose arguments reach overlapping memory the pass gave separate
   /// shadows.

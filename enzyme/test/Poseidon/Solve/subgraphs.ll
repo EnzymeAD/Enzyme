@@ -133,7 +133,9 @@
 
 ; Operations the profiling run never executed (the matrix branch) are left as
 ; written with a remark naming their line; the executed subgraph around them is
-; rewritten. Profile: host profiler, scalar branch only.
+; rewritten. The weight of the branch and the entry count, which the caller the
+; site is inlined into gets too, tell LLVM that they do not run.
+; Profile: host profiler, scalar branch only.
 ; RUN: %{unexec} -poseidon-cache=%t/loose -poseidon-print -o %t/loose.ll 2>&1 | FileCheck --check-prefix=LOOSE %s
 ; RUN: FileCheck --check-prefix=UXIR %s < %t/loose.ll
 
@@ -143,12 +145,15 @@
 ; LOOSE-NEXT: remark: <unknown>:0:0: Poseidon runs all 4 operations in float; modelled error 7.5e-15 -> 7.3e-06, cost 1 -> 0.5625 (-44%) [P0_0]
 ; LOOSE: [poseidon] pin: tester:P0=All FP64(0%) + FP32(100%)
 
+; UXIR: define void @site({{.*}} !prof [[ENTRY:![0-9]+]] {
 ; UXIR-LABEL: define void @preprocess_tester(
+; UXIR-SAME: !prof [[ENTRY]] {
 ; UXIR-NEXT: entry:
 ; UXIR-NEXT: [[XF:%.+]] = fptrunc double %x to float
 ; UXIR-NEXT: [[YF:%.+]] = fptrunc double %y to float
 ; UXIR-NEXT: [[A:%.+]] = fmul float [[XF]], [[YF]]{{$}}
 ; UXIR-NEXT: [[B:%.+]] = fadd float [[A]], [[XF]]{{$}}
+; UXIR: br i1 %{{.+}}, label %scal, label %mat, !prof [[NEVER:![0-9]+]]
 ; UXIR: [[R:%.+]] = phi double [ [[ZD:%.+]], %scal ], [ %v, %mat ]
 ; UXIR-NEXT: store double [[R]], ptr %o
 ; UXIR: mat:
@@ -161,6 +166,8 @@
 ; UXIR-NEXT: [[W:%.+]] = fmul float [[B]], [[YF]]{{$}}
 ; UXIR-NEXT: [[Z:%.+]] = fadd float [[W]], [[XF]]{{$}}
 ; UXIR-NEXT: [[ZD]] = fpext float [[Z]] to double
+; UXIR-DAG: [[ENTRY]] = !{!"function_entry_count", i64 64}
+; UXIR-DAG: [[NEVER]] = !{!"branch_weights", i32 1, i32 0}
 
 ;--- chain.ll
 define void @tester(double %x, double %y, ptr %o1, ptr %o2) #0 {

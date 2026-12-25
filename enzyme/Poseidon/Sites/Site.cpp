@@ -471,12 +471,30 @@ Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
 }
 
 /// Whether `CB` calls code a device site folds in: a site's computation is
-/// everything its kernel runs on the device, whatever the inliner decided, but
-/// the math library, whose calls the solve prices as operations.
+/// everything its kernel or its call runs on the device, whatever the inliner
+/// decided, but the math library, whose calls the solve prices as operations.
 static bool foldsIntoSite(const Target &T, CallBase &CB) {
   Function *callee = CB.getCalledFunction();
   return callee && !callee->isDeclaration() && !T.isKernel(*callee) &&
          !deviceMathName(callee->getName());
+}
+
+bool foldDeviceSiteCallees(Function &F, const Twine &name) {
+  const Target &T = Target::of(F);
+  const bool changed = inlineCallsWhile(F, [&](CallBase &CB) {
+                         return foldsIntoSite(T, CB);
+                       }) != 0;
+  // A recursive callee is still called after the bounded rounds; what it
+  // computes is outside the site.
+  for (Instruction &I : instructions(F))
+    if (auto *CB = dyn_cast<CallBase>(&I); CB && foldsIntoSite(T, *CB))
+      diagnose(*CB,
+               name + " calls " + displayName(*CB->getCalledFunction()) +
+                   ", which the pass cannot fold into the site; the "
+                   "floating-point work it does is neither profiled nor "
+                   "rewritten",
+               DS_Warning);
+  return changed;
 }
 
 /// At OptimizerEarly: the kernel is the site, so what the inliner left of the
@@ -485,26 +503,11 @@ static bool foldsIntoSite(const Target &T, CallBase &CB) {
 /// a site the solve leaves alone has to compile exactly as the kernel would
 /// without the annotation.
 bool foldDeviceSiteCallees(const Options &O, Module &M) {
-  const Target &T = Target::of(M);
-  if (!T.isDevice())
+  if (!Target::of(M).isDevice())
     return false;
   bool changed = false;
-  for (Site &site : collectSites(O, M, {Site::Form::Kernel})) {
-    Function *K = site.fn;
-    changed |= inlineCallsWhile(
-                   *K, [&](CallBase &CB) { return foldsIntoSite(T, CB); }) != 0;
-    // A recursive callee is still called after the bounded rounds; what it
-    // computes is outside the site.
-    for (Instruction &I : instructions(*K))
-      if (auto *CB = dyn_cast<CallBase>(&I); CB && foldsIntoSite(T, *CB))
-        diagnose(*CB,
-                 displayName(*K) + " calls " +
-                     displayName(*CB->getCalledFunction()) +
-                     ", which the pass cannot fold into the site; the "
-                     "floating-point work it does is neither profiled nor "
-                     "rewritten",
-                 DS_Warning);
-  }
+  for (Site &site : collectSites(O, M, {Site::Form::Kernel}))
+    changed |= foldDeviceSiteCallees(*site.fn, displayName(*site.fn));
   return changed;
 }
 

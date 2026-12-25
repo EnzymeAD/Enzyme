@@ -28,6 +28,7 @@
 #include "Model/CostModel.h"
 #include "Profile/ProfileReader.h"
 #include "Solve/DP.h"
+#include "Solve/SitePrice.h"
 #include "Support/CacheKey.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -134,6 +135,9 @@ struct DPTable {
   /// The strategies of the cached frontier, bound to this compile's candidates,
   /// when `hit`.
   SolutionMap costToSolutionMap;
+  /// The cached uniform strategies (uniformStrategies), when `hit`.
+  CostMap uniformAccuracy;
+  SolutionMap uniformSolutions;
   /// The accuracy cost of the site as written, as cached; none when the entry
   /// carries none.
   std::optional<double> baseline;
@@ -181,6 +185,9 @@ struct SolvedFrom {
   static inline char ID;
   /// The profile the site is solved from.
   std::string profilePath;
+  /// The profiles of single outputs its gradients were merged from
+  /// (SiteProfileData::outputPaths).
+  std::vector<std::string> outputPaths;
   /// The canonical form hash the profile was checked against.
   std::string canonicalHash;
   /// The condition number the profiling run measured; none when it measured
@@ -194,6 +201,8 @@ struct SolvedFrom {
   /// the stream rows price it and the profile records it; otherwise why not.
   std::optional<double> trafficCost;
   std::string noTrafficReason;
+  /// How often the profiled run entered each block of the site as written.
+  BlockRuns blockRuns;
   /// Set when the site is solved against the DP table cache.
   std::unique_ptr<DPTable> table;
 };
@@ -219,12 +228,13 @@ constexpr llvm::StringLiteral kJointTau = "poseidon-joint-tau";
 /// Solves one DP over all sites of `M` marked with kJointTau.
 llvm::Expected<bool> solveJointly(Session &S, llvm::Module &M);
 
-/// The FP subgraphs of the site `st`, flood-filled over the optimizable
+/// Gives the site `st` its FP subgraphs, flood-filled over the optimizable
 /// instructions of its function, and a node of its graph for every value they
 /// read or compute. The instructions `profileMap` records no execution of are
-/// in no subgraph.
-void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
-                    SiteState &st);
+/// in no subgraph. Returns the subgraphs of one operation (Subgraph::lone),
+/// which are not among the site's.
+llvm::SmallVector<Subgraph, 0>
+buildSubgraphs(const Options &O, const ProfileMap &profileMap, SiteState &st);
 
 /// Sets the profiled sensitivity, gradient (the accuracy weight under
 /// `errorSum`), squared gradient, execution count and value ranges of the

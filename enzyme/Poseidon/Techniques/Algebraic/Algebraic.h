@@ -167,7 +167,7 @@ public:
     return expr + " -> " + candidates[i].expr;
   }
   std::string choiceText(size_t i) const override;
-  llvm::Error materialize(size_t i) override;
+  llvm::Error materialize(size_t i, SiteImage &At) override;
   llvm::Error price() override;
   void printPriced(llvm::raw_ostream &OS) override;
   std::string keyHeader() const override {

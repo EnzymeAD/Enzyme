@@ -20,6 +20,7 @@
 #include "ProfileFormat.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +71,8 @@ struct Instruction : ProfileRecord {
       sumSens += std::fabs(grad * value);
       sumSqGrad += grad * grad;
       sumSqSens += (grad * value) * (grad * value);
+      if (std::fabs(value) < FLT_MIN)
+        sumSqSensSubnormal += (grad * value) * (grad * value);
     }
   }
 };
@@ -112,6 +115,9 @@ static bool metricOnly = false;
 
 // The site this kappa run perturbs and by how much.
 static KappaPerturbation kappa;
+
+// The output of each site this run seeds (profileSeededOutput).
+static int seededOutput = 0;
 
 // The command line, quoted for a POSIX shell, that the notice tells the user to
 // run again.
@@ -271,7 +277,7 @@ static Array<KappaSite> kappaSites() {
 // At exit of a profiling run that declared a metric and executed two sites or
 // more: what POSEIDON_KAPPA asks of it (above).
 static void answerKappaRequest() {
-  if (metricOnly || !metricName)
+  if (metricOnly || seededOutput || !metricName)
     return;
   const Array<KappaSite> measured = kappaSites();
   if (measured.size < 2)
@@ -391,6 +397,7 @@ static void writeProfilesAtExit() {
 __attribute__((constructor)) static void startProfiler() {
   metricOnly = profileIsKappaChild();
   kappa = profileKappaPerturbation();
+  seededOutput = profileSeededOutput();
   outputDir = copyOf(profileDirectory());
   command = quotedCommandLine();
   atexit(writeProfilesAtExit);
@@ -446,6 +453,10 @@ double __poseidon_perturb(int site, double v) {
 
 float __poseidon_perturbf(int site, float v) {
   return (float)__poseidon_perturb(site, (double)v);
+}
+
+int __poseidon_seeds_output(int output) {
+  return !seededOutput || seededOutput == output + 1;
 }
 
 void __poseidon_profile_written(const char *funcName) {

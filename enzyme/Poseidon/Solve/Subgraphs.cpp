@@ -12,6 +12,7 @@
 #include "Core/FPNode.h"
 #include "Core/NumberFormat.h"
 #include "Core/Technique.h"
+#include "Core/Unexecuted.h"
 #include "Sites/Canonicalize.h"
 #include "Solve.h"
 #include "Support/Diagnostics.h"
@@ -26,14 +27,18 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 
@@ -96,11 +101,12 @@ static SetVector<Value *> inputsOf(const SetVector<Instruction *> &operations) {
   return inputs;
 }
 
-void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
-                    SiteState &st) {
+SmallVector<Subgraph, 0>
+buildSubgraphs(const Options &O, const ProfileMap &profileMap, SiteState &st) {
   Function &F = *st.F;
   FPGraph &G = st;
   SmallVectorImpl<Subgraph> &subgraphs = st.subgraphs;
+  SmallVector<Subgraph, 0> lone;
   auto &valueToNodeMap = G.valueToNodeMap;
   // An operation the run never executed is left as written, as an unexecuted
   // matrix product is: the profile gives it no range, which would leave its
@@ -223,6 +229,10 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
               st.reductionOps.contains(*operation_seen.begin()))) {
           if (O.Diagnostics.Print)
             llvm::errs() << "[poseidon] Skipping trivial subgraph\n";
+          if (!input_seen.empty()) {
+            lone.emplace_back(input_seen, output_seen, operation_seen);
+            lone.back().lone = true;
+          }
           continue;
         }
         if (operation_seen.size() == 1 && O.Diagnostics.Print)
@@ -234,13 +244,25 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
     }
   }
 
-  if (!unexecuted.empty())
+  if (!unexecuted.empty()) {
     reportUnexecuted(F, unexecuted);
+    BlockSet never, ran;
+    uint64_t runs = 1;
+    for (const Instruction *I : unexecuted)
+      never.insert(I->getParent());
+    for (const Instruction &I : instructions(F))
+      if (isOptimizable(I) && slotOf(&I) && executed(I, profileMap)) {
+        ran.insert(I.getParent());
+        runs = std::max<uint64_t>(runs, profileMap.at(*slotOf(&I)).exec);
+      }
+    markUnexecuted(F, std::move(never), ran, runs);
+  }
 
   if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] Found " << subgraphs.size()
                  << " initial subgraphs in " << F.getName() << '\n';
   }
+  return lone;
 }
 
 Error attachProfile(const Options &O, const ProfileMap &profileMap,
@@ -260,8 +282,12 @@ Error attachProfile(const Options &O, const ProfileMap &profileMap,
       auto node = valueToNodeMap[op];
       node->sens = profileInfo.sumSens;
       node->grad = profileInfo.weight(errorSum);
-      if (profileInfo.hasSecondMoments)
+      if (profileInfo.hasSecondMoments) {
         node->sqGrad = profileInfo.sumSqGrad;
+        node->measuredSqGrad = profileInfo.measuredSqGrad;
+        node->sqSens = profileInfo.sumSqSens;
+        node->sqSensSubnormal = profileInfo.sumSqSensSubnormal;
+      }
       node->executions = profileInfo.exec;
       node->updateBounds(profileInfo.minRes, profileInfo.maxRes);
 
@@ -279,8 +305,10 @@ Error attachProfile(const Options &O, const ProfileMap &profileMap,
                                     "); re-run profile generation for this "
                                     "program");
         }
-        valueToNodeMap[operand]->updateBounds(profileInfo.minOperands[i],
-                                              profileInfo.maxOperands[i]);
+        FPNode *read = valueToNodeMap[operand];
+        read->updateBounds(profileInfo.minOperands[i],
+                           profileInfo.maxOperands[i]);
+        read->updateLeastMagnitude(profileInfo.minMagOperands[i]);
       }
     }
   }

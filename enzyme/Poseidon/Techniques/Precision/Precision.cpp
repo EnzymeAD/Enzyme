@@ -19,11 +19,14 @@
 #include "Core/Session.h"
 #include "Expansion.h"
 #include "ExpansionModel.h"
+#include "FormatMap.h"
 #include "Model/CostModel.h"
 #include "Model/Evaluators.h"
 #include "Model/Sampling.h"
 #include "Narrowing.h"
 #include "Profile/ProfileReader.h"
+#include "RelativeError.h"
+#include "SiteFormats.h"
 #include "Solve/Explain.h"
 #include "Support/Diagnostics.h"
 #include "Support/Parallel.h"
@@ -492,9 +495,9 @@ scoreCandidate(const PrecisionCandidate &candidate, ArrayRef<FPNode *> outputs,
 // outputs over the subgraph's samples weighted by the outputs' accuracy
 // weights, both in the subgraph's moment, and drops the candidates that cannot
 // be scored. With no usable sample the unit keeps the subgraph as written.
-static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
+static Error priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
   SubgraphSamples &samples = samplesOf(O, *PU.subgraph, G);
-  const ErrorMoment moment = PU.subgraph->moment;
+  const ErrorMoment moment = PU.subgraph->moment();
   SmallVector<FPNode *, 4> outputs;
   SmallVector<const FPNode *, 4> nodes;
   SmallVector<double, 4> weights;
@@ -507,12 +510,29 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
   std::optional<BaselineAccuracy> baseline =
       PU.priceBaseline(samples, nodes, weights, O.Diagnostics.Print);
   if (!baseline)
-    return;
+    return Error::success();
   ArrayRef<SubgraphSamples::Point> sampledPoints = baseline->points;
   SmallVector<const SubgraphSamples::Reference *, 4> refs;
   for (auto [node, out] : zip(outputs, baseline->outputs)) {
     PU.perOutputInitialAccCost[node] = out.error * std::fabs(out.grad);
     refs.push_back(out.ref);
+  }
+  if (PU.subgraph->errorSum == ErrorSum::Relative) {
+    // The subgraph as written is priced as its candidates are, every
+    // operation rounding in its written format, so that the two are on one
+    // scale: a sampled baseline weights the error over an output's whole
+    // range by a gradient that may concentrate on a small part of it, and
+    // can exceed every candidate's cost by more than a double resolves.
+    PrecisionCandidate written({}, "as written");
+    RelativeCostParts parts;
+    MapVector<FPNode *, double> perOutput;
+    Expected<double> cost =
+        relativeAccuracyCost(written, *PU.subgraph, G, perOutput, parts);
+    if (!cost)
+      return cost.takeError();
+    PU.initialAccCost = *cost;
+    for (auto &[node, part] : perOutput)
+      PU.perOutputInitialAccCost[node] = part;
   }
 
   SmallVector<CandidateErrors, 0> scored(PU.candidates.size());
@@ -531,6 +551,33 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
       continue;
     }
     candidate.accuracyCost = 0.0;
+    if (PU.subgraph->errorSum == ErrorSum::Relative) {
+      RelativeCostParts parts;
+      Expected<double> cost = relativeAccuracyCost(
+          candidate, *PU.subgraph, G, candidate.perOutputAccCost, parts);
+      if (!cost)
+        return cost.takeError();
+      if (std::isinf(*cost)) {
+        PU.dropped.push_back(
+            {candidate.desc,
+             "-poseidon-error-sum=relative has no bound on how an operation "
+             "it lowers amplifies the rounding of an unprofiled operand it "
+             "converts"});
+        continue;
+      }
+      candidate.accuracyCost = *cost;
+      if (O.Diagnostics.Print)
+        llvm::errs() << "[poseidon] relative accuracy cost of '"
+                     << candidate.desc << "': own " << format("%e", parts.own)
+                     << ", first order " << format("%e", parts.firstOrder)
+                     << ", range bound " << format("%e", parts.bound)
+                     << "; fma addends: own " << parts.addendOwn << ", carried "
+                     << parts.addendCarried << ", zero " << parts.addendZero
+                     << ", range " << parts.addendRange << "; as written "
+                     << format("%e", parts.asWritten) << "\n";
+      kept.push_back(std::move(candidate));
+      continue;
+    }
     for (FPNode *node : outputs) {
       const CandidateErrors::Mean &mean = errors.at[node];
       assert(mean.count != 0 && "No valid sample found for candidate subgraph");
@@ -543,6 +590,7 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
     kept.push_back(std::move(candidate));
   }
   PU.candidates = std::move(kept);
+  return Error::success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -614,6 +662,8 @@ private:
   // The metadata kind of the tags, and the tag of each handle's instruction.
   unsigned tagKind = 0;
   SmallVector<MDNode *, 16> inputTags, rootTags, fallbackTags;
+  // The tags of the instructions that were roots before the simplification.
+  SmallPtrSet<const MDNode *, 8> writtenRoots;
   std::optional<DominatorTree> cloneDT;
   std::optional<LoopInfo> cloneLI;
   // The cost-model price of each instruction walked so far.
@@ -678,6 +728,32 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
   for (Value *input : subgraph.inputs)
     if (VMap.count(input))
       trackedInputs.emplace_back(VMap[input]);
+  // The simplification can fold the user of a PHI or select into the values
+  // it forwards and erase it unreplaced, and the walk would run on into the
+  // code before the subgraph: it stops as well at what such an input forwards
+  // from outside the subgraph. `subgraph` may lack outputs that rewrites take
+  // over, which other walks of this clone start from.
+  SmallVector<Value *, 8> forwarding;
+  for (Value *input : subgraph.inputs)
+    if (isa<PHINode, SelectInst>(input))
+      forwarding.push_back(input);
+  SmallPtrSet<Value *, 8> forwardingSeen;
+  while (!forwarding.empty()) {
+    auto *I = cast<Instruction>(forwarding.pop_back_val());
+    if (!forwardingSeen.insert(I).second)
+      continue;
+    for (Value *op : I->operands()) {
+      auto *OpI = dyn_cast<Instruction>(op);
+      if (!OpI || !OpI->getType()->isFloatingPointTy() ||
+          subgraph.operations.contains(OpI) || subgraph.inputs.contains(OpI) ||
+          is_contained(outputs, OpI))
+        continue;
+      if (VMap.count(OpI))
+        trackedInputs.emplace_back(VMap[OpI]);
+      if (isa<PHINode, SelectInst>(OpI))
+        forwarding.push_back(OpI);
+    }
+  }
   // An output without a clone is held by an empty handle, which roots nothing.
   for (Instruction *output : outputs)
     trackedOutputs.emplace_back(VMap.count(output) ? VMap[output]
@@ -731,6 +807,10 @@ void CandidateClone::simplify(Session &S) {
   rootTags.assign(trackedOutputs.size(), nullptr);
   fallbackTags.assign(trackedOutputs.size(), nullptr);
   retrackHandles();
+  for (ArrayRef<MDNode *> tags : {ArrayRef(rootTags), ArrayRef(fallbackTags)})
+    for (const MDNode *Tag : tags)
+      if (Tag && !is_contained(inputTags, Tag))
+        writtenRoots.insert(Tag);
   // The profile's counts are those of the loops as they are: an unrolled copy
   // of an instruction would be charged the count of them all.
   DominatorTree DT(*FClone);
@@ -839,8 +919,13 @@ CandidateClone::cone(ArrayRef<size_t> roots) const {
 
   SmallSetVector<Value *, 8> clonedOutputs;
   for (size_t i : roots)
-    if (Instruction *I = rootAt(i))
+    if (Instruction *I = rootAt(i)) {
       clonedOutputs.insert(I);
+      // Rotating a loop replaces the PHI that carries a root around it, an
+      // input, by the root, whose work is still to be walked.
+      if (writtenRoots.contains(I->getMetadata(tagKind)))
+        clonedInputs.erase(I);
+    }
   // price() kept only clones with a root; a subset of outputs left none.
   if (clonedOutputs.empty())
     report_fatal_error("Poseidon: none of the outputs a precision candidate is "
@@ -920,6 +1005,11 @@ static Expected<double> priceCandidate(Session &S, Subgraph &subgraph,
 // two-tier one.
 static constexpr int kThreeTierStep = 20;
 static constexpr int kMinTwoTierStep = 5;
+
+// How many minimum cuts a target is approached by, and how many of those that
+// meet it are proposed, the cheapest ones.
+static constexpr unsigned kMaxSiteCuts = 24;
+static constexpr size_t kProposedSiteCuts = 6;
 
 // The tiers of a candidate, widest first.
 static const std::array<NumberFormat, 2> kCanonicalPairs[] = {
@@ -1763,12 +1853,19 @@ std::string PrecisionUnit::choiceText(size_t i) const {
          std::to_string(cand.ordinal) + ")";
 }
 
-Error PrecisionUnit::materialize(size_t i) {
+Error PrecisionUnit::materialize(size_t i, SiteImage &At) {
   assert(i < candidates.size() && "the solver names one of the candidates");
   // An operation this change erases may be an input of another subgraph whose
   // rewrite a later step materializes: the rewrite reads the value the
   // operation's users now read, as the units were priced.
-  candidates[i].apply(session().Opts, *subgraph, nullptr, &graph());
+  PrecisionCandidate change = candidates[i];
+  for (FormatChange &ch : change.changes) {
+    SetVector<FPLLValue *> nodes;
+    for (FPLLValue *node : ch.nodes)
+      nodes.insert(At.of(node));
+    ch.nodes = std::move(nodes);
+  }
+  change.apply(session().Opts, At.of(*subgraph), nullptr, &At.graph());
   return Error::success();
 }
 
@@ -1799,8 +1896,44 @@ Error PrecisionUnit::price() {
                  << " precision candidate(s) dropped, first because "
                  << firstWhy << '\n';
   candidates = std::move(priced);
-  priceAccuracy(session().Opts, *this, graph());
-  return Error::success();
+  return priceAccuracy(session().Opts, *this, graph());
+}
+
+Expected<size_t> PrecisionUnit::withNarrow(const SetVector<FPLLValue *> &narrow,
+                                           double errorScale) {
+  size_t ordinal = 0;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const PrecisionCandidate &c = candidates[i];
+    ordinal = std::max(ordinal, c.ordinal + 1);
+    if (c.changes.size() == 1 &&
+        c.changes.front().newType == NumberFormat::FP32 &&
+        c.changes.front().nodes.size() == narrow.size() &&
+        all_of(narrow, [&](FPLLValue *node) {
+          return c.changes.front().nodes.contains(node);
+        }))
+      return i;
+  }
+  PrecisionCandidate cand(
+      {FormatChange(narrow, NumberFormat::FP64, NumberFormat::FP32)},
+      ("Site FP64(" + Twine(subgraph->operations.size() - narrow.size()) +
+       ") + FP32(" + Twine(narrow.size()) + ") #" + Twine(ordinal))
+          .str());
+  cand.ordinal = ordinal;
+  Expected<double> cost =
+      priceCandidate(session(), *subgraph, frequencies, cand);
+  if (!cost)
+    return cost.takeError();
+  cand.compCost = *cost;
+  RelativeCostParts parts;
+  Expected<double> error = relativeAccuracyCost(cand, *subgraph, graph(),
+                                                cand.perOutputAccCost, parts);
+  if (!error)
+    return error.takeError();
+  cand.accuracyCost = *error * errorScale;
+  for (auto &[node, part] : cand.perOutputAccCost)
+    part *= errorScale;
+  candidates.push_back(std::move(cand));
+  return candidates.size() - 1;
 }
 
 void PrecisionUnit::scaleErrors(double factor) {
@@ -1877,12 +2010,141 @@ public:
     bindAll(S, st, st.get<PrecisionSiteState>().units);
   }
 
+  /// A value one unit computes in FP32 and another reads in FP32 is not
+  /// converted: priced apart, the reader is charged for rounding it again.
+  Expected<std::optional<double>>
+  strategyError(Session &S, SiteState &st,
+                ArrayRef<SolutionStep> steps) const override {
+    if (st.errorSum != ErrorSum::Relative ||
+        !all_of(steps, [](const SolutionStep &step) {
+          return isa<PrecisionUnit>(step.unit);
+        }))
+      return std::nullopt;
+    SmallVector<FormatChange> changes;
+    for (const SolutionStep &step : steps)
+      append_range(changes, cast<PrecisionUnit>(step.unit)
+                                ->candidates[step.candidateIndex]
+                                .changes);
+    Expected<double> error = siteError(st, changes);
+    if (!error)
+      return error.takeError();
+    return *error;
+  }
+
+  /// Minimum cuts for prices of error that close in on the target from the
+  /// cheapest assignment and from the site as written: between two of them, the
+  /// price at which they cost the same finds the one that beats both.
+  Error proposeStrategies(
+      Session &S, SiteState &st,
+      function_ref<double(const BasicBlock *)> runsOf,
+      function_ref<bool(double)> withinTarget,
+      SmallVectorImpl<SmallVector<SolutionStep>> &strategies) const override {
+    PrecisionSiteState &PS = st.get<PrecisionSiteState>();
+    if (!S.Opts.Candidates.PrecisionSiteFormats ||
+        st.errorSum != ErrorSum::Relative || PS.units.empty())
+      return Error::success();
+    Expected<const std::unordered_set<std::string> *> types =
+        scalarTypes(S.get<CostModelState>(), *st.F);
+    if (!types)
+      return types.takeError();
+    const bool device = Target::of(*st.F).isDevice();
+    if (!tiersAllowed(S.Opts, {NumberFormat::FP64, NumberFormat::FP32}, device,
+                      PS.expansionSafe, device ? *types : nullptr))
+      return Error::success();
+    Expected<SiteFormats> formats = SiteFormats::of(S, st, runsOf);
+    if (!formats)
+      return formats.takeError();
+
+    auto within = [&](const SiteFormats::Assignment &A) -> Expected<bool> {
+      Expected<double> error = siteError(
+          st, {FormatChange(A.Narrow, NumberFormat::FP64, NumberFormat::FP32)});
+      if (!error)
+        return error.takeError();
+      return std::isfinite(*error) && withinTarget(*error);
+    };
+    SmallVector<SiteFormats::Assignment, 0> found;
+    SiteFormats::Assignment over = formats->cheapest(0.0);
+    SiteFormats::Assignment under =
+        formats->cheapest(std::numeric_limits<double>::infinity());
+    Expected<bool> cheapestFits = within(over);
+    if (!cheapestFits)
+      return cheapestFits.takeError();
+    if (*cheapestFits)
+      found.push_back(over);
+    for (unsigned step = 0; !*cheapestFits && step < kMaxSiteCuts; ++step) {
+      const double errors = over.Error - under.Error;
+      const double saved = under.Cost - over.Cost;
+      if (!(errors > 0.0) || !(saved > 0.0))
+        break;
+      SiteFormats::Assignment mid = formats->cheapest(saved / errors);
+      if (mid.Cost >= under.Cost || mid.Cost <= over.Cost)
+        break;
+      Expected<bool> fits = within(mid);
+      if (!fits)
+        return fits.takeError();
+      if (*fits)
+        found.push_back(mid);
+      (*fits ? under : over) = std::move(mid);
+    }
+
+    const size_t first =
+        found.size() - std::min(found.size(), kProposedSiteCuts);
+    for (const SiteFormats::Assignment &A : drop_begin(found, first)) {
+      SmallVector<SolutionStep> steps;
+      for (PrecisionUnit &PU : PS.units) {
+        SetVector<FPLLValue *> narrow;
+        for (Instruction *I : PU.subgraph->operations)
+          if (auto *node = cast<FPLLValue>(st.valueToNodeMap.lookup(I));
+              A.Narrow.contains(node))
+            narrow.insert(node);
+        if (narrow.empty())
+          continue;
+        Expected<size_t> i = PU.withNarrow(narrow, st.scaleFactor);
+        if (!i)
+          return i.takeError();
+        steps.push_back(SolutionStep(&PU, *i));
+      }
+      if (S.Opts.Diagnostics.Print)
+        llvm::errs() << "[poseidon] site formats: " << A.Narrow.size()
+                     << " operation(s) in FP32, cost " << A.Cost << ", error "
+                     << A.Error << '\n';
+      if (!steps.empty())
+        strategies.push_back(std::move(steps));
+    }
+    return Error::success();
+  }
+
+  /// What `changes` make to the accuracy cost of the whole site.
+  static Expected<double> siteError(SiteState &st,
+                                    const SmallVector<FormatChange> &changes) {
+    Subgraph site;
+    for (const Subgraph &subgraph : st.subgraphs) {
+      site.operations.insert_range(subgraph.operations);
+      site.outputs.insert_range(subgraph.outputs);
+    }
+    double delta = 0.0;
+    for (bool applied : {true, false}) {
+      PrecisionCandidate all(applied ? changes : SmallVector<FormatChange>(),
+                             "");
+      MapVector<FPNode *, double> perOutput;
+      RelativeCostParts parts;
+      Expected<double> cost = relativeAccuracyCost(all, site, st, perOutput,
+                                                   parts, /*WholeSite=*/true);
+      if (!cost)
+        return cost.takeError();
+      delta += applied ? *cost : -*cost;
+    }
+    return delta * st.scaleFactor;
+  }
+
   /// The subgraphs as written: a precision unit's baseline covers every output
   /// of its subgraph. `unpriced` counts the outputs of the units left out for
   /// want of a price.
   double baseline(SiteState &st, unsigned &unpriced) const override {
     double baseline = 0.0;
     for (const PrecisionUnit &PU : st.get<PrecisionSiteState>().units) {
+      if (PU.subgraph->lone)
+        continue;
       baseline += PU.initialAccCost;
       if (!PU.unpricedReason.empty())
         unpriced += PU.subgraph->outputs.size();
@@ -1894,11 +2156,12 @@ public:
   /// precision changes left reading narrower values, as pricing did. The
   /// changes of every unit are in: a buffer narrows only once all its readers
   /// did.
-  void siteApplied(Session &S, Function &F) const override {
-    narrowSharedStaging(S, F, F);
+  void siteApplied(Session &S, SiteImage &At) const override {
+    Function &F = At.function();
+    narrowSharedStaging(S, F, At.siteFunction());
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
-    demoteFPCastPHIs(F);
+    settleFormats(F, S.PB);
   }
 };
 

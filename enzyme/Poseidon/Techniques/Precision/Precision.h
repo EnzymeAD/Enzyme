@@ -151,6 +151,11 @@ public:
   void priceRequests(
       Session &S,
       llvm::ArrayRef<std::pair<size_t, llvm::ArrayRef<SolutionStep>>> requests);
+  /// The position of the priced candidate that computes `narrow`, operations
+  /// of the subgraph, in FP32 and the others as written; added, its errors on
+  /// the scale `errorScale`, when there is none.
+  llvm::Expected<size_t> withNarrow(const llvm::SetVector<FPLLValue *> &narrow,
+                                    double errorScale);
   /// The key of candidate `candidateIndex` priced after `steps`.
   RepriceKey repriceKey(size_t candidateIndex,
                         llvm::ArrayRef<SolutionStep> steps) const;
@@ -170,7 +175,7 @@ public:
     return candidates[i].desc;
   }
   std::string choiceText(size_t i) const override;
-  llvm::Error materialize(size_t i) override;
+  llvm::Error materialize(size_t i, SiteImage &At) override;
   llvm::Error price() override;
   llvm::Error takePricingError() override { return pricingError.take(); }
   void scaleErrors(double factor) override;

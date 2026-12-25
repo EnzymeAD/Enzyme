@@ -10,7 +10,8 @@ import os
 import re
 import sys
 
-SUMS = ("SumSens", "SumGrad", "SumAbsGrad", "SumSqGrad", "SumSqSens")
+SUMS = ("SumSens", "SumGrad", "SumAbsGrad", "SumSqGrad", "SumSqSens",
+        "SumSqSensSubnormal")
 
 
 def parse(path, ignore=()):

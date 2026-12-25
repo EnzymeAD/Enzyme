@@ -124,10 +124,10 @@ int main(int argc, char **argv) {
 
 // LEVEL: Applying solution for precision change
 // LEVEL: [poseidon] pin: _Z4wavePKdPdi:P0=All FP64({{[0-9]+}}%) + FP32({{[0-9]+}}%)
-// At -O0 every split of energy short of FP32 throughout costs the same, and
-// the function split is the most accurate.
+// At -O0 the loop of energy is not rotated yet; pricing rotates it, and a split
+// that keeps the sum in FP64 still pays for what it adds up.
 // LEVEL: Applying solution for precision change
-// LEVEL-O0: [poseidon] pin: _Z6energyPKdi:P0=Funcs FP64(50%) + FP32(50%)
+// LEVEL-O0: [poseidon] pin: _Z6energyPKdi:P0=All FP64(0%) + FP32(100%)
 // LEVEL-O3: [poseidon] pin: _Z6energyPKdi:P0=All FP64({{[0-9]+}}%) + FP32({{[0-9]+}}%)
 // LEVEL: Applying solution for precision change
 // LEVEL: [poseidon] pin: _ZN10Integrator4stepEPdPKdi:P0=All FP64({{[0-9]+}}%) + FP32({{[0-9]+}}%)

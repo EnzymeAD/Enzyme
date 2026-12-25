@@ -160,6 +160,7 @@ static void mergeRow(ProfileTables &t, int to, int from) {
     a.sumSens += b.sumSens;
     a.sumSqGrad += b.sumSqGrad;
     a.sumSqSens += b.sumSqSens;
+    a.sumSqSensSubnormal += b.sumSqSensSubnormal;
     a.exec += b.exec;
     a.numOperands = std::max(a.numOperands, b.numOperands);
   }
@@ -246,6 +247,7 @@ static void writeRow(ProfileTables &t, int fi) {
     r.sumAbsGrad = slot.sumAbsGrad;
     r.sumSqGrad = slot.sumSqGrad;
     r.sumSqSens = slot.sumSqSens;
+    r.sumSqSensSubnormal = slot.sumSqSensSubnormal;
     r.exec = slot.exec;
     ProfileRecord::Operand operands[POSEIDON_MAX_OPERANDS];
     r.numOperands = slot.numOperands;
@@ -383,6 +385,7 @@ static void initDevice() {
 
   // A run of the condition-number measurement reports only the metric, and
   // the tables would cost each of the runs sharing the device their memory.
+  g_table.seededOutput = profileSeededOutput();
   g_table.metricOnly = profileIsKappaChild();
   if (!g_table.metricOnly)
     allocateTables(std::max<size_t>(g_registeredFunctions, 1),
@@ -553,7 +556,10 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
   auto **shadow = (void **)alloca(nptr * sizeof(void *));
   auto *at = (Shadows::Pointer *)alloca(nptr * sizeof(Shadows::Pointer));
   std::copy_n(args, nargs, full);
+  int output = 0;
   for (int k = 0; k < nptr; ++k) {
+    const bool seeds = seedWidth[k] && (++output == g_table.seededOutput ||
+                                        !g_table.seededOutput);
     at[k] = {};
     full[nargs + k] = &shadow[k];
     // A pointer argument, or a pointer field of an aggregate argument (the
@@ -566,7 +572,7 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
     uint64_t object;
     poseidonAllocRange(p, base, size, object);
     at[k] = {(uintptr_t)base, size, object, (uintptr_t)p - (uintptr_t)base,
-             seedWidth[k]};
+             seeds ? seedWidth[k] : 0};
   }
   Shadows::get().shadowsOf(at, (size_t)nptr, site, "a profiled kernel", stream,
                            shadow);

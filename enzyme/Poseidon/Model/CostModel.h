@@ -63,6 +63,10 @@ llvm::Expected<double> rowCost(CostModelState &CM, const llvm::Function &F,
 llvm::Expected<double> instructionCost(CostModelState &CM,
                                        const llvm::Instruction *I,
                                        const llvm::Instruction *At = nullptr);
+/// The same for the operation `I` computed in the scalar format `Type`.
+llvm::Expected<double> instructionCostIn(CostModelState &CM,
+                                         const llvm::Instruction *I,
+                                         llvm::StringRef Type);
 
 /// The scalar formats the device of `F` has hardware for, from the CSV header;
 /// a model without the "# scalar_types=" header is an error at `F`. The set

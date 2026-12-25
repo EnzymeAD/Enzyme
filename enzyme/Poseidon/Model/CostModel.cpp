@@ -202,6 +202,14 @@ Expected<double> instructionCost(CostModelState &CM, const Instruction *I,
   return rowCost(CM, RowAt, **OpcodeName, PrecisionName);
 }
 
+Expected<double> instructionCostIn(CostModelState &CM, const Instruction *I,
+                                   StringRef Type) {
+  Expected<std::optional<std::string>> OpcodeName = rowName(*I);
+  if (!OpcodeName)
+    return OpcodeName.takeError();
+  return *OpcodeName ? rowCost(CM, *I, **OpcodeName, Type) : 0.0;
+}
+
 Expected<double>
 profiledCost(CostModelState &CM, const Function &F, const ProfileMap &profile,
              function_ref<std::optional<size_t>(const Instruction *)> slotOf) {

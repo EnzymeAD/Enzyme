@@ -116,6 +116,12 @@ POSEIDON_CANDIDATE_OPTION(PrecisionTierStep, Int, 10,
                           "Step, in percent of an FP subgraph's operations, "
                           "between the candidates that split them by profiled "
                           "sensitivity between two precisions (at least 5)")
+POSEIDON_CANDIDATE_OPTION(
+    PrecisionSiteFormats, Bool, true, "poseidon-precision-site-formats", Hidden,
+    SolveInput, "",
+    "Also propose, under a target and -poseidon-error-sum=relative, the "
+    "cheapest assignments of FP64 and FP32 to all operations of a site "
+    "together, by minimum cuts")
 POSEIDON_CANDIDATE_OPTION(EnableMatmul, Bool, true, "poseidon-enable-matmul",
                           Hidden, SolveInput, "",
                           "Propose computing the matrix products of scalar "
@@ -174,6 +180,15 @@ POSEIDON_SOLVER_OPTION(TauCheapest, Bool, true, "poseidon-tau-cheapest", Hidden,
                        "Under an accuracy target, select the cheapest "
                        "frontier point that meets it rather than the most "
                        "accurate one")
+// The solver charges a conversion between two units on both sides of it.
+POSEIDON_SOLVER_OPTION(WholeSitePrices, Unsigned, 24,
+                       "poseidon-whole-site-prices", Hidden, SolveInput,
+                       "n",
+                       "Under -poseidon-tau-cheapest, price the n cheapest "
+                       "strategies that meet the target, and each strategy "
+                       "that gives every FP subgraph one precision change, "
+                       "by applying them to a copy of the whole site, and "
+                       "select by that price; 0 selects by the solver's sum")
 POSEIDON_SOLVER_OPTION(
     MinGain, Number, 0.0, "poseidon-min-gain", Hidden, Other, "share",
     "Under an accuracy target, keep the code as written instead of a selected "
@@ -251,13 +266,22 @@ POSEIDON_MODEL_OPTION(
 // The DP key holds the value the site's profile resolves this to.
 POSEIDON_MODEL_OPTION(
     ErrorSum, String, "", "poseidon-error-sum", Hidden, Other,
-    "signed|absolute|squares",
+    "signed|absolute|squares|relative",
     "How an operation's rounding errors are summed over its executions: "
     "weighted by the signed sum of its profiled gradients (signed), by the sum "
     "of their magnitudes (absolute), or as a root-sum-of-squares weighted by "
     "the sum of their squares (squares, from the profile's SumSqGrad and "
     "SumSqSens lines); unset, the last of the three whose lines the profile "
-    "records")
+    "records. relative prices a precision candidate to first order instead "
+    "of by sampling: each operation of the subgraph rounds relative to its "
+    "own result in the format the candidate computes it in, weighted by that "
+    "operation's SumSqSens, and so does each value the candidate converts to "
+    "a narrower format, charged through the operations that read it: by the "
+    "reader's SumSqSens for a factor of a product, conservatively for a term "
+    "of a sum, as the upper bound SumSqGrad x max|term|^2, and for a factor "
+    "of the product an fma adds, as the smaller of that bound and the bound "
+    "2 (SumSqSens(fma) + the addend's), so the model never under-prices a "
+    "cancellation of converted inputs")
 POSEIDON_MODEL_OPTION(Threads, Unsigned, 1, "poseidon-threads", Hidden, Other,
                       "",
                       "Threads the accuracy model runs on (0 = all hardware "

@@ -13,6 +13,7 @@
 #include "PassInternal.h"
 
 #include "Core/Session.h"
+#include "Core/Unexecuted.h"
 #include "Model/CostModel.h"
 #include "Profile/Instrument.h"
 #include "Profile/ProfileReader.h"
@@ -76,6 +77,7 @@ static void emitSiteCall(CallBase *CI, Function *F,
                          SmallVectorImpl<Value *> &primalArgs,
                          SmallVectorImpl<CallBase *> &calls) {
   calls.push_back(replaceCall(CI, *F, primalArgs));
+  shareEntryCount(*F);
 }
 
 /// A profile-use compile pointed at a directory no profiling run wrote into

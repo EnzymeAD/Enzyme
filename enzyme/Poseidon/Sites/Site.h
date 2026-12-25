@@ -23,6 +23,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 
 #include <optional>
@@ -106,8 +107,11 @@ void inlineKernelBody(llvm::CallInst *call, llvm::Function *body);
 /// carries the site's accuracy target, recording the site's identity in `T`.
 llvm::Expected<bool> outlineHostSites(const Options &O, SiteRecords &T,
                                       llvm::Module &M);
-/// Inlines into each device site kernel what it calls besides the math
-/// library, warning about a call that cannot be folded.
+/// Inlines into `F`, a device site's kernel or the copy made for a device
+/// call, what it calls besides the math library, warning under the site's
+/// `name` about a call that cannot be folded; whether it inlined any.
+bool foldDeviceSiteCallees(llvm::Function &F, const llvm::Twine &name);
+/// foldDeviceSiteCallees for each device site kernel.
 bool foldDeviceSiteCallees(const Options &O, llvm::Module &M);
 /// Warns once per module about every annotated kernel of a compile without a
 /// profile action.

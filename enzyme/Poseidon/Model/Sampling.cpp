@@ -467,9 +467,9 @@ void SubgraphSamples::fillReferences(const FPNode *node, ArrayRef<Point> at,
   forEachBlock(O.Model.Threads, which.size(), kReferencesPerTask,
                [&](size_t begin, size_t end) {
                  for (size_t i = begin; i < end; ++i)
-                   unsettled += evaluateReference(const_cast<FPNode *>(node),
-                                                  at[which[i]], subgraph.moment,
-                                                  R, which[i]);
+                   unsettled += evaluateReference(
+                       const_cast<FPNode *>(node), at[which[i]],
+                       subgraph.moment(), R, which[i]);
                });
   if (!unsettled)
     return;

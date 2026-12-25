@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <cfloat>
 #include <cstdint>
 #include <cstdio>
 
@@ -137,6 +138,13 @@ __poseidon_device_overlapping_arguments(const char *site, int a, int b) {
            "object.\n",
            site, a, b);
   gpuTrap();
+}
+
+// Whether this run seeds output `output` of a device call site.
+extern "C" __device__ __attribute__((noinline)) int
+__poseidon_device_seeds_output(int output) {
+  const int seeded = __poseidon_profile_table.seededOutput;
+  return !seeded || seeded == output + 1;
 }
 
 // Kappa-run perturbation of the value of a store a site makes through its own
@@ -293,5 +301,7 @@ __poseidon_device_log_grad(const char *funcName, size_t idx, double value,
     atomicAdd(&slot->sumSens, fabs(grad * value));
     atomicAdd(&slot->sumSqGrad, grad * grad);
     atomicAdd(&slot->sumSqSens, (grad * value) * (grad * value));
+    if (fabs(value) < FLT_MIN)
+      atomicAdd(&slot->sumSqSensSubnormal, (grad * value) * (grad * value));
   }
 }

@@ -22,8 +22,10 @@
 // alone on a line, then, each on a line of its own and in this order, MinRes,
 // MaxRes, SumSens, SumGrad, SumAbsGrad, SumSqGrad and SumSqSens (the sums of
 // gradient^2 and of (gradient x value)^2, both or neither, in every record of a
-// profile or in none), Exec, NumOperands and Operand[i] = [minimum, maximum,
-// smallest nonzero magnitude or 0] for each operand.
+// profile or in none), SumSqSensSubnormal (the part of SumSqSens from values
+// below the normal range of a float; optional), Exec, NumOperands and
+// Operand[i] = [minimum, maximum, smallest nonzero magnitude or 0] for each
+// operand.
 //
 // The header of a kernel site also carries its memory traffic, one record per
 // array the kernel reaches. The profile-generate compile names the launch
@@ -45,6 +47,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -169,10 +172,14 @@ private:
 //===----------------------------------------------------------------------===//
 
 inline constexpr char kProfileFileSuffix[] = ".fpprofile";
+// A run that seeds one output alone writes its profiles into a directory of
+// this name and the output's number, inside the profile directory.
+inline constexpr char kProfileOutputDirPrefix[] = "output";
 
 // Header keys.
 inline constexpr char kProfileKeySiteId[] = "SiteId";
 inline constexpr char kProfileKeyCanonicalHash[] = "CanonicalHash";
+inline constexpr char kProfileKeyOutputs[] = "Outputs";
 inline constexpr char kProfileKeyKappa[] = "Kappa";
 inline constexpr char kProfileKeyKappaMark[] = "KappaMark";
 inline constexpr char kProfileKeyExecuted[] = "Executed";
@@ -203,7 +210,7 @@ struct ProfileRecord {
   };
   double minRes = DBL_MAX, maxRes = -DBL_MAX;
   double sumSens = 0.0, sumGrad = 0.0, sumAbsGrad = 0.0;
-  double sumSqGrad = 0.0, sumSqSens = 0.0;
+  double sumSqGrad = 0.0, sumSqSens = 0.0, sumSqSensSubnormal = 0.0;
   uint64_t exec = 0;
   size_t numOperands = 0;
   Operand *operands = nullptr;
@@ -229,9 +236,11 @@ inline void writeProfileRecord(FILE *out, size_t slot, const ProfileRecord &r) {
   fprintf(out,
           "%zu\n\tMinRes = %.17e\n\tMaxRes = %.17e\n\tSumSens = %.17e\n"
           "\tSumGrad = %.17e\n\tSumAbsGrad = %.17e\n\tSumSqGrad = %.17e\n"
-          "\tSumSqSens = %.17e\n\tExec = %llu\n\tNumOperands = %zu\n",
+          "\tSumSqSens = %.17e\n\tSumSqSensSubnormal = %.17e\n\tExec = %llu\n"
+          "\tNumOperands = %zu\n",
           slot, r.minRes, r.maxRes, r.sumSens, r.sumGrad, r.sumAbsGrad,
-          r.sumSqGrad, r.sumSqSens, (unsigned long long)r.exec, r.numOperands);
+          r.sumSqGrad, r.sumSqSens, r.sumSqSensSubnormal,
+          (unsigned long long)r.exec, r.numOperands);
   for (size_t i = 0; i < r.numOperands; ++i)
     fprintf(out, "\tOperand[%zu] = [%.17e, %.17e, %.17e]\n", i,
             r.operands[i].min, r.operands[i].max, r.operands[i].minMag);
@@ -253,20 +262,6 @@ inline double outputSeed(uint64_t i) {
   h ^= h >> 31;
   double mag = 0.5 + (double)(h >> 11) * 0x1.0p-53;
   return (h & 1) ? -mag : mag;
-}
-
-// The directory -poseidon-profile-generate=<dir> named, defined by each unit
-// it compiled; weak, as a program may have none.
-extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
-
-// The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
-// the program was built with, else the default.
-inline const char *profileDirectory() {
-  if (const char *dir = getenv("POSEIDON_PROFILE_DIR"); dir && *dir)
-    return dir;
-  if (__poseidon_profile_dir)
-    return __poseidon_profile_dir;
-  return POSEIDON_DEFAULT_PROFILE_DIR;
 }
 
 // Whether this process is a run of the condition-number measurement, which
@@ -410,6 +405,33 @@ inline long long profileEnvInteger(const char *name, long long dflt) {
   if (end == v || *end != '\0' || errno == ERANGE)
     profileBadEnv(name, v, "an integer");
   return parsed;
+}
+
+// One plus the number of the output of each site this run seeds alone; 0 for a
+// run that seeds them all.
+inline int profileSeededOutput() {
+  const long long output = profileEnvInteger("POSEIDON_PROFILE_OUTPUT", -1);
+  if (output < -1 || output >= INT_MAX)
+    profileBadEnv("POSEIDON_PROFILE_OUTPUT", getenv("POSEIDON_PROFILE_OUTPUT"),
+                  "the number of an output");
+  return (int)output + 1;
+}
+
+// The directory -poseidon-profile-generate=<dir> named, defined by each unit
+// it compiled; weak, as a program may have none.
+extern "C" const char __poseidon_profile_dir[] __attribute__((weak));
+
+// The directory a profiling run writes to: POSEIDON_PROFILE_DIR, else the one
+// the program was built with, else the default; for a run that seeds one output
+// alone, that output's directory in there.
+inline Text profileDirectory() {
+  const char *dir = getenv("POSEIDON_PROFILE_DIR");
+  if (!dir || !*dir)
+    dir = __poseidon_profile_dir ? __poseidon_profile_dir
+                                 : POSEIDON_DEFAULT_PROFILE_DIR;
+  const int seeded = profileSeededOutput();
+  return seeded ? Text("%s/%s%d", dir, kProfileOutputDirPrefix, seeded - 1)
+                : Text("%s", dir);
 }
 
 // The environment variable `name` as a positive integer, as above.
