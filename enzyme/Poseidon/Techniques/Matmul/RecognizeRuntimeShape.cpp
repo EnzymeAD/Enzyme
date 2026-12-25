@@ -26,6 +26,7 @@
 #include "MatmulInternal.h"
 #include "Polynomial.h"
 #include "Profile/ProfileReader.h"
+#include "Recognize.h"
 #include "Sites/Canonicalize.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
@@ -62,20 +63,6 @@ using namespace llvm::PatternMatch;
 
 namespace poseidon {
 
-/// Why a reduction chain is not a library-call runtime-shape product.
-static Error refuse(const Twine &why) {
-  return createStringError(inconvertibleErrorCode(), why);
-}
-
-// ---------------------------------------------------------------------------
-// Atom table and SCEV -> polynomial expansion.
-//
-// Every AddRec is expanded as start + step * j<L>, with j<L> a synthetic atom
-// standing for the loop's iteration counter. The contribution of a
-// block-strided thread loop index to an address then becomes
-// coef*(tid.k + ntid.k*j), and the two coefficients can be checked against
-// each other instead of assuming the loop runs once.
-// ---------------------------------------------------------------------------
 // A parameter of the optimized body, or a field of a by-value aggregate
 // parameter: a value the host can read at the launch.
 static LaunchRef launchValueOf(const Value *v) {
@@ -99,96 +86,6 @@ static std::optional<std::string> hostReadRefusal(const Value *v,
   return launchRefString(r, "param") + what +
          " but the host reads each launch value as an i32";
 }
-
-namespace {
-
-struct AtomTable {
-  SmallVector<const SCEV *, 16> byId; // null for synthetic loop-counter atoms
-  DenseMap<const SCEV *, unsigned> idOf;
-  // Two loads of one field are one atom: the value is the launch's either way.
-  std::map<LaunchRef, unsigned> idOfField;
-  DenseMap<const Loop *, unsigned> counterOf;
-
-  unsigned id(const SCEV *S) {
-    auto it = idOf.find(S);
-    if (it != idOf.end())
-      return it->second;
-    LaunchRef field;
-    if (auto *U = dyn_cast<SCEVUnknown>(S))
-      if (!isa<Argument>(U->getValue()))
-        field = launchFieldOf(U->getValue());
-    if (field.param >= 0) {
-      auto fit = idOfField.find(field);
-      if (fit != idOfField.end()) {
-        idOf[S] = fit->second;
-        return fit->second;
-      }
-    }
-    unsigned n = byId.size();
-    byId.push_back(S);
-    idOf[S] = n;
-    if (field.param >= 0)
-      idOfField[field] = n;
-    return n;
-  }
-  unsigned counter(const Loop *L) {
-    auto it = counterOf.find(L);
-    if (it != counterOf.end())
-      return it->second;
-    unsigned n = byId.size();
-    byId.push_back(nullptr);
-    counterOf[L] = n;
-    return n;
-  }
-
-  /// `S` as a polynomial over this table's atoms, adding the atoms it meets.
-  Expected<Polynomial> expand(ScalarEvolution &SE, const SCEV *S) {
-    if (auto *C = dyn_cast<SCEVConstant>(S))
-      return Polynomial::constant(C->getAPInt().getSExtValue());
-    if (auto *Cast = dyn_cast<SCEVCastExpr>(S)) {
-      // zext / sext / trunc are transparent: each one here comes from index
-      // arithmetic LLVM proved non-wrapping (the nsw/nneg flags on the source
-      // adds and muls), so it preserves the value.
-      return expand(SE, Cast->getOperand());
-    }
-    if (auto *Add = dyn_cast<SCEVAddExpr>(S)) {
-      Polynomial out;
-      for (const SCEV *Op : Add->operands()) {
-        Expected<Polynomial> p = expand(SE, Op);
-        if (!p)
-          return p.takeError();
-        out = out + *p;
-      }
-      return out;
-    }
-    if (auto *Mul = dyn_cast<SCEVMulExpr>(S)) {
-      Polynomial out = Polynomial::constant(1);
-      for (const SCEV *Op : Mul->operands()) {
-        Expected<Polynomial> p = expand(SE, Op);
-        if (!p)
-          return p.takeError();
-        out = out * *p;
-      }
-      return out;
-    }
-    if (auto *Rec = dyn_cast<SCEVAddRecExpr>(S)) {
-      if (!Rec->isAffine())
-        return refuse("non-affine add-recurrence");
-      Expected<Polynomial> start = expand(SE, Rec->getStart());
-      if (!start)
-        return start.takeError();
-      Expected<Polynomial> step = expand(SE, Rec->getStepRecurrence(SE));
-      if (!step)
-        return step.takeError();
-      return *start + *step * Polynomial::atom(counter(Rec->getLoop()));
-    }
-    if (isa<SCEVUnknown>(S))
-      return Polynomial::atom(id(S));
-    return refuse("unsupported SCEV node (udiv / min / max)");
-  }
-};
-
-} // namespace
 
 // A GEMM dimension is usable only if it is one monomial over launch values of
 // the optimized body plus a constant, mul*v0*v1*... + add, which the host-side
@@ -1206,25 +1103,6 @@ static Error runtimeDims(const ChainAnalysis &C, const Orientation &O,
   return Error::success();
 }
 
-/// The launch value an operand's base polynomial is, when it is one pointer
-/// that roots in a parameter of the optimized body.
-static std::optional<LaunchRef> basePointer(const Polynomial &b,
-                                            const AtomTable &A) {
-  if (b.t.size() != 1)
-    return std::nullopt;
-  auto &kv = *b.t.begin();
-  if (kv.first.size() != 1 || kv.second != 1)
-    return std::nullopt;
-  const SCEV *S = A.byId[kv.first[0]];
-  auto *U = S ? dyn_cast<SCEVUnknown>(S) : nullptr;
-  if (!U || !U->getType()->isPointerTy())
-    return std::nullopt;
-  LaunchRef ref = tracePointerRoot(U->getValue());
-  if (ref.param < 0)
-    return std::nullopt;
-  return ref;
-}
-
 /// The product's shape at profile scale. Column extents must be fixed by the
 /// launch geometry (a CTA span, or a compile-time bound); the row extent then
 /// follows exactly from the profiled execution counts. A missing count refuses
@@ -1409,10 +1287,10 @@ analyzeChain(Function &F, ScalarEvolution &SE, DominatorTree &DT,
     return std::move(E);
 
   std::optional<LaunchRef> aRef =
-      basePointer(O->aIsOp0 ? op0->base : op1->base, C.atoms);
+      C.atoms.basePointer(O->aIsOp0 ? op0->base : op1->base);
   std::optional<LaunchRef> bRef =
-      basePointer(O->aIsOp0 ? op1->base : op0->base, C.atoms);
-  std::optional<LaunchRef> cRef = basePointer(cSplit->base, C.atoms);
+      C.atoms.basePointer(O->aIsOp0 ? op1->base : op0->base);
+  std::optional<LaunchRef> cRef = C.atoms.basePointer(cSplit->base);
   if (!aRef || !bRef || !cRef)
     return refuse("an operand does not root in a parameter of the optimized "
                   "body");

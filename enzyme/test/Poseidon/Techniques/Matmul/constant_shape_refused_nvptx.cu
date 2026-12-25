@@ -1,0 +1,102 @@
+// REQUIRES: cuda-toolkit
+// From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
+// DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print \
+// DEFINE:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%t/prof %s -o /dev/null
+// DEFINE: %{p} = %t/prof
+// RUN: rm -rf %t && mkdir -p %{p}
+// RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile \
+// RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/product.fpprofile \
+// RUN:   < %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > /dev/null
+// RUN: %{cc} -DTAU=1e-12 -DLIBRARY -mllvm -poseidon-cache=%t/lib 2>&1 | FileCheck --check-prefixes=CHECK,LIB --implicit-check-not='wrote descriptor' %s
+// RUN: %{cc} -DTAU=1e-6 -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-cache=%t/raise 2>&1 | FileCheck --implicit-check-not='Applying solution for matmul' %s
+
+// Constant-trip reductions that look like the product C = A * B and compute
+// something else: neither realization takes their place. The profile is that of
+// Inputs/matmul_site_profile, whose hash is that of any body with one
+// multiply-add.
+
+#define KERNEL extern "C" __attribute__((global, poseidon_optimize(TAU))) void
+#define TID(a) __nvvm_read_ptx_sreg_tid_##a()
+#define BLOCK(a) __nvvm_read_ptx_sreg_ctaid_##a() * __nvvm_read_ptx_sreg_ntid_##a()
+#define PRODUCT(AIndex, BIndex)                                                \
+  double s = 0;                                                                \
+  _Pragma("clang loop unroll(disable)") for (int k = 0; k < 16; ++k)           \
+      s += A[AIndex] * B[BIndex]
+
+// The product repeats A's first eight rows.
+// CHECK: [poseidon] reject loop in preprocess_masked_poseidon_body: A's address is not a row of a matrix: it depends on the thread or the iteration in a way that is no sum of multiples of indices
+KERNEL masked(const double *A, const double *B, double *C) {
+  const int row = TID(y), col = TID(x);
+  PRODUCT((row & 7) * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// A's rows run backwards.
+// CHECK: [poseidon] reject loop in preprocess_negated_poseidon_body: A's address is not a row of a matrix: it does not step by a positive constant per thread
+KERNEL negated(const double *A, const double *B, double *C) {
+  const int row = TID(y), col = TID(x);
+  PRODUCT((15 - row) * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// A's element depends on the column too.
+// CHECK: [poseidon] reject loop in preprocess_both_axes_poseidon_body: A's address is not a row of a matrix: it does not step by a positive constant per thread
+KERNEL both_axes(const double *As, const double *B, double *C, int n) {
+  const int row = TID(y), col = TID(x);
+  const double *A = As + (long)col * n + row * 16;
+  PRODUCT(k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// Each column of threads has an A of its own.
+// CHECK: [poseidon] reject loop in preprocess_own_matrix_poseidon_body: A's address is not a row of a matrix: it depends on the thread or the iteration in a way that is no sum of multiples of indices
+KERNEL own_matrix(const double *const *As, const double *B, double *C) {
+  const int row = TID(y), col = TID(x);
+  const double *A = As[col];
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// Each thread computes one element of the diagonal of A * B^T.
+// CHECK: [poseidon] reject loop in preprocess_diagonal_poseidon_body: A's row and B's column run along one thread axis
+KERNEL diagonal(const double *A, const double *B, double *C) {
+  const int i = TID(x);
+  PRODUCT(i * 16 + k, i * 16 + k);
+  C[i] = s;
+}
+
+// CHECK: [poseidon] reject loop in preprocess_two_columns_poseidon_body: B is K-strided but its column step is not one element
+KERNEL two_columns(const double *A, const double *B, double *C) {
+  const int row = TID(y), col = TID(x);
+  PRODUCT(row * 16 + k, k * 32 + 2 * col);
+  C[row * 16 + col] = s;
+}
+
+#ifdef LIBRARY
+// The rows below are products in each block, and no product across the blocks
+// of the launch, which is what a library call computes.
+
+// Every block multiplies the same rows of A.
+// LIB: [poseidon] preprocess_every_block_poseidon_body: the blocks of the launch do not continue the rows and columns of A, B and C alike
+KERNEL every_block(const double *A, const double *B, double *C) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT(TID(y) * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// The blocks take every other tile of A's rows.
+// LIB: [poseidon] preprocess_other_block_poseidon_body: an operand of the product does not start where its pointer parameter points
+KERNEL other_block(const double *A, const double *B, double *C) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT((2 * BLOCK(y) + TID(y)) * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// The product itself is one.
+// LIB: [poseidon] wrote descriptor for product: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
+KERNEL product(const double *A, const double *B, double *C) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+#endif

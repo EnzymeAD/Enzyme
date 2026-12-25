@@ -10,7 +10,9 @@
 
 #include "Core/NumberFormat.h"
 #include "MatmulInternal.h"
+#include "Polynomial.h"
 #include "Profile/ProfileReader.h"
+#include "Recognize.h"
 #include "Sites/CallSites.h"
 #include "Sites/Canonicalize.h"
 #include "Support/Diagnostics.h"
@@ -55,104 +57,53 @@ using namespace llvm::PatternMatch;
 
 namespace poseidon {
 
-static int64_t outerGEPElementSize(const DataLayout &DL, Value *ptr) {
-  GEPOperator *outermost = nullptr;
-  for (Value *cur = ptr;;) {
-    auto *gep = dyn_cast<GEPOperator>(cur);
-    if (!gep)
-      break;
-    outermost = gep;
-    cur = gep->getPointerOperand();
-  }
-  if (!outermost)
-    return 0;
-  return (int64_t)DL.getTypeAllocSize(outermost->getSourceElementType())
-      .getFixedValue();
-}
+namespace {
+// The address a thread reads or writes first, in bytes: `base`, which every
+// thread of its block shares, and step[a] per unit of threadIdx.a.
+struct ThreadAddress {
+  std::array<int64_t, 3> step = {0, 0, 0};
+  Polynomial base;
+};
+} // namespace
 
-static int64_t extractLeadingDimByte(const DataLayout &DL, LoadInst *load,
-                                     int64_t fallbackByte) {
-  int64_t scalarBytes =
-      (int64_t)DL.getTypeAllocSize(load->getType()).getFixedValue();
-  int64_t outer = outerGEPElementSize(DL, load->getPointerOperand());
-  return (outer > scalarBytes) ? outer : fallbackByte;
-}
-
-static void extractTidCoefficients(const SCEV *S, int64_t mult,
-                                   std::array<int64_t, 3> &out) {
-  while (auto *cast = dyn_cast<SCEVCastExpr>(S))
-    S = cast->getOperand();
-  if (auto *add = dyn_cast<SCEVAddExpr>(S)) {
-    for (const SCEV *Op : add->operands())
-      extractTidCoefficients(Op, mult, out);
-    return;
-  }
-  if (auto *rec = dyn_cast<SCEVAddRecExpr>(S)) {
-    extractTidCoefficients(rec->getStart(), mult, out);
-    return;
-  }
-  if (auto *mul = dyn_cast<SCEVMulExpr>(S)) {
-    if (mul->getNumOperands() == 2) {
-      if (auto *cst = dyn_cast<SCEVConstant>(mul->getOperand(0))) {
-        int64_t c = cst->getAPInt().getSExtValue();
-        extractTidCoefficients(mul->getOperand(1), mult * c, out);
-      }
-    }
-    return;
-  }
-  auto *unk = dyn_cast<SCEVUnknown>(S);
-  if (!unk)
-    return;
-  LaunchGeometry g = launchGeometryOf(unk->getValue());
-  if (g.Kind != LaunchValue::ThreadIndex)
-    return;
-  out[g.Axis] += mult;
-}
-
-/// The coefficients of threadIdx.x, .y and .z in `S`.
-static std::array<int64_t, 3> threadIndexCoefficients(const SCEV *S) {
-  std::array<int64_t, 3> coef = {0, 0, 0};
-  extractTidCoefficients(S, 1, coef);
-  return coef;
-}
-
-// `blockIdx.a * blockDim.a + threadIdx.a` on one axis, modulo casts and operand
-// order; an intra-block index would bound the tile, not the matrix.
-static bool isGlobalThreadIndex(const Value *v, int &axis) {
-  while (const auto *CI = dyn_cast<CastInst>(v))
-    v = CI->getOperand(0);
-  const auto *add = dyn_cast<BinaryOperator>(v);
-  if (!add || add->getOpcode() != Instruction::Add)
-    return false;
-  for (unsigned i = 0; i < 2; ++i) {
-    LaunchGeometry t = launchGeometryOf(add->getOperand(i));
-    if (t.Kind != LaunchValue::ThreadIndex)
+// `addr` as a ThreadAddress over `atoms`; an error when it moves with a thread
+// index other than by a positive constant, or with a loop.
+static Expected<ThreadAddress>
+threadAddress(ScalarEvolution &SE, AtomTable &atoms, const SCEV *addr) {
+  Expected<Polynomial> p = atoms.expand(SE, addr);
+  if (!p)
+    return p.takeError();
+  ThreadAddress out;
+  for (const auto &[term, coef] : p->t) {
+    if (llvm::none_of(term, [&](unsigned a) {
+          return !atoms.byId[a] ||
+                 atoms.geometryOf(a).Kind == LaunchValue::ThreadIndex;
+        })) {
+      out.base.addTerm(term, coef);
       continue;
-    const auto *mul = dyn_cast<BinaryOperator>(add->getOperand(1 - i));
-    if (!mul || mul->getOpcode() != Instruction::Mul)
-      continue;
-    for (unsigned j = 0; j < 2; ++j) {
-      LaunchGeometry c = launchGeometryOf(mul->getOperand(j));
-      LaunchGeometry n = launchGeometryOf(mul->getOperand(1 - j));
-      if (c.Kind == LaunchValue::BlockIndex &&
-          n.Kind == LaunchValue::BlockDim && c.Axis == t.Axis &&
-          n.Axis == t.Axis) {
-        axis = t.Axis;
-        return true;
-      }
     }
+    if (term.size() != 1 || !atoms.byId[term[0]] || coef <= 0)
+      return refuse("it does not step by a positive constant per thread");
+    out.step[atoms.geometryOf(term[0]).Axis] = coef;
   }
-  return false;
+  return out;
 }
 
 // Tightens `bound` on the axis of `idx` to `ub` when `idx` is a global thread
-// index.
-static bool boundGlobalThreadIndex(const Value *idx, uint64_t ub,
+// index, blockIdx.a * blockDim.a + threadIdx.a; an intra-block index would
+// bound the tile, not the matrix.
+static bool boundGlobalThreadIndex(ScalarEvolution &SE, Value *idx, uint64_t ub,
                                    ThreadIndexBounds &bound) {
-  int axis = -1;
-  if (!isGlobalThreadIndex(idx, axis))
+  AtomTable atoms;
+  Expected<Polynomial> form = atoms.expand(SE, SE.getSCEV(idx));
+  if (!form) {
+    consumeError(form.takeError());
     return false;
-  bound.tighten(axis, ub);
+  }
+  std::optional<LaunchIndex> launched = atoms.launchIndexOf(*form);
+  if (!launched || launched->block < 0 || launched->block != launched->thread)
+    return false;
+  bound.tighten(launched->thread, ub);
   return true;
 }
 
@@ -161,25 +112,25 @@ static bool boundGlobalThreadIndex(const Value *idx, uint64_t ub,
 /// against a constant, a compare `(a | b) u< 2^n` of two of them included.
 /// False when a leaf is not such a bound, so that a condition of any other form
 /// is never taken for one.
-static bool collectThreadIndexBounds(const Value *cond, bool holds,
-                                     ThreadIndexBounds &bound,
+static bool collectThreadIndexBounds(ScalarEvolution &SE, Value *cond,
+                                     bool holds, ThreadIndexBounds &bound,
                                      unsigned depth = 0) {
   if (depth > 8)
     return false;
-  if (const auto *BO = dyn_cast<BinaryOperator>(cond)) {
+  if (auto *BO = dyn_cast<BinaryOperator>(cond)) {
     if ((BO->getOpcode() == Instruction::Or && !holds) ||
         (BO->getOpcode() == Instruction::And && holds))
-      return collectThreadIndexBounds(BO->getOperand(0), holds, bound,
+      return collectThreadIndexBounds(SE, BO->getOperand(0), holds, bound,
                                       depth + 1) &&
-             collectThreadIndexBounds(BO->getOperand(1), holds, bound,
+             collectThreadIndexBounds(SE, BO->getOperand(1), holds, bound,
                                       depth + 1);
     return false;
   }
-  const auto *IC = dyn_cast<ICmpInst>(cond);
+  auto *IC = dyn_cast<ICmpInst>(cond);
   if (!IC)
     return false;
   CmpInst::Predicate P = holds ? IC->getPredicate() : IC->getInversePredicate();
-  const Value *idx = IC->getOperand(0);
+  Value *idx = IC->getOperand(0);
   const auto *cst = dyn_cast<ConstantInt>(IC->getOperand(1));
   if (!cst) {
     cst = dyn_cast<ConstantInt>(IC->getOperand(0));
@@ -206,56 +157,46 @@ static bool collectThreadIndexBounds(const Value *cond, bool holds,
   if (ub == 0)
     return false;
   // (a | b) u< 2^n is how (a u< 2^n) && (b u< 2^n) folds.
-  if (const auto *Or = dyn_cast<BinaryOperator>(idx);
+  if (auto *Or = dyn_cast<BinaryOperator>(idx);
       Or && Or->getOpcode() == Instruction::Or && CmpInst::isUnsigned(P) &&
       isPowerOf2_64(ub))
-    return boundGlobalThreadIndex(Or->getOperand(0), ub, bound) &&
-           boundGlobalThreadIndex(Or->getOperand(1), ub, bound);
-  return boundGlobalThreadIndex(idx, ub, bound);
+    return boundGlobalThreadIndex(SE, Or->getOperand(0), ub, bound) &&
+           boundGlobalThreadIndex(SE, Or->getOperand(1), ub, bound);
+  return boundGlobalThreadIndex(SE, idx, ub, bound);
 }
 
-// The matrix index whose threads' byte offsets are `S`: one thread axis, or
-// exactly two, byteOffset = unit * tid[fast] + unit * mult * tid[slow]
-// (sum-factorized FEM contractions). Sets `unitByte` to the byte step of one
-// unit of the index (0 when it is not positive). An index of no axis, three
-// axes, a non-divisible ratio or equal coefficients has fast axis Other.
-static MatrixIndex classifyTidIndex(const SCEV *S, int64_t &unitByte) {
+// The matrix index that steps by step[a] bytes per unit of threadIdx.a: one
+// thread axis, or exactly two, byteOffset = unit * tid[fast] + unit * mult *
+// tid[slow] (sum-factorized FEM contractions). Sets `unitByte` to the byte step
+// of one unit of the index. An index of no axis, three axes, a non-divisible
+// ratio or equal steps has fast axis Other.
+static MatrixIndex classifyTidIndex(const std::array<int64_t, 3> &step,
+                                    int64_t &unitByte) {
   unitByte = 0;
   MatrixIndex idx;
-  std::array<int64_t, 3> coef = threadIndexCoefficients(S);
-  unsigned n = (coef[0] != 0) + (coef[1] != 0) + (coef[2] != 0);
-  static const TidAxis kAxis[3] = {TidAxis::TidX, TidAxis::TidY, TidAxis::TidZ};
-  if (n == 1) {
-    int i = coef[0] ? 0 : coef[1] ? 1 : 2;
-    if (coef[i] > 0)
-      unitByte = coef[i];
-    idx.fast = kAxis[i];
-    return idx;
-  }
   idx.fast = TidAxis::Other;
-  if (n != 2)
-    return idx;
-
   int lo = -1, hi = -1;
   for (int i = 0; i < 3; ++i) {
-    if (coef[i] == 0)
+    if (step[i] == 0)
       continue;
-    if (coef[i] < 0)
-      return idx; // negative index coefficient: not a tensor index
-    if (lo < 0 || coef[i] < coef[lo])
+    if (lo < 0 || step[i] < step[lo])
       lo = i;
-    if (hi < 0 || coef[i] > coef[hi])
+    if (hi < 0 || step[i] > step[hi])
       hi = i;
   }
-  if (lo < 0 || hi < 0 || lo == hi)
-    return idx; // equal coefficients: extents are not separable
-  if (coef[hi] % coef[lo] != 0)
+  const auto axes = 3 - llvm::count(step, 0);
+  static const TidAxis kAxis[3] = {TidAxis::TidX, TidAxis::TidY, TidAxis::TidZ};
+  if (axes == 1) {
+    unitByte = step[lo];
+    idx.fast = kAxis[lo];
     return idx;
-
+  }
+  if (axes != 2 || lo == hi || step[hi] % step[lo] != 0)
+    return idx;
   idx.fast = kAxis[lo];
   idx.slow = kAxis[hi];
-  idx.fuseMult = (unsigned)(coef[hi] / coef[lo]);
-  unitByte = coef[lo];
+  idx.fuseMult = (unsigned)(step[hi] / step[lo]);
+  unitByte = step[lo];
   return idx;
 }
 
@@ -324,9 +265,10 @@ static const SCEV *extendedAddress(ScalarEvolution &SE, const DataLayout &DL,
 // product: A steps by one element and B by whole elements along the
 // reduction, and A's row and B's column are thread indices. An error saying
 // why otherwise.
-static Expected<ScalarLoopHandle>
-scalarLoopHandle(Loop *L, const ReductionCycle &rc, ScalarEvolution &SE,
-                 const DataLayout &DL, unsigned trip) {
+static Expected<ScalarLoopHandle> scalarLoopHandle(Loop *L,
+                                                   const ReductionCycle &rc,
+                                                   ScalarEvolution &SE,
+                                                   const DataLayout &DL) {
   Type *phiTy = rc.aLoad->getType();
   LoadInst *aLoad = rc.aLoad;
   LoadInst *bLoad = rc.bLoad;
@@ -343,9 +285,6 @@ scalarLoopHandle(Loop *L, const ReductionCycle &rc, ScalarEvolution &SE,
   const SCEV *bAddr = address(bLoad);
   auto *aRec = dyn_cast<SCEVAddRecExpr>(aAddr);
   auto *bRec = dyn_cast<SCEVAddRecExpr>(bAddr);
-  auto refuse = [](const Twine &reason) {
-    return createStringError(inconvertibleErrorCode(), reason);
-  };
   if (!aRec || !bRec || aRec->getLoop() != L || bRec->getLoop() != L)
     return refuse("an operand's address is not an affine function of the "
                   "loop's counter");
@@ -364,47 +303,32 @@ scalarLoopHandle(Loop *L, const ReductionCycle &rc, ScalarEvolution &SE,
   if (bStrideByte <= 0 || bStrideByte % srcByteSize != 0)
     return refuse("B does not step by whole elements along the reduction");
 
+  AtomTable atoms;
+  Expected<ThreadAddress> aStart = threadAddress(SE, atoms, aRec->getStart());
+  if (!aStart)
+    return refuse("A's address is not a row of a matrix: " +
+                  toString(aStart.takeError()));
+  Expected<ThreadAddress> bStart = threadAddress(SE, atoms, bRec->getStart());
+  if (!bStart)
+    return refuse("B's address is not a column of a matrix: " +
+                  toString(bStart.takeError()));
   int64_t aRowUnit = 0, bColUnit = 0;
-  MatrixIndex aRow = classifyTidIndex(aRec->getStart(), aRowUnit);
-  MatrixIndex bCol = classifyTidIndex(bRec->getStart(), bColUnit);
+  MatrixIndex aRow = classifyTidIndex(aStart->step, aRowUnit);
+  MatrixIndex bCol = classifyTidIndex(bStart->step, bColUnit);
   if (!tidAxisIndex(aRow.fast) || !tidAxisIndex(bCol.fast))
     return refuse("A's row or B's column is not a thread index of one axis, "
                   "or of two");
-  // Axis disjointness is required only once a fused index is involved: sharing
-  // a thread axis between the two matrix indices makes the fused numbering
-  // ambiguous.
-  if (aRow.fused() || bCol.fused()) {
-    if (aRow.fast == bCol.fast ||
-        (aRow.fused() && (aRow.slow == bCol.fast || aRow.slow == bCol.slow)) ||
-        (bCol.fused() && bCol.slow == aRow.fast))
-      return refuse("a fused index shares a thread axis with the other "
-                    "index");
-  }
+  // On a shared axis a thread computes one element of a diagonal, not the
+  // element of its row and its column.
+  for (unsigned a = 0; a < 3; ++a)
+    if (aStart->step[a] && bStart->step[a])
+      return refuse("A's row and B's column run along one thread axis");
 
-  // Leading dimensions: prefer the byte step SCEV reports per unit of the
-  // row/column index, which is the leading dimension for any pointer shape;
-  // the fallback srcByteSize * trip assumes an unpadded row of K elements.
-  int64_t aLdByte = (aRowUnit > 0)
-                        ? aRowUnit
-                        : extractLeadingDimByte(DL, aLoad, srcByteSize * trip);
-
-  // A fused index steps the operand by `unitByte` per unit of the fused index;
-  // that must be the stride the single-axis path uses, or the block-base
-  // back-out (start - idx*stride) lands off the tile.
-  if (aRow.fused() && aRowUnit != aLdByte)
-    return refuse("A's fused row index does not step by A's leading "
-                  "dimension");
-  // B's leading dimension is its step along the reduction when B is
-  // K-strided (row-major), whatever row type its address is computed in, and
-  // its per-column step when B is K-contiguous (col-major).
-  bool bIsRowMajor = (bStrideByte != srcByteSize);
-  int64_t bLdByte = bIsRowMajor ? bStrideByte
-                    : bColUnit > 0
-                        ? bColUnit
-                        : extractLeadingDimByte(DL, bLoad, srcByteSize * trip);
-  if (bCol.fused() && bColUnit != (bIsRowMajor ? srcByteSize : bLdByte))
-    return refuse("B's fused column index does not step by B's column "
-                  "stride");
+  // B's leading dimension is its step along the reduction when B is K-strided
+  // (row-major), and its step per column when B is K-contiguous (col-major).
+  const bool bIsRowMajor = bStrideByte != srcByteSize;
+  if (bIsRowMajor && bColUnit != srcByteSize)
+    return refuse("B is K-strided but its column step is not one element");
 
   ScalarLoopHandle h;
   h.preheader = L->getLoopPreheader();
@@ -422,8 +346,8 @@ scalarLoopHandle(Loop *L, const ReductionCycle &rc, ScalarEvolution &SE,
   h.bCol = bCol;
   h.aStrideByte = aStrideByte;
   h.bStrideByte = bStrideByte;
-  h.aLeadingDimByte = aLdByte;
-  h.bLeadingDimByte = bLdByte;
+  h.aLeadingDimByte = aRowUnit;
+  h.bLeadingDimByte = bIsRowMajor ? bStrideByte : bColUnit;
   return h;
 }
 
@@ -492,7 +416,7 @@ static void forEachScalarLoopReduction(
         consumeError(rc.takeError());
         continue;
       }
-      Expected<ScalarLoopHandle> h = scalarLoopHandle(L, *rc, SE, DL, trip);
+      Expected<ScalarLoopHandle> h = scalarLoopHandle(L, *rc, SE, DL);
       if (!h) {
         reject(toString(h.takeError()));
         continue;
@@ -581,7 +505,7 @@ static bool valueReaches(const Value *v, const Value *target) {
 // reduction loop) put on the global thread index of each axis, 0 for an axis
 // they leave unbounded; none when one of them is not such a bound.
 static std::optional<ThreadIndexBounds>
-storeGuardBounds(Function &F, const RecognizedMatmul &m,
+storeGuardBounds(Function &F, ScalarEvolution &SE, const RecognizedMatmul &m,
                  const StoreInst *cStore) {
   DominatorTree DT(F);
   const BasicBlock *SB = cStore->getParent();
@@ -599,32 +523,34 @@ storeGuardBounds(Function &F, const RecognizedMatmul &m,
         continue;
       Value *Cond = nullptr;
       if (!match(T, m_Br(m_Value(Cond), m_BasicBlock(), m_BasicBlock())) ||
-          !collectThreadIndexBounds(Cond, /*holds=*/i == 0, bound))
+          !collectThreadIndexBounds(SE, Cond, /*holds=*/i == 0, bound))
         return std::nullopt;
     }
   }
   return bound;
 }
 
-// Whether `addr` is its base pointer when every thread and block index is 0.
-static bool startsAtBase(ScalarEvolution &SE, const SCEV *addr) {
-  const SCEV *offset = SE.getMinusSCEV(addr, SE.getPointerBase(addr));
-  struct LaunchIndices {
-    explicit LaunchIndices(ScalarEvolution &SE) : SE(SE) {}
-    ScalarEvolution &SE;
-    ValueToSCEVMapTy atZero;
-    bool follow(const SCEV *S) {
-      if (const auto *U = dyn_cast<SCEVUnknown>(S)) {
-        LaunchValue kind = launchGeometryOf(U->getValue()).Kind;
-        if (kind == LaunchValue::ThreadIndex || kind == LaunchValue::BlockIndex)
-          atZero[U->getValue()] = SE.getZero(U->getType());
-      }
-      return true;
-    }
-    bool isDone() const { return false; }
-  } indices(SE);
-  visitAll(offset, indices);
-  return SCEVParameterRewriter::rewrite(offset, SE, indices.atZero)->isZero();
+// Per thread axis that moves the address `at`, the launch index it is part of:
+// with blockIdx where the block moves the address as the thread does. None when
+// the rest of the address is not where a pointer parameter points.
+static std::optional<std::array<LaunchIndex, 3>>
+launchIndicesOf(const AtomTable &atoms, const ThreadAddress &at) {
+  std::array<LaunchIndex, 3> along;
+  Polynomial base = at.base;
+  for (int a = 0; a < 3; ++a) {
+    if (!at.step[a])
+      continue;
+    along[a].thread = a;
+    const Polynomial blockTerm = atoms.formOf({a, a}) - atoms.formOf({-1, a});
+    Polynomial rest = base - Polynomial::constant(at.step[a]) * blockTerm;
+    if (rest.t.size() >= base.t.size())
+      continue;
+    along[a].block = a;
+    base = std::move(rest);
+  }
+  if (!atoms.basePointer(base))
+    return std::nullopt;
+  return along;
 }
 
 StoreInst *productStore(Function &F, const RecognizedMatmul &m) {
@@ -740,7 +666,8 @@ constantShapeLibraryNote(const Options &O, Function &F,
                     "expression of it computed after the loop");
   }
 
-  std::optional<ThreadIndexBounds> guard = storeGuardBounds(F, m, cStore);
+  std::optional<ThreadIndexBounds> guard =
+      storeGuardBounds(F, *h.SE, m, cStore);
   if (!guard)
     return refuse("a condition gating the GEMM store is not a thread-index "
                   "bound");
@@ -797,17 +724,37 @@ constantShapeLibraryNote(const Options &O, Function &F,
                     " product the library call writes");
   }
 
-  // The call takes each operand from the start of its pointer parameter.
-  const SCEV *cAddr = h.SE->getSCEV(cStore->getPointerOperand());
-  if (!startsAtBase(*h.SE, h.aStartSCEV) ||
-      !startsAtBase(*h.SE, h.bStartSCEV) || !startsAtBase(*h.SE, cAddr))
-    return refuse("an operand of the product does not start where its "
-                  "pointer parameter points");
+  // The call takes each operand from the start of its pointer parameter, and
+  // the blocks of a launch have to continue its rows and columns.
+  AtomTable atoms;
+  std::array<ThreadAddress, 3> at;
+  std::array<std::array<LaunchIndex, 3>, 3> along;
+  const SCEV *starts[3] = {h.SE->getSCEV(cStore->getPointerOperand()),
+                           h.aStartSCEV, h.bStartSCEV};
+  for (unsigned i = 0; i < 3; ++i) {
+    Expected<ThreadAddress> start = threadAddress(*h.SE, atoms, starts[i]);
+    if (!start) {
+      assert(i == 0 && "A and B were recognized by their start addresses");
+      return refuse("the product's store address is not an element of C: " +
+                    toString(start.takeError()));
+    }
+    at[i] = std::move(*start);
+    std::optional<std::array<LaunchIndex, 3>> indices =
+        launchIndicesOf(atoms, at[i]);
+    if (!indices)
+      return refuse("an operand of the product does not start where its "
+                    "pointer parameter points");
+    along[i] = *indices;
+  }
+  if (!(along[0][*axM] == along[1][*axM]) ||
+      !(along[0][*axN] == along[2][*axN]))
+    return refuse("the blocks of the launch do not continue the rows and "
+                  "columns of A, B and C alike");
 
   // C's layout and leading dimension from the byte step of its store address
   // along the row and column thread axes: one element along the column axis is
   // row-major, along the row axis column-major.
-  const std::array<int64_t, 3> cStep = threadIndexCoefficients(cAddr);
+  const std::array<int64_t, 3> &cStep = at[0].step;
   const unsigned axOther = 3 - *axM - *axN;
   constexpr int64_t elemBytes = 8;
   int64_t ldc = 0;
@@ -859,8 +806,9 @@ constantShapeLibraryNote(const Options &O, Function &F,
 // leads there. Every thread that passes them reaches `preheader`. None when
 // some thread skips it for another reason.
 static std::optional<ThreadIndexBounds>
-guardsBefore(Function &F, BasicBlock *preheader, const DominatorTree &DT,
-             const PostDominatorTree &PDT, const LoopInfo &LI) {
+guardsBefore(Function &F, ScalarEvolution &SE, BasicBlock *preheader,
+             const DominatorTree &DT, const PostDominatorTree &PDT,
+             const LoopInfo &LI) {
   if (LI.getLoopFor(preheader))
     return std::nullopt;
   ThreadIndexBounds bound;
@@ -878,7 +826,7 @@ guardsBefore(Function &F, BasicBlock *preheader, const DominatorTree &DT,
     const bool viaTrue = DT.dominates(BasicBlockEdge(X, onTrue), preheader);
     const bool viaFalse = DT.dominates(BasicBlockEdge(X, onFalse), preheader);
     if (viaTrue == viaFalse ||
-        !collectThreadIndexBounds(cond, /*holds=*/viaTrue, bound))
+        !collectThreadIndexBounds(SE, cond, /*holds=*/viaTrue, bound))
       return std::nullopt;
     X = viaTrue ? onTrue : onFalse;
   }
@@ -954,7 +902,7 @@ Error findConstantShapeMatmuls(const Options &O, Function &F,
         // to execute it exactly once. A thread that passes the loop's guards
         // does, and a block raises only when all of its threads pass them.
         std::optional<ThreadIndexBounds> guard =
-            guardsBefore(F, h.preheader, DT, PDT, LI);
+            guardsBefore(F, SE, h.preheader, DT, PDT, LI);
         const bool wholeBlock = guard.has_value();
         if (wholeBlock)
           h.loopGuard = *guard;

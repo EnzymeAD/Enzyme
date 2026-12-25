@@ -82,6 +82,17 @@ struct MatrixIndex {
   bool fused() const { return slow != TidAxis::Unknown; }
 };
 
+/// An index that numbers a launch's threads from 0 without a gap:
+/// blockIdx.block * blockDim.thread + threadIdx.thread, or the one of the two
+/// indices whose axis (0, 1 or 2) is not -1. It takes gridDim.block *
+/// blockDim.thread values.
+struct LaunchIndex {
+  int block = -1, thread = -1;
+  bool operator==(const LaunchIndex &o) const {
+    return block == o.block && thread == o.thread;
+  }
+};
+
 /// Exclusive upper bounds on the global thread index of each axis,
 /// blockIdx.a * blockDim.a + threadIdx.a; 0 leaves the axis unbounded.
 struct ThreadIndexBounds {
@@ -174,13 +185,10 @@ struct ScalarLoopHandle {
   /// B's byte step per reduction iteration: one element when B is K-contiguous,
   /// a positive multiple of it when B is K-strided.
   int64_t bStrideByte = 0;
-  /// A's leading dimension in bytes: the byte step per unit of A's row index;
-  /// without one, the element size of A's outermost GEP when that is above one
-  /// element, else K elements.
+  /// A's leading dimension in bytes: the byte step per unit of A's row index.
   int64_t aLeadingDimByte = 0;
-  /// B's leading dimension in bytes: bStrideByte when B is K-strided; the byte
-  /// step per unit of B's column index when B is K-contiguous, without one as
-  /// for A, from B's outermost GEP or K elements.
+  /// B's leading dimension in bytes: bStrideByte when B is K-strided, else the
+  /// byte step per unit of B's column index.
   int64_t bLeadingDimByte = 0;
 };
 

@@ -8,7 +8,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Integer polynomials whose variables are atom ids, with exact arithmetic.
+// Integer polynomials whose variables are atom ids, with coefficients modulo
+// 2^64, as an address is.
 //
 //===----------------------------------------------------------------------===//
 
@@ -68,7 +69,7 @@ struct Polynomial {
       t[m] = c;
       return;
     }
-    it->second += c;
+    it->second = (int64_t)((uint64_t)it->second + (uint64_t)c);
     if (it->second == 0)
       t.erase(it);
   }
@@ -84,7 +85,7 @@ inline Polynomial operator+(const Polynomial &a, const Polynomial &b) {
 inline Polynomial operator-(const Polynomial &a, const Polynomial &b) {
   Polynomial r = a;
   for (auto &kv : b.t)
-    r.addTerm(kv.first, -kv.second);
+    r.addTerm(kv.first, (int64_t)(0 - (uint64_t)kv.second));
   return r;
 }
 inline Polynomial operator*(const Polynomial &a, const Polynomial &b) {
@@ -94,7 +95,7 @@ inline Polynomial operator*(const Polynomial &a, const Polynomial &b) {
       Monomial m = x.first;
       m.insert(m.end(), y.first.begin(), y.first.end());
       llvm::sort(m);
-      r.addTerm(m, x.second * y.second);
+      r.addTerm(m, (int64_t)((uint64_t)x.second * (uint64_t)y.second));
     }
   return r;
 }
