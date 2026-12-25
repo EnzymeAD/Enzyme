@@ -179,16 +179,7 @@ int main(int argc, char **argv) {
   CK(cudaEventElapsedTime(&ms, t0, t1));
   CK(cudaGetLastError());
 
-  // Checksum so a silently-wrong raise is visible in the log; the rel is a
-  // time, and accuracy is the accuracy model's job.
-  double *hc = (double *)malloc(cElts * 8);
-  CK(cudaMemcpy(hc, C, cElts * 8, cudaMemcpyDeviceToHost));
-  double s = 0.0;
-  for (size_t i = 0; i < cElts; i += 4099)
-    s += hc[i];
-  free(hc);
-
-  printf("shape = %dx%dx%d\nreps = %d\nchecksum = %.10e\ntime_ms = %.6f\n",
-         CAL_M, CAL_N, CAL_K, reps, s, ms / reps);
+  printf("shape = %dx%dx%d\nreps = %d\ntime_ms = %.6f\n", CAL_M, CAL_N, CAL_K,
+         reps, ms / reps);
   return 0;
 }
