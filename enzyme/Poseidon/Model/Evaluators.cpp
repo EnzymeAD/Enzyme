@@ -193,12 +193,15 @@ void FPEvaluator::evaluateNode(const FPNode *node,
   if (nodePrec == NumberFormat::FP80 || nodePrec == NumberFormat::FP128)
     llvm_unreachable("FPEvaluator: FP80/FP128 evaluation not implemented");
   if (auto C = nodeChange.find(node); C != nodeChange.end())
-    if (EmulatedArithmetic *A = emulated[C->second].get())
+    if (EmulatedArithmetic *A = emulated[C->second].get()) {
       if (std::optional<double> V = A->evaluate(
               *node, [&](const FPNode &O) { return getResult(&O); })) {
         cache.try_emplace(node, *V);
         return;
       }
+      // The change leaves an operation it has no routine for as written.
+      nodePrec = node->format->Kind;
+    }
   cache.try_emplace(node, evaluateOperation(node, nodePrec));
 }
 
