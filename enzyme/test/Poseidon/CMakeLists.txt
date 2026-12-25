@@ -128,6 +128,7 @@ set(POSEIDON_TEST_PROGRAMS
     poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 
+# LLDEnzyme for Package/find.cpp, which installs all of Enzyme's plugins.
 set(POSEIDON_TEST_DEPS
     poseidon-clang
     poseidon-calibrate
@@ -135,6 +136,7 @@ set(POSEIDON_TEST_DEPS
     poseidon-test-cost-models
     poseidon-test-programs
     ClangEnzyme-${LLVM_VERSION_MAJOR}
+    LLDEnzyme-${LLVM_VERSION_MAJOR}
     ${ENZYME_TEST_DEPS})
 if(TARGET poseidon_gemm_cuda)
   list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda)
