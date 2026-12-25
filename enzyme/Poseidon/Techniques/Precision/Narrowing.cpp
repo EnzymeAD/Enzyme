@@ -175,22 +175,24 @@ static User *firstWiderReader(LoadInst &L) {
 // Rewriting one access
 //===----------------------------------------------------------------------===//
 
+// The alignment of a float in a slot whose double was accessed at `A`.
+static Align floatAlign(Align A) { return std::min(A, Align(4)); }
+
 // Stores `val` at `p` as the {hi, lo} float pair of the df64 layout: hi at
 // +0, lo at +4.
-static void emitSplitStore(IRBuilder<> &B, Value *val, Value *p) {
+static void emitSplitStore(IRBuilder<> &B, Value *val, Value *p, Align A) {
   Value *hi = B.CreateFPTrunc(val, B.getFloatTy());
   Value *lo = B.CreateFPTrunc(
       B.CreateFSub(val, B.CreateFPExt(hi, B.getDoubleTy())), B.getFloatTy());
-  B.CreateAlignedStore(hi, p, Align(4));
-  B.CreateAlignedStore(lo, B.CreateGEP(B.getInt8Ty(), p, B.getInt64(4)),
-                       Align(4));
+  B.CreateAlignedStore(hi, p, A);
+  B.CreateAlignedStore(lo, B.CreateGEP(B.getInt8Ty(), p, B.getInt64(4)), A);
 }
 
 // The staged load L as a load of the float at its narrowed slot, extended back.
 static void narrowLoadToF32(LoadInst *L) {
   IRBuilder<> B(L);
   Value *nl = B.CreateAlignedLoad(B.getFloatTy(), L->getPointerOperand(),
-                                  Align(4), L->getName());
+                                  floatAlign(L->getAlign()), L->getName());
   Value *back = B.CreateFPExt(nl, B.getDoubleTy());
   L->replaceAllUsesWith(back);
   L->eraseFromParent();
@@ -200,7 +202,7 @@ static void narrowLoadToF32(LoadInst *L) {
 static void narrowStoreToF32(StoreInst *S) {
   IRBuilder<> B(S);
   Value *vf = B.CreateFPTrunc(S->getValueOperand(), B.getFloatTy());
-  B.CreateAlignedStore(vf, S->getPointerOperand(), Align(4));
+  B.CreateAlignedStore(vf, S->getPointerOperand(), floatAlign(S->getAlign()));
   S->eraseFromParent();
 }
 
@@ -214,9 +216,10 @@ static void narrowLoadToPair(LoadInst *L) {
   matchDekkerSplits(L, /*allowFCmp=*/true, splits);
   IRBuilder<> B(L);
   Value *p = L->getPointerOperand();
-  Value *nhi = B.CreateAlignedLoad(B.getFloatTy(), p, Align(4));
+  const Align A = floatAlign(L->getAlign());
+  Value *nhi = B.CreateAlignedLoad(B.getFloatTy(), p, A);
   Value *loPtr = B.CreateGEP(B.getInt8Ty(), p, B.getInt64(4));
-  Value *nlo = B.CreateAlignedLoad(B.getFloatTy(), loPtr, Align(4));
+  Value *nlo = B.CreateAlignedLoad(B.getFloatTy(), loPtr, A);
   for (DekkerSplit &d : splits)
     d.replaceWith(nhi, nlo);
   if (!L->use_empty()) {
@@ -237,7 +240,8 @@ static void narrowLoadToPair(LoadInst *L) {
 // The staging store S as the store of its value's {hi, lo} pair.
 static void narrowStoreToPair(StoreInst *S) {
   IRBuilder<> B(S);
-  emitSplitStore(B, S->getValueOperand(), S->getPointerOperand());
+  emitSplitStore(B, S->getValueOperand(), S->getPointerOperand(),
+                 floatAlign(S->getAlign()));
   S->eraseFromParent();
 }
 
@@ -247,15 +251,18 @@ static void narrowTileCopy(MemCpyInst *MC, bool ds) {
   IRBuilder<> B(MC);
   Type *I8Ty = B.getInt8Ty();
   Value *dst = MC->getRawDest(), *src = MC->getRawSource();
+  const Align srcAlign = MC->getSourceAlign().valueOrOne();
+  const Align dstAlign = floatAlign(MC->getDestAlign().valueOrOne());
   const uint64_t slots = cast<ConstantInt>(MC->getLength())->getZExtValue() / 8;
   for (uint64_t k = 0; k < slots; ++k) {
     Value *sp = k ? B.CreateGEP(I8Ty, src, B.getInt64(8 * k)) : src;
     Value *dp = k ? B.CreateGEP(I8Ty, dst, B.getInt64((ds ? 8 : 4) * k)) : dst;
-    Value *d = B.CreateAlignedLoad(B.getDoubleTy(), sp, Align(8));
+    Value *d = B.CreateAlignedLoad(B.getDoubleTy(), sp,
+                                   commonAlignment(srcAlign, 8 * k));
     if (ds)
-      emitSplitStore(B, d, dp);
+      emitSplitStore(B, d, dp, dstAlign);
     else
-      B.CreateAlignedStore(B.CreateFPTrunc(d, B.getFloatTy()), dp, Align(4));
+      B.CreateAlignedStore(B.CreateFPTrunc(d, B.getFloatTy()), dp, dstAlign);
   }
   MC->eraseFromParent();
 }

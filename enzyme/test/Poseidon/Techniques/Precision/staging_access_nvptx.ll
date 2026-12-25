@@ -23,11 +23,11 @@
 ; stored without a sum in FP64.
 ; F32-LABEL: define internal void @preprocess_tiles_poseidon_body(
 ; F32: [[TILE:%[a-z0-9]+]] = getelementptr {{.*}}[8 x i8], ptr addrspacecast (ptr addrspace(3) @tiles.sm to ptr)
-; F32: load double, ptr [[SRC:%[a-z0-9]+]]
+; F32: load double, ptr [[SRC:%[a-z0-9]+]], align 4
 ; F32: store float {{%[0-9]+}}, ptr [[TILE]], align 4
 ; F32-DAG: [[SRC1:%[0-9]+]] = getelementptr i8, ptr [[SRC]], i64 8
 ; F32-DAG: [[TILE1:%[0-9]+]] = getelementptr i8, ptr [[TILE]], i64 4
-; F32-DAG: load double, ptr [[SRC1]]
+; F32-DAG: load double, ptr [[SRC1]], align 4
 ; F32: store float {{%[0-9]+}}, ptr [[TILE1]], align 4
 ; F32-NOT: double
 ; F32: store float {{%[0-9]+}}, ptr [[TILE]], align 4
@@ -52,10 +52,13 @@
 ; F32: load float, ptr [[SLOT]], align 4
 ; F32-NEXT: load float, ptr getelementptr {{.*}}(i8, ptr addrspacecast (ptr addrspace(3) @offset.sm to ptr), i64 4), align 4
 
-; backwards: elements at negative byte offsets from the last one.
+; backwards: elements at negative byte offsets from the last one, of a buffer
+; aligned to 2 bytes.
 ; F32-LABEL: define internal void @preprocess_backwards_poseidon_body(
 ; F32: [[OFF:%[a-z0-9]+]] = mul nsw i64 {{%[a-z0-9]+}}, -8
 ; F32-NEXT: ashr exact i64 [[OFF]], 1
+; F32: store float {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 2
+; F32: load float, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), align 2
 
 ; packed: half of a 10-byte element is not a whole number of floats.
 ; F32-LABEL: define internal void @preprocess_packed_poseidon_body(
@@ -255,7 +258,7 @@ define ptx_kernel void @part(ptr %in, ptr %out) #0 {
   ret void
 }
 
-@backwards.sm = internal addrspace(3) global [4 x double] undef, align 8
+@backwards.sm = internal addrspace(3) global [4 x double] undef, align 2
 
 define ptx_kernel void @backwards(ptr %in, ptr %out) #0 {
   %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
@@ -264,9 +267,9 @@ define ptx_kernel void @backwards(ptr %in, ptr %out) #0 {
   %x = load double, ptr %src, align 8
   %off = mul nsw i64 %i, -8
   %slot = getelementptr inbounds i8, ptr getelementptr inbounds (i8, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), i64 24), i64 %off
-  store double %x, ptr %slot, align 8
+  store double %x, ptr %slot, align 2
   call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  %v = load double, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), align 8
+  %v = load double, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), align 2
   %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
   %s = fadd double %p, 1.0
   %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
