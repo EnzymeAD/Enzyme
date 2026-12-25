@@ -26,7 +26,6 @@
 #include <map>
 #include <memory>
 #include <tuple>
-#include <unordered_map>
 
 using namespace llvm;
 
@@ -104,7 +103,8 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
   const StringRef functionName = F.getName();
   auto refusal = [&](const Twine &why) { return userError(F, why); };
   const bool second = recordsSecondMoments(profileMap);
-  std::unordered_map<size_t, double> grad, sens, sqGrad, sqSens;
+  // The largest share each instruction has of an output's total.
+  ProfileMap largest;
   for (const std::string &dir : dirs) {
     SmallString<128> path(dir);
     sys::path::append(path, fileName);
@@ -140,22 +140,23 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
                        " that the site's profile does not; both must come "
                        "from the same profiling binary.");
       const ProfileInfo &p = kv.second;
-      grad[kv.first] = std::max(grad[kv.first], p.sumAbsGrad / total);
-      sens[kv.first] = std::max(sens[kv.first], p.sumSens / total);
+      ProfileInfo &l = largest[kv.first];
+      l.sumAbsGrad = std::max(l.sumAbsGrad, p.sumAbsGrad / total);
+      l.sumSens = std::max(l.sumSens, p.sumSens / total);
       if (second) {
-        sqGrad[kv.first] = std::max(sqGrad[kv.first], p.sumSqGrad / sqTotal);
-        sqSens[kv.first] = std::max(sqSens[kv.first], p.sumSqSens / sqTotal);
+        l.sumSqGrad = std::max(l.sumSqGrad, p.sumSqGrad / sqTotal);
+        l.sumSqSens = std::max(l.sumSqSens, p.sumSqSens / sqTotal);
       }
     }
   }
   for (auto &kv : profileMap) {
     ProfileInfo &p = kv.second;
-    p.sumGrad = grad[kv.first];
-    p.sumAbsGrad = p.sumGrad;
-    p.sumSens = sens[kv.first];
+    const ProfileInfo &l = largest[kv.first];
+    p.sumGrad = p.sumAbsGrad = l.sumAbsGrad;
+    p.sumSens = l.sumSens;
     if (second) {
-      p.sumSqGrad = sqGrad[kv.first];
-      p.sumSqSens = sqSens[kv.first];
+      p.sumSqGrad = l.sumSqGrad;
+      p.sumSqSens = l.sumSqSens;
     }
   }
   if (print)
