@@ -4,18 +4,20 @@
 // DEFINE:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%t/prof %s -o /dev/null
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
-// RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile %{p}/skipped.fpprofile \
+// RUN: tee %{p}/masked.fpprofile %{p}/both_axes.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile %{p}/skipped.fpprofile \
 // RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/window.fpprofile %{p}/wide_fused.fpprofile \
 // RUN:   %{p}/zeroed.fpprofile %{p}/prepared.fpprofile %{p}/early_use.fpprofile %{p}/in_place.fpprofile %{p}/copied.fpprofile %{p}/product.fpprofile \
 // RUN:   < %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > /dev/null
-// RUN: sed s/fea337c617ef94c9/3dbda39071c979e6/ %{p}/product.fpprofile > %{p}/other_sum.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 986b1c7d00a84c52/' %{p}/product.fpprofile > %{p}/negated.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 02e8f2ad97cbe5e2/' %{p}/product.fpprofile > %{p}/own_matrix.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 78a05218533fd155/' %{p}/product.fpprofile > %{p}/other_sum.fpprofile
 // RUN: %{cc} -DTAU=1e-12 -DLIBRARY -mllvm -poseidon-cache=%t/lib 2>&1 | FileCheck --check-prefixes=CHECK,LIB --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -DTAU=1e-6 -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-cache=%t/raise 2>&1 | FileCheck --implicit-check-not='Applying solution for matmul' %s
 
 // Constant-trip reductions that look like the product C = A * B and compute
 // something else: neither realization takes their place. The profile is that of
 // Inputs/matmul_site_profile, whose hash is that of any body with one
-// multiply-add.
+// multiply-add of an element of A and one of B.
 
 #define KERNEL extern "C" __attribute__((global, poseidon_optimize(TAU))) void
 #define TID(a) __nvvm_read_ptx_sreg_tid_##a()

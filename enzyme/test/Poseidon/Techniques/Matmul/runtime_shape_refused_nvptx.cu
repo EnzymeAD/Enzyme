@@ -4,10 +4,11 @@
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/product.fpprofile %{p}/masked_a.fpprofile %{p}/masked_c.fpprofile \
 // RUN:   %{p}/skipped.fpprofile %{p}/left_early.fpprofile %{p}/repeated.fpprofile %{p}/unguarded.fpprofile \
-// RUN:   %{p}/shifted.fpprofile %{p}/enabled.fpprofile %{p}/window.fpprofile %{p}/in_place.fpprofile \
+// RUN:   %{p}/shifted.fpprofile %{p}/enabled.fpprofile %{p}/window.fpprofile \
 // RUN:   < %S/../../Inputs/runtime_shape_product/product.fpprofile > /dev/null
 // RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %{p}/conditional.fpprofile
-// RUN: sed s/bc5a8b2e59f94ed2/ed65631f1c96e888/ %{p}/product.fpprofile > %{p}/conditional_half.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 01700344a1c50dc4/' %{p}/product.fpprofile > %{p}/conditional_half.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = ca3b6ddf5aa8cf15/' %{p}/product.fpprofile > %{p}/in_place.fpprofile
 // RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print \
 // RUN:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%{p} -mllvm -poseidon-cache=%t/c %s -o /dev/null 2>&1 \
 // RUN:   | FileCheck --implicit-check-not='wrote descriptor' %s

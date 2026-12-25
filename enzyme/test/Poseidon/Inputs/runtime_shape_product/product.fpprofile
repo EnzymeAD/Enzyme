@@ -1,7 +1,7 @@
 MaxBlockDims = 32 16 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = bc5a8b2e59f94ed2
+CanonicalHash = 0efc808aba07aad9
 0
 	MinRes = 5.0e-01
 	MaxRes = 1.3e+01
