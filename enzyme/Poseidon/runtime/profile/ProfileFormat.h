@@ -17,13 +17,13 @@
 // included by the pass, the runtimes and poseidon-kappa. What the host profiler
 // uses of it needs the C library only, as C programs link that profiler.
 //
-// A profile is a header, lines "<key> = <value>", then one record per profiled
-// instruction executed: its slot index alone on a line, then, each on a line
-// of its own and in this order, MinRes, MaxRes, SumSens, SumGrad, SumAbsGrad,
-// SumSqGrad and SumSqSens (the sums of gradient^2 and of (gradient x value)^2,
-// both or neither, in every record of a profile or in none), Exec,
-// NumOperands and Operand[i] = [minimum, maximum, smallest nonzero magnitude
-// or 0] for each operand.
+// A profile is a header, lines "<key> = <value>", the last of which counts the
+// records, then one record per profiled instruction executed: its slot index
+// alone on a line, then, each on a line of its own and in this order, MinRes,
+// MaxRes, SumSens, SumGrad, SumAbsGrad, SumSqGrad and SumSqSens (the sums of
+// gradient^2 and of (gradient x value)^2, both or neither, in every record of a
+// profile or in none), Exec, NumOperands and Operand[i] = [minimum, maximum,
+// smallest nonzero magnitude or 0] for each operand.
 //
 // The header of a kernel site also carries its memory traffic, one record per
 // array the kernel reaches. The profile-generate compile names the launch
@@ -180,6 +180,7 @@ inline constexpr char kProfileKeyMaxBlockDims[] = "MaxBlockDims";
 inline constexpr char kProfileKeyMaxGridDims[] = "MaxGridDims";
 inline constexpr char kProfileKeyLaunchCount[] = "LaunchCount";
 inline constexpr char kProfileKeyReductionTrip[] = "ReductionTrip";
+inline constexpr char kProfileKeyRecords[] = "Records";
 inline constexpr char kProfileKeyTrafficArray[] = "TrafficArray";
 inline constexpr char kProfileKeyTraffic[] = "Traffic";
 // The words of a KappaMark line, which poseidon-kappa writes and the pass

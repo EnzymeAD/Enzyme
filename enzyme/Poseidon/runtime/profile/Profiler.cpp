@@ -160,6 +160,10 @@ static void writeSite(Site &site) {
   ProfileOutput out(profilePath(site), site.name);
   if (site.header)
     fputs(site.header, out);
+  const auto records =
+      std::count_if(site.instructions.begin(), site.instructions.end(),
+                    [](const Instruction &i) { return i.recorded; });
+  fprintf(out, "%s = %zu\n", kProfileKeyRecords, (size_t)records);
   for (size_t slot = 0; slot < site.instructions.size; ++slot)
     if (site.instructions.data[slot].recorded)
       writeProfileRecord(out, slot, site.instructions.data[slot]);

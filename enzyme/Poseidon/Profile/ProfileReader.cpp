@@ -14,6 +14,7 @@
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Function.h"
 #include "llvm/Support/LineIterator.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -193,6 +194,12 @@ private:
   /// Whether the records read so far carry the second moments; none before
   /// the first record.
   std::optional<bool> SecondMoments;
+  /// The number of records the header names. A profile that names none is not a
+  /// truncated one: the header comes before the records.
+  std::optional<size_t> RecordCount;
+  /// The keys of the header lines read so far; of a key that has a line per
+  /// slot or array, with that number.
+  StringSet<> Seen;
   /// The Traffic and TrafficArray lines by record, joined once the header is
   /// read.
   std::map<uint64_t, TrafficRecord> Traffic;
@@ -290,6 +297,12 @@ private:
 
 Error ProfileParser::header(StringRef Key, StringRef Value,
                             SiteProfileHeader &Header) {
+  std::string Line = Key.str();
+  if (Key == kProfileKeyReductionTrip || Key == kProfileKeyTrafficArray ||
+      Key == kProfileKeyTraffic)
+    (Line += ' ') += Value.split(' ').first;
+  if (!Seen.insert(Line).second)
+    return refusal(Line + " is recorded twice");
   if (Key == kProfileKeyMaxBlockDims)
     return integers<uint32_t>(Value, Key, Header.maxBlockDim);
   if (Key == kProfileKeyMaxGridDims)
@@ -347,16 +360,17 @@ Error ProfileParser::header(StringRef Key, StringRef Value,
     uint64_t Fields[6];
     if (Error E = integers<uint64_t>(Value, Key, Fields))
       return E;
-    auto [It, Fresh] = Traffic.try_emplace(Fields[0]);
-    if (!Fresh)
-      return refusal("traffic record " + Twine(Fields[0]) +
-                     " is recorded twice");
-    TrafficRecord &R = It->second;
+    TrafficRecord &R = Traffic[Fields[0]];
     R.Width = Fields[1];
     R.Loads = Fields[2];
     R.Stores = Fields[3];
     R.LoadBytes = Fields[4];
     R.StoreBytes = Fields[5];
+  } else if (Key == kProfileKeyRecords) {
+    Expected<size_t> Count = integer<size_t>(Value, Key);
+    if (!Count)
+      return Count.takeError();
+    RecordCount = *Count;
   } else {
     return refusal("'" + Key + "' is not a header key of a profile");
   }
@@ -444,6 +458,9 @@ Error ProfileParser::parse(ProfileMap &Records, SiteProfileHeader &Header) {
     if (Error E = header(Key, Value, Header))
       return E;
   }
+  if (RecordCount && *RecordCount != Records.size())
+    return refusal("the profile holds " + Twine(Records.size()) + " of the " +
+                   Twine(*RecordCount) + " records it was written with");
   for (auto &[Record, R] : Traffic) {
     auto It = TrafficArrays.find(Record);
     if (It != TrafficArrays.end())

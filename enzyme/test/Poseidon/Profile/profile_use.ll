@@ -2,7 +2,7 @@
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -S
 ; DEFINE: %{fma} = %S/../Inputs/fma_site_profile/tester.fpprofile
-; RUN: rm -rf %t && split-file %s %t && mkdir -p %t/empty %t/metric_only %t/never_executed %t/site_id %t/truncated %t/field %t/dropped %t/squares %t/mixed %t/traffic %t/traffic_width %t/traffic_array %t/traffic_twice
+; RUN: rm -rf %t && split-file %s %t && mkdir -p %t/empty %t/metric_only %t/never_executed %t/site_id %t/truncated %t/cut %t/kappa_twice %t/field %t/dropped %t/squares %t/mixed %t/traffic %t/traffic_width %t/traffic_array %t/traffic_twice
 ; RUN: echo "qoi 1" > %t/metric_only/metric.txt
 ; RUN: sed 's/^  %mul = fmul fast double %add, %z$/  %extra = fmul fast double %add, %add\n  %mul = fmul fast double %extra, %z/' %t/tester.ll > %t/drift.ll
 ; RUN: printf 'SiteId = 0\nCanonicalHash = f9f2bd660c90d989\nExecuted = 0\n\n' > %t/never_executed/tester.fpprofile
@@ -13,6 +13,10 @@
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/site_id 2>&1 | FileCheck --check-prefix=SITE-ID %s
 ; RUN: sed '$d' %{fma} > %t/truncated/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/truncated 2>&1 | FileCheck --check-prefix=TRUNCATED %s
+; RUN: sed -e '1i Records = 2' -e '/^1$/,$d' %{fma} > %t/cut/tester.fpprofile
+; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/cut 2>&1 | FileCheck --check-prefix=CUT %s
+; RUN: sed '1i Kappa = 1.0\nKappa = 2.0' %{fma} > %t/kappa_twice/tester.fpprofile
+; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/kappa_twice 2>&1 | FileCheck --check-prefix=KAPPA-TWICE %s
 ; RUN: sed '0,/Exec = 100/s//Exec = many/' %{fma} > %t/field/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/field 2>&1 | FileCheck --check-prefix=FIELD %s
 ; RUN: sed '0,/MaxRes = .*/s//&\n\tSumValue = 1.0/' %{fma} > %t/dropped/tester.fpprofile
@@ -61,7 +65,8 @@
 ; (its slot indices are positions in it): the generating compile registers it, a
 ; body that produces it is solved, one that does not (drift.ll) is refused; the
 ; memory traffic lines are read with the header. A profile that does not parse,
-; or has a line the format lacks, stops the compile naming the file and line.
+; has a line the format lacks or one twice, or fewer records than its header
+; names, stops the compile naming the file and line.
 ; The squared sums SumSqGrad and SumSqSens are read in every record or in none
 ; (squares, mixed), and an output profile has them when the site's profile does;
 ; S is then their sum. A site without a profile to solve from: never executed
@@ -86,6 +91,8 @@
 ; MATCH-NEXT: ret double [[R]]
 ; SITE-ID: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}site_id/tester.fpprofile:1: SiteId 2147483648 is out of range; re-run profile generation
 ; TRUNCATED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}truncated/tester.fpprofile:20: the record of slot 1 ends before its Operand[1] line; re-run profile generation
+; CUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}cut/tester.fpprofile:12: the profile holds 1 of the 2 records it was written with; re-run profile generation{{$}}
+; KAPPA-TWICE: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}kappa_twice/tester.fpprofile:2: Kappa is recorded twice; re-run profile generation{{$}}
 ; FIELD: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}field/tester.fpprofile:8: Exec many is not a number; re-run profile generation
 ; DROPPED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}dropped/tester.fpprofile:5: expected the SumSens line of slot 0; re-run profile generation
 ; SQUARES: [poseidon] preprocess_tester: tau=5.000000e-01 S=5.000000e+01 A0=0.000000e+00 selected cost=0.000000e+00 accCost=0.000000e+00 rel=0.000000e+00
@@ -93,7 +100,7 @@
 ; SQUARES-OUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: output profile {{.*}}fma_site_profile/tester.fpprofile does not record the squared sums SumSqGrad and SumSqSens, and the site's profile does; both must come from the same profiling binary{{$}}
 ; TRAFFIC-FIELDS: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_width/tester.fpprofile:1: Traffic 1 8 0 4096 0 is not 6 numbers; re-run profile generation{{$}}
 ; TRAFFIC-ARRAY: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_array/tester.fpprofile:1: TrafficArray 0 -2 0 is not <record> <parameter> <offset>; re-run profile generation{{$}}
-; TRAFFIC-TWICE: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_twice/tester.fpprofile:2: traffic record 0 is recorded twice; re-run profile generation{{$}}
+; TRAFFIC-TWICE: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_twice/tester.fpprofile:2: Traffic 0 is recorded twice; re-run profile generation{{$}}
 ; NEVER: [poseidon] tester: the profiling run instrumented this site and never executed it ({{.*}}never_executed/tester.fpprofile); left unchanged
 ; NEVER-REMARK: remark: <unknown>:0:0: Poseidon left the site unchanged: the profiling run instrumented this site and never executed it
 ; NEVER-JSON: preprocess_tester: never_executed; the profiling run instrumented this site and never executed it{{$}}

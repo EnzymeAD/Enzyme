@@ -96,6 +96,7 @@ int main(void) {
 // PROF-NEXT: SiteId = 0
 // PROF-NEXT: ReductionTrip = 0 8
 // PROF-NEXT: CanonicalHash = fea337c617ef94c9
+// PROF-NEXT: Records = 1
 // PROF-NEXT: {{^0$}}
 // PROF: SumGrad = 0.00000000000000000e+00
 // PROF-NEXT: SumAbsGrad = 0.00000000000000000e+00

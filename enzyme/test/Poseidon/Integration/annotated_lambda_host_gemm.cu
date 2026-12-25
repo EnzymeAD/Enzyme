@@ -146,6 +146,7 @@ int main(int argc, char **argv) {
 // PROF-NEXT: Traffic = 0 8 7077888 0 294912 0
 // PROF-NEXT: Traffic = 1 8 7077888 0 294912 0
 // PROF-NEXT: Traffic = 2 8 36864 36864 294912 294912
+// PROF-NEXT: Records = 4
 // PROF-NEXT: {{^0$}}
 // PROF: SumGrad = -5.372476751{{[0-9]+}}e+02
 // PROF-NEXT: SumAbsGrad = 2.354895545{{[0-9]+}}e+06

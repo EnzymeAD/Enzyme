@@ -224,8 +224,13 @@ static void writeRow(ProfileTables &t, int fi) {
     fprintf(out, "%s = %d %u %llu %llu %llu %llu\n", kProfileKeyTraffic, r,
             width, a.loads, a.stores, a.loadBytes, a.storeBytes);
   }
+  const GPUProfileSlot *slots = t.slotsOf(fi);
+  const auto records =
+      std::count_if(slots, slots + g_table.slotCount,
+                    [](const GPUProfileSlot &slot) { return slot.exec != 0; });
+  fprintf(out, "%s = %zu\n", kProfileKeyRecords, (size_t)records);
   for (size_t i = 0; i < g_table.slotCount; i++) {
-    const GPUProfileSlot &slot = t.slotsOf(fi)[i];
+    const GPUProfileSlot &slot = slots[i];
     if (slot.exec == 0)
       continue;
     if (slot.numOperands > POSEIDON_MAX_OPERANDS)

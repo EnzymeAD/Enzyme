@@ -197,6 +197,7 @@ int main(int argc, char **) {
 // PROF-NEXT: SiteId = 3
 // PROF-NEXT: CanonicalHash = 1
 // PROF-NEXT: Traffic = 2 8 96 0 768 0
+// PROF-NEXT: Records = 1
 // PROF-NEXT: {{^}}1{{$}}
 // PROF-NEXT: MinRes = 5.0{{0*}}e-01
 // PROF-NEXT: MaxRes = 1.5{{0*}}e+00
