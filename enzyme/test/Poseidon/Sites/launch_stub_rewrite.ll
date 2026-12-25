@@ -41,6 +41,13 @@
 ; CHECK-NEXT: call void @__poseidon_tcec_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 128, i32 512, i32 256, i32 256, i32 256, i32 512, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 3)
 ; CHECK-NEXT: br label
 
+; A kernel whose name ends in the site's is another kernel.
+; RUN: sed 's/_Z26__device_stub__gemm_kernel/_Z28__device_stub__mygemm_kernel/g' %t/hoststub.ll > %t/other.ll
+; RUN: %clang -O0 -x ir %t/other.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --check-prefix=OTHER %s
+; OTHER-NOT: replaced the launch in stub _Z28
+; OTHER: replaced the launch in stub _Z31
+; OTHER: call {{.*}}@cudaLaunchKernel(ptr {{.*}}@_Z28__device_stub__mygemm_kernelPKdS0_Pd,
+
 ; A descriptor of the manifest that does not parse stops the host compile,
 ; naming the manifest and the descriptor.
 ; RUN: cp %S/Inputs/launch_stub_cache/launches_*.json %S/Inputs/lambda_stub/launches_*.json %t/bad/

@@ -100,7 +100,7 @@ bool isLaunchStubFor(const Function &F, StringRef kernelName) {
   if (!n.contains(stubPrefix))
     return false;
   StringRef kernel = withoutExternalizedPostfix(kernelName);
-  if (n.ends_with(mangledSuffix(kernel)))
+  if (n.ends_with((stubPrefix + mangledSuffix(kernel)).str()))
     return true;
   // A kernel in a namespace or a class: its identifier, and with it the
   // stub's prefix, sits inside the nested name rather than at its front.
