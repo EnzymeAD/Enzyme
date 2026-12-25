@@ -179,7 +179,7 @@ static void printHelp(StringRef Prog) {
          "before\nit, reaches the pass as -Xclang -mllvm -Xclang "
          "-poseidon-<flag>.\nPOSEIDON_PLUGIN overrides the plugin path baked "
          "in at build time; with\nPOSEIDON_ECHO set, the driver prints the "
-         "clang command line it runs. Every -poseidon-<flag> is listed\nby\n  "
+         "clang command line it runs.\nEvery -poseidon-<flag> is listed by\n  "
       << Prog << " -mllvm -help-hidden -c -x c /dev/null\n";
 }
 
