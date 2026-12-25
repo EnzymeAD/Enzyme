@@ -85,6 +85,13 @@ struct SolveRecord {
   SolutionMap solutions;
   /// Per cost on the frontier, why the selection took or passed over it.
   std::map<DPCost, PointVerdict> verdicts;
+  /// Where whole-site prices decided: what a site costs as written and, per
+  /// cost on the frontier that is such a price, how its strategy changes that.
+  struct WholePrice {
+    DPCost asWritten;
+    std::map<DPCost, DPCost> changes;
+  };
+  std::map<const SiteState *, WholePrice> wholePrices;
   /// The accuracy cost of the site as written; NaN when it was not computed.
   double baseline = std::numeric_limits<double>::quiet_NaN();
   /// The sites' summed accuracy scale (SiteState::accScale).

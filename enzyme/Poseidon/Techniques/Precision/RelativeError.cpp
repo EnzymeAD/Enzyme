@@ -11,6 +11,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/Utils.h"
 #include "Targets/MathLibrary.h"
+#include "Targets/Target.h"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
@@ -18,6 +19,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 
@@ -59,16 +61,19 @@ bool overflowsIn(NumberFormat f, const FPNode &value) {
              APFloat::getLargest(info.Semantics()).convertToDouble();
 }
 
-// Whether the profiled magnitudes of `value` lie in the normal range of `f`.
+// Whether `f` has its whole precision at the profiled magnitudes of `value`:
+// where the last component of an expansion is in the normal range too.
 static bool inNormalRange(NumberFormat f, const FPNode &value) {
   const NumberFormatInfo &info = rangeFormat(f);
   if (!info.Semantics)
     return true;
-  const fltSemantics &sem = info.Semantics();
+  const unsigned components = expansionComponents(f);
+  const double normal = std::ldexp(
+      APFloat::getSmallestNormalized(info.Semantics()).convertToDouble(),
+      components ? 24 * (components - 1) : 0);
   std::optional<double> least = value.leastMagnitude();
   return value.profiledRange() && !overflowsIn(f, value) &&
-         !(least &&
-           *least < APFloat::getSmallestNormalized(sem).convertToDouble());
+         !(least && *least < normal);
 }
 
 bool holdsLiteral(NumberFormat f, const ConstantFP &C) {
@@ -88,10 +93,12 @@ double relativeRoundingMoment(NumberFormat f, const FPNode &value) {
 
 double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
                     double sqGrad, double sqSensSubnormal) {
+  // An infinity is no error of first order, however little depends on `value`.
+  if (overflowsIn(f, value))
+    return std::numeric_limits<double>::infinity();
   const NumberFormatInfo &info = rangeFormat(f);
   double moment = relativeRoundingMoment(f, value);
-  if (moment < 1.0 || !info.Semantics || !value.profiledRange() ||
-      overflowsIn(f, value))
+  if (moment < 1.0 || !info.Semantics || !value.profiledRange())
     return moment * sqSens;
   const fltSemantics &sem = info.Semantics();
   double u = std::ldexp(1.0, -int(significandBits(f)));
@@ -101,7 +108,11 @@ double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
     lost = std::min(lost, least * least * sqGrad);
   if (!std::isnan(sqSensSubnormal) &&
       least <= std::numeric_limits<float>::min())
-    lost = std::min(lost, sqSensSubnormal);
+    lost = std::min(lost, sqSensSubnormal +
+                              (expansionComponents(f)
+                                   // The first component alone holds the rest.
+                                   ? std::ldexp(sqSens, -2 * 24)
+                                   : 0.0));
   return u * u / 3.0 * sqSens + lost;
 }
 
@@ -190,59 +201,202 @@ LoopInfo &ReadErrors::loops() {
   return *LI;
 }
 
-// Whether a loop-carried value or a location of memory gathers the results of
-// `I` over the iterations of `L`. Memory is written over unless `L` reads the
-// object as well, other than to update the element it writes.
-static bool gathersIn(const Loop &L, Instruction *I) {
-  SmallPtrSet<Instruction *, 16> seen;
-  SmallVector<Instruction *, 16> work{I};
-  auto gathersAt = [&](Value *pointer) {
-    if (L.isLoopInvariant(pointer))
-      return true;
-    const Value *object = getUnderlyingObject(pointer);
-    return any_of(L.blocks(), [&](BasicBlock *BB) {
-      return any_of(*BB, [&](Instruction &other) {
-        auto *load = dyn_cast<LoadInst>(&other);
-        return load && load->getPointerOperand() != pointer &&
-               getUnderlyingObject(load->getPointerOperand()) == object;
-      });
-    });
+// The object `Pointer` points into, however long the chain of its offsets.
+static const Value *objectOf(const Value *Pointer) {
+  return getUnderlyingObject(Pointer, /*MaxLookup=*/0);
+}
+
+const ReadErrors::Accesses &ReadErrors::accessesOf(const Value *Object) {
+  if (Memory.empty()) {
+    for (Instruction &I : instructions(*G.F)) {
+      if (auto *Load = dyn_cast<LoadInst>(&I))
+        Memory[objectOf(Load->getPointerOperand())].Loads.push_back(Load);
+      else if (auto *Store = dyn_cast<StoreInst>(&I))
+        Memory[objectOf(Store->getPointerOperand())].Writes.push_back(Store);
+      else if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+        Memory[objectOf(RMW->getPointerOperand())].Writes.push_back(RMW);
+      else if (auto *Set = dyn_cast<AnyMemIntrinsic>(&I))
+        Memory[objectOf(Set->getRawDest())].Writes.push_back(Set);
+    }
+  }
+  return Memory.find(Object)->second;
+}
+
+bool ReadErrors::variesIn(const Loop &L, const Value *V) {
+  auto [It, New] = Varying.try_emplace(&L);
+  SmallPtrSet<const Value *, 32> &Set = It->second;
+  if (!New)
+    return Set.contains(V);
+
+  SmallVector<const Instruction *, 32> Work;
+  auto add = [&](const Instruction *I) {
+    if (Set.insert(I).second)
+      Work.push_back(I);
   };
-  while (!work.empty())
-    for (User *U : work.pop_back_val()->users()) {
-      auto *reader = cast<Instruction>(U);
-      if (!L.contains(reader))
-        continue;
-      if (isa<PHINode>(reader) && reader->getParent() == L.getHeader())
-        return true;
-      if (isa<AtomicRMWInst>(reader))
-        return true;
-      if (auto *store = dyn_cast<StoreInst>(reader)) {
-        if (gathersAt(store->getPointerOperand()))
+  for (const PHINode &P : L.getHeader()->phis())
+    add(&P);
+  for (const BasicBlock *BB : L.blocks())
+    for (const Instruction &I : *BB)
+      if (auto *Load = dyn_cast<LoadInst>(&I)) {
+        if (any_of(accessesOf(objectOf(Load->getPointerOperand())).Writes,
+                   [&](const Instruction *W) { return L.contains(W); }))
+          add(Load);
+      } else if (I.mayWriteToMemory()) {
+        add(&I);
+      }
+  while (!Work.empty())
+    for (const User *U : Work.pop_back_val()->users())
+      if (auto *I = cast<Instruction>(U); L.contains(I))
+        add(I);
+  return Set.contains(V);
+}
+
+bool ReadErrors::addsUpIn(const Loop &L, Instruction *I) {
+  // The values computed from the read. Memory that each iteration of `L` writes
+  // elsewhere holds the results of all of them, and what comes from there is
+  // told apart by the load it comes from.
+  DenseMap<Instruction *, const LoadInst *> Seen;
+  SmallVector<Instruction *, 16> Work;
+  auto reach = [&](Instruction *V, const LoadInst *From) {
+    auto [It, New] = Seen.try_emplace(V, From);
+    if (!New && (It->second || !From))
+      return;
+    It->second = From;
+    Work.push_back(V);
+  };
+  // Whether what `Load` reads reaches the value `Store` writes, both in `L`.
+  auto feeds = [&](LoadInst *Load, const StoreInst *Store) {
+    SmallPtrSet<const Instruction *, 16> Visited;
+    SmallVector<const Instruction *, 16> Next{Load};
+    while (!Next.empty())
+      for (const User *U : Next.pop_back_val()->users()) {
+        if (U == Store)
           return true;
+        auto *Reader = cast<Instruction>(U);
+        if (L.contains(Reader) && Reader->getType()->isFPOrFPVectorTy() &&
+            Visited.insert(Reader).second)
+          Next.push_back(Reader);
+      }
+    return false;
+  };
+  reach(I, nullptr);
+  while (!Work.empty()) {
+    Instruction *V = Work.pop_back_val();
+    const LoadInst *From = Seen.lookup(V);
+    for (User *U : V->users()) {
+      auto *Reader = cast<Instruction>(U);
+      // After `L` only the value of its last iteration is read.
+      if (!From && !L.contains(Reader))
+        continue;
+      if (isa<AtomicRMWInst>(Reader))
+        return true;
+      if (isa<PHINode>(Reader) &&
+          (From ? loops().isLoopHeader(Reader->getParent())
+                : Reader->getParent() == L.getHeader()))
+        return true;
+      if (auto *Store = dyn_cast<StoreInst>(Reader)) {
+        const Value *Object = objectOf(Store->getPointerOperand());
+        const Accesses &At = accessesOf(Object);
+        const bool Apart = From || variesIn(L, Store->getPointerOperand());
+        // A local array that `L` also writes otherwise starts anew in each
+        // iteration.
+        const bool Anew = isa<AllocaInst>(Object) &&
+                          any_of(At.Writes, [&](const Instruction *W) {
+                            return L.contains(W) && W != Store;
+                          });
+        for (LoadInst *Load : At.Loads) {
+          if (!Apart && !L.contains(Load))
+            continue;
+          if (!Apart && !Anew && feeds(Load, Store))
+            return true;
+          reach(Load, Apart ? Load : nullptr);
+        }
         continue;
       }
-      if (reader->getType()->isFPOrFPVectorTy() && seen.insert(reader).second)
-        work.push_back(reader);
+      if (!Reader->getType()->isFPOrFPVectorTy())
+        continue;
+      if (From && any_of(Reader->operands(), [&](const Use &Other) {
+            auto It = Seen.find(dyn_cast<Instruction>(Other));
+            return It != Seen.end() && It->second && It->second != From;
+          }))
+        return true;
+      reach(Reader, From);
     }
+  }
   return false;
 }
 
-double ReadErrors::repeats(Instruction *I, Value *V) {
-  double times = 1.0;
-  auto *def = dyn_cast<Instruction>(V);
-  for (const Loop *L = loops().getLoopFor(I->getParent());
-       L && !(def && L->contains(def)); L = L->getParentLoop()) {
-    if (!gathersIn(*L, I))
+bool ReadErrors::roundsAlikeIn(const Loop &L, Instruction *I,
+                               const FPNode &node, Value *V, NumberFormat f) {
+  if (!variesIn(L, V))
+    return true;
+  // The digits of a term below the last place of a sum are cut off alike each
+  // time the same term is added to a value of that last place.
+  if (V != I || !node.profiledRange() || expansionComponents(f))
+    return false;
+  auto cutOff = [&](const Value *Term) {
+    if (variesIn(L, Term))
+      return false;
+    auto *C = dyn_cast<ConstantFP>(Term);
+    if (!C)
+      return true;
+    auto [lower, upper] = *node.profiledRange();
+    const double sum = std::max(std::fabs(lower), std::fabs(upper));
+    if (sum == 0.0)
+      return false;
+    const double lastPlace =
+        std::ldexp(1.0, std::ilogb(sum) - int(significandBits(f)) + 1);
+    return std::fmod(C->getValueAPF().convertToDouble(), lastPlace) != 0.0;
+  };
+  if (I->getOpcode() == Instruction::FAdd ||
+      I->getOpcode() == Instruction::FSub)
+    return cutOff(I->getOperand(0)) || cutOff(I->getOperand(1));
+  // Fused, it cuts off the digits of the exact product too.
+  auto *II = dyn_cast<IntrinsicInst>(I);
+  return II && II->getIntrinsicID() == Intrinsic::fmuladd &&
+         !Target::of(*I->getModule()).isDevice() &&
+         cutOff(II->getArgOperand(2));
+}
+
+double ReadErrors::repeats(Instruction *I, FPNode *node, Value *V,
+                           NumberFormat f) {
+  const double runs = G.blockRuns.lookup(I->getParent());
+  double times = 1.0, most = 1.0;
+  for (const Loop *L = loops().getLoopFor(I->getParent()); L;
+       L = L->getParentLoop()) {
+    if (!roundsAlikeIn(*L, I, *node, V, f) || !addsUpIn(*L, I))
       continue;
     double entered = 0.0;
     for (BasicBlock *from : predecessors(L->getHeader()))
       if (!L->contains(from))
         entered += G.blockRuns.lookup(from);
-    if (entered > 0.0)
-      times *= std::max(1.0, G.blockRuns.lookup(L->getHeader()) / entered);
+    if (entered == 0.0)
+      continue;
+    // The profile counts the iterations of a loop with an operation of its own
+    // alone; those of another are at most the runs of `I`.
+    const bool counted = any_of(L->blocks(), [&](const BasicBlock *BB) {
+      return loops().getLoopFor(BB) == L &&
+             any_of(*BB, [&](const Instruction &O) {
+               const FPNode *N =
+                   G.valueToNodeMap.lookup(const_cast<Instruction *>(&O));
+               return N && N->executions;
+             });
+    });
+    times *= std::max(
+        1.0, (counted ? G.blockRuns.lookup(L->getHeader()) : runs) / entered);
+    most = std::max(most, runs / entered);
   }
-  return times;
+  times = std::min(times, most);
+  if (times == 1.0)
+    return times;
+  // (sum |s|)^2 / sum s^2 is the number of reads that count: few where the
+  // later iterations take over the result, whose adjoint is 0 or decays.
+  double count = 0.0;
+  if (node->sqSens > 0.0)
+    count = std::max(count, node->sens * node->sens / node->sqSens);
+  if (node->measuredSqGrad > 0.0)
+    count = std::max(count, node->grad * node->grad / node->measuredSqGrad);
+  return count > 0.0 ? std::min(times, std::max(1.0, count)) : times;
 }
 
 // The largest profiled magnitude of `V`.
@@ -449,22 +603,32 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
     return isa<PHINode, SelectInst>(V);
   };
   ReadErrors reads(G, parts);
+  // The cost of rounding the result of `node` to `f`, in every use of it.
+  auto resultCost = [&](NumberFormat f, FPNode *node) {
+    auto *I = cast<Instruction>(cast<FPLLValue>(node)->value);
+    return reads.repeats(I, node, I, f) * roundingCost(f, *node);
+  };
 
-  // The reads of each profiled value the candidate converts to a narrower
-  // format, with the accuracy cost of the conversion at each alone.
+  // The reads of each value the candidate converts to a narrower format, with
+  // the accuracy cost of the conversion at each alone.
+  struct ConvertedRead {
+    FPNode *node;
+    std::optional<double> cost;
+    bool byRange;
+  };
   struct Conversion {
     FPNode *src;
     NumberFormat f;
-    SmallVector<std::pair<FPNode *, std::optional<double>>, 4> reads;
+    SmallVector<ConvertedRead, 4> reads;
   };
-  MapVector<std::pair<FPNode *, unsigned>, Conversion> conversions;
+  MapVector<std::pair<Value *, unsigned>, Conversion> conversions;
   MapVector<FPNode *, double> charged;
   for (auto &[node, f] : lowered) {
     auto *I = cast<Instruction>(cast<FPLLValue>(node)->value);
     if (std::isnan(node->sqSens))
       return missing(*I, "SumSqSens");
     double rho = relativeRoundingMoment(f, *node);
-    double own = roundingCost(f, *node);
+    double own = resultCost(f, node);
     charged[node] += own;
     parts.own += own;
     for (const auto &[i, operand] : enumerate(fpOperands(*I))) {
@@ -475,30 +639,23 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
       if (WholeSite && canVanish(*I, i, f, src))
         return std::numeric_limits<double>::infinity();
       OperandMoment read = reads.of(I, node, i);
-      const double times = reads.repeats(I, operand);
-      if (src && !std::isnan(src->sqSens) && isa<Instruction>(operand)) {
-        conversions.try_emplace({src, unsigned(f)}, Conversion{src, f, {}})
-            .first->second.reads.push_back(
-                {node,
-                 read.moment
-                     ? std::optional<double>(
-                           times * roundingCost(f, *src, *read.moment,
-                                                read.sqGrad, read.subnormal))
-                     : std::nullopt});
-        continue;
-      }
-      if (read.missing)
+      // Without a record of the operand, nothing else bounds its rounding.
+      const bool recorded =
+          src && !std::isnan(src->sqSens) && isa<Instruction>(operand);
+      if (!recorded && read.missing)
         return missing(*I, read.missing);
-      if (!read.moment)
-        // No bound on how the operation amplifies the rounding of an operand
-        // the profile has no record of: the candidate is not priced.
-        return std::numeric_limits<double>::infinity();
-      bool factor = operandUse(*I, i) == OperandUse::Factor;
-      double c = times * (src ? roundingCost(f, *src, *read.moment, read.sqGrad,
-                                             read.subnormal)
-                              : rho * *read.moment);
-      charged[node] += c;
-      (factor ? parts.firstOrder : parts.bound) += c;
+      std::optional<double> cost;
+      if (read.moment)
+        cost = reads.repeats(I, node, operand, f) *
+               (src ? roundingCost(f, *src, *read.moment, read.sqGrad,
+                                   read.subnormal)
+                    : rho * *read.moment);
+      conversions
+          .try_emplace({operand, unsigned(f)},
+                       Conversion{recorded ? src : nullptr, f, {}})
+          .first->second.reads.push_back(
+              {node, cost,
+               !recorded && operandUse(*I, i) != OperandUse::Factor});
     }
   }
   // Every other operation rounds in its written format, as in the baseline
@@ -519,23 +676,24 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
   // Minkowski's inequality bounds by the square of the sum of the reads' root
   // costs, and which is the producer's own when they are all its uses.
   for (auto &[key, C] : conversions) {
-    bool exact = C.reads.size() == cast<FPLLValue>(C.src)->value->getNumUses();
+    bool exact = C.src && C.reads.size() == key.first->getNumUses();
     double roots = 0.0;
-    for (auto &[node, cost] : C.reads)
-      roots = cost ? roots + std::sqrt(*cost)
-                   : std::numeric_limits<double>::infinity();
-    if (double c = roundingCost(C.f, *C.src); exact && c <= roots * roots) {
-      charged[C.reads.front().first] += c;
+    for (const ConvertedRead &read : C.reads)
+      roots = read.cost ? roots + std::sqrt(*read.cost)
+                        : std::numeric_limits<double>::infinity();
+    if (double c = exact ? resultCost(C.f, C.src) : 0.0;
+        exact && c <= roots * roots) {
+      charged[C.reads.front().node] += c;
       parts.firstOrder += c;
       continue;
     }
     if (std::isinf(roots))
       return std::numeric_limits<double>::infinity();
     // Charged at the reads in proportion to their root costs.
-    for (auto &[node, cost] : C.reads) {
-      double c = roots * std::sqrt(*cost);
-      charged[node] += c;
-      parts.firstOrder += c;
+    for (const ConvertedRead &read : C.reads) {
+      double c = roots * std::sqrt(*read.cost);
+      charged[read.node] += c;
+      (read.byRange ? parts.bound : parts.firstOrder) += c;
     }
   }
 

@@ -118,9 +118,9 @@ std::vector<std::string> outputProfilePaths(StringRef profilePath,
 }
 
 // Whether two records of an instruction can come from runs on the same input,
-// whose threads may add up in another order. `matters` is whether the site's
-// error depends on the instruction: the values of one it does not depend on can
-// be rounding errors, which no two runs share.
+// whose threads may add up in another order. `matters` is whether an error the
+// profiles are read for depends on the instruction: the values of one none
+// depends on can be rounding errors, which no two runs share.
 static bool sameRun(const ProfileInfo &a, const ProfileInfo &b, bool matters) {
   const double magnitude = std::max(std::fabs(a.minRes), std::fabs(a.maxRes));
   auto near = [](double x, double y, double scale) {
@@ -154,8 +154,9 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
       return refusal(Twine("the run that wrote output profile ") + path +
                      " never executed " + functionName +
                      "; repeat it with the input of the site's profile");
-    double total = 0.0, sqTotal = 0.0;
+    double total = 0.0, sqTotal = 0.0, mostOfOutput = 0.0;
     for (const auto &kv : out) {
+      mostOfOutput = std::max(mostOfOutput, kv.second.sumSens);
       total += kv.second.sumSens;
       sqTotal += kv.second.sumSqSens;
     }
@@ -176,7 +177,9 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
                        Twine(slot) +
                        " that the site's profile does not; both must come "
                        "from the same profiling binary.");
-      if (!sameRun(at->second, p, at->second.sumSens >= 1e-3 * mostSens))
+      const bool matters = at->second.sumSens >= 1e-3 * mostSens ||
+                           (total > 0.0 && p.sumSens >= 1e-3 * mostOfOutput);
+      if (!sameRun(at->second, p, matters))
         return refusal(Twine("output profile ") + path +
                        " comes from a run that computed other values in " +
                        functionName +
@@ -530,6 +533,13 @@ Error ProfileParser::parse(ProfileMap &Records, SiteProfileHeader &Header) {
   if (RecordCount && *RecordCount != Records.size())
     return refusal("the profile holds " + Twine(Records.size()) + " of the " +
                    Twine(*RecordCount) + " records it was written with");
+  if (Header.executed && !Header.entries &&
+      !(Header.launchCount && Header.maxBlockDim[0]))
+    return refusal(Twine("the profile does not say how often its site was "
+                         "entered: it has neither ") +
+                   kProfileKeyEntries + ", of a host site, nor " +
+                   kProfileKeyLaunchCount + " and " + kProfileKeyMaxBlockDims +
+                   ", of a device site");
   for (auto &[Record, R] : Traffic) {
     auto It = TrafficArrays.find(Record);
     if (It != TrafficArrays.end())

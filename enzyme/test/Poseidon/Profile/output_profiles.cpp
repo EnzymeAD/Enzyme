@@ -16,8 +16,10 @@
 // RUN: ls %t/u | count 3
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof POSEIDON_PROFILE_OUTPUT=1 %t/gen 1.0
 // RUN: not %{use} 2>&1 | FileCheck --check-prefix=OTHER %s
+// RUN: env POSEIDON_PROFILE_DIR=%t/prof POSEIDON_PROFILE_OUTPUT=1 %t/gen 0.25 1.0
+// RUN: not %{use} 2>&1 | FileCheck --check-prefix=OTHER %s
 // RUN: rm -r %t/prof/output1
-// RUN: env POSEIDON_PROFILE_DIR=%t/prof POSEIDON_PROFILE_OUTPUT=1 %t/gen 0.25 0
+// RUN: env POSEIDON_PROFILE_DIR=%t/prof POSEIDON_PROFILE_OUTPUT=1 %t/gen 0.25 0.25 0
 // RUN: not %{use} 2>&1 | FileCheck --check-prefix=NEVER %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof POSEIDON_PROFILE_OUTPUT=1 %t/gen
 // RUN: sed -i 's/\(Sum.*\) = .*/\1 = 0.0/' %t/prof/output0/_Z5solve* %t/prof/output1/_Z5solve*
@@ -29,7 +31,8 @@
 // POSEIDON_PROFILE_OUTPUT seeds one of them alone and writes its profiles into a
 // directory beside. With one such profile per output, profile use weighs each
 // output on its own scale, and solves that site again; it refuses a part of
-// them, and profiles of runs that did something else.
+// them, and profiles of runs that did something else, be it only to a small
+// output.
 // The third output is a copy: no operation contributes to it.
 
 #include "poseidon/poseidon.h"
@@ -41,7 +44,7 @@ __attribute__((poseidon_optimize)) void solve(const double *x, double *large,
                                               int n) {
   for (int i = 0; i < n; ++i) {
     large[i] = 1e6 * (x[i] + 2.0);
-    small[i] = 1e-6 / (x[i] + 3.0);
+    small[i] = 1e-6 / (x[n + i] + 3.0);
     copy[i] = x[i];
   }
 }
@@ -53,11 +56,13 @@ __attribute__((poseidon_optimize)) void lone(const double *x, double *y,
 }
 
 int main(int argc, char **argv) {
-  double x[64], large[64] = {}, small[64] = {}, copy[64] = {}, y[64];
-  for (int i = 0; i < 64; ++i)
+  double x[128], large[64] = {}, small[64] = {}, copy[64] = {}, y[64];
+  for (int i = 0; i < 64; ++i) {
     x[i] = (argc > 1 ? std::atof(argv[1]) : 0.25) + i / 64.0;
+    x[64 + i] = (argc > 2 ? std::atof(argv[2]) : 0.25) + i / 64.0;
+  }
   lone(x, y, 64);
-  if (argc > 2)
+  if (argc > 3)
     return 0;
   solve(x, large, small, copy, 64);
   return !(large[63] > small[63] && y[63] > 0.0 && copy[63] > 1.0);

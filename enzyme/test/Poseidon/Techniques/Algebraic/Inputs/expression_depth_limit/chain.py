@@ -13,7 +13,7 @@ with open(module_path, "w") as module:
         module.write(f"  %a{i} = fadd double %a{i - 1}, %y\n")
     module.write(f"  ret double %a{LENGTH - 1}\n}}\n")
 with open(profile_path, "w") as profile:
-    profile.write(f"CanonicalHash = {CANONICAL_HASH}\n")
+    profile.write(f"Entries = 100\nCanonicalHash = {CANONICAL_HASH}\n")
     for i in range(LENGTH):
         profile.write(
             f"{i}\n\tMinRes = 1.0\n\tMaxRes = 4.0\n"

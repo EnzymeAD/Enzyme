@@ -6,9 +6,11 @@
 ; RUN:   -poseidon-error-sum=relative -poseidon-tau=1e-12 -poseidon-print -poseidon-cache=%t/c -S -o /dev/null 2>&1 | FileCheck %s
 
 ; Three FP32 components hold the significand of an FP64 value, but not 1e-60:
-; the conversion of %x loses all of it, at the SumSqSens of the product.
+; the conversion of %x loses all of it, at the SumSqSens of the product. The
+; third component of %m, 1e-30, is near 1e-44, below the normal range, so that
+; %m loses up to the least normal value, at its SumSqGrad.
 
-; CHECK: relative accuracy cost of 'All FP64(0%) + Expansion3(100%)': {{.*}}, first order 6.400000e+01,
+; CHECK: relative accuracy cost of 'All FP64(0%) + Expansion3(100%)': own 8.843437e-15, first order 6.400000e+01,
 
 ;--- prof/k.fpprofile
 MaxBlockDims = 64 1 1

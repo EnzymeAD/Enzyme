@@ -82,7 +82,7 @@ static BasicBlock *blockOf(const Use &U) {
 class FormatMap {
 public:
   explicit FormatMap(Function &F)
-      : F(F), Never(unexecutedBlocks(F)), Memory(F) {}
+      : F(F), Never(unexecutedBlocks(F)), Memory(F), DT(F) {}
   bool settle();
 
 private:
@@ -129,13 +129,23 @@ private:
       if (isDemotion(U.getUser()) || (Aside && Never.contains(blockOf(U))))
         return true;
       Instruction *Taker = takerOf(U);
-      return Taker && (Read.contains(Taker) || Compared.contains(Taker));
+      return Taker && (Read.contains(Taker) ||
+                       (Compared.contains(Taker) && !InFP64.contains(Taker)));
     });
   }
 
   // The values and the nodes of `Read` that an operation the changes converted
   // reads in FP32 in code that ran, through nodes of `Read` or itself.
   SmallPtrSet<const Value *, 16> roundedByChanges() const;
+
+  // The uses that read an operand of comparison `C` in FP32 for operations the
+  // changes converted or for nodes among `Rounded`, the values they round.
+  SmallPtrSet<const Use *, 8>
+  readersInFP32(const FCmpInst &C,
+                const SmallPtrSetImpl<const Value *> &Rounded) const;
+  // Whether comparison `C` can become FP32. Records the uses that cannot.
+  bool comparesInFP32(FCmpInst &C,
+                      const SmallPtrSetImpl<const Value *> &Rounded);
 
   // `V` in FP32 for a reader `B` is at.
   Value *inFP32(Value *V, IRBuilder<> &B);
@@ -145,10 +155,13 @@ private:
   // ran reads a node in FP32, it takes part in FP32.
   const BlockSet Never;
   const LocalArrays Memory;
+  const DominatorTree DT;
   // The nodes of FP32 values, those only read in FP32, and the comparisons
   // that become FP32. A set is given up where it is connected to no
   // conversion: code that is FP64 throughout meets the conditions as well.
   SetVector<Instruction *> Exact, Read, Compared;
+  // The uses of a comparison of `Compared` that need the FP64 result.
+  DenseMap<Instruction *, SmallPtrSet<const Use *, 2>> InFP64;
   DenseMap<Value *, Value *> Changed;
 };
 
@@ -157,6 +170,61 @@ private:
 void markOperandConversion(Value *V) {
   if (auto *I = dyn_cast<Instruction>(V))
     I->setMetadata(kOperandConversion, MDNode::get(I->getContext(), {}));
+}
+
+static bool onlyGuards(const Use &U,
+                       const SmallPtrSetImpl<const Use *> &Readers,
+                       const DominatorTree &DT,
+                       SmallPtrSetImpl<const Use *> &Seen) {
+  if (!Seen.insert(&U).second)
+    return true;
+  auto *I = cast<Instruction>(U.getUser());
+  if (I->getType()->isIntegerTy(1) &&
+      (isa<PHINode, SelectInst, FreezeInst>(I) || I->isBitwiseLogicOp()))
+    return !I->use_empty() && all_of(I->uses(), [&](const Use &Next) {
+      return onlyGuards(Next, Readers, DT, Seen);
+    });
+
+  if (auto *S = dyn_cast<SelectInst>(I)) {
+    if (U.getOperandNo() != 0 || !S->getType()->isFloatingPointTy())
+      return false;
+    // What the arms are computed from, up to values of other iterations.
+    SmallPtrSet<const Use *, 16> Visited;
+    SmallVector<const Use *, 8> Work{&S->getOperandUse(1),
+                                     &S->getOperandUse(2)};
+    while (!Work.empty()) {
+      const Use *From = Work.pop_back_val();
+      if (!Visited.insert(From).second)
+        continue;
+      if (Readers.contains(From))
+        return true;
+      auto *Arm = dyn_cast<Instruction>(From->get());
+      if (Arm && !isa<PHINode>(Arm) && !Arm->mayReadOrWriteMemory())
+        for (const Use &Operand : Arm->operands())
+          Work.push_back(&Operand);
+    }
+    return false;
+  }
+
+  if (!I->isTerminator())
+    return false;
+  return any_of(successors(I), [&](const BasicBlock *Side) {
+    if (count(successors(I), Side) != 1)
+      return false;
+    const BasicBlockEdge Edge(I->getParent(), Side);
+    return any_of(Readers, [&](const Use *Reader) {
+      auto *P = dyn_cast<PHINode>(Reader->getUser());
+      return (P && P->getParent() == Side &&
+              P->getIncomingBlock(*Reader) == I->getParent()) ||
+             DT.dominates(Edge, blockOf(*Reader));
+    });
+  });
+}
+
+bool onlyGuards(const Use &U, const SmallPtrSetImpl<const Use *> &Readers,
+                const DominatorTree &DT) {
+  SmallPtrSet<const Use *, 8> Seen;
+  return onlyGuards(U, Readers, DT, Seen);
 }
 
 // Whether `GEP` moves by whole slots of eight bytes.
@@ -318,6 +386,62 @@ SmallPtrSet<const Value *, 16> FormatMap::roundedByChanges() const {
   return Rounded;
 }
 
+SmallPtrSet<const Use *, 8>
+FormatMap::readersInFP32(const FCmpInst &C,
+                         const SmallPtrSetImpl<const Value *> &Rounded) const {
+  SmallPtrSet<const Use *, 8> Readers;
+  for (const Value *Op : C.operands()) {
+    if (isa<Constant>(Op))
+      continue;
+    SmallVector<const Value *, 4> Carriers{Op};
+    if (Instruction *N = nodeOf(Op))
+      append_range(Carriers, given(N));
+    for (const Value *V : Carriers)
+      for (const Use &U : V->uses()) {
+        auto *I = cast<Instruction>(U.getUser());
+        if (isDemotion(I) && I->hasMetadata(kOperandConversion))
+          for (const Use &Converted : I->uses())
+            Readers.insert(&Converted);
+        else if (Instruction *N = takerOf(U);
+                 N && Read.contains(N) && Rounded.contains(N))
+          Readers.insert(&U);
+      }
+  }
+  return Readers;
+}
+
+bool FormatMap::comparesInFP32(FCmpInst &C,
+                               const SmallPtrSetImpl<const Value *> &Rounded) {
+  if (!all_of(C.operands(), [&](const Use &U) {
+        return !isa<Constant>(U) ||
+               comparedConstant(C, U.getOperandNo()) != nullptr;
+      }))
+    return false;
+  if (all_of(C.operands(),
+             [&](Value *V) { return isa<Constant>(V) || holdsFP32(V); }))
+    return true;
+
+  const SmallPtrSet<const Use *, 8> Readers = readersInFP32(C, Rounded);
+  SmallPtrSet<const Use *, 2> Others;
+  for (const Use &U : C.uses())
+    if (!onlyGuards(U, Readers, DT))
+      Others.insert(&U);
+  if (Others.size() == C.getNumUses())
+    return false;
+  if (!Others.empty())
+    InFP64[&C] = std::move(Others);
+  const bool WithZero = any_of(C.operands(), [](Value *V) {
+    return PatternMatch::match(V, PatternMatch::m_AnyZeroFP());
+  });
+  return all_of(C.operands(), [&](Value *V) {
+    if (isa<Constant>(V) || holdsFP32(V))
+      return true;
+    const Value *Node = nodeOf(V);
+    return Rounded.contains(Node ? Node : V) &&
+           (WithZero || readInFP32(V, /*Aside=*/true));
+  });
+}
+
 void FormatMap::collect() {
   for (Instruction &I : instructions(F)) {
     if (Never.contains(I.getParent()))
@@ -370,20 +494,11 @@ void FormatMap::collect() {
                     [&](Instruction *V) { return readInFP32(V, Aside); });
     });
     const SmallPtrSet<const Value *, 16> Rounded = roundedByChanges();
+    const unsigned Kept = InFP64.size();
     Shrunk |= shrink(Compared, [&](Instruction *C) {
-      const bool WithZero = any_of(C->operands(), [](Value *V) {
-        return PatternMatch::match(V, PatternMatch::m_AnyZeroFP());
-      });
-      return all_of(C->operands(), [&](const Use &U) {
-        Value *V = U;
-        if (isa<Constant>(V))
-          return comparedConstant(*cast<FCmpInst>(C), U.getOperandNo()) !=
-                 nullptr;
-        const Value *Node = nodeOf(V);
-        return holdsFP32(V) || (Rounded.contains(Node ? Node : V) &&
-                                (WithZero || readInFP32(V, /*Aside=*/true)));
-      });
+      return comparesInFP32(*cast<FCmpInst>(C), Rounded);
     });
+    Shrunk |= InFP64.size() != Kept;
   }
   keepLinked({&Read, &Compared});
 }
@@ -524,6 +639,12 @@ void FormatMap::rewrite() {
     };
     Value *L = operand(0), *R = operand(1);
     Value *New = B.CreateFCmp(Cmp->getPredicate(), L, R);
+    auto Kept = InFP64.find(C);
+    if (Kept != InFP64.end()) {
+      C->replaceUsesWithIf(
+          New, [&](const Use &U) { return !Kept->second.contains(&U); });
+      continue;
+    }
     New->takeName(C);
     C->replaceAllUsesWith(New);
     C->eraseFromParent();

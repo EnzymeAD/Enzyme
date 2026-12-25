@@ -4,8 +4,8 @@
 ; DEFINE:   "-poseidon-pin=P0=All FP64(50%%) + FP32(50%%)" -S
 ; RUN: rm -rf %t && mkdir -p %t/exact %t/close %t/apart
 ; RUN: sed -e 's/MaxRes = inf/MaxRes = 8/' -e 's/, inf, /, 4, /' -e 's/^\tSumSens = .*/\tSumSens = 200/' -e 's/^\tExec = 64$/\tExec = 1000001/' %S/Inputs/unbounded_input/tester.fpprofile > %t/exact/tester.fpprofile
-; RUN: sed '6s/.*/\tSumSens = 200.000000002/' %t/exact/tester.fpprofile > %t/close/tester.fpprofile
-; RUN: sed '6s/.*/\tSumSens = 200.0002/' %t/exact/tester.fpprofile > %t/apart/tester.fpprofile
+; RUN: sed '7s/.*/\tSumSens = 200.000000002/' %t/exact/tester.fpprofile > %t/close/tester.fpprofile
+; RUN: sed '7s/.*/\tSumSens = 200.0002/' %t/exact/tester.fpprofile > %t/apart/tester.fpprofile
 ; RUN: %{split} -poseidon-profile-use=%t/exact -poseidon-cache=%t/exact/c | FileCheck --check-prefixes=CHECK,TIED %s
 ; RUN: %{split} -poseidon-profile-use=%t/close -poseidon-cache=%t/close/c | FileCheck --check-prefixes=CHECK,TIED %s
 ; RUN: %{split} -poseidon-profile-use=%t/apart -poseidon-cache=%t/apart/c | FileCheck --check-prefixes=CHECK,APART %s

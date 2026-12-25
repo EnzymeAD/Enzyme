@@ -76,6 +76,7 @@ declare double @__poseidon_fp_optimize(...)
 attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- prof/hyp.fpprofile
+Entries = 100
 CanonicalHash = ef45fd868c1b386e
 0
 	MinRes = 1.0
@@ -102,6 +103,7 @@ CanonicalHash = ef45fd868c1b386e
 	Operand[0] = [1.0, 10.0, 1.0]
 	Operand[1] = [2.0, 4.0, 2.0]
 ;--- prof/wave.fpprofile
+Entries = 100
 CanonicalHash = 950cac757a7a7f18
 0
 	MinRes = -1.0
@@ -127,6 +129,7 @@ CanonicalHash = 950cac757a7a7f18
 	Operand[0] = [-1.0, 1.0, 0.5]
 	Operand[1] = [2.0, 4.0, 2.0]
 ;--- prof/pick.fpprofile
+Entries = 100
 CanonicalHash = 816036005cc7fd54
 0
 	MinRes = 0.5

@@ -11,11 +11,15 @@
 ; FP32 components, so the guard of the division tests the rounded value: in FP32,
 ; or, as later LLVMs fold that, in FP64 against 2^-150, up to which a value
 ; rounds to zero. The bits of %m are read in FP64, so the comparison with 1.5
-; stays as written. Hand-written IR and profile.
+; stays as written, and so does the guard's for the flag that is stored of it.
+; Hand-written IR and profile.
 
 ; CHECK-LABEL: define internal void @preprocess_guarded_poseidon_body(
-; CHECK: fcmp ogt {{float %.+, 0.000000e\+00|double %m, f?0x3690000000000000}}
+; CHECK: [[GUARD:%.+]] = fcmp ogt {{float %.+, 0.000000e\+00|double %m, f?0x3690000000000000}}
+; CHECK: [[STORED:%.+]] = fcmp ogt double %m, 0.000000e+00
 ; CHECK: fcmp ogt double %m, 1.500000e+00
+; CHECK: zext i1 [[STORED]] to i32
+; CHECK: br i1 [[GUARD]]
 ; CHECK: fdiv float
 
 ;--- kernel.ll
@@ -30,6 +34,9 @@ entry:
   %above = fcmp ogt double %m, 1.5
   %flag = zext i1 %above to i32
   store i32 %flag, ptr %p, align 4
+  %guard = zext i1 %nonzero to i32
+  %p1 = getelementptr inbounds nuw i8, ptr %p, i64 4
+  store i32 %guard, ptr %p1, align 4
   %bits = bitcast double %m to i64
   store i64 %bits, ptr %c, align 8
   br i1 %nonzero, label %divide, label %join

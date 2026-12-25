@@ -122,6 +122,15 @@ SiteFormats::of(Session &S, SiteState &Site,
   if (!Ext)
     return Ext.takeError();
 
+  RelativeCostParts Parts;
+  ReadErrors Reads(Site, Parts);
+  // The error of rounding the result of `N` to FP32.
+  auto resultError = [&](FPLLValue *N) {
+    auto *I = cast<Instruction>(N->value);
+    return Reads.repeats(I, N, I, NumberFormat::FP32) *
+           roundingCost(NumberFormat::FP32, *N);
+  };
+
   SiteFormats G;
   DenseMap<const Value *, int> ItemOf;
   auto add = [&](const Value *V, Item I) {
@@ -137,7 +146,7 @@ SiteFormats::of(Session &S, SiteState &Site,
       if (!Wide)
         return Wide.takeError();
       const double Runs = N->executions;
-      Item Op{N, *Wide * Runs, 0.0, roundingCost(NumberFormat::FP32, *N)};
+      Item Op{N, *Wide * Runs, 0.0, resultError(N)};
       Op.Fixed = overflowsIn(NumberFormat::FP32, *N);
       if (Expected<double> Narrow = instructionCostIn(CM, I, "float"))
         Op.Narrow = *Narrow * Runs;
@@ -183,17 +192,19 @@ SiteFormats::of(Session &S, SiteState &Site,
     return cast<Instruction>(U.getUser())->getParent();
   };
 
-  RelativeCostParts Parts;
-  ReadErrors Reads(Site, Parts);
+  auto momentOf = [&](const Use &U) {
+    auto *I = cast<Instruction>(U.getUser());
+    return Reads.of(I, Site.valueToNodeMap.lookup(I), U.getOperandNo());
+  };
   // The error of reading operand `U` of an operation in FP32 when its value,
   // of the profiled node `Src` if any, is in FP64.
   auto readError = [&](const Use &U, const FPNode *Src) {
     auto *I = cast<Instruction>(U.getUser());
     auto *N = cast<FPLLValue>(Site.valueToNodeMap.lookup(I));
-    const OperandMoment Read = Reads.of(I, N, U.getOperandNo());
+    const OperandMoment Read = momentOf(U);
     if (!Read.moment)
       return Inf;
-    return Reads.repeats(I, U) *
+    return Reads.repeats(I, N, U, NumberFormat::FP32) *
            (Src ? roundingCost(NumberFormat::FP32, *Src, *Read.moment,
                                Read.sqGrad, Read.subnormal)
                 : relativeRoundingMoment(NumberFormat::FP32, *N) *
@@ -245,9 +256,15 @@ SiteFormats::of(Session &S, SiteState &Site,
     Flow L;
     const Instruction *Array = Arrays.ArrayOf.lookup(V);
     L.From = ItemOf.lookup_or(Array ? Array : V, kFP64);
-    const FPNode *Src = Site.valueToNodeMap.lookup(V);
+    FPNode *Src = Site.valueToNodeMap.lookup(V);
     const bool Profiled =
         Src && isa<Instruction>(V) && !std::isnan(Src->sqSens);
+    // The value's own record bounds its rounding if operations read it in every
+    // use, and all in FP32.
+    const bool OnlyRead = all_of(V->uses(), [&](const Use &U) {
+      const int To = takerOf(U);
+      return To != kFP64 && G.Items[To].Op;
+    });
     double Most = 0.0;
     for (const Use &U : V->uses()) {
       if (!isa<Instruction>(U.getUser()))
@@ -260,8 +277,10 @@ SiteFormats::of(Session &S, SiteState &Site,
       double Error = 0.0;
       if (To != kFP64 && keepsFormat(U, To, Src))
         Error = Inf;
-      else if (!Profiled && To != kFP64 && G.Items[To].Op)
-        Error = readError(U, Src);
+      else if (To != kFP64 && G.Items[To].Op)
+        Error = !Profiled                        ? readError(U, Src)
+                : OnlyRead || momentOf(U).moment ? 0.0
+                                                 : Inf;
       auto *It = find(L.To, To);
       if (It == L.To.end()) {
         L.To.push_back(To);
@@ -276,7 +295,7 @@ SiteFormats::of(Session &S, SiteState &Site,
     L.Trunc = *Trunc * std::min(Runs, Most);
     L.Ext = *Ext * std::min(Runs, Most);
     if (Profiled)
-      L.Error = roundingCost(NumberFormat::FP32, *Src);
+      L.Error = resultError(cast<FPLLValue>(Src));
     G.Flows.push_back(std::move(L));
   };
   for (Argument &A : F.args())

@@ -11,7 +11,7 @@
 ; RUN: %{opt} -poseidon-cache=%t/d -poseidon-profile-use=%t/prof -poseidon-precision-site-formats=0 2>&1 | FileCheck --check-prefix=TIERS %s
 ; RUN: %{opt} -poseidon-cache=%t/e -poseidon-profile-use=%t/prof "-poseidon-pin=k:P0=Site FP64(4) + FP32(6) at 1-6" 2>&1 \
 ; RUN:   | FileCheck --check-prefix=PINNED %s
-; RUN: sed -i 's/^\tMaxRes = L2/\tMaxRes = 1.0e+39/' %t/big/k.fpprofile
+; RUN: sed -i -e 's/^\tMaxRes = L2/\tMaxRes = 1.0e+39/' -e '/^3$/,/^4$/s/\(Sum.*\) = .*/\1 = 1.0e-15/' %t/big/k.fpprofile
 ; RUN: %{opt} -poseidon-cache=%t/f -poseidon-profile-use=%t/big 2>&1 | FileCheck --check-prefix=BIG %s
 
 ; A conversion costs what an FP64 operation does. The six products of the chain
@@ -39,7 +39,8 @@
 ; PINNED: fpext float
 ; PINNED: ret void
 
-; FP32 does not hold the third product of the chain, and the products on either
+; FP32 does not hold the third product of the chain, little as the result
+; depends on it, and the products on either
 ; side of it are not worth their conversions.
 
 ; BIG: site formats: 0 operation(s) in FP32

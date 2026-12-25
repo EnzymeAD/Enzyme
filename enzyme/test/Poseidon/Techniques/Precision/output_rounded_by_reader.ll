@@ -37,6 +37,7 @@ attributes #0 = { nounwind "target-cpu"="x86-64" }
 
 ;--- tester.fpprofile
 CanonicalHash = f87c5f085daeec9e
+Entries = 100
 0
 	MinRes = 1.0
 	MaxRes = 4.0

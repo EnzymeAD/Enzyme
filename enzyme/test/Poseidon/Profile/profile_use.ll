@@ -11,6 +11,8 @@
 ; RUN: not %{opt} < %t/drift.ll -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune 2>&1 | FileCheck %s --check-prefix=DRIFT
 ; RUN: sed '1i SiteId = 2147483648' %{fma} > %t/site_id/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/site_id 2>&1 | FileCheck --check-prefix=SITE-ID %s
+; RUN: mkdir %t/entries && sed '/^Entries/d' %{fma} > %t/entries/tester.fpprofile
+; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/entries 2>&1 | FileCheck --check-prefix=ENTRIES %s
 ; RUN: sed '$d' %{fma} > %t/truncated/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/truncated 2>&1 | FileCheck --check-prefix=TRUNCATED %s
 ; RUN: sed -e '1i Records = 2' -e '/^1$/,$d' %{fma} > %t/cut/tester.fpprofile
@@ -90,13 +92,14 @@
 ; MATCH-NEXT: [[R:%.*]] = call double @tester(double %x, double %y, double %z)
 ; MATCH-NEXT: ret double [[R]]
 ; SITE-ID: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}site_id/tester.fpprofile:1: SiteId 2147483648 is out of range; re-run profile generation
-; TRUNCATED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}truncated/tester.fpprofile:20: the record of slot 1 ends before its Operand[1] line; re-run profile generation
-; CUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}cut/tester.fpprofile:12: the profile holds 1 of the 2 records it was written with; re-run profile generation{{$}}
+; ENTRIES: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}entries/tester.fpprofile:{{[0-9]+}}: the profile does not say how often its site was entered: it has neither Entries, of a host site, nor LaunchCount and MaxBlockDims, of a device site; re-run profile generation
+; TRUNCATED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}truncated/tester.fpprofile:21: the record of slot 1 ends before its Operand[1] line; re-run profile generation
+; CUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}cut/tester.fpprofile:13: the profile holds 1 of the 2 records it was written with; re-run profile generation{{$}}
 ; KAPPA-TWICE: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}kappa_twice/tester.fpprofile:2: Kappa is recorded twice; re-run profile generation{{$}}
-; FIELD: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}field/tester.fpprofile:8: Exec many is not a number; re-run profile generation
-; DROPPED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}dropped/tester.fpprofile:5: expected the SumSens line of slot 0; re-run profile generation
+; FIELD: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}field/tester.fpprofile:9: Exec many is not a number; re-run profile generation
+; DROPPED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}dropped/tester.fpprofile:6: expected the SumSens line of slot 0; re-run profile generation
 ; SQUARES: [poseidon] preprocess_tester: tau=5.000000e-01 S=5.000000e+01 A0=0.000000e+00 selected cost=0.000000e+00 accCost=0.000000e+00 rel=0.000000e+00
-; MIXED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}mixed/tester.fpprofile:17: the record of slot 1 records the squared sums SumSqGrad and SumSqSens, and the records before it do not; re-run profile generation
+; MIXED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}mixed/tester.fpprofile:18: the record of slot 1 records the squared sums SumSqGrad and SumSqSens, and the records before it do not; re-run profile generation
 ; SQUARES-OUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: output profile {{.*}}fma_site_profile/tester.fpprofile does not record the squared sums SumSqGrad and SumSqSens, and the site's profile does; both must come from the same profiling binary{{$}}
 ; TRAFFIC-FIELDS: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_width/tester.fpprofile:1: Traffic 1 8 0 4096 0 is not 6 numbers; re-run profile generation{{$}}
 ; TRAFFIC-ARRAY: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}traffic_array/tester.fpprofile:1: TrafficArray 0 -2 0 is not <record> <parameter> <offset>; re-run profile generation{{$}}

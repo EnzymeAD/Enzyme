@@ -14,6 +14,7 @@
 ; CHECK: fsub double [[P]], %z
 
 ;--- prof/tester.fpprofile
+Entries = 64
 CanonicalHash = 584ad0408d5753f9
 0
 	MinRes = 1.0

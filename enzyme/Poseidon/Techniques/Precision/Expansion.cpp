@@ -16,6 +16,7 @@
 #include "Targets/Target.h"
 #include "Techniques/Precision/ExpansionModel.h"
 #include "Techniques/Precision/ExpansionOps.h"
+#include "Techniques/Precision/FormatMap.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -26,6 +27,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
@@ -463,15 +465,38 @@ void testOperandsForZeroIn(ArrayRef<Instruction *> changed, Type *Ty) {
       if (operand->getType()->isFloatingPointTy() && !isa<Constant>(operand) &&
           !inside.contains(operand))
         operands.insert(operand);
-  for (Value *operand : operands)
-    for (Use &U : make_early_inc_range(operand->uses())) {
-      auto *cmp = dyn_cast<FCmpInst>(U.getUser());
-      if (!cmp || !comparesToZero(U))
+  std::optional<DominatorTree> DT;
+  for (Value *operand : operands) {
+    SmallVector<Use *, 2> tests;
+    SmallPtrSet<const Use *, 8> readers;
+    for (Use &U : operand->uses())
+      if (inside.contains(U.getUser()))
+        readers.insert(&U);
+      else if (isa<FCmpInst>(U.getUser()) && comparesToZero(U))
+        tests.push_back(&U);
+    for (Use *U : tests) {
+      auto *cmp = cast<FCmpInst>(U->getUser());
+      if (!DT)
+        DT.emplace(*cmp->getFunction());
+      SmallVector<Use *, 2> guards;
+      for (Use &result : cmp->uses())
+        if (onlyGuards(result, readers, *DT))
+          guards.push_back(&result);
+      if (guards.empty())
         continue;
-      IRBuilder<> B(cmp);
-      cmp->setOperand(1 - U.getOperandNo(), ConstantFP::getZero(Ty));
-      U.set(B.CreateFPTrunc(operand, Ty, "poseidon.fpcast"));
+      auto *guarding = cmp;
+      if (guards.size() < cmp->getNumUses()) {
+        guarding = cast<FCmpInst>(cmp->clone());
+        guarding->insertBefore(cmp->getIterator());
+        for (Use *guard : guards)
+          guard->set(guarding);
+      }
+      const unsigned i = U->getOperandNo();
+      guarding->setOperand(1 - i, ConstantFP::getZero(Ty));
+      guarding->setOperand(i, IRBuilder<>(guarding).CreateFPTrunc(
+                                  operand, Ty, "poseidon.fpcast"));
     }
+  }
 }
 
 // Gives every use of a converted instruction outside the conversion the
