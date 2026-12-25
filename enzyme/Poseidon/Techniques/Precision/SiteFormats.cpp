@@ -192,12 +192,16 @@ SiteFormats::of(Session &S, SiteState &Site,
     return cast<Instruction>(U.getUser())->getParent();
   };
 
+  auto momentOf = [&](const Use &U) {
+    auto *I = cast<Instruction>(U.getUser());
+    return Reads.of(I, Site.valueToNodeMap.lookup(I), U.getOperandNo());
+  };
   // The error of reading operand `U` of an operation in FP32 when its value,
   // of the profiled node `Src` if any, is in FP64.
   auto readError = [&](const Use &U, const FPNode *Src) {
     auto *I = cast<Instruction>(U.getUser());
     auto *N = cast<FPLLValue>(Site.valueToNodeMap.lookup(I));
-    const OperandMoment Read = Reads.of(I, N, U.getOperandNo());
+    const OperandMoment Read = momentOf(U);
     if (!Read.moment)
       return Inf;
     return Reads.repeats(I, N, U, NumberFormat::FP32) *
@@ -255,6 +259,12 @@ SiteFormats::of(Session &S, SiteState &Site,
     FPNode *Src = Site.valueToNodeMap.lookup(V);
     const bool Profiled =
         Src && isa<Instruction>(V) && !std::isnan(Src->sqSens);
+    // The value's own record bounds its rounding if operations read it in every
+    // use, and all in FP32.
+    const bool OnlyRead = all_of(V->uses(), [&](const Use &U) {
+      const int To = takerOf(U);
+      return To != kFP64 && G.Items[To].Op;
+    });
     double Most = 0.0;
     for (const Use &U : V->uses()) {
       if (!isa<Instruction>(U.getUser()))
@@ -267,8 +277,10 @@ SiteFormats::of(Session &S, SiteState &Site,
       double Error = 0.0;
       if (To != kFP64 && keepsFormat(U, To, Src))
         Error = Inf;
-      else if (!Profiled && To != kFP64 && G.Items[To].Op)
-        Error = readError(U, Src);
+      else if (To != kFP64 && G.Items[To].Op)
+        Error = !Profiled                        ? readError(U, Src)
+                : OnlyRead || momentOf(U).moment ? 0.0
+                                                 : Inf;
       auto *It = find(L.To, To);
       if (It == L.To.end()) {
         L.To.push_back(To);

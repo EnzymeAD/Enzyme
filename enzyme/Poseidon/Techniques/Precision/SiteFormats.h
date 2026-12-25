@@ -59,9 +59,8 @@ private:
   };
   // A value, given by the item `From` and read by the items `To`, each kFP64
   // for code whose format stays. One reader in FP32 of a value in FP64 costs
-  // `Trunc` and errs by `Error`, or by the reads' own errors `ReadErrors`, +inf
-  // for one that cannot be; one
-  // in FP64 of a value in FP32 costs `Ext`.
+  // `Trunc` and errs by `Error` plus its own of `ReadErrors`, +inf for one that
+  // cannot be; one in FP64 of a value in FP32 costs `Ext`.
   static constexpr int kFP64 = -1;
   struct Flow {
     int From = kFP64;
