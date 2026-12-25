@@ -12,6 +12,7 @@
 #include "Core/FPNode.h"
 #include "Core/NumberFormat.h"
 #include "Core/Technique.h"
+#include "Core/Unexecuted.h"
 #include "Sites/Canonicalize.h"
 #include "Solve.h"
 #include "Support/Diagnostics.h"
@@ -26,14 +27,18 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 
@@ -239,8 +244,19 @@ buildSubgraphs(const Options &O, const ProfileMap &profileMap, SiteState &st) {
     }
   }
 
-  if (!unexecuted.empty())
+  if (!unexecuted.empty()) {
     reportUnexecuted(F, unexecuted);
+    BlockSet never, ran;
+    uint64_t runs = 1;
+    for (const Instruction *I : unexecuted)
+      never.insert(I->getParent());
+    for (const Instruction &I : instructions(F))
+      if (isOptimizable(I) && slotOf(&I) && executed(I, profileMap)) {
+        ran.insert(I.getParent());
+        runs = std::max<uint64_t>(runs, profileMap.at(*slotOf(&I)).exec);
+      }
+    markUnexecuted(F, std::move(never), ran, runs);
+  }
 
   if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] Found " << subgraphs.size()

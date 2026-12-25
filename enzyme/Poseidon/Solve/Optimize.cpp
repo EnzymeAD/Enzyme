@@ -10,6 +10,7 @@
 
 #include "Core/Session.h"
 #include "Core/Technique.h"
+#include "Core/Unexecuted.h"
 #include "Explain.h"
 #include "Model/CostModel.h"
 #include "Pins.h"
@@ -505,6 +506,7 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
     F.removeFnAttr(Attribute::NoInline);
     F.removeFnAttr(Attribute::OptimizeNone);
     F.addFnAttr(Attribute::AlwaysInline);
+    shareEntryCount(F);
   }
 
   if (O.Diagnostics.Print) {
