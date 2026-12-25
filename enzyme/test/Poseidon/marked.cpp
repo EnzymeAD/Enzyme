@@ -1,4 +1,4 @@
-// RUN: %clang -O1 %s -S -emit-llvm -o - %newLoadClangEnzyme | %opt %newLoadEnzyme -passes="poseidon" -disable-output 2>&1 | FileCheck %s --implicit-check-not=warning
+// RUN: %clang -O1 %s -S -emit-llvm -o - %newLoadClangEnzyme | %opt %OPnewLoadEnzyme -passes="poseidon" -disable-output 2>&1 | FileCheck %s --implicit-check-not=warning
 
 __attribute__((poseidon_optimize)) double square(double x) { return x * x; }
 

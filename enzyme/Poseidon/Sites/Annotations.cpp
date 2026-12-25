@@ -32,7 +32,7 @@ SmallSetVector<Function *, 4> poseidon::getMarkedFunctions(Module &M) {
     StringRef annotation;
     if (F && !F->isDeclaration() &&
         getConstantStringInfo(entry->getOperand(1), annotation) &&
-        annotation == "poseidon")
+        annotation == "poseidon_optimize")
       marked.insert(F);
   }
   return marked;
