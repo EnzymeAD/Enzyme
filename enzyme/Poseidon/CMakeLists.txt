@@ -57,22 +57,24 @@ set(POSEIDON_CUMPSGEMM_ROOT ""
 # --- What the build has
 
 # MPFR's library is the one Enzyme found (MPFR_LIB_PATH). Its header, and
-# GMP's, which it includes, are looked for next to the libraries and then in
-# CMAKE_PREFIX_PATH, CMAKE_INCLUDE_PATH and the system: an MPFR or a GMP
-# outside /usr is often in its own prefix.
+# GMP's, which it includes, are looked for next to the libraries first, so that
+# a header is not taken from another installation, and then where CMake looks.
 get_filename_component(_poseidon_mpfr_libdir "${MPFR_LIB_PATH}" DIRECTORY)
 get_filename_component(
   _poseidon_mpfr_prefix "${_poseidon_mpfr_libdir}"
   DIRECTORY)
 find_path(
   POSEIDON_MPFR_INCLUDE_DIR mpfr.h
-  HINTS ${_poseidon_mpfr_prefix}/include)
+  PATHS ${_poseidon_mpfr_prefix}/include NO_DEFAULT_PATH)
+find_path(POSEIDON_MPFR_INCLUDE_DIR mpfr.h)
 find_library(POSEIDON_GMP_LIB gmp HINTS ${_poseidon_mpfr_libdir})
 get_filename_component(_poseidon_gmp_libdir "${POSEIDON_GMP_LIB}" DIRECTORY)
 get_filename_component(_poseidon_gmp_prefix "${_poseidon_gmp_libdir}" DIRECTORY)
 find_path(
   POSEIDON_GMP_INCLUDE_DIR gmp.h
-  HINTS ${_poseidon_gmp_prefix}/include ${POSEIDON_MPFR_INCLUDE_DIR})
+  PATHS
+    ${_poseidon_gmp_prefix}/include ${POSEIDON_MPFR_INCLUDE_DIR} NO_DEFAULT_PATH)
+find_path(POSEIDON_GMP_INCLUDE_DIR gmp.h)
 set(_poseidon_missing)
 foreach(_found MPFR_LIB_PATH POSEIDON_MPFR_INCLUDE_DIR POSEIDON_GMP_LIB
         POSEIDON_GMP_INCLUDE_DIR)
@@ -85,8 +87,8 @@ if(_poseidon_missing)
   message(
     FATAL_ERROR
       "ENZYME_POSEIDON needs MPFR and GMP, libraries and headers; not found: "
-      "${_poseidon_missing}. Add the installation prefix of each to "
-      "CMAKE_PREFIX_PATH.")
+      "${_poseidon_missing}. Configure a new build directory with the "
+      "installation prefix of each in CMAKE_PREFIX_PATH.")
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
