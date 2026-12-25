@@ -92,8 +92,8 @@
 ; GUARD: [[XY:%[0-9]+]] = and i1 [[X]], [[Y]]
 ; GUARD: [[SAME:%[0-9]+]] = and i1 [[Z]], [[XY]]
 ; GUARD: br i1 [[SAME]], label %{{.+}}, label %[[LOOP:.+]]{{$}}
-; GUARD: {{^}}[[LOOP]]:
 ; GUARD: [[RES:%.+]] = phi double [ [[SUM:%.+]], %{{.+}} ], [ %{{[0-9]+}}, %{{.+}} ]
 ; GUARD: store double [[RES]], ptr %{{[0-9]+}}, align 8
 ; GUARD-NEXT: ret void
+; GUARD: {{^}}[[LOOP]]:
 ; GUARD: [[SUM]] = tail call double @llvm.fmuladd.f64(

@@ -19,8 +19,8 @@
 ; CHECK: [[STORED:%.+]] = fcmp ogt double %m, 0.000000e+00
 ; CHECK: fcmp ogt double %m, 1.500000e+00
 ; CHECK: zext i1 [[STORED]] to i32
-; CHECK: br i1 [[GUARD]]
-; CHECK: fdiv float
+; CHECK-DAG: {{br|select}} i1 [[GUARD]]
+; CHECK-DAG: fdiv float
 
 ;--- kernel.ll
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

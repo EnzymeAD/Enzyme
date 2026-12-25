@@ -388,7 +388,7 @@ public:
       for (WeakVH &handle : kernels)
         if (auto *F = dyn_cast_or_null<Function>(handle))
           if (!F->isDeclaration() && F->getParent() == &M)
-            simplifyFunction(*F, S.PB, Level, AMs.FAM);
+            simplifyFunction(*F, S.PB, Level);
 
     return PreservedAnalyses::none();
   }

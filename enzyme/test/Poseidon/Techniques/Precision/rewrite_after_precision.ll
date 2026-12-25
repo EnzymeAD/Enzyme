@@ -54,7 +54,7 @@
 ; CARRIED-IR-NOT: phi double
 ; CARRIED-IR: %fpcore.mul = fmul double %[[ACC]], %[[ACC]]
 ; CARRIED-IR-NEXT: %fpcore.sub = fsub double %fpcore.mul, %[[V2SQ]]
-; CARRIED-IR-NEXT: %[[IDX:[0-9]+]] = add {{.*}}i64
+; CARRIED-IR: %[[IDX:[0-9]+]] = zext i32 {{.*}} to i64
 ; CARRIED-IR-NEXT: %[[P:[0-9]+]] = getelementptr {{.*}}ptr %[[OUT]], i64 %[[IDX]]
 ; CARRIED-IR-NEXT: store double %fpcore.sub, ptr %[[P]], align 8
 ; CARRIED-IR: %[[PH:[^ ]+]] = fmul float %pair.phi.hi, 5.000000e-01

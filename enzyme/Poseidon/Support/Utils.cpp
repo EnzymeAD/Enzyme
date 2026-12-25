@@ -28,6 +28,10 @@
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Scalar/IndVarSimplify.h"
+#include "llvm/Transforms/Scalar/LICM.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/SimpleLoopUnswitch.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
@@ -86,13 +90,9 @@ NestedAnalysisManagers::NestedAnalysisManagers(
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 }
 
-void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
-                      FunctionAnalysisManager &FAM) {
-  PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None)
-      .run(F, FAM);
-}
-
-void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
+// Runs `Passes` on F with analysis managers of its own that hold the analyses
+// of `PB`, calling `afterPass`, when given, after each pass.
+static void runPasses(Function &F, PassBuilder &PB, FunctionPassManager Passes,
                       function_ref<void()> afterPass) {
   // The compile's pass instrumentation (printing, bisection, timing) stays
   // out of these runs.
@@ -103,6 +103,11 @@ void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
     PIC.registerAfterPassInvalidatedCallback(
         [&](StringRef, const PreservedAnalyses &) { afterPass(); });
   }
+  // The compile's pipeline has settled the loops. Run again on a GPU kernel,
+  // this pass computes the last value of a counter that steps by the block's
+  // size ahead of the loop, with a division the hardware has to emulate.
+  PIC.registerShouldRunOptionalPassCallback(
+      [](StringRef Pass, auto) { return Pass != IndVarSimplifyPass::name(); });
   NestedAnalysisManagers AMs(PB, [&](NestedAnalysisManagers &AMs) {
     auto instrumentation = [&] { return PassInstrumentationAnalysis(&PIC); };
     AMs.LAM.registerPass(instrumentation);
@@ -116,12 +121,26 @@ void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
     reportFatalInternalError("Poseidon: a rewritten function does not verify");
   }
 
-  simplifyFunction(F, PB, Level, AMs.FAM);
+  Passes.run(F, AMs.FAM);
 }
 
-void simplifyFunction(Function &F, OptimizationLevel Level) {
-  PassBuilder PB = makePassBuilder(F.getContext());
-  simplifyFunction(F, PB, Level);
+void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
+                      function_ref<void()> afterPass) {
+  runPasses(
+      F, PB,
+      PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None),
+      afterPass);
+}
+
+void versionLoops(Function &F) {
+  PassBuilder Untargeted = makePassBuilder(F.getContext());
+  LoopPassManager Version;
+  Version.addPass(LICMPass(LICMOptions()));
+  Version.addPass(SimpleLoopUnswitchPass(/*NonTrivial=*/true));
+  FunctionPassManager Passes;
+  Passes.addPass(createFunctionToLoopPassAdaptor(std::move(Version),
+                                                 /*UseMemorySSA=*/true));
+  runPasses(F, Untargeted, std::move(Passes), nullptr);
 }
 
 SCEVExpander makeSCEVExpander(ScalarEvolution &SE, const char *name) {

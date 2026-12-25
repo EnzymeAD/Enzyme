@@ -121,23 +121,17 @@ struct NestedAnalysisManagers {
       llvm::function_ref<void(NestedAnalysisManagers &)> registerFirst);
 };
 
-/// Runs the function simplification pipeline of `Level` that `PB` builds on F:
-/// the compile's own pipeline, whose passes ask the compile's target, for
-/// instance whether a branch on a loop-invariant condition may diverge.
-void simplifyFunction(llvm::Function &F, llvm::PassBuilder &PB,
-                      llvm::OptimizationLevel Level,
-                      llvm::FunctionAnalysisManager &FAM);
-
-/// Runs it with analysis managers of its own, calling `afterPass`, when given,
-/// after each pass.
+/// Runs the function simplification pipeline of `Level` that `PB` builds on F,
+/// but for IndVarSimplify: the compile's own pipeline, whose passes ask the
+/// compile's target, for instance whether a branch on a loop-invariant
+/// condition may diverge. Calls `afterPass`, when given, after each pass.
 void simplifyFunction(llvm::Function &F, llvm::PassBuilder &PB,
                       llvm::OptimizationLevel Level,
                       llvm::function_ref<void()> afterPass = nullptr);
 
-/// Runs the target-independent function simplification pipeline of `Level` on
-/// F. Without a target no branch diverges, so a loop may be versioned on a
-/// loop-invariant condition.
-void simplifyFunction(llvm::Function &F, llvm::OptimizationLevel Level);
+/// Versions the loops of F on their invariant conditions. No target is asked:
+/// on a GPU LLVM leaves a condition that may differ between threads alone.
+void versionLoops(llvm::Function &F);
 
 /// A source position; line 0 when there is none.
 struct SourceLoc {
