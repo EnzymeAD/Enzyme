@@ -310,9 +310,9 @@ SmallPtrSet<const Value *, 16> FormatMap::roundedByChanges() const {
         !Never.contains(I.getParent()))
       add(I.getOperand(0));
   while (!Work.empty()) {
-    auto *N = dyn_cast<Instruction>(Work.pop_back_val());
+    auto *N = dyn_cast<Instruction>(const_cast<Value *>(Work.pop_back_val()));
     if (N && Read.contains(N))
-      for (const Value *V : taken(const_cast<Instruction *>(N)))
+      for (const Value *V : taken(N))
         add(V);
   }
   return Rounded;

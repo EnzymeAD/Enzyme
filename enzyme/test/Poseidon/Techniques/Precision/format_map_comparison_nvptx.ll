@@ -11,8 +11,8 @@
 ; in FP64, since only the program itself converts %c, for %cf.
 
 ; CHECK-LABEL: define internal void @preprocess_k_poseidon_body(
-; CHECK: %above = fcmp ogt float %y, f0x3DCCCCCC
-; CHECK: %below = fcmp olt float %y, 1.000000e-01
+; CHECK: %above = fcmp ogt float %y, {{f0x3DCCCCCC|0x3FB9999980000000}}
+; CHECK: %below = fcmp olt float %y, {{1.000000e-01|0x3FB99999A0000000}}
 ; CHECK: %wide = fcmp olt double %c, %yd
 ; CHECK: fmul float
 
