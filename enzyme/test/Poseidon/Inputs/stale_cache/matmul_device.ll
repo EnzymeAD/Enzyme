@@ -1,5 +1,10 @@
-; The device IR of Techniques/Matmul/raise_scalar_tcec_nvptx.ll (its comment gives the
-; source).
+; clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -O2 -ffp-contract=on of
+; an extern "C" noinline device matmul_body(A, B, D) storing D[ty * 16 + tx] =
+; sum over k < 16 (#pragma unroll 1) of A[ty * 16 + k] * B[k * 16 + tx], called
+; from matmul_kernel(A, B, D, dD) through __poseidon_fp_optimize with A, B const
+; and D, dD dup. Its profile, Inputs/matmul_site_profile, is from two
+; <<<1, dim3(16, 16)>>> launches on A[i] = 1.0 + 0.001 * i,
+; B[i] = 0.5 + 0.003 * (i % 97), dD = 1.0.
 
 ; ModuleID = 'tcec_matmul.cu'
 source_filename = "tcec_matmul.cu"
