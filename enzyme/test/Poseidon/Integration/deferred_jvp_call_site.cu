@@ -3,10 +3,11 @@
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O2 -poseidon-profile-generate -poseidon-cache=%t/cg -poseidon-print %s -o %t/gen 2>&1 | FileCheck --check-prefix=DEFER %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen | FileCheck --check-prefix=PRIMAL %s
 // RUN: FileCheck --check-prefix=PROFILE %s < %t/prof/jvp_body.poseidon._Z8jvp_callPKdS0_PdS1_.0.fpprofile
-// The call form records what the explicit form records; the atomic sums are
-// compared to a relative 1e-12.
+// The call form records what the explicit form records, and the number of
+// outputs, which the program seeds itself in the explicit form; the atomic sums
+// are compared to a relative 1e-12.
 // RUN: grep -v -e SiteId -e Sum %t/prof/jvp_body.fpprofile > %t/explicit.prof
-// RUN: grep -v -e SiteId -e Sum %t/prof/jvp_body.poseidon._Z8jvp_callPKdS0_PdS1_.0.fpprofile > %t/call.prof
+// RUN: grep -v -e SiteId -e Outputs -e Sum %t/prof/jvp_body.poseidon._Z8jvp_callPKdS0_PdS1_.0.fpprofile > %t/call.prof
 // RUN: diff %t/explicit.prof %t/call.prof
 // RUN: grep Sum %t/prof/jvp_body.fpprofile > %t/explicit.sums
 // RUN: grep Sum %t/prof/jvp_body.poseidon._Z8jvp_callPKdS0_PdS1_.0.fpprofile > %t/call.sums
