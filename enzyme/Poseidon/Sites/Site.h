@@ -111,6 +111,10 @@ llvm::Expected<bool> outlineHostSites(const Options &O, SiteRecords &T,
 /// call, what it calls besides the math library, warning under the site's
 /// `name` about a call that cannot be folded; whether it inlined any.
 bool foldDeviceSiteCallees(llvm::Function &F, const llvm::Twine &name);
+/// foldDeviceSiteCallees for the target of each marker call in device code,
+/// before lowerDeviceCallSites makes the markers of calls whose copies it has
+/// folded.
+bool foldDeviceMarkerCallees(const Options &O, llvm::Module &M);
 /// foldDeviceSiteCallees for each device site kernel.
 bool foldDeviceSiteCallees(const Options &O, llvm::Module &M);
 /// Warns once per module about every annotated kernel of a compile without a

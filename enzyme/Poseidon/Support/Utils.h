@@ -98,9 +98,9 @@ void collectReferences(llvm::GlobalValue &G,
 void eraseDeadGlobals(llvm::SmallVectorImpl<llvm::WeakVH> &maybeDead,
                       bool declarations);
 
-/// Inlines the calls of `F` that `pick` selects, in instruction order, and
-/// again in what that inlined, for a bounded number of rounds so that a
-/// recursive callee cannot keep it going; returns how many calls it inlined.
+/// Inlines the calls of `F` that `pick` selects, and those in what that
+/// inlined, but no call of a function inside its own inlined body; returns how
+/// many calls it inlined.
 unsigned inlineCallsWhile(llvm::Function &F,
                           llvm::function_ref<bool(llvm::CallBase &)> pick);
 

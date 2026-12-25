@@ -41,21 +41,36 @@ using namespace llvm;
 namespace poseidon {
 
 unsigned inlineCallsWhile(Function &F, function_ref<bool(CallBase &)> pick) {
-  constexpr unsigned kMaxInlineRounds = 8;
+  // The calls to inline, each with the entry of `history` for the call whose
+  // inlining brought it in, -1 for a call of F's own.
+  SmallVector<std::pair<CallBase *, int>, 16> calls;
+  // The functions inlined, each with the entry of the call that brought in its
+  // call.
+  SmallVector<std::pair<const Value *, int>, 16> history;
+  auto add = [&](CallBase &CB, int from) {
+    const Value *callee = CB.getCalledOperand()->stripPointerCasts();
+    if (callee == &F)
+      return;
+    for (int at = from; at >= 0; at = history[at].second)
+      if (history[at].first == callee)
+        return;
+    if (pick(CB))
+      calls.push_back({&CB, from});
+  };
+  for (Instruction &I : instructions(F))
+    if (auto *CB = dyn_cast<CallBase>(&I))
+      add(*CB, -1);
   unsigned inlined = 0;
-  for (unsigned round = 0; round < kMaxInlineRounds; ++round) {
-    SmallVector<CallBase *, 4> todo;
-    for (Instruction &I : instructions(F))
-      if (auto *CB = dyn_cast<CallBase>(&I))
-        if (pick(*CB))
-          todo.push_back(CB);
-    if (todo.empty())
-      break;
-    for (CallBase *CB : todo) {
-      InlineFunctionInfo IFI;
-      if (InlineFunction(*CB, IFI).isSuccess())
-        ++inlined;
-    }
+  for (size_t k = 0; k < calls.size(); ++k) {
+    auto [CB, from] = calls[k];
+    const Value *callee = CB->getCalledOperand()->stripPointerCasts();
+    InlineFunctionInfo IFI;
+    if (!InlineFunction(*CB, IFI).isSuccess())
+      continue;
+    ++inlined;
+    history.push_back({callee, from});
+    for (CallBase *inner : IFI.InlinedCallSites)
+      add(*inner, (int)history.size() - 1);
   }
   return inlined;
 }

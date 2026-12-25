@@ -171,6 +171,7 @@ public:
     if (!perCall)
       return stopOnError(S, M, perCall.takeError());
     bool changed = *perCall;
+    changed |= foldDeviceMarkerCallees(O, M);
     Expected<bool> deviceCalls = lowerDeviceCallSites(O, M);
     if (!deviceCalls)
       return stopOnError(S, M, deviceCalls.takeError());
