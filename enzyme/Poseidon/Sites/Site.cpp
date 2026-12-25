@@ -310,10 +310,13 @@ Expected<CallInst *> outlineKernelBody(SiteRecords &T, Function &K,
   CallInst *call = outlineInto(
       K, *B,
       [](Argument &From, Argument &To) {
-        if (From.getType() != To.getType())
-          reroot(&From, &To);
-        else
+        if (From.getType() == To.getType()) {
           From.replaceAllUsesWith(&To);
+          return;
+        }
+        reroot(&From, &To);
+        // The debug records of the parameter.
+        ValueAsMetadata::handleRAUW(&From, &To);
       },
       [&](IRBuilder<> &Builder, Argument &A) -> Value * {
         return A.hasByRefAttr() ? Builder.CreateAddrSpaceCast(
