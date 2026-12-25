@@ -208,20 +208,27 @@ void DekkerSplit::replaceWith(Value *hiV, Value *loV) {
   hi->eraseFromParent();
 }
 
-bool matchDekkerSplits(Value *V, bool allowFCmp,
+bool comparesToZero(const Use &U) {
+  auto *C = dyn_cast<FCmpInst>(U.getUser());
+  auto *Other =
+      C ? dyn_cast<ConstantFP>(C->getOperand(1 - U.getOperandNo())) : nullptr;
+  return Other && Other->isZero();
+}
+
+bool matchDekkerSplits(Value *V, bool allowZeroCompare,
                        SmallVectorImpl<DekkerSplit> &splits) {
   splits.clear();
   SmallVector<FPTruncInst *, 4> his;
   SmallVector<BinaryOperator *, 4> loss;
-  for (User *U : V->users()) {
-    auto *FT = dyn_cast<FPTruncInst>(U);
-    auto *BO = dyn_cast<BinaryOperator>(U);
+  for (Use &U : V->uses()) {
+    auto *FT = dyn_cast<FPTruncInst>(U.getUser());
+    auto *BO = dyn_cast<BinaryOperator>(U.getUser());
     if (FT && FT->getType()->isFloatTy())
       his.push_back(FT);
     else if (BO && BO->getOpcode() == Instruction::FSub &&
              BO->getOperand(0) == V && BO->getType()->isDoubleTy())
       loss.push_back(BO);
-    else if (!allowFCmp || !isa<FCmpInst>(U))
+    else if (!allowZeroCompare || !comparesToZero(U))
       return false;
   }
   if (his.empty() || his.size() != loss.size())
@@ -262,7 +269,7 @@ bool foldExpansionRoundtrip(Function &F,
         !loComponent->getType()->isFloatTy())
       continue;
     SmallVector<DekkerSplit, 1> splits;
-    if (!matchDekkerSplits(J, /*allowFCmp=*/false, splits) ||
+    if (!matchDekkerSplits(J, /*allowZeroCompare=*/false, splits) ||
         splits.size() != 1)
       continue;
 

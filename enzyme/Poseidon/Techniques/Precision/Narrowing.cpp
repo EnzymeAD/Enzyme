@@ -179,16 +179,13 @@ bool SiteLaunch::onlySiteAccesses(const GlobalVariable &G) const {
 }
 
 // The first reader of the staged load L that neither rounds it to FP32 nor
-// compares it: narrowing L to FP32 preserves what the others read. Null when
-// there is none.
+// compares it against zero: narrowing L to FP32 preserves what the others read.
+// Null when there is none.
 static User *firstWiderReader(LoadInst &L) {
-  for (User *U : L.users()) {
-    if (auto *FT = dyn_cast<FPTruncInst>(U))
-      if (FT->getType()->isFloatTy())
-        continue;
-    if (isa<FCmpInst>(U))
-      continue;
-    return U;
+  for (Use &U : L.uses()) {
+    auto *FT = dyn_cast<FPTruncInst>(U.getUser());
+    if (!(FT && FT->getType()->isFloatTy()) && !comparesToZero(U))
+      return U.getUser();
   }
   return nullptr;
 }
@@ -228,14 +225,13 @@ static void narrowStoreToF32(StoreInst *S) {
   S->eraseFromParent();
 }
 
-// The staged load L, read by Dekker splits and fcmps, as the load of the pair
-// its slot holds: each split reads the pair, an fcmp the exact hi + lo. An
-// fcmp against zero reads hi alone: lo is zero when hi is and smaller than hi
-// in magnitude otherwise, so hi + lo and hi order the same against zero, and
-// the fpext folds into an FP32 compare.
+// The staged load L as the load of the pair its slot holds, which its Dekker
+// splits read. A comparison against zero reads hi alone: lo is zero when hi is
+// and smaller than hi in magnitude otherwise, and the fpext folds into an FP32
+// compare.
 static void narrowLoadToPair(LoadInst *L) {
   SmallVector<DekkerSplit> splits;
-  matchDekkerSplits(L, /*allowFCmp=*/true, splits);
+  matchDekkerSplits(L, /*allowZeroCompare=*/true, splits);
   IRBuilder<> B(L);
   Value *p = L->getPointerOperand();
   const Align A = floatAlign(L->getAlign());
@@ -244,18 +240,8 @@ static void narrowLoadToPair(LoadInst *L) {
   Value *nlo = B.CreateAlignedLoad(B.getFloatTy(), loPtr, A);
   for (DekkerSplit &d : splits)
     d.replaceWith(nhi, nlo);
-  if (!L->use_empty()) {
-    Value *hi64 = B.CreateFPExt(nhi, B.getDoubleTy());
-    for (Use &U : make_early_inc_range(L->uses()))
-      if (auto *C = dyn_cast<FCmpInst>(U.getUser()))
-        if (auto *Z = dyn_cast<ConstantFP>(C->getOperand(1 - U.getOperandNo())))
-          if (Z->isZero())
-            U.set(hi64);
-    if (!L->use_empty()) {
-      Value *lo64 = B.CreateFPExt(nlo, B.getDoubleTy());
-      L->replaceAllUsesWith(B.CreateFAdd(hi64, lo64));
-    }
-  }
+  if (!L->use_empty())
+    L->replaceAllUsesWith(B.CreateFPExt(nhi, B.getDoubleTy()));
   L->eraseFromParent();
 }
 
@@ -380,14 +366,15 @@ static bool viewFits(const DataLayout &DL, const GetElementPtrInst &GEP) {
   return Source->isDoubleTy();
 }
 
-// Whether the readers of the staged load L are what the narrowing keeps exact:
-// Dekker splits for df64; for FP32, roundings to FP32 and comparisons.
+// Whether the readers of the staged load L are what the narrowing keeps:
+// comparisons against zero and, for df64, Dekker splits, for FP32, roundings to
+// FP32.
 static bool loadFits(const Options &O, LoadInst *L, bool ds) {
   if (ds) {
     // A load the expansion converted once per use it read the value at has one
     // split per use.
     SmallVector<DekkerSplit, 2> splits;
-    return matchDekkerSplits(L, /*allowFCmp=*/true, splits) ||
+    return matchDekkerSplits(L, /*allowZeroCompare=*/true, splits) ||
            leftAlone(O, "a load is not read as a pair", *L);
   }
   if (User *wider = firstWiderReader(*L))

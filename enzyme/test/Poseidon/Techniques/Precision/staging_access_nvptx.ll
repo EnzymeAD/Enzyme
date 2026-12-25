@@ -10,10 +10,11 @@
 ; RUN: cp %t/two_ops %t/prof/backwards.fpprofile
 ; RUN: cp %t/two_ops %t/prof/packed.fpprofile
 ; RUN: cp %t/two_ops %t/prof/ordered.fpprofile
+; RUN: cp %t/two_ops %t/prof/compared.fpprofile
 ; RUN: cp %t/two_ops %t/prof/twice_body.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,compared:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
-; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
+; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2,compared:P0_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
 
 ; Kernels that stage values through a __shared__ buffer, each reaching it in
@@ -72,6 +73,17 @@
 ; F32: store atomic double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}} release, align 8
 ; F32: load volatile double, ptr addrspacecast (ptr addrspace(3) @volatile.sm to ptr), align 8
 ; F32: load double, ptr addrspacecast (ptr addrspace(3) @atomic.sm to ptr), align 8
+
+; compared: the staged value is compared against the FP64 value it was stored
+; from, which its FP32 or df64 form need not equal.
+; F32-LABEL: define internal void @preprocess_compared_poseidon_body(
+; F32: store double [[X:%[a-z0-9]+]], ptr [[SLOT:%[a-z0-9]+]], align 8
+; F32: [[U:%[a-z0-9]+]] = load double, ptr [[SLOT]], align 8
+; F32: fcmp oeq double [[U]], [[X]]
+; DS-LABEL: define internal void @preprocess_compared_poseidon_body(
+; DS: store double [[X:%[a-z0-9]+]], ptr [[SLOT:%[a-z0-9]+]], align 8
+; DS: [[U:%[a-z0-9]+]] = load double, ptr [[SLOT]], align 8
+; DS: fcmp oeq double [[U]], [[X]]
 
 ; both: the buffer is written through a parameter and read through its address.
 ; F32-LABEL: define void @preprocess_both_body(
@@ -321,6 +333,26 @@ define ptx_kernel void @ordered(ptr %in, ptr %out) #0 {
   %s = fadd double %p, 1.0
   %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
   store double %s, ptr %res, align 8
+  ret void
+}
+
+@compared.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define ptx_kernel void @compared(ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %slot = getelementptr inbounds nuw [8 x i8], ptr addrspacecast (ptr addrspace(3) @compared.sm to ptr), i64 %i
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %u = load double, ptr %slot, align 8
+  %same = fcmp oeq double %u, %x
+  %p = call double @llvm.fmuladd.f64(double %u, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %y = select i1 %same, double %s, double 0.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %y, ptr %res, align 8
   ret void
 }
 

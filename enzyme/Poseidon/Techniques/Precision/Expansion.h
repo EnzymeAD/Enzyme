@@ -106,10 +106,14 @@ struct DekkerSplit {
   void replaceWith(llvm::Value *hiV, llvm::Value *loV);
 };
 
+/// Whether the user of U compares it against zero, which reads the same from
+/// its rounding to FP32 unless that underflows.
+bool comparesToZero(const llvm::Use &U);
+
 /// The Dekker splits that read V, one per FP32 rounding of V, into `splits`;
-/// false if there is none or V has another reader, other than an fcmp when
-/// `allowFCmp`.
-bool matchDekkerSplits(llvm::Value *V, bool allowFCmp,
+/// false if there is none or V has another reader, other than a comparison
+/// against zero when `allowZeroCompare`.
+bool matchDekkerSplits(llvm::Value *V, bool allowZeroCompare,
                        llvm::SmallVectorImpl<DekkerSplit> &splits);
 
 /// Cancels the join/split roundtrip a df64 conversion leaves on an expansion

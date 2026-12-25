@@ -35,11 +35,12 @@ struct Subgraph;
 enum class ParamNarrowing { Both, FP32, Pairs };
 
 /// Narrows each shared buffer of F after a precision change: to FP32 if every
-/// reader of a staged value rounds it to FP32 or compares it, to df64 pairs if
-/// every one splits it into a pair. A buffer the launch also accesses outside
-/// the site, or that F accesses in a way the narrowing does not rewrite, stays
-/// as it is. `Proxy` is the function the site arguments were recorded against:
-/// F at materialization, the site function when pricing a clone.
+/// reader of a staged value rounds it to FP32 or compares it against zero, to
+/// df64 pairs if every one splits it into a pair or compares it against zero. A
+/// buffer the launch also accesses outside the site, or that F accesses in a
+/// way the narrowing does not rewrite, stays as it is. `Proxy` is the function
+/// the site arguments were recorded against: F at materialization, the site
+/// function when pricing a clone.
 void narrowSharedStaging(Session &S, llvm::Function &F, llvm::Function &Proxy,
                          ParamNarrowing param);
 
