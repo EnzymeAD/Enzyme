@@ -13,3 +13,8 @@ foreach(plugin LLVMEnzyme ClangEnzyme LLDEnzyme)
       PRIVATE ${ENZYME_SOURCE_DIR}/Enzyme ${CMAKE_CURRENT_SOURCE_DIR})
   endif()
 endforeach()
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  target_sources(
+    ClangEnzyme-${LLVM_VERSION_MAJOR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Clang/PoseidonClang.cpp)
+endif()
