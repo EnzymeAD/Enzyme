@@ -40,3 +40,11 @@
 ; RUN: %{opt} %{prof} -poseidon-cache=%t/key/seeded 2>&1 | FileCheck --check-prefix=ENTRY-PRICED %s
 
 ; KEY-MEMO: matmul_accuracy_
+
+; The accuracy model runs on one thread unless -poseidon-threads asks for more
+; (0: every hardware thread).
+; RUN: %opt %s %newLoadEnzyme -passes="verify" --print-all-options -disable-output | FileCheck --check-prefix=THREADS %s
+; RUN: %opt %s %newLoadEnzyme -passes="verify" -poseidon-threads=0 --print-all-options -disable-output | FileCheck --check-prefix=THREADS-ALL %s
+
+; THREADS: --poseidon-threads {{ *}}= 1 {{ *}}(default: 1)
+; THREADS-ALL: --poseidon-threads {{ *}}= 0 {{ *}}(default: 1)
