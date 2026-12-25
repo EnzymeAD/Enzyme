@@ -10,8 +10,6 @@
 
 #include "PassUtils.h"
 
-#include "llvm/Passes/PassBuilder.h"
-
 using namespace llvm;
 
 class PoseidonNewPM final : public PassParent<PoseidonNewPM> {
@@ -33,14 +31,10 @@ public:
 
 AnalysisKey PoseidonNewPM::Key;
 
-void registerPoseidon(PassBuilder &PB) {
-  PB.registerPipelineParsingCallback(
-      [](StringRef Name, ModulePassManager &MPM,
-         ArrayRef<PassBuilder::PipelineElement>) {
-        if (Name == "poseidon") {
-          MPM.addPass(PoseidonNewPM());
-          return true;
-        }
-        return false;
-      });
+bool registerPoseidonPass(StringRef Name, ModulePassManager &MPM) {
+  if (Name == "poseidon") {
+    MPM.addPass(PoseidonNewPM());
+    return true;
+  }
+  return false;
 }
