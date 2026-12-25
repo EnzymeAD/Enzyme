@@ -352,7 +352,7 @@ target_include_directories(
 # accuracy model also emulates the emitted FP32 expansions and the GEMM
 # runtimes bit for bit, and the sampler reproduces the standard library's
 # uniform reals bit for bit.
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|IntelLLVM")
   target_compile_options(
     PoseidonObjects
     PRIVATE -fno-fast-math -ffp-contract=off)

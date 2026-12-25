@@ -75,12 +75,12 @@ add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
 # Programs tests run: drivers of pass sources, and opt plugins that call
 # Poseidon's functions, which they find in the opt process that loaded Enzyme's
 # plugin. What they print is checked against what clang computes from them by
-# default, so assertions stay on in every build type and floating-point
-# contraction is clang's default with any compiler. They are built for the
+# default, so assertions stay on in every build type and floating-point code is
+# compiled as clang's defaults have it with any compiler. They are built for the
 # tests only (poseidon-test-programs), not with the compiler.
 set(POSEIDON_TEST_PROGRAM_OPTIONS -UNDEBUG)
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  list(APPEND POSEIDON_TEST_PROGRAM_OPTIONS -ffp-contract=on)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|IntelLLVM")
+  list(APPEND POSEIDON_TEST_PROGRAM_OPTIONS -fno-fast-math -ffp-contract=on)
 endif()
 set(POSEIDON_TEST_PROGRAM_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
 
