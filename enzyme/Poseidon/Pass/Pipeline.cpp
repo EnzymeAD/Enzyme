@@ -542,10 +542,10 @@ public:
     const bool fromSource = Phase == ThinOrFullLTOPhase::None ||
                             Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
                             Phase == ThinOrFullLTOPhase::FullLTOPreLink;
-    std::unique_ptr<Module> Copy = std::move(S.AsWritten);
-    if (Copy && fromSource)
+    AsWrittenModule AsWritten = std::move(S.AsWritten);
+    if (AsWritten.Copy && fromSource)
       replaceWithAsWritten(
-          M, std::move(Copy), S, S.PB, Level, *Phase,
+          M, std::move(AsWritten), S, S.PB, Level, *Phase,
           MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager(),
           rewritten.getArrayRef());
     return PreservedAnalyses::none();

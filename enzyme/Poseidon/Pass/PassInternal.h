@@ -150,19 +150,18 @@ llvm::Expected<bool> prepareModule(Session &S, llvm::Module &M);
 /// that names no site of the module is an error.
 llvm::Error finalizeModule(Session &S, llvm::Module &M);
 
-/// A copy of `M`, in its context, whose values keep the use-list order of the
-/// values they copy, which passes that iterate a value's users read: the
-/// module as written, to compile as a build without the plugin would.
-std::unique_ptr<llvm::Module> snapshotAsWritten(const llvm::Module &M);
+/// A copy of `M` whose values keep the use-list order of the values they copy,
+/// which passes that iterate a value's users read, to compile as a build
+/// without a profile would.
+AsWrittenModule snapshotAsWritten(llvm::Module &M);
 
-/// Compiles `asWrittenModule`, the module as written, with the default pipeline
+/// Compiles `asWritten`, the snapshot of M, with the default pipeline
 /// of `Phase` as a build without a profile, takes into it the functions in
 /// `rewritten`, those a rewrite reached, and gives M its contents. M is left as
-/// it is when the compile of `asWrittenModule` reports an error or a rewritten
-/// function refers to what `asWrittenModule` does not hold alike. `FAM` is the
+/// it is when the compile of `asWritten` reports an error or a rewritten
+/// function refers to what `asWritten` does not hold alike. `FAM` is the
 /// function analysis manager of M's compile.
-void replaceWithAsWritten(llvm::Module &M,
-                          std::unique_ptr<llvm::Module> asWrittenModule,
+void replaceWithAsWritten(llvm::Module &M, AsWrittenModule asWritten,
                           const Session &parent, llvm::PassBuilder &PB,
                           llvm::OptimizationLevel Level,
                           llvm::ThinOrFullLTOPhase Phase,

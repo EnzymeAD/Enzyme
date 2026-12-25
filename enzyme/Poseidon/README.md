@@ -272,10 +272,13 @@ profile-use compile with a site. The canonical prefix, the outlined site bodies
 and, on a GPU, math kept out of line change the code of every function of the
 module, not only of those a rewrite reached. The copy is compiled with the
 default pipeline as a compile without a profile, and only the functions a
-rewrite reached are taken from the rewritten module into it, so every other
-function is the code a compile without a profile emits. There is no such copy
-under profile generation, in the host half of a GPU compile, in a joint solve
-(`-poseidon-solve-jointly`), or at an LTO link.
+rewrite reached are taken from the rewritten module into it, with private copies
+of the functions they call, so every other function is the code a compile
+without a profile emits. When a function a rewrite reached refers to an object
+that the copy no longer holds, such as a static variable split in one of the two
+modules, the whole rewritten module is emitted, and `-poseidon-print` names the
+object. There is no such copy under profile generation, in the host half of a
+GPU compile, in a joint solve (`-poseidon-solve-jointly`), or at an LTO link.
 
 ### Device and host halves
 

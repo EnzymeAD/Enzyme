@@ -70,6 +70,16 @@ private:
   mutable llvm::DenseMap<const void *, std::unique_ptr<Holder>> States;
 };
 
+/// A module as it was before Poseidon changed it.
+struct AsWrittenModule {
+  /// A copy of the module, in its context; null when none was taken.
+  std::unique_ptr<llvm::Module> Copy;
+  /// Each global of the module with its copy. Both are followed through the
+  /// passes that run on the two modules; null once erased.
+  llvm::SmallVector<std::pair<llvm::WeakTrackingVH, llvm::WeakTrackingVH>, 0>
+      Globals;
+};
+
 /// What one module's compile keeps across Poseidon's passes: its options, the
 /// sites found, and the state the solve, the techniques and the hand-over to
 /// the host half build up.
@@ -100,9 +110,8 @@ public:
   /// Markers on the same body with the same target share one solve, as they
   /// share one profile record.
   std::map<std::pair<const llvm::Function *, double>, llvm::WeakVH> SolvedSites;
-  /// The module as it was before Poseidon changed it, compiled as written at
-  /// the end of the compile; null when no copy was taken.
-  std::unique_ptr<llvm::Module> AsWritten;
+  /// The module as written, compiled at the end of the compile.
+  AsWrittenModule AsWritten;
 
   /// Where each site is called from.
   std::map<const llvm::Function *, llvm::DebugLoc> SiteCalls;
