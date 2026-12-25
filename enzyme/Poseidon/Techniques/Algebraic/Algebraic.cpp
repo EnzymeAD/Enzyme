@@ -374,12 +374,12 @@ static std::string roundTripDigits(double v) {
   return s;
 }
 
-// A profiled range narrower than this is widened around its midpoint, by at
-// least kPointHalfWidth and by kPointRelativeHalfWidth of the midpoint: Herbie
+// A profiled range narrower than kPointWidth of its midpoint is widened around
+// it by kPointHalfWidth of it, and the range [0, 0] by kZeroHalfWidth: Herbie
 // samples no point of an empty or one-point range.
 static constexpr double kPointWidth = 1e-10;
-static constexpr double kPointHalfWidth = 1e-10;
-static constexpr double kPointRelativeHalfWidth = 1e-6;
+static constexpr double kPointHalfWidth = 1e-6;
+static constexpr double kZeroHalfWidth = 1e-10;
 
 // The precondition of a core over `args`: each within its profiled range,
 // and, under -poseidon-herbie-pre-floor-bits, away from zero.
@@ -392,11 +392,11 @@ static std::string rangePrecondition(const Options &O,
     double lower = node.getLowerBound();
     double upper = node.getUpperBound();
 
-    if (upper - lower < kPointWidth && !std::isinf(lower) &&
-        !std::isinf(upper)) {
-      double midpoint = (lower + upper) / 2.0;
-      double tolerance = std::max(kPointHalfWidth,
-                                  std::abs(midpoint) * kPointRelativeHalfWidth);
+    const double midpoint = (lower + upper) / 2.0;
+    if (upper - lower <= std::abs(midpoint) * kPointWidth &&
+        !std::isinf(lower) && !std::isinf(upper)) {
+      double tolerance =
+          midpoint ? std::abs(midpoint) * kPointHalfWidth : kZeroHalfWidth;
       lower = midpoint - tolerance;
       upper = midpoint + tolerance;
     }
