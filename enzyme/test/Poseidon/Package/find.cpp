@@ -32,7 +32,7 @@
 // find_package(Poseidon) from the build tree and an installation: a target
 // carries the plugin and the header and links no library.
 
-// TREE: -- Poseidon 0.1 from [[DIR]]
+// TREE: -- Poseidon {{[0-9.]+}} from [[DIR]]
 // TREE-NEXT: -- Poseidon plugin {{.*}}/Enzyme/ClangEnzyme-{{[0-9]+}}.so
 // TREE-NEXT: -- Poseidon include {{.*}}/include
 // TREE-NEXT: -- Poseidon HIP {{ON gfx[0-9a-f]+|OFF }}{{$}}
@@ -47,7 +47,7 @@
 // NEWER: Could not find a configuration file for package "Poseidon" that is
 // NEWER: compatible with requested version "99"
 // INSTALL: -- Installing: [[PREFIX]]/bin/poseidon-clang++
-// INST: -- Poseidon 0.1 from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
+// INST: -- Poseidon {{[0-9.]+}} from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
 // INST-NEXT: -- Poseidon plugin [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
 // INST-NEXT: -- Poseidon include [[PREFIX]]/include
 // INSTCMD: clang++ {{.*}}-fplugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -fpass-plugin=[[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so -I[[PREFIX]]/include -Xclang -mllvm -Xclang -poseidon-profile-generate

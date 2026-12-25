@@ -387,7 +387,6 @@ set_source_files_properties(
 # directory) and from an installation. The configuration lays out each tree's
 # files and the plugin of the same build, and defines the interface targets
 # (cmake/PoseidonConfig.cmake.in).
-set(POSEIDON_VERSION 0.1)
 set(POSEIDON_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/Poseidon)
 
 include(CMakePackageConfigHelpers)
@@ -410,7 +409,7 @@ configure_package_config_file(
   PATH_VARS POSEIDON_CONFIG_INCLUDE_DIR POSEIDON_CONFIG_PLUGIN)
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfigVersion.cmake
-  VERSION ${POSEIDON_VERSION}
+  VERSION ${ENZYME_VERSION}
   COMPATIBILITY AnyNewerVersion)
 install(
   FILES ${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PoseidonConfig.cmake
