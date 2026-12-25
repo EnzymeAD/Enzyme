@@ -9,10 +9,15 @@
 // RUN: %{use} -c %t/a.cpp -o %t/ua.o 2>&1 | FileCheck --check-prefix=USE --implicit-check-not=error: %s
 // RUN: %{use} -c %t/b.cpp -o %t/ub.o 2>&1 | FileCheck --check-prefix=USE --implicit-check-not=error: %s
 // RUN: ls %t/explain | FileCheck --check-prefix=EXPLAIN %s
+// RUN: mkdir %t/other && cp %t/b.cpp %t/other/a.cpp
+// RUN: %{gen} -c %t/other/a.cpp -o %t/clash.o
+// RUN: %{gen} %t/main.cpp %t/a.o %t/clash.o -o %t/clash
+// RUN: env POSEIDON_PROFILE_DIR=%t/clash.prof not %t/clash 2>&1 | FileCheck --check-prefix=CLASH %s
 
 // Two units each define a different static site function named step: each is
 // known by its file and name (as LLVM's PGO knows it), so each has a profile
-// and an explanation of its own, named with the GUID of that identity.
+// and an explanation of its own, named with the GUID of that identity. Two of
+// one file name and name are refused.
 
 // OUT: 2.523682 0.381643
 // FILES-COUNT-2: _ZL4stepPdi~{{[0-9a-f]+}}.fpprofile
@@ -20,6 +25,8 @@
 // USE: [poseidon] Optimizing preprocess__ZL4stepPdi_poseidon_body with relative error tolerance: 1.000000e-06
 // EXPLAIN-COUNT-2: _ZL4stepPdi~{{[0-9a-f]+}}.explain.json
 // EXPLAIN-NOT: explain.json
+// CLASH-NOT: 2.523682
+// CLASH: [poseidon] two different functions are profiled under the name '_ZL4stepPdi~{{[0-9a-f]+}}' (CanonicalHash = {{[0-9a-f]+}}, CanonicalHash = {{[0-9a-f]+}}), and one profile file cannot hold both. Give them distinct names.
 
 //--- main.cpp
 #include <cstdio>

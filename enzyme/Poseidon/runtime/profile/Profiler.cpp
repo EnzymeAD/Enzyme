@@ -413,7 +413,20 @@ void __poseidon_register_static(const char *funcName, const char *text) {
   requireNonNull(funcName, "__poseidon_register_static", "function name");
   requireNonNull(text, "__poseidon_register_static", "header");
   Guard guard(lock);
-  siteNamed(funcName).header = copyOf(text);
+  Site &site = siteNamed(funcName);
+  if (!site.header) {
+    site.header = copyOf(text);
+    return;
+  }
+  // Two units may define one inline function, and two static functions of one
+  // name in source files of one name share theirs.
+  const Text ha = profileCanonicalHash(site.header);
+  const Text hb = profileCanonicalHash(text);
+  if (strcmp(ha, hb))
+    profileFail("two different functions are profiled under the name '%s' "
+                "(%s, %s), and one profile file cannot hold both. Give them "
+                "distinct names.",
+                funcName, (const char *)ha, (const char *)hb);
 }
 
 // The kappa run's perturbation of a value of the host site

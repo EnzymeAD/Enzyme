@@ -28,9 +28,7 @@
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O3 -poseidon-profile-generate -poseidon-cache=%t/k -c %S/../Inputs/two_tu/clash_main.cu -o %t/kmain.o
 // RUN: %poseidon_clangxx -poseidon-profile-generate %t/k1.o %t/k2.o %t/kmain.o -L%cuda_lib_dir -lcudart -o %t/clash
 // RUN: mkdir %t/p.clash
-// RUN: not env POSEIDON_PROFILE_DIR=%t/p.clash %t/clash > %t/clash.out 2> %t/clash.err
-// RUN: FileCheck --check-prefix=STATUS %s < %t/clash.out
-// RUN: FileCheck --check-prefix=CLASH %s < %t/clash.err
+// RUN: not env POSEIDON_PROFILE_DIR=%t/p.clash %t/clash 2>&1 | FileCheck --check-prefix=CLASH %s
 // RUN: ls %t/p.clash | FileCheck --allow-empty --check-prefix=NOSTEP %s
 // In two source files they are two sites, each with its own profile.
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch -O3 -poseidon-profile-generate -poseidon-cache=%t/s -c %S/../Inputs/two_tu/step_a.cu -o %t/s1.o
@@ -56,7 +54,7 @@
 // MERGED: Exec = 8192
 
 // STATUS: status no error
-// CLASH: [poseidon] two different functions were profiled under the name '_ZL4stepPdi~{{[0-9a-f]+}}' in two device modules (CanonicalHash = {{[0-9a-f]+}}, CanonicalHash = {{[0-9a-f]+}}), and one profile file cannot hold both.
+// CLASH: [poseidon] two different functions are profiled under the name '_ZL4stepPdi~{{[0-9a-f]+}}' (CanonicalHash = {{[0-9a-f]+}}, CanonicalHash = {{[0-9a-f]+}}), and one profile file cannot hold both. Give them distinct names.
 // NOSTEP-NOT: step
 
 // STEPS-COUNT-2: _ZL4stepPdi~{{[0-9a-f]+}}.fpprofile
