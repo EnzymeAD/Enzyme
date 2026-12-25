@@ -3907,7 +3907,8 @@ bool AdjointGenerator::handleKnownCallDerivatives(
         }
       endAnti:;
         if (((Mode == DerivativeMode::ReverseModeCombined && shouldFree()) ||
-             (Mode == DerivativeMode::ReverseModeGradient && shouldFree()) ||
+             (Mode == DerivativeMode::ReverseModeGradient &&
+              (shouldFree() || backwardsShadow)) ||
              (Mode == DerivativeMode::ForwardModeSplit && shouldFree())) &&
             !isAlloca && !isGCAlloc) {
           IRBuilder<> Builder2(&call);
