@@ -38,7 +38,7 @@ stage(const double *x, double *y) {
 
 template __attribute__((global)) void stage<FIT>(const double *, double *);
 
-// GEN: {{^}}[poseidon] _Z5stageILi[[FIT]]EEvPKdPd: site 0, 2 shadow buffer(s), output(s) 1{{$}}
+// GEN: {{^}}[poseidon] _Z5stageILi[[FIT]]EEvPKdPd: site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1{{$}}
 // OVER: shared_limit.cu:[[@LINE-11]]:1: warning: Poseidon: void stage<6144>(double const*, double*) would declare 98304 bytes of static shared memory once profiled, with a shadow next to each floating-point shared buffer, above the [[LIMIT]] a kernel can declare; the kernel is not profiled and stays as written
 // WRITTEN: define {{.*}}void @_Z5stageILi6144EEvPKdPd(
 // IR: @[[SHADOW:_ZZ5stageILi[0-9]+EEvPKdPdE3buf_shadow]] = {{.*}}addrspace(3) global {{\[}}[[FIT]] x double] undef,
@@ -50,5 +50,5 @@ template __attribute__((global)) void stage<FIT>(const double *, double *);
 // IR: call void @__poseidon_device_log_value(
 // IR: ![[SHMD]] = !{ptr addrspace(3) @[[SHADOW]]}
 // DESC: "profile generation": [
-// DESC-NEXT: "_Z5stageILi[[FIT]]EEvPKdPd 0 2 2 0 1 0 8"
+// DESC-NEXT: "_Z5stageILi[[FIT]]EEvPKdPd {{[0-9]+}} 2 2 0 1 0 8"
 // DESC-NEXT: ],

@@ -962,7 +962,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: %[[X1P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 8
 // LOC-GENIR-NVPTX: %[[X1:[0-9]+]] = load double, ptr %[[X1P]],
 // LOC-GENIR-NVPTX: %[[M:[0-9]+]] = {{.*}}call double @llvm.fmuladd.f64(double %[[X1]], double %[[X1]], double 1.000000e+00){{.*}} !poseidon.slot
-// LOC-GENIR-NVPTX: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 0, double %[[M]])
+// LOC-GENIR-NVPTX: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[M]])
 // LOC-GENIR-NVPTX: call void @__poseidon_device_log_grad({{.*}} @poseidon.site.preprocess__Z2sqd {{.*}}, i64 0, double %[[M]], double 1.000000e+00)
 // LOC-GENIR-NVPTX: store double %[[SQ]], ptr %[[XP]],
 // a's shadow is zero; b is read after the call, seeded in both elements.
@@ -1026,7 +1026,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: %[[X1P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 8
 // LOC-GENIR-AMDGPU: %[[X1:[0-9]+]] = load double, ptr addrspace(1) %[[X1P]],
 // LOC-GENIR-AMDGPU: %[[M:[0-9]+]] = {{.*}}call double @llvm.fmuladd.f64(double %[[X1]], double %[[X1]], double 1.000000e+00){{.*}} !poseidon.slot
-// LOC-GENIR-AMDGPU: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 0, double %[[M]])
+// LOC-GENIR-AMDGPU: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[M]])
 // LOC-GENIR-AMDGPU: call void @__poseidon_device_log_grad({{.*}} @poseidon.site.preprocess__Z2sqd {{.*}}, i64 0, double %[[M]], double 1.000000e+00)
 // LOC-GENIR-AMDGPU: store double %[[SQ]], ptr addrspace(1) %[[XP]],
 // LOC-GENIR-AMDGPU: %[[X2P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 16

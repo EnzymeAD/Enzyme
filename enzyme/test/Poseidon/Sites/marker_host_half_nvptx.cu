@@ -40,7 +40,7 @@ template <typename R, typename... T> R __enzyme_fp_optimize(void *, T...);
 // STUB: call i32 @__cudaPopCallConfiguration(ptr {{.*}}[[GRID]], ptr {{.*}}[[BLOCK]], ptr {{.*}}[[SHMEM]], ptr {{.*}}[[STREAM]])
 // STUB-NEXT: [[SM:%[0-9]+]] = load i64, ptr [[SHMEM]]
 // STUB-NEXT: [[ST:%[0-9]+]] = load ptr, ptr [[STREAM]]
-// STUB-NEXT: call void @__poseidon_launch_profiled(ptr {{.*}}@_Z19__device_stub__kickPdPKdd, i32 0, ptr {{.*}}[[GRID]], ptr {{.*}}[[BLOCK]], i64 [[SM]], ptr [[ST]], i32 3, ptr {{.*}}[[ARGS]], i32 2, ptr {{.*}}@poseidon.ptr._Z4kickPdPKdd, ptr {{.*}}@poseidon.off._Z4kickPdPKdd, ptr {{.*}}@poseidon.seed._Z4kickPdPKdd)
+// STUB-NEXT: call void @__poseidon_launch_profiled(ptr {{.*}}@_Z19__device_stub__kickPdPKdd, i32 {{[0-9]+}}, ptr {{.*}}[[GRID]], ptr {{.*}}[[BLOCK]], i64 [[SM]], ptr [[ST]], i32 3, ptr {{.*}}[[ARGS]], i32 2, ptr {{.*}}@poseidon.ptr._Z4kickPdPKdd, ptr {{.*}}@poseidon.off._Z4kickPdPKdd, ptr {{.*}}@poseidon.seed._Z4kickPdPKdd)
 // STUB-NEXT: ret void
 __attribute__((poseidon_optimize)) __global__ void
 kick(double *v, const double *a, double dt) {

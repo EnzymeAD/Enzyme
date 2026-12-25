@@ -46,9 +46,9 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ValueHandle.h"
+#include "llvm/Support/MD5.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -56,6 +56,7 @@
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -63,6 +64,25 @@
 using namespace llvm;
 
 namespace poseidon {
+
+namespace {
+
+/// The instrumented clone of a site body, null if the body holds nothing
+/// profilable, with the id of the site and the name and header of its profile.
+struct InstrumentedSite {
+  Function *clone = nullptr;
+  unsigned id = 0;
+  std::string profileName, header;
+};
+
+} // namespace
+
+/// The id of the site whose profile is `profileName`. The runtimes tell the
+/// sites of a whole program apart by it, so it depends on nothing a module
+/// numbers for itself.
+static unsigned siteIdOf(StringRef profileName) {
+  return MD5Hash(profileName) & std::numeric_limits<int>::max();
+}
 
 /// Enzyme declares every call of what it differentiates to return, after which
 /// the optimizer moves code above a call that ends the program, or drops the
@@ -118,11 +138,9 @@ static void keepCallsThatMayNotReturn(Function &clone) {
 
 /// Canonicalize, slot-number and instrument a clone of the site body `F`
 /// exactly as profile use canonicalizes and slot-numbers it, with its memory
-/// traffic when `traffic` is set. Null if the body holds nothing profilable.
-/// `staticOut`, if given, receives the header the profile will carry.
-static Function *instrumentedClone(Session &S, Function &F, unsigned siteId,
-                                   std::string *staticOut = nullptr,
-                                   bool traffic = false) {
+/// traffic when `traffic` is set.
+static InstrumentedSite instrumentSite(Session &S, Function &F,
+                                       bool traffic = false) {
   Function *clone = canonicalize(F);
   S.SiteClones.push_back(clone);
   setSlotMetadata(*clone);
@@ -134,24 +152,24 @@ static Function *instrumentedClone(Session &S, Function &F, unsigned siteId,
       T->writeProfileHeader(S.Opts, *clone, techniqueOS);
   if (!Target::of(*F.getParent()).isDevice())
     keepCallsThatMayNotReturn(*clone);
-  const std::string profileName = bodyProfileStem(S.get<SiteRecords>(), F);
-  if (!instrumentForProfiling(*clone, siteId, profileName)) {
+  InstrumentedSite site;
+  site.profileName = bodyProfileStem(S.get<SiteRecords>(), F);
+  site.id = siteIdOf(site.profileName);
+  if (!instrumentForProfiling(*clone, site.id, site.profileName)) {
     clone->eraseFromParent();
-    return nullptr;
+    return site;
   }
-  std::string staticData;
+  site.clone = clone;
   {
-    raw_string_ostream os(staticData);
-    os << kProfileKeySiteId << " = " << siteId << '\n' << techniqueHeader;
+    raw_string_ostream os(site.header);
+    os << kProfileKeySiteId << " = " << site.id << '\n' << techniqueHeader;
     os << kProfileKeyCanonicalHash << " = " << canonicalFormHash(*clone)
        << '\n';
     if (traffic)
-      os << instrumentTraffic(*clone, profileName);
+      os << instrumentTraffic(*clone, site.profileName);
   }
-  emitProfileStaticData(*clone, profileName, staticData);
-  if (staticOut)
-    *staticOut = staticData;
-  return clone;
+  emitProfileStaticData(*clone, site.profileName, site.header);
+  return site;
 }
 
 static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
@@ -220,8 +238,7 @@ static CallBase *replaceByRequest(CallBase *CB, CallInst *request) {
 /// what puts the gradient record inside the reverse pass, so the host's AD
 /// needs no profiling mode of its own.
 static Expected<bool> profileMarker(Session &S, CallBase *CI,
-                                    DenseMap<Function *, Function *> &clones,
-                                    unsigned &nextSiteId) {
+                                    DenseMap<Function *, Function *> &clones) {
   Expected<Function *> target = markerTarget(CI);
   if (!target)
     return target.takeError();
@@ -231,11 +248,10 @@ static Expected<bool> profileMarker(Session &S, CallBase *CI,
     return marker.takeError();
 
   // Two annotations on the same body share one instrumented clone, so their
-  // executions accumulate into one profile record under one site id.
+  // executions accumulate into one profile record.
   Function *&clone = clones[F];
   if (!clone) {
-    // The site id counts clones in marker order.
-    clone = instrumentedClone(S, *F, nextSiteId++);
+    clone = instrumentSite(S, *F).clone;
     if (!clone) {
       diagnose(*CI, Twine("no profilable operation in ") + F->getName(),
                DS_Warning);
@@ -607,8 +623,7 @@ static void recordProfiledLaunch(Session &S, StringRef kernelName,
 /// derivative request over the instrumented clone. The host half of the same
 /// compilation reads the descriptor recorded here and fills those shadows in at
 /// every launch.
-static Expected<bool> profileKernel(Session &S, Function &K,
-                                    unsigned &nextSiteId) {
+static Expected<bool> profileKernel(Session &S, Function &K) {
   // The derivative keeps a shadow next to every shared buffer that holds
   // floating-point data.
   const Target &T = Target::of(K);
@@ -637,10 +652,8 @@ static Expected<bool> profileKernel(Session &S, Function &K,
     return outlined.takeError();
   CallInst *call = *outlined;
 
-  std::string header;
-  Function *clone =
-      instrumentedClone(S, *body, nextSiteId, &header, /*traffic=*/true);
-  if (!clone) {
+  const InstrumentedSite site = instrumentSite(S, *body, /*traffic=*/true);
+  if (!site.clone) {
     diagnose(K, body->getSubprogram(),
              displayName(K) +
                  " holds no floating-point operation the pass profiles; the "
@@ -650,12 +663,10 @@ static Expected<bool> profileKernel(Session &S, Function &K,
     // Outlined and folded back, the kernel is new code to the analyses.
     return true;
   }
-  const unsigned siteId = nextSiteId++;
-  const std::string profileName = bodyProfileStem(S.get<SiteRecords>(), *body);
 
-  SmallVector<Shadowed, 8> shadowed = shadowedPointers(K, *clone);
+  SmallVector<Shadowed, 8> shadowed = shadowedPointers(K, *site.clone);
   Function *P = createProfiledKernel(K, shadowed);
-  emitProfiledBody(*P, K, *clone, shadowed);
+  emitProfiledBody(*P, K, *site.clone, shadowed);
 
   const std::string kernelName = K.getName().str();
   const unsigned numArgs = K.arg_size();
@@ -665,8 +676,8 @@ static Expected<bool> profileKernel(Session &S, Function &K,
   if (body->use_empty())
     body->eraseFromParent();
   P->setName(kernelName);
-  recordProfiledLaunch(S, kernelName, siteId, numArgs, shadowed, profileName,
-                       header);
+  recordProfiledLaunch(S, kernelName, site.id, numArgs, shadowed,
+                       site.profileName, site.header);
   return true;
 }
 
@@ -880,19 +891,19 @@ static void emitProfiledHostBody(Function &F, const HostSiteData &D) {
     B.CreateRet(result);
 }
 
-static bool profileHostBody(Session &S, Function &B, unsigned &nextSiteId) {
+static bool profileHostBody(Session &S, Function &B) {
   Module &M = *B.getParent();
   LLVMContext &C = M.getContext();
   releaseHostBody(B);
-  Function *clone = instrumentedClone(S, B, nextSiteId);
-  if (!clone) {
+  const InstrumentedSite site = instrumentSite(S, B);
+  if (!site.clone) {
     markOutlineTransparent(&B);
     return false;
   }
-  HostSiteData D{clone, nextSiteId++, {}, nullptr, nullptr, nullptr, nullptr};
+  HostSiteData D{site.clone, site.id, {}, nullptr, nullptr, nullptr, nullptr};
 
   SmallVector<unsigned, 8> seedWidth;
-  collectOutputParams(*clone, seedWidth);
+  collectOutputParams(*site.clone, seedWidth);
   SmallVector<Constant *, 8> param, seed, names;
   Type *I32 = Type::getInt32Ty(C);
   for (Argument &A : B.args()) {
@@ -1447,10 +1458,9 @@ static bool handlesExceptions(Function &F) {
 
 /// Instruments the site and makes the call that reaches it a derivative
 /// request; whether it did. Markers of one body share `clones`' instrumented
-/// clone, and the clones made take their ids from `nextSiteId`.
+/// clone.
 static Expected<bool> profileSite(Session &S, const Site &site,
-                                  DenseMap<Function *, Function *> &clones,
-                                  unsigned &nextSiteId) {
+                                  DenseMap<Function *, Function *> &clones) {
   CallBase *at = site.marker;
   if (site.form == Site::Form::HostBody)
     if (SmallVector<CallBase *, 4> calls = callsOf(*site.fn); !calls.empty())
@@ -1464,53 +1474,24 @@ static Expected<bool> profileSite(Session &S, const Site &site,
                          "noexcept or handle the exception in its caller");
   switch (site.form) {
   case Site::Form::Marker:
-    return profileMarker(S, site.marker, clones, nextSiteId);
+    return profileMarker(S, site.marker, clones);
   case Site::Form::Kernel:
-    return profileKernel(S, *site.fn, nextSiteId);
+    return profileKernel(S, *site.fn);
   case Site::Form::HostBody:
-    return profileHostBody(S, *site.fn, nextSiteId);
+    return profileHostBody(S, *site.fn);
   }
   llvm_unreachable("every site form is profiled");
 }
 
-/// Site ids number the profiled clones of one module and arm the
-/// condition-number perturbation one site at a time, so the late run has to
-/// continue the early run's numbering rather than restart it. Carried on the
-/// module because the two runs are different pass instances.
-static constexpr StringLiteral kNextSiteIdMD = "poseidon.next.site.id";
-
-static unsigned getNextSiteId(Module &M) {
-  NamedMDNode *NMD = M.getNamedMetadata(kNextSiteIdMD);
-  if (!NMD || NMD->getNumOperands() == 0)
-    return 0;
-  auto *C = mdconst::extract<ConstantInt>(NMD->getOperand(0)->getOperand(0));
-  return (unsigned)C->getZExtValue();
-}
-
-static void setNextSiteId(Module &M, unsigned next) {
-  NamedMDNode *NMD = M.getOrInsertNamedMetadata(kNextSiteIdMD);
-  NMD->clearOperands();
-  NMD->addOperand(MDNode::get(M.getContext(),
-                              ConstantAsMetadata::get(ConstantInt::get(
-                                  Type::getInt32Ty(M.getContext()), next))));
-}
-
-void eraseNextSiteId(Module &M) {
-  if (NamedMDNode *NMD = M.getNamedMetadata(kNextSiteIdMD))
-    NMD->eraseFromParent();
-}
-
 Expected<bool> profileSites(Session &S, Module &M, ArrayRef<Site> sites) {
   DenseMap<Function *, Function *> clones;
-  unsigned nextSiteId = getNextSiteId(M);
   bool instrumented = false;
   for (const Site &site : sites) {
-    Expected<bool> profiled = profileSite(S, site, clones, nextSiteId);
+    Expected<bool> profiled = profileSite(S, site, clones);
     if (!profiled)
       return profiled.takeError();
     instrumented |= *profiled;
   }
-  setNextSiteId(M, nextSiteId);
   // Launch geometry is recorded per profiled function; the probe is keyed by
   // the same poseidon.site.<name> global the value probes carry, so it has to
   // be placed after they exist.

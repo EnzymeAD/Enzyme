@@ -5,7 +5,7 @@
 // RUN: %{gen} -DSECOND -c %s -o %t/second.o
 // RUN: %{cc} -c %s -o %t/main.o
 // RUN: %clang %t/main.o %t/first.o %t/second.o -o %t/objects
-// RUN: env POSEIDON_KAPPA=0 POSEIDON_PROFILE_DIR=%t/prof %t/objects 2>&1 | FileCheck --check-prefix=OUT --implicit-check-not='poseidon]' %s
+// RUN: env POSEIDON_KAPPA=0 POSEIDON_PROFILE_DIR=%t/prof %t/objects 2>&1 | FileCheck --check-prefixes=OUT,DECLINED --implicit-check-not='poseidon]' %s
 // RUN: ls %t/prof | FileCheck --check-prefix=FILES %s
 // RUN: cat %t/prof/first.fpprofile %t/prof/second.fpprofile %t/prof/metric.txt | FileCheck --check-prefix=PROF %s
 // RUN: llvm-nm %t/objects | FileCheck --check-prefix=SYM --implicit-check-not='U _Z' %s
@@ -35,6 +35,11 @@
 // RUN: %clang %t/main.o %t/first.O0.o %t/second.O0.o -o %t/O0
 // RUN: env POSEIDON_KAPPA=0 POSEIDON_PROFILE_DIR=%t/O0.prof %t/O0
 // RUN: diff -r %t/prof %t/O0.prof
+
+// A site is told apart from every other of the program, whichever unit holds
+// it: each gets the seed of its output, and each is perturbed alone.
+// RUN: env POSEIDON_KAPPA_LADDER=1e-6 POSEIDON_PROFILE_DIR=%t/kappa.prof %poseidon_kappa -- %t/objects
+// RUN: cat %t/kappa.prof/first.fpprofile %t/kappa.prof/second.fpprofile | FileCheck --check-prefix=KAPPA %s
 
 // Without profile generation poseidon_metric does nothing, and nothing defines
 // what it calls.
@@ -86,15 +91,21 @@ int main(void) {
 #endif
 
 // OUT: {{^}}558.625{{$}}
+// DECLINED: [poseidon] metric "the last" was declared and its condition numbers at 2 sites are not measured
 // FILES: first.fpprofile
 // FILES-NEXT: metric.txt
 // FILES-NEXT: second.fpprofile
-// PROF: SiteId = 0
+// PROF: SiteId = [[FIRST:[0-9]+]]
 // PROF-NEXT: CanonicalHash = {{[0-9a-f]+$}}
+// PROF: SumAbsGrad = 6.7140851538{{[0-9]+}}e+01
 // PROF: Exec = 64
-// PROF: SiteId = 0
+// PROF-NOT: SiteId = [[FIRST]]
+// PROF: SiteId =
+// PROF: SumAbsGrad = 6.7140851538{{[0-9]+}}e+01
 // PROF: Exec = 64
 // PROF: {{^}}the last 558.625{{$}}
+// KAPPA: Kappa = 0.98948{{[0-9]+$}}
+// KAPPA: Kappa = {{1$|1\.00000|0\.99999}}
 // SYM: t {{.*}}startProfiler
 // SYM-NOT: startProfiler
 // SYM: W __poseidon_log_value

@@ -112,7 +112,7 @@ int main() {
 // PRIMAL: o[0] = 2.000 o[255] = 16.1525
 
 // The output's 256 elements carry the profiler's seed (outputSeed), by index.
-// CHECK: SiteId = 0
+// CHECK: SiteId = {{[0-9]+}}
 // CHECK: SumGrad = -4.8372591333{{[0-9]+}}e+00
 // CHECK-NEXT: SumAbsGrad = 2.6151930816{{[0-9]+}}e+02
 // CHECK-NEXT: SumSqGrad = 2.8785001301{{[0-9]+}}e+02
@@ -120,7 +120,7 @@ int main() {
 // CHECK-NEXT: Exec = 256
 
 // NULL-PRIMAL: |sum(y)| < 1e-12: 1, y[0] = {{-?[0-9]+\.[0-9]+}}
-// NULL: SiteId = 0
+// NULL: SiteId = {{[0-9]+}}
 // NULL-COUNT-9: SumSens = {{[1-9]\.[0-9]+}}e+01
 // NULL-NONE-NOT: SumSens = {{[0-9.]+}}e-
 // NULL-NONE-NOT: SumSens = 0.0

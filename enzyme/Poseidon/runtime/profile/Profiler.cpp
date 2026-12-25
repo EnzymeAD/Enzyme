@@ -230,7 +230,7 @@ static char *quotedCommandLine() {
 // The sites this run wrote and executed, in the order of their site ids: a
 // profile this run did not write is another program's, and a site this run
 // never executed cannot move the metric (perturbing it would cost a run of the
-// workload per ladder step). Of two sites of one id, the first by path.
+// workload per ladder step).
 static Array<KappaSite> kappaSites() {
   const Text idFormat(" %s = %%d", kProfileKeySiteId);
   Array<KappaSite> found;
@@ -254,14 +254,17 @@ static Array<KappaSite> kappaSites() {
     return found;
   qsort(found.data, found.size, sizeof(KappaSite),
         [](const void *l, const void *r) {
-          const auto &a = *(const KappaSite *)l, &b = *(const KappaSite *)r;
-          return a.id != b.id ? (a.id < b.id ? -1 : 1) : strcmp(a.path, b.path);
+          const int a = ((const KappaSite *)l)->id;
+          const int b = ((const KappaSite *)r)->id;
+          return a < b ? -1 : a > b;
         });
-  found.size = std::unique(found.begin(), found.end(),
-                           [](const KappaSite &a, const KappaSite &b) {
-                             return a.id == b.id;
-                           }) -
-               found.begin();
+  // An id is a hash of the profile's name.
+  for (const KappaSite *s = found.begin(); s + 1 != found.end(); ++s)
+    if (s[0].id == s[1].id)
+      profileFail("the sites of the profiles %s and %s have the same id, by "
+                  "which a measurement of condition numbers perturbs a site; "
+                  "rename one of the two functions.",
+                  s[0].path, s[1].path);
   return found;
 }
 

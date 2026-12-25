@@ -45,7 +45,7 @@
 ; GEN-NEXT: call void @__poseidon_stack_pop(i32 [[DEPTH]])
 ; GEN-NEXT: resume { ptr, i32 } [[PAD]]
 ; GEN-LABEL: define internal void @scale_poseidon_body(ptr %x, ptr %out)
-; GEN: call void @__poseidon_host_shadows(ptr [[SCN]], i32 0, i32 2, ptr {{%.+}}, ptr [[SCP]], ptr [[SCW]], ptr [[SCNAMES]], ptr [[SHADOWS:%.+]])
+; GEN: call void @__poseidon_host_shadows(ptr [[SCN]], i32 {{[0-9]+}}, i32 2, ptr {{%.+}}, ptr [[SCP]], ptr [[SCW]], ptr [[SCNAMES]], ptr [[SHADOWS:%.+]])
 ; GEN: [[S0:%.+]] = getelementptr {{.*}}ptr [[SHADOWS]], {{i64 0|i32 0, i32 0}}
 ; GEN: [[DX:%.+]] = load ptr, ptr [[S0]]
 ; GEN: [[S1:%.+]] = getelementptr {{.*}}ptr [[SHADOWS]], {{i64 8|i32 0, i32 1}}
@@ -53,7 +53,7 @@
 ; GEN: call void @diffepreprocess_scale_poseidon_body(ptr %x, ptr [[DX]], ptr %out, ptr [[DOUT]])
 ; GEN-NEXT: ret void
 ; GEN-LABEL: define internal double @dot_poseidon_body(ptr %x, double %s, i32 %n)
-; GEN: call void @__poseidon_host_shadows(ptr [[DN]], i32 1, i32 1, ptr {{%.+}}, ptr [[DP]], ptr [[DW]], ptr [[DNAMES]], ptr {{%.+}})
+; GEN: call void @__poseidon_host_shadows(ptr [[DN]], i32 {{[0-9]+}}, i32 1, ptr {{%.+}}, ptr [[DP]], ptr [[DW]], ptr [[DNAMES]], ptr {{%.+}})
 ; GEN: [[DX:%.+]] = load ptr,
 ; GEN: [[R:%.+]] = call {{.*}} @diffepreprocess_dot_poseidon_body(ptr %x, ptr [[DX]], double %s, i32 %n, double 1.000000e+00)
 ; GEN: [[P:%.+]] = extractvalue { double, double } [[R]], 0
@@ -64,8 +64,8 @@
 ; GEN-NEXT: ret void
 
 ; GEN-ERR: [poseidon] site dot: accuracy target 1e-07
-; GEN-ERR: [poseidon] scale: site 0, 2 shadow buffer(s), output(s) 1, 1 call(s)
-; GEN-ERR: [poseidon] dot: site 1, 1 shadow buffer(s), output(s) return, 1 call(s)
+; GEN-ERR: [poseidon] scale: site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1, 1 call(s)
+; GEN-ERR: [poseidon] dot: site {{[0-9]+}}, 1 shadow buffer(s), output(s) return, 1 call(s)
 
 ; WRITTEN-LABEL: define void @scale(ptr %x, ptr %out)
 ; WRITTEN: [[V:%.+]] = load double, ptr %x

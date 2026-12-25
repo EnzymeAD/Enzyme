@@ -39,7 +39,7 @@ int main() { return 0; }
 // HOST: call i32 @__hipPopCallConfiguration(ptr %[[GRID:[0-9]+]], ptr %[[BLOCK:[0-9]+]], ptr %[[SHMEMP:[0-9]+]], ptr %[[STREAMP:[0-9]+]])
 // HOST: %[[SHMEM:[0-9]+]] = load i64, ptr %[[SHMEMP]],
 // HOST: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]],
-// HOST: call void @__poseidon_launch_profiled(ptr @_Z5scalePdd, i32 0, ptr %[[GRID]], ptr %[[BLOCK]], i64 %[[SHMEM]], ptr %[[STREAM]], i32 2, ptr %[[ARGS]], i32 1, ptr @poseidon.ptr._Z5scalePdd, ptr @poseidon.off._Z5scalePdd, ptr @poseidon.seed._Z5scalePdd)
+// HOST: call void @__poseidon_launch_profiled(ptr @_Z5scalePdd, i32 {{[0-9]+}}, ptr %[[GRID]], ptr %[[BLOCK]], i64 %[[SHMEM]], ptr %[[STREAM]], i32 2, ptr %[[ARGS]], i32 1, ptr @poseidon.ptr._Z5scalePdd, ptr @poseidon.off._Z5scalePdd, ptr @poseidon.seed._Z5scalePdd)
 // HOST-NOT: call {{.*}}@hipLaunchKernel(
 // HOST-LABEL: define {{.*}}i32 @main(
 // HOST-NEXT: call void @__poseidon_profile_init_device()

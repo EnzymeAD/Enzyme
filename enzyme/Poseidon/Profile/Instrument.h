@@ -141,12 +141,9 @@ void predeclareInactiveProfilerProbes(llvm::Module &M);
 /// Instruments each of `sites` and makes the call that reaches it a derivative
 /// request, then places the block-geometry probes; whether a site was
 /// instrumented, or the mistake that keeps a site from being profiled. Markers
-/// of one body share one instrumented clone. The clones take their site ids
-/// after those of an earlier call on `M`.
+/// of one body share one instrumented clone.
 llvm::Expected<bool> profileSites(Session &S, llvm::Module &M,
                                   llvm::ArrayRef<Site> sites);
-/// Removes from `M` the site-id count profileSites leaves for a later call.
-void eraseNextSiteId(llvm::Module &M);
 /// Registers with the host profiler the extent of each stack object that a call
 /// is passed, for as long as it lives, so that a site reached through the call
 /// can size its shadow.

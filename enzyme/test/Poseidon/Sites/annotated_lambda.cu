@@ -94,7 +94,7 @@ unused(double x) {
 
 // GEN: annotated_lambda.cu:[[@LINE-4]]:{{[0-9]+}}: warning: Poseidon: unused(double) is a device function no kernel of this translation unit calls, so it is left as written; on the device, put poseidon_optimize on a kernel or on a function a kernel calls
 // GEN: [poseidon] block-geometry probe placed in 1 profiled function(s)
-// GEN-NEXT: [poseidon] _ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_: site 0, 3 shadow buffer(s), output(s) 1[+64]
+// GEN-NEXT: [poseidon] _ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_: site {{[0-9]+}}, 3 shadow buffer(s), output(s) 1[+64]
 // GEN-NOT: [poseidon] {{.*}}Scaled
 // GEN: 1 warning generated when compiling for {{.*}}
 
@@ -102,11 +102,11 @@ unused(double x) {
 // their offsets in the lambda and their traffic records, alike on both targets.
 // DESC: "library calls": [],
 // DESC-NEXT: "profile generation": [
-// DESC-NEXT: "_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ 0 2 3 1 1 1 0 0 8 off 16 40 64"
+// DESC-NEXT: "_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ {{[0-9]+}} 2 3 1 1 1 0 0 8 off 16 40 64"
 // DESC-NEXT: ],
 // DESC-NEXT: "profile headers": {
 // DESC-NEXT: "_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_": {
-// DESC-NEXT: "header": "SiteId = 0\nCanonicalHash = {{[0-9a-f]+}}\nTrafficArray = 0 1 64\nTrafficArray = 1 1 16\nTrafficArray = 2 1 40\n",
+// DESC-NEXT: "header": "SiteId = {{[0-9]+}}\nCanonicalHash = {{[0-9a-f]+}}\nTrafficArray = 0 1 64\nTrafficArray = 1 1 16\nTrafficArray = 2 1 40\n",
 // DESC-NEXT: "profile": "_ZL8Kernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_~473a3bf0e0637c14"
 
 // The kernel gains the three shadows and the derivative of the body, inlined

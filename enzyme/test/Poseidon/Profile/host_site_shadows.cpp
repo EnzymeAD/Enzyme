@@ -126,7 +126,7 @@ int main() {
 }
 #endif
 
-// GEN: [poseidon] scale(double const*, double*, int): site 0, 2 shadow buffer(s), output(s) 1
+// GEN: [poseidon] scale(double const*, double*, int): site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1
 // SYM: W malloc{{$}}
 // OUT: 0.0416 0.0416 0.0416 0.0416 0.0832 0.11
 // One record (y = x * x + x, x in [0.01, 0.64]) over 12 calls of 64 elements,
@@ -149,7 +149,7 @@ int main() {
 // MARKER: W __poseidon_log_value
 // FLUX-OUT: {{^}}0.5 -0.7325{{$}}
 // The flux, then the two updates.
-// FLUX: SiteId = 0
+// FLUX: SiteId = {{[0-9]+}}
 // FLUX: {{^0$}}
 // FLUX-NEXT: MinRes = 5.00000000000000000e-01
 // FLUX-NEXT: MaxRes = 7.32500000000000040e-01

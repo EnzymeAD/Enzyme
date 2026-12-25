@@ -50,7 +50,7 @@ template void istage<3>(int, const int *, int *);
 // GEN: {{^}}[poseidon] block-geometry probe placed in 1 profiled function(s){{$}}
 // GEN-NOT: error
 // GEN-NOT: [poseidon] {{.*}}istage
-// GEN: {{^}}[poseidon] _Z6forallIZ5stageILi1EEviPKdPdEUliE_EviT_: site 0, 2 shadow buffer(s), output(s) 1[+8]{{$}}
+// GEN: {{^}}[poseidon] _Z6forallIZ5stageILi1EEviPKdPdEUliE_EviT_: site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1[+8]{{$}}
 // GEN-NOT: error
 // GEN-NOT: {{shadow (buffer|object)\(s\)}}
 // CHECK: amdhsa.kernels:

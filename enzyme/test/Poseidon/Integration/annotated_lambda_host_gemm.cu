@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
 // PROF: MaxBlockDims = 1 64 1
 // PROF-NEXT: MaxGridDims = 192 1 1
 // PROF-NEXT: LaunchCount = 192
-// PROF-NEXT: SiteId = 0
+// PROF-NEXT: SiteId = {{[0-9]+}}
 // PROF-NEXT: CanonicalHash = ec8a91ad004ef65f
 // PROF-NEXT: TrafficArray = 0 1 16
 // PROF-NEXT: TrafficArray = 1 1 48

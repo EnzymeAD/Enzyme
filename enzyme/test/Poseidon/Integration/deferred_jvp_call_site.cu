@@ -151,7 +151,7 @@ int main() {
 // PROFILE: MaxBlockDims = 64 1 1
 // PROFILE-NEXT: MaxGridDims = 64 1 1
 // PROFILE-NEXT: LaunchCount = 64
-// PROFILE-NEXT: SiteId = 0
+// PROFILE-NEXT: SiteId = {{[0-9]+}}
 // PROFILE-NEXT: CanonicalHash = 40a829f17ecbcd5a
 // PROFILE: Exec = 4096
 

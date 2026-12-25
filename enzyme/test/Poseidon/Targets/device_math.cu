@@ -89,19 +89,19 @@ SITE __global__ void wave(float *o, const float *a, int n) {
 // CALLS-AMDGPU-NEXT: call void @__poseidon_device_log_access(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i32 0, i64 %[[XA]], i32 8, i32 0)
 // CALLS-AMDGPU-NEXT: %[[X:[0-9]+]] = load double, ptr addrspace(1) %[[XP]],
 // CALLS-AMDGPU: %[[NEG:[0-9]+]] = fneg double %[[X]],
-// CALLS-AMDGPU-NEXT: %[[NEGP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[NEG]])
+// CALLS-AMDGPU-NEXT: %[[NEGP:[0-9]+]] = call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[NEG]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 1, double %[[NEGP]], i64 1,
 // CALLS-AMDGPU: %[[EXP:[0-9]+]] = call {{.*}}double @__ocml_exp_f64(double %[[NEGP]])
-// CALLS-AMDGPU-NEXT: %[[EXPP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[EXP]])
+// CALLS-AMDGPU-NEXT: %[[EXPP:[0-9]+]] = call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[EXP]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 2, double %[[EXPP]], i64 1,
 // CALLS-AMDGPU: %[[COS:[0-9]+]] = call {{.*}}double @__ocml_cos_f64(double {{(noundef )?}}%[[X]])
-// CALLS-AMDGPU-NEXT: %[[COSP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[COS]])
+// CALLS-AMDGPU-NEXT: %[[COSP:[0-9]+]] = call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[COS]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 3, double %[[COSP]], i64 1,
 // CALLS-AMDGPU: %[[POW:[0-9]+]] = call {{.*}}double @__ocml_pow_f64(double {{(noundef )?}}%[[X]], double {{(noundef )?}}1.500000e+00)
-// CALLS-AMDGPU-NEXT: %[[POWP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[POW]])
+// CALLS-AMDGPU-NEXT: %[[POWP:[0-9]+]] = call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[POW]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 8, double %[[POWP]], i64 2,
 // CALLS-AMDGPU: %[[SIN:[0-9]+]] = call {{.*}}double @__ocml_sin_f64(double {{(noundef )?}}%[[X]])
-// CALLS-AMDGPU-NEXT: %[[SINP:[0-9]+]] = call double @__poseidon_device_perturb(i32 0, double %[[SIN]])
+// CALLS-AMDGPU-NEXT: %[[SINP:[0-9]+]] = call double @__poseidon_device_perturb(i32 {{[0-9]+}}, double %[[SIN]])
 // CALLS-AMDGPU: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePdPKdi_poseidon_body to ptr), i64 9, double %[[SINP]], i64 1,
 // CALLS-AMDGPU: %[[NEGR:[0-9]+]] = call fastcc double @__poseidon_probe_preprocess__Z4wavePdPKdi_poseidon_body_1(double %[[NEG]])
 // CALLS-AMDGPU-NEXT: call {{.*}}double @__ocml_exp_f64(double %[[NEGR]])
@@ -123,23 +123,23 @@ SITE __global__ void wave(float *o, const float *a, int n) {
 // CALLS-NVPTX-NEXT: call void @__poseidon_device_log_access(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i32 0, i64 [[XA]], i32 4, i32 0)
 // CALLS-NVPTX-NEXT: [[X:%[0-9]+]] = load float, ptr [[XP]],
 // CALLS-NVPTX: [[NEG:%[0-9]+]] = fneg float [[X]],
-// CALLS-NVPTX-NEXT: [[NEGP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[NEG]])
+// CALLS-NVPTX-NEXT: [[NEGP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 {{[0-9]+}}, float [[NEG]])
 // CALLS-NVPTX-NEXT: [[NEGD:%[0-9]+]] = fpext float [[NEGP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 1, double [[NEGD]], i64 1,
 // CALLS-NVPTX: [[EXP:%[0-9]+]] = {{(tail )?}}call {{.*}}float @__nv_expf(float {{(noundef )?}}[[NEGP]])
-// CALLS-NVPTX-NEXT: [[EXPP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[EXP]])
+// CALLS-NVPTX-NEXT: [[EXPP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 {{[0-9]+}}, float [[EXP]])
 // CALLS-NVPTX-NEXT: [[EXPD:%[0-9]+]] = fpext float [[EXPP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 2, double [[EXPD]], i64 1,
 // CALLS-NVPTX: [[COS:%[0-9]+]] = {{(tail )?}}call {{.*}}float @__nv_cosf(float {{(noundef )?}}[[X]])
-// CALLS-NVPTX-NEXT: [[COSP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[COS]])
+// CALLS-NVPTX-NEXT: [[COSP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 {{[0-9]+}}, float [[COS]])
 // CALLS-NVPTX-NEXT: [[COSD:%[0-9]+]] = fpext float [[COSP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 3, double [[COSD]], i64 1,
 // CALLS-NVPTX: [[POW:%[0-9]+]] = {{(tail )?}}call {{.*}}float @__nv_powf(float {{(noundef )?}}[[X]], float {{(noundef )?}}1.500000e+00)
-// CALLS-NVPTX-NEXT: [[POWP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[POW]])
+// CALLS-NVPTX-NEXT: [[POWP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 {{[0-9]+}}, float [[POW]])
 // CALLS-NVPTX-NEXT: [[POWD:%[0-9]+]] = fpext float [[POWP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 8, double [[POWD]], i64 2,
 // CALLS-NVPTX: [[SIN:%[0-9]+]] = {{(tail )?}}call {{.*}}float @__nv_sinf(float {{(noundef )?}}[[X]])
-// CALLS-NVPTX-NEXT: [[SINP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 0, float [[SIN]])
+// CALLS-NVPTX-NEXT: [[SINP:%[0-9]+]] = call float @__poseidon_device_perturbf(i32 {{[0-9]+}}, float [[SIN]])
 // CALLS-NVPTX-NEXT: [[SIND:%[0-9]+]] = fpext float [[SINP]] to double
 // CALLS-NVPTX: call void @__poseidon_device_log_value(ptr addrspacecast (ptr addrspace(1) @poseidon.site.preprocess__Z4wavePfPKfi_poseidon_body to ptr), i64 9, double [[SIND]], i64 1,
 // CALLS-NVPTX: [[NEGR:%[0-9]+]] = call fastcc float @__poseidon_probe_preprocess__Z4wavePfPKfi_poseidon_body_1(float [[NEG]])

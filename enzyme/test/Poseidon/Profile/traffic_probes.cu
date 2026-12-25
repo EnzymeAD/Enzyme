@@ -39,7 +39,7 @@ traffic(const int *idx, const double *x, double *y, View v, double *sum) {
   atomicAdd(sum, t);
 }
 
-// GENIR: @poseidon.static.[[SITE:preprocess__Z7trafficPKiPKdPd4ViewS3__poseidon_body]] = {{.*}} c"SiteId = 0\0ACanonicalHash = {{[0-9a-f]+}}\0ATrafficArray = 0 0 -1\0ATrafficArray = 1 1 -1\0ATrafficArray = 2 3 0\0ATrafficArray = 3 2 -1\0ATrafficArray = 4 3 8\0ATrafficArray = 5 4 -1\0A\00"
+// GENIR: @poseidon.static.[[SITE:preprocess__Z7trafficPKiPKdPd4ViewS3__poseidon_body]] = {{.*}} c"SiteId = {{[0-9]+}}\0ACanonicalHash = {{[0-9a-f]+}}\0ATrafficArray = 0 0 -1\0ATrafficArray = 1 1 -1\0ATrafficArray = 2 3 0\0ATrafficArray = 3 2 -1\0ATrafficArray = 4 3 8\0ATrafficArray = 5 4 -1\0A\00"
 // GENIR: [[A0:%[0-9]+]] = ptrtoint [[PTR]] [[P0:%[0-9]+]] to i64
 // GENIR-NEXT: call void @__poseidon_device_log_access(ptr addrspacecast (ptr addrspace(1) @poseidon.site.[[SITE]] to ptr), i32 0, i64 [[A0]], i32 4, i32 0)
 // GENIR-NEXT: {{%[0-9]+ = }}load i32, [[PTR]] [[P0]]

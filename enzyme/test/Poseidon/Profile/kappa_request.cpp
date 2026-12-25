@@ -32,8 +32,8 @@
 // RUN: env POSEIDON_KAPPA=0 POSEIDON_PROFILE_DIR=%t/declined %t/gen %t/declined.runs > /dev/null 2> %t/declined.err
 // RUN: FileCheck --check-prefix=ONCE %s < %t/declined.runs
 // RUN: FileCheck --check-prefix=DECLINED %s < %t/declined.err
-// RUN: FileCheck --check-prefix=NOKAPPA -DID=0 %s < %t/declined/_Z5gaussPKdPdi.fpprofile
-// RUN: FileCheck --check-prefix=NOKAPPA -DID=1 %s < %t/declined/_Z4wavePKdPdi.fpprofile
+// RUN: FileCheck --check-prefix=NOKAPPA %s < %t/declined/_Z5gaussPKdPdi.fpprofile
+// RUN: FileCheck --check-prefix=NOKAPPA %s < %t/declined/_Z4wavePKdPdi.fpprofile
 // RUN: %poseidon_clangxx -O2 -g -poseidon-profile-use=%t/declined -poseidon-early-prune -poseidon-tau=1e-6 -poseidon-cost-model=%host_cost_model -poseidon-enable-algebraic=0 -poseidon-cache=%t/c -c %s -poseidon-print -o %t/declined.o 2>&1 \
 // RUN:   | FileCheck --check-prefix=DECLINED-USE --implicit-check-not=error: %s
 
@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
 // NOTICE-NOT: [poseidon]
 // DECLINED: [poseidon] metric "sum of y and z at a third" was declared and its condition numbers at 2 sites are not measured (POSEIDON_KAPPA=0): each site is solved against its own target
 // DECLINED-NOT: [poseidon]
-// NOKAPPA: SiteId = [[ID]]
+// NOKAPPA: SiteId = {{[0-9]+$}}
 // NOKAPPA-NEXT: CanonicalHash = {{[0-9a-f]+}}
 // NOKAPPA-NOT: Kappa
 
@@ -128,5 +128,6 @@ int main(int argc, char **argv) {
 // USAGE-NEXT: <steps> more runs, at the perturbation steps
 // POSEIDON_KAPPA_LADDER lists
 
-// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site0_step0
-// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site1_step0
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site[[ID:[0-9]+]]_step0
+// DIRS-NOT: site[[ID]]_
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site{{[0-9]+}}_step0

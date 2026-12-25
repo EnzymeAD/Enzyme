@@ -93,7 +93,7 @@ int main(void) {
 // PROF: MaxBlockDims = 8 8 1
 // PROF-NEXT: MaxGridDims = 1 1 1
 // PROF-NEXT: LaunchCount = 1
-// PROF-NEXT: SiteId = 0
+// PROF-NEXT: SiteId = {{[0-9]+}}
 // PROF-NEXT: ReductionTrip = 0 8
 // PROF-NEXT: CanonicalHash = fea337c617ef94c9
 // PROF-NEXT: Records = 1

@@ -31,7 +31,7 @@
 ; GEN: call i32 @[[POP]](ptr %[[GRID:[0-9]+]], ptr %[[BLOCK:[0-9]+]], ptr %[[SHMEMP:[0-9]+]], ptr %[[STREAMP:[0-9]+]])
 ; GEN-NEXT: %[[SHMEM:[0-9]+]] = load i64, ptr %[[SHMEMP]], align 8
 ; GEN-NEXT: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]], align 8
-; GEN: call void @__poseidon_launch_profiled(ptr @[[HANDLE]], i32 0, ptr %[[GRID]], ptr %[[BLOCK]], i64 %[[SHMEM]], ptr %[[STREAM]], i32 2, ptr %[[ARGS]], i32 3, ptr @poseidon.ptr.[[KERNEL]], ptr @poseidon.off.[[KERNEL]], ptr @poseidon.seed.[[KERNEL]])
+; GEN: call void @__poseidon_launch_profiled(ptr @[[HANDLE]], i32 {{[0-9]+}}, ptr %[[GRID]], ptr %[[BLOCK]], i64 %[[SHMEM]], ptr %[[STREAM]], i32 2, ptr %[[ARGS]], i32 3, ptr @poseidon.ptr.[[KERNEL]], ptr @poseidon.off.[[KERNEL]], ptr @poseidon.seed.[[KERNEL]])
 ; GEN-NOT: call {{.*}}@[[LAUNCHFN]](
 
 ; USE: [poseidon] replaced the launch in stub _ZL25__device_stub__CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ with __poseidon_ozakiii_dgemm (C=arg1[+64] A=arg1[+40] B=arg1[+16]), if arg1[+4] == arg1[+24], if arg1[+4] == arg1[+48]

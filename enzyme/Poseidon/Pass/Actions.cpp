@@ -567,9 +567,6 @@ Error finalizeModule(Session &S, Module &M) {
   S.SiteClones.clear();
   S.SolvedSites.clear();
   restoreHostWrapperDebugInfo(M, S.Opts.Profiling.generatesProfile());
-  // The site counter is a note the early run leaves for the late one; nothing
-  // downstream reads it.
-  eraseNextSiteId(M);
   return Error::success();
 }
 

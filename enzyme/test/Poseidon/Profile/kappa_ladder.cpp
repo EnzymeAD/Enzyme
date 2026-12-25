@@ -63,4 +63,4 @@ int main(int, char **argv) {
 // WRITTEN: Kappa = {{2|1\.9999|2\.0000}}
 // WRITTEN-NEXT: KappaMark = ok
 // NOBASE: poseidon-kappa: error: the metric of an unperturbed run is nan, so no condition number can be measured
-// LOST: [poseidon] could not read the profile {{.*}}/p/_Z6squarePKdPd.fpprofile to add its condition number
+// LOST: [poseidon] could not read the profile {{.*}}/p/{{.*}}.fpprofile to add its condition number
