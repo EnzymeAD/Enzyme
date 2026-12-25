@@ -14,6 +14,7 @@
 #include "Sites/CallSites.h"
 #include "Sites/Canonicalize.h"
 #include "Sites/LaunchManifest.h"
+#include "Sites/SiteIdentity.h"
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
@@ -402,8 +403,8 @@ std::string instrumentTraffic(Function &clone, StringRef profileName) {
     return "";
   if (Records.size() > POSEIDON_MAX_TRAFFIC_RECORDS) {
     diagnose(clone, clone.getSubprogram(),
-             displayName(clone) + " reaches " + Twine(Records.size()) +
-                 " arrays, more than the " +
+             perCallSiteName(profileName) + " reaches " +
+                 Twine(Records.size()) + " arrays, more than the " +
                  Twine(POSEIDON_MAX_TRAFFIC_RECORDS) +
                  " whose memory traffic a site records; its traffic is not "
                  "profiled and it is priced on its arithmetic alone",
