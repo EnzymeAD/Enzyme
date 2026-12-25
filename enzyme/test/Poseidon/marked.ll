@@ -16,7 +16,7 @@ define double @cube(double %x) {
   ret double %z
 }
 
-; CHECK: warning: {{.*}}square is marked with POSEIDON_OPTIMIZE, but Poseidon does not optimize anything yet; it is left as written
+; CHECK: warning: {{.*}}in function square{{.*}}this function is marked poseidon_optimize, but Poseidon does not optimize anything yet; it is left as written
 ; CHECK: define double @square(double %x)
 ; CHECK-NEXT:   %y = fmul double %x, %x
 ; CHECK-NEXT:   ret double %y

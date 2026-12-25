@@ -16,7 +16,8 @@
 
 namespace poseidon {
 
-/// The functions defined in \p M that carry POSEIDON_OPTIMIZE.
+/// The functions defined in \p M that carry the poseidon_optimize attribute,
+/// which clang lowers to an annotation.
 llvm::SmallSetVector<llvm::Function *, 4> getMarkedFunctions(llvm::Module &M);
 
 } // namespace poseidon
