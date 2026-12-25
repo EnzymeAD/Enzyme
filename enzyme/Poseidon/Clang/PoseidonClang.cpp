@@ -10,6 +10,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/Decl.h"
 #include "clang/Sema/ParsedAttr.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaDiagnostic.h"
@@ -20,8 +21,6 @@ namespace {
 
 struct PoseidonOptimizeAttrInfo : public ParsedAttrInfo {
   PoseidonOptimizeAttrInfo() {
-    // GNU-style __attribute__((example)) and C++/C23-style [[example]] and
-    // [[plugin::example]] supported.
     static constexpr Spelling S[] = {
       {ParsedAttr::AS_GNU, "poseidon_optimize"},
 #if LLVM_VERSION_MAJOR > 17

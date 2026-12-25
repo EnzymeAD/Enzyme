@@ -12,13 +12,16 @@
 #define POSEIDON_SITES_ANNOTATIONS_H
 
 #include "llvm/ADT/SetVector.h"
-#include "llvm/IR/Module.h"
+
+namespace llvm {
+class Function;
+class Module;
+} // namespace llvm
 
 namespace poseidon {
 
-/// The functions defined in `M` that carry the poseidon_optimize attribute,
-/// which clang lowers to an annotation.
-llvm::SmallSetVector<llvm::Function *, 4> getMarkedFunctions(llvm::Module &M);
+/// The functions defined in `M` that are marked poseidon_optimize.
+llvm::SetVector<llvm::Function *> getMarkedFunctions(llvm::Module &M);
 
 } // namespace poseidon
 
