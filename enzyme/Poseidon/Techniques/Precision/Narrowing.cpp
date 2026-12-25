@@ -336,15 +336,15 @@ static bool leftAlone(const Options &O, StringRef why, const Value &V) {
 }
 
 // Whether GEP, a view of the staged pointer, has an offset the FP32 transform
-// halves exactly: [N x i8] elements of an even N, a whole number of doubles of
-// bytes, or doubles.
+// halves to a whole number of floats: elements of whole doubles, or bytes at a
+// multiple of 8.
 static bool viewFits(const DataLayout &DL, const GetElementPtrInst &GEP) {
   if (GEP.getNumIndices() != 1)
     return false;
   Type *Source = GEP.getSourceElementType();
   if (auto *AT = dyn_cast<ArrayType>(Source))
     return AT->getElementType()->isIntegerTy(8) &&
-           AT->getNumElements() % 2 == 0;
+           AT->getNumElements() % 8 == 0;
   // clang emits `gep i8, p, idx << 3`.
   if (Source->isIntegerTy(8))
     return computeKnownBits(GEP.getOperand(1), DL).countMinTrailingZeros() >= 3;
