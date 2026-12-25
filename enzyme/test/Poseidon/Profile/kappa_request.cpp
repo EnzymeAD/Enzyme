@@ -128,5 +128,5 @@ int main(int argc, char **argv) {
 // USAGE-NEXT: <steps> more runs, at the perturbation steps
 // POSEIDON_KAPPA_LADDER lists
 
-// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site0_eps1e-06
-// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site1_eps1e-06
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site0_step0
+// DIRS: [[TMP]]/poseidon_kappa_{{.+}}/site1_step0

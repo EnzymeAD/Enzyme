@@ -20,11 +20,12 @@
 //
 // The profiling run is the program's: it gets this process's standard streams,
 // and its exit status is this tool's, unless the measurement fails, which
-// exits 1. The scratch directories are removed on every exit. The profiling
-// run lists the sites to measure, and the directory it wrote its metric to, in
-// the file POSEIDON_KAPPA_SITES names; a run of the measurement has
-// POSEIDON_KAPPA=child and POSEIDON_KAPPA_SITE / POSEIDON_KAPPA_EPS, and writes
-// its metric alone (Profiler.cpp).
+// exits 1. The scratch directories are removed before the tool returns; a
+// signal that ends it leaves them. The profiling run lists the sites to
+// measure, and the directory it wrote its metric to, in the file
+// POSEIDON_KAPPA_SITES names; a run of the measurement has POSEIDON_KAPPA=child
+// and POSEIDON_KAPPA_SITE / POSEIDON_KAPPA_EPS, and writes its metric alone
+// (Profiler.cpp).
 //
 //===----------------------------------------------------------------------===//
 
@@ -42,6 +43,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -207,13 +209,6 @@ void decide(const std::vector<Step> &ladder, double &kappa, std::string &mark,
   mark = hasDiverge ? kProfileKappaOk : kProfileKappaNonlinear;
 }
 
-// The scratch directory of the run of `site` at `eps` under `tmp`.
-std::string runDir(const std::string &tmp, int site, double eps) {
-  char name[64];
-  std::snprintf(name, sizeof(name), "/site%d_eps%g", site, eps);
-  return tmp + name;
-}
-
 std::vector<std::string> childEnv(const std::string &dir) {
   return {"POSEIDON_KAPPA=child", "POSEIDON_PROFILE_DIR=" + dir};
 }
@@ -229,7 +224,8 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
   std::vector<Step> steps;
   responded = false;
   for (double eps : ladder) {
-    const std::string d = runDir(tmp, site, eps);
+    const std::string d = tmp + "/site" + std::to_string(site) + "_step" +
+                          std::to_string(steps.size());
     profileMkdirP(d.c_str());
     std::vector<std::string> env = childEnv(d);
     env.push_back("POSEIDON_KAPPA_SITE=" + std::to_string(site));
@@ -256,19 +252,25 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
   return steps;
 }
 
-void writeKappa(const std::string &path, double kappa,
-                const std::string &mark) {
-  profileReplaceKappa(path.c_str(),
-                      Text("%s = %.17g\n%s = %s\n", kProfileKeyKappa, kappa,
-                           kProfileKeyKappaMark, mark.c_str()));
+// Whether a response can be measured from the metric `m` of an unperturbed run;
+// says so if not.
+bool isBaseline(double m) {
+  if (std::isfinite(m))
+    return true;
+  fprintf(stderr,
+          "poseidon-kappa: error: the metric of an unperturbed run is %g, so "
+          "no condition number can be measured\n",
+          m);
+  return false;
 }
 
-// The condition numbers of the metric m0 named `metric` at `sites`, written
-// into their profiles; the scratch directories go under `tmp`. False, with the
-// output of the run on stderr, if the second unperturbed run failed.
-bool measure(const std::string &tmp, const std::map<int, std::string> &sites,
-             const std::vector<double> &ladder, const std::string &metric,
-             double m0) {
+// The condition number of the metric m0 named `metric` at each of `sites`, and
+// its mark; the scratch directories go under `tmp`. None, with the reason on
+// stderr, if the second unperturbed run gives no noise floor.
+std::optional<std::map<int, std::pair<double, std::string>>>
+measure(const std::string &tmp, const std::map<int, std::string> &sites,
+        const std::vector<double> &ladder, const std::string &metric,
+        double m0) {
   const std::string base2 = tmp + "/baseline2";
   profileMkdirP(base2.c_str());
   fprintf(stderr, "[poseidon] baseline run 2 -> noise floor\n");
@@ -282,8 +284,10 @@ bool measure(const std::string &tmp, const std::map<int, std::string> &sites,
             rc);
     if (std::ifstream log(base2 + "/run.log"); log)
       std::cerr << log.rdbuf();
-    return false;
+    return std::nullopt;
   }
+  if (!isBaseline(m2))
+    return std::nullopt;
   const double noise = std::fabs(m2 - m0);
   fprintf(stderr, "[poseidon] metric %s = %.17g and %.17g; noise floor %.6e\n",
           metric.c_str(), m0, m2, noise);
@@ -303,15 +307,7 @@ bool measure(const std::string &tmp, const std::map<int, std::string> &sites,
     fprintf(stderr, "    -> Kappa = %.6e  (%s)%s\n", kappa, mark.c_str(),
             hasDiverge ? "  diverges above" : "");
   }
-
-  fprintf(stderr, "[poseidon] site  kappa            mark          profile\n");
-  for (const auto &[site, path] : sites) {
-    const auto &[kappa, mark] = result[site];
-    writeKappa(path, kappa, mark);
-    fprintf(stderr, "[poseidon] %-5d %-16.6e %-13s %s\n", site, kappa,
-            mark.c_str(), path.c_str());
-  }
-  return true;
+  return result;
 }
 
 } // namespace
@@ -344,8 +340,8 @@ int main(int argc, char **argv) {
             tmpl.c_str(), strerror(errno));
     return 1;
   }
-  const ScratchDir scratch(tmpl);
-  const std::string &tmp = scratch.get();
+  std::optional<ScratchDir> scratch(std::in_place, tmpl);
+  const std::string &tmp = scratch->get();
   const std::string siteList = tmp + "/sites";
 
   const auto profileStart = std::chrono::steady_clock::now();
@@ -367,6 +363,8 @@ int main(int argc, char **argv) {
             sites.size(), list.dir.c_str(), kProfileMetricFile);
     return 1;
   }
+  if (!isBaseline(m0))
+    return 1;
 
   const size_t runs = 1 + sites.size() * ladder.size();
   fprintf(stderr,
@@ -375,10 +373,23 @@ int main(int argc, char **argv) {
           "poseidon-kappa to skip)\n",
           metric.c_str(), sites.size(), runs);
   const auto measureStart = std::chrono::steady_clock::now();
-  if (!measure(tmp, sites, ladder, metric, m0))
+  const auto kappas = measure(tmp, sites, ladder, metric, m0);
+  if (!kappas)
     return 1;
   const std::chrono::duration<double> measured =
       std::chrono::steady_clock::now() - measureStart;
+  // A profile that cannot be written ends the process.
+  scratch.reset();
+  fprintf(stderr, "[poseidon] site  kappa            mark          profile\n");
+  for (const auto &[site, result] : *kappas) {
+    const auto &[kappa, mark] = result;
+    const std::string &path = sites.at(site);
+    profileReplaceKappa(path.c_str(),
+                        Text("%s = %.17g\n%s = %s\n", kProfileKeyKappa, kappa,
+                             kProfileKeyKappaMark, mark.c_str()));
+    fprintf(stderr, "[poseidon] %-5d %-16.6e %-13s %s\n", site, kappa,
+            mark.c_str(), path.c_str());
+  }
   fprintf(stderr, "[poseidon] profile run: %.2f s\n", profileRun.count());
   fprintf(stderr, "[poseidon] condition-number measurement: %zu runs, %.2f s\n",
           runs, measured.count());
