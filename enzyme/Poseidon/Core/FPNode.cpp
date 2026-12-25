@@ -54,6 +54,16 @@ static std::string libmFuncName(Module *M, Type *Ty, StringRef base) {
   return Target::of(*M).mathFunction(base, Ty);
 }
 
+// `V` in the type `Ty` that its reader computes in.
+static Value *convertOperand(IRBuilder<> &B, Value *V, Type *Ty,
+                             const Twine &Name = "") {
+  if (V->getType() == Ty)
+    return V;
+  Value *Converted = B.CreateFPCast(V, Ty, Name);
+  markOperandConversion(Converted);
+  return Converted;
+}
+
 // A call to the math library's `name` on `ops`, all of the type of `ops[0]`,
 // named "fpcore.<name>".
 static Value *mathLibraryCall(IRBuilder<> &b, Module *M, StringRef name,
@@ -137,13 +147,11 @@ static Value *lowerByName(IRBuilder<> &b, Module *M, const FPCoreOperator &O,
     return b.CreateNot(ops[0], "fpcore.not");
   if (&O == &fpcore::True || &O == &fpcore::False)
     return ConstantInt::getBool(b.getContext(), &O == &fpcore::True);
-  // CreateFPCast rather than FPTrunc/FPExt: the operand may already carry the
-  // destination type, coerced to the node's format, and FPCast is then the
-  // identity.
+  // The operand may already have the type, that of the node's format.
   if (&O == &fpcore::ToBinary32)
-    return b.CreateFPCast(ops[0], b.getFloatTy(), "fpcore.f64tof32");
+    return convertOperand(b, ops[0], b.getFloatTy(), "fpcore.f64tof32");
   assert(&O == &fpcore::ToBinary64 && "the parser admits no other operator");
-  return b.CreateFPCast(ops[0], b.getDoubleTy(), "fpcore.f32tof64");
+  return convertOperand(b, ops[0], b.getDoubleTy(), "fpcore.f32tof64");
 }
 
 Value *FPNode::lowerChoice(IRBuilder<> &builder,
@@ -156,10 +164,8 @@ Value *FPNode::lowerChoice(IRBuilder<> &builder,
   Type *armTy = llvmTypeOf(format, builder);
   if (!armTy)
     armTy = trueValue->getType();
-  if (trueValue->getType() != armTy)
-    trueValue = builder.CreateFPCast(trueValue, armTy);
-  if (falseValue->getType() != armTy)
-    falseValue = builder.CreateFPCast(falseValue, armTy);
+  trueValue = convertOperand(builder, trueValue, armTy);
+  falseValue = convertOperand(builder, falseValue, armTy);
   return builder.CreateSelect(condValue, trueValue, falseValue,
                               "fpcore.select");
 }
@@ -177,9 +183,8 @@ Value *FPNode::getLLValue(IRBuilder<> &builder, const ValueToValueMapTy *VMap) {
   for (auto operand : operands) {
     Value *val = operand->getLLValue(builder, VMap);
     assert(val && "Operand produced a null value!");
-    if (targetTy && val->getType()->isFloatingPointTy() &&
-        val->getType() != targetTy)
-      val = builder.CreateFPCast(val, targetTy);
+    if (targetTy && val->getType()->isFloatingPointTy())
+      val = convertOperand(builder, val, targetTy);
     operandValues.push_back(val);
   }
 

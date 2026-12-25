@@ -23,6 +23,7 @@
 
 namespace llvm {
 class LLVMContext;
+class Value;
 struct fltSemantics;
 } // namespace llvm
 
@@ -95,6 +96,13 @@ NumberFormat matrixFormatOf(llvm::Type *T);
 /// The LLVM type a value of kind `k` is stored in: TF32 in float, S8 and S32 in
 /// i8 and i32. `k` must be neither Invalid nor an expansion.
 llvm::Type *storageTypeOf(llvm::LLVMContext &ctx, NumberFormat k);
+
+/// The metadata of a conversion that a rewrite made of an operand it reads in
+/// another format, which tells it from a conversion of the program's own until
+/// the formats of the site are settled.
+inline constexpr llvm::StringLiteral kOperandConversion = "poseidon.rounds";
+/// Gives `V` that metadata if it is an instruction.
+void markOperandConversion(llvm::Value *V);
 
 } // namespace poseidon
 #endif // POSEIDON_CORE_NUMBERFORMAT_H

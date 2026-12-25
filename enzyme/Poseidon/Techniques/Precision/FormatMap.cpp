@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FormatMap.h"
+#include "Core/NumberFormat.h"
 #include "Core/Unexecuted.h"
 #include "Support/Utils.h"
 
@@ -69,8 +70,6 @@ static bool isDemotion(const User *U) {
   auto *T = dyn_cast<FPTruncInst>(U);
   return T && T->getType()->isFloatTy();
 }
-
-static constexpr StringLiteral kOperandConversion = "poseidon.rounds";
 
 // The block a use runs in: for a PHI's, the one the value comes from.
 static BasicBlock *blockOf(const Use &U) {
@@ -166,11 +165,6 @@ private:
 };
 
 } // namespace
-
-void markOperandConversion(Value *V) {
-  if (auto *I = dyn_cast<Instruction>(V))
-    I->setMetadata(kOperandConversion, MDNode::get(I->getContext(), {}));
-}
 
 static bool onlyGuards(const Use &U,
                        const SmallPtrSetImpl<const Use *> &Readers,

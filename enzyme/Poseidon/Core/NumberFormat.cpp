@@ -13,7 +13,9 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/Instruction.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Metadata.h"
 
 #include <cassert>
 #include <cmath>
@@ -203,6 +205,11 @@ double minSubnormalOf(NumberFormat k) {
   bool li;
   sm.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &li);
   return sm.convertToDouble();
+}
+
+void markOperandConversion(Value *V) {
+  if (auto *I = dyn_cast<Instruction>(V))
+    I->setMetadata(kOperandConversion, MDNode::get(I->getContext(), {}));
 }
 
 } // namespace poseidon

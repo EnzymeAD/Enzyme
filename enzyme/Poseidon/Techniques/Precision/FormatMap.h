@@ -76,10 +76,5 @@ llvm::Constant *
 constantInFP32(llvm::Value *V,
                std::optional<llvm::RoundingMode> Rounding = std::nullopt);
 
-/// Marks `V`, if an instruction, as the conversion of an operand to the format
-/// a precision change computes in; settleFormats tells it by that from a
-/// conversion of the program's own.
-void markOperandConversion(llvm::Value *V);
-
 } // namespace poseidon
 #endif // POSEIDON_TECHNIQUES_PRECISION_FORMAT_MAP_H
