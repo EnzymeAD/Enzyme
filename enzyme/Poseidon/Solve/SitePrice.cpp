@@ -45,12 +45,13 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
   double Most = 0.0;
   for (BasicBlock &BB : F)
     for (Instruction &I : BB)
-      if (std::optional<size_t> Slot = slotOf(&I))
-        if (auto It = P.map.find(*Slot); It != P.map.end()) {
-          double &Count = Runs[&BB];
+      if (std::optional<size_t> Slot = slotOf(&I)) {
+        // The profile has no record of an instruction that never ran.
+        double &Count = Runs[&BB];
+        if (auto It = P.map.find(*Slot); It != P.map.end())
           Count = std::max(Count, (double)It->second.exec);
-          Most = std::max(Most, Count);
-        }
+        Most = std::max(Most, Count);
+      }
 
   DominatorTree DT(F);
   PostDominatorTree PDT(F);
@@ -92,10 +93,12 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
         Count = Runs.lookup(Outer->getBlock());
       } else {
         const SiteProfileHeader &H = P.header;
-        Count = (double)H.launchCount;
-        for (unsigned D = 0; D < 3; ++D)
-          Count *= (double)H.maxBlockDim[D] * (double)H.maxGridDim[D];
-        Count = Count == 0.0 ? Most : std::min(Count, Most);
+        Count = (double)H.launchCount * H.maxBlockDim[0] * H.maxBlockDim[1] *
+                H.maxBlockDim[2];
+        if (H.entries)
+          Count = (double)H.entries;
+        if (Count == 0.0)
+          Count = Most;
       }
     }
     Runs[BB] = bounded(BB, Count);
@@ -185,7 +188,7 @@ Expected<double> SitePricer::price(ArrayRef<SolutionStep> Steps) {
     for (const Technique *T : techniques())
       T->siteApplied(S, At);
 
-  const BlockRuns &SiteRuns = Site.get<SolvedFrom>().blockRuns;
+  const BlockRuns &SiteRuns = Site.blockRuns;
   SmallVector<BasicBlock *, 16> Blocks;
   SmallVector<double, 16> Marked;
   for (BasicBlock &BB : *Site.F) {
@@ -220,6 +223,18 @@ Expected<double> SitePricer::price(ArrayRef<SolutionStep> Steps) {
   return Cost;
 }
 
+Expected<double> SitePricer::costWith(ArrayRef<SolutionStep> Steps) {
+  std::vector<std::pair<const OptimizationUnit *, size_t>> Key;
+  for (const SolutionStep &Step : Steps)
+    Key.push_back({Step.unit, Step.candidateIndex});
+  if (auto It = Prices.find(Key); It != Prices.end())
+    return It->second;
+  Expected<double> Cost = price(Steps);
+  if (Cost)
+    Prices[Key] = *Cost;
+  return Cost;
+}
+
 Expected<std::optional<double>>
 SitePricer::costDelta(ArrayRef<SolutionStep> Steps) {
   double Measured = 0.0;
@@ -233,21 +248,11 @@ SitePricer::costDelta(ArrayRef<SolutionStep> Steps) {
       return std::nullopt;
     Measured += Step.unit->costDelta(Step.candidateIndex, {});
   }
-  auto priced = [&](ArrayRef<SolutionStep> Of) -> Expected<double> {
-    std::vector<std::pair<const OptimizationUnit *, size_t>> Key;
-    for (const SolutionStep &Step : Of)
-      Key.push_back({Step.unit, Step.candidateIndex});
-    if (auto It = Prices.find(Key); It != Prices.end())
-      return It->second;
-    Expected<double> Cost = price(Of);
-    if (Cost)
-      Prices[Key] = *Cost;
-    return Cost;
-  };
-  Expected<double> Written = priced({});
+  // The copy as written first: it finds the operations no price needs.
+  Expected<double> Written = costWith({});
   if (!Written)
     return Written.takeError();
-  Expected<double> Applied = priced(InCopy);
+  Expected<double> Applied = costWith(InCopy);
   if (!Applied)
     return Applied.takeError();
   return Measured + *Applied - *Written;

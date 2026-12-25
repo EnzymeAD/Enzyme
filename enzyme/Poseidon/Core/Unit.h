@@ -202,6 +202,13 @@ public:
 
   /// Candidate i's name: what a pin names it by and the DP table keys it by.
   virtual std::string candidateName(size_t i) const = 0;
+  /// The position of the candidate whose name says all it changes, added when
+  /// the unit does not list it; none when `name` is no such name of the unit's
+  /// or pricing drops the candidate.
+  virtual llvm::Expected<std::optional<size_t>>
+  describedCandidate(llvm::StringRef name) {
+    return std::nullopt;
+  }
   /// The j of candidate i's id <unit><i>_<j>.
   virtual size_t ordinalOf(size_t i) const { return i; }
   /// Candidate i's id, <unit><i>_<j>.

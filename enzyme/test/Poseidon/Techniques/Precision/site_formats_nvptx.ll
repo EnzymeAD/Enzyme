@@ -1,13 +1,18 @@
 ; RUN: rm -rf %t && split-file %s %t
+; RUN: cp -r %t/prof %t/big && sed -i 's/^\tMaxRes = L2/\tMaxRes = 2.0/' %t/prof/k.fpprofile
 ; RUN: sed -E '/^f(pext_float_to_double|ptrunc_double_to_float),/s/,[^,]*$/,512/' %cost_models/cm_sm_120_synthetic.csv > %t/cm.csv
 ; DEFINE: %{opt} = %opt %t/kernel.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" \
-; DEFINE:   -poseidon-kernels=.* -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-enable-algebraic=false \
+; DEFINE:   -poseidon-kernels=.* -poseidon-early-prune -poseidon-enable-algebraic=false \
 ; DEFINE:   -poseidon-precision-expansions=false -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%t/cm.csv -poseidon-error-sum=relative -poseidon-tau=1e-9 \
 ; DEFINE:   -poseidon-print -S
-; RUN: %{opt} -poseidon-cache=%t/c 2>&1 | FileCheck %s
-; RUN: %{opt} -poseidon-cache=%t/c 2>&1 | FileCheck %s
-; RUN: %{opt} -poseidon-cache=%t/d -poseidon-precision-site-formats=0 2>&1 | FileCheck --check-prefix=TIERS %s
+; RUN: %{opt} -poseidon-cache=%t/c -poseidon-profile-use=%t/prof 2>&1 | FileCheck %s
+; RUN: %{opt} -poseidon-cache=%t/c -poseidon-profile-use=%t/prof 2>&1 | FileCheck %s
+; RUN: %{opt} -poseidon-cache=%t/d -poseidon-profile-use=%t/prof -poseidon-precision-site-formats=0 2>&1 | FileCheck --check-prefix=TIERS %s
+; RUN: %{opt} -poseidon-cache=%t/e -poseidon-profile-use=%t/prof "-poseidon-pin=k:P0=Site FP64(4) + FP32(6) at 1-6" 2>&1 \
+; RUN:   | FileCheck --check-prefix=PINNED %s
+; RUN: sed -i 's/^\tMaxRes = L2/\tMaxRes = 1.0e+39/' %t/big/k.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f -poseidon-profile-use=%t/big 2>&1 | FileCheck --check-prefix=BIG %s
 
 ; A conversion costs what an FP64 operation does. The six products of the chain
 ; %l are worth the two conversions of its inputs and the one of its result; %m
@@ -18,11 +23,29 @@
 ; CHECK: [poseidon] site formats: 6 operation(s) in FP32
 ; CHECK: [poseidon] strategy of 1 step(s), proposed: the units' prices sum to -2.988281e-01, the whole site costs -2.988281e-01
 ; CHECK: selected cost=-2.988281e-01
-; CHECK: [poseidon] pin: k:P0=Site FP64(4) + FP32(6) #10
+; CHECK: [poseidon] pin: k:P0=Site FP64(4) + FP32(6) at 1-6
 ; CHECK: define internal void @preprocess_k_poseidon_body(
 ; CHECK-COUNT-2: fptrunc double
 ; CHECK-NOT: fptrunc double
 ; CHECK: ret void
+
+; The pin names the operations, which the tiers have no candidate for.
+
+; PINNED: Selecting k:P0=Site FP64(4) + FP32(6) at 1-6
+; PINNED: define internal void @preprocess_k_poseidon_body(
+; PINNED-COUNT-2: fptrunc double
+; PINNED-COUNT-6: fmul float
+; PINNED-NOT: float
+; PINNED: fpext float
+; PINNED: ret void
+
+; FP32 does not hold the third product of the chain, and the products on either
+; side of it are not worth their conversions.
+
+; BIG: site formats: 0 operation(s) in FP32
+; BIG: define internal void @preprocess_k_poseidon_body(
+; BIG-NOT: float
+; BIG: ret void
 
 ; TIERS-NOT: site formats
 ; TIERS: selected cost=-9.863281e-02
@@ -74,7 +97,7 @@ CanonicalHash = 12404ec751e08b0d
 	Operand[1] = [1.0, 2.0, 1.0]
 3
 	MinRes = 1.0
-	MaxRes = 2.0
+	MaxRes = L2
 	SumSens = 1.024
 	SumGrad = 1.024
 	SumAbsGrad = 1.024

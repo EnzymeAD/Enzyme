@@ -33,6 +33,9 @@ struct Subgraph;
 /// The significand bits of `f`.
 unsigned significandBits(NumberFormat f);
 
+/// Whether `f` holds the literal `C`.
+bool holdsLiteral(NumberFormat f, const llvm::ConstantFP &C);
+
 /// The second moment of a rounding to `f` relative to the value rounded,
 /// u^2 / 3 for its unit roundoff u, for a value whose profiled magnitudes lie
 /// in `f`'s normal range; 1 (the whole value) for one that leaves it.
@@ -82,6 +85,13 @@ public:
   ReadErrors(FPGraph &G, RelativeCostParts &parts) : G(G), parts(parts) {}
   OperandMoment of(llvm::Instruction *I, FPNode *node, unsigned i);
 
+  /// How many reads by `I` of one value of `V` add up in one result: 1 unless
+  /// `I` is in loops that `V` comes from outside of and that carry its result
+  /// round, and otherwise how often such a loop runs per entry, on average.
+  /// These reads share one rounding, so their second moments add up to that
+  /// many times the sum over the executions.
+  double repeats(llvm::Instruction *I, llvm::Value *V);
+
 private:
   llvm::LoopInfo &loops();
 
@@ -91,6 +101,10 @@ private:
   std::optional<llvm::LoopInfo> LI;
 };
 
+/// Whether the profile saw a magnitude of `value` past the largest one `f`
+/// holds.
+bool overflowsIn(NumberFormat f, const FPNode &value);
+
 /// Whether operand `i` of `I`, the value of `node`, is a divisor that converted
 /// to `f` can be zero where it is not: one the profile saw closer to zero than
 /// half of `f`'s exponent range allows. A larger problem than the profiled one
@@ -99,21 +113,14 @@ private:
 bool canVanish(const llvm::Instruction &I, unsigned i, NumberFormat f,
                const FPNode *node);
 
-/// The accuracy cost of `candidate` under -poseidon-error-sum=relative, the
-/// first-order second moment of the roundings of the program it makes: each
-/// operation rounds relative to its own result in the format the candidate
-/// computes it in, its written one if the candidate leaves it, weighted by the
-/// operation's summed (gradient x value)^2; each value it converts to a
-/// narrower format rounds relative to that value, charged at the operations
-/// that read it converted: by the reader's sum for a factor, by the bound
-/// SumSqGrad x max|term|^2 for a term, for a factor of an fma by the smaller of
-/// that bound and 2 (SumSqSens(fma) + the addend's moment), and +inf (not
-/// priced) for an operand of any other operation; the reads of one profiled
-/// value combine by Minkowski's inequality, or as the producer's sum when they
-/// are all its uses and that is smaller. Each rounding's cost goes to
-/// `perOutput`, split evenly over the outputs whose operand trees hold the
-/// operation it is charged at. With `WholeSite`, `candidate` has every change
-/// to the site, and is +inf if it converts a divisor that canVanish.
+/// The accuracy cost of `candidate` under -poseidon-error-sum=relative: the
+/// first-order second moment of the roundings of the program it makes. Every
+/// operation rounds its result in the format it is then computed in, and every
+/// value the candidate converts to a format that does not hold it is rounded
+/// where an operation reads it (ReadErrors). +inf if an operation that reads a
+/// converted value has no bound on what that does or, with `WholeSite`, for a
+/// `candidate` of every change to the site, if a converted divisor canVanish.
+/// `perOutput` receives the cost split over the outputs each operation feeds.
 llvm::Expected<double>
 relativeAccuracyCost(const PrecisionCandidate &candidate, const Subgraph &SG,
                      FPGraph &G, llvm::MapVector<FPNode *, double> &perOutput,

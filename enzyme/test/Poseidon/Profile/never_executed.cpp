@@ -74,6 +74,7 @@ int main(int argc, char **argv) {
 // NEVER-NOT: {{.}}
 // RAN: SiteId = {{[0-9]+}}
 // RAN: CanonicalHash = {{[0-9a-f]+}}
+// RAN: Entries = 1{{$}}
 // RAN-NOT: Executed
 // RAN: MinRes =
 // ORDER: {{^}}0{{$}}

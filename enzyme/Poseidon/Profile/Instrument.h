@@ -120,9 +120,10 @@ void recordProfileTableSize(LaunchManifest &L, llvm::Module &M);
 /// profiler. An error at a function whose probes it cannot serve.
 llvm::Expected<bool> linkDeviceProfiler(llvm::Module &M, bool profileGenerate);
 
-/// One block-geometry probe at the entry of every function carrying value
-/// probes, so launch geometry is recorded per function.
-void injectBlockDimProbes(llvm::Module &M, bool print);
+/// One probe at the entry of every function carrying value probes, so that how
+/// often it runs, and on a device its launch geometry, is recorded per
+/// function.
+void injectEntryProbes(llvm::Module &M, bool print);
 
 /// Host module: call the device profiler's initialization from the top of main;
 /// whether it placed the call.
@@ -139,7 +140,7 @@ bool defineProfileDirectory(const Options &O, llvm::Module &M);
 void predeclareInactiveProfilerProbes(llvm::Module &M);
 
 /// Instruments each of `sites` and makes the call that reaches it a derivative
-/// request, then places the block-geometry probes; whether a site was
+/// request, then places the entry probes; whether a site was
 /// instrumented, or the mistake that keeps a site from being profiled. Markers
 /// of one body share one instrumented clone.
 llvm::Expected<bool> profileSites(Session &S, llvm::Module &M,

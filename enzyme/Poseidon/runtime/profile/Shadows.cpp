@@ -329,8 +329,8 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           "shadow after it.",
           param[k], paramName[k][0] ? " ('" : "", paramName[k],
           paramName[k][0] ? "')" : "", fn, ptrs[k]);
-    at[k] = {ext.base, ext.bytes, ext.object, (uintptr_t)ptrs[k] - ext.base,
-             seeds ? seedWidth[k] : 0};
+    at[k] = {ext.base,     ext.bytes, ext.object, (uintptr_t)ptrs[k] - ext.base,
+             seedWidth[k], seeds};
   }
   Registry registry;
   Shadows::get().shadowsOf(at, (size_t)nptr, site, fn, nullptr, out);

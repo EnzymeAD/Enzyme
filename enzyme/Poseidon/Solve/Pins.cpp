@@ -251,7 +251,13 @@ Expected<SmallVector<SolutionStep>> parsePins(Session &S, SiteState &st) {
                                 "; it has " + Twine(unit->numCandidates()));
       pos = *found;
     } else {
-      Expected<size_t> named = findNamed(item, F, key, name, *unit);
+      Expected<std::optional<size_t>> described =
+          unit->describedCandidate(item.name);
+      if (!described)
+        return described.takeError();
+      Expected<size_t> named = *described
+                                   ? Expected<size_t>(**described)
+                                   : findNamed(item, F, key, name, *unit);
       if (!named)
         return named.takeError();
       pos = *named;

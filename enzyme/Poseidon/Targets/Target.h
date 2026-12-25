@@ -59,8 +59,9 @@ struct ProbeABI {
   llvm::StringRef LogGradient;
   /// The condition-number perturbation applied in a probe's augmented forward.
   llvm::StringRef PerturbF64, PerturbF32;
-  /// The launch geometry of the function owning the probes.
-  llvm::StringRef BlockDims;
+  /// (site name): what the function owning the probes calls as it starts; on a
+  /// device it records the launch geometry too.
+  llvm::StringRef Entry;
   /// A site's static profile header: published by the site's kernel on the
   /// device, registered by a constructor on the host.
   llvm::StringRef PublishStatic, RegisterStatic;

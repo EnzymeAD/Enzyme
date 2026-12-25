@@ -107,13 +107,6 @@ private:
 
 } // namespace
 
-static bool exactInFP32(const ConstantFP &C) {
-  APFloat V = C.getValueAPF();
-  bool Inexact = false;
-  V.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &Inexact);
-  return !Inexact;
-}
-
 Expected<SiteFormats>
 SiteFormats::of(Session &S, SiteState &Site,
                 function_ref<double(const BasicBlock *)> RunsOf) {
@@ -145,6 +138,7 @@ SiteFormats::of(Session &S, SiteState &Site,
         return Wide.takeError();
       const double Runs = N->executions;
       Item Op{N, *Wide * Runs, 0.0, roundingCost(NumberFormat::FP32, *N)};
+      Op.Fixed = overflowsIn(NumberFormat::FP32, *N);
       if (Expected<double> Narrow = instructionCostIn(CM, I, "float"))
         Op.Narrow = *Narrow * Runs;
       else {
@@ -199,9 +193,11 @@ SiteFormats::of(Session &S, SiteState &Site,
     const OperandMoment Read = Reads.of(I, N, U.getOperandNo());
     if (!Read.moment)
       return Inf;
-    return Src ? roundingCost(NumberFormat::FP32, *Src, *Read.moment,
-                              Read.sqGrad, Read.subnormal)
-               : relativeRoundingMoment(NumberFormat::FP32, *N) * *Read.moment;
+    return Reads.repeats(I, U) *
+           (Src ? roundingCost(NumberFormat::FP32, *Src, *Read.moment,
+                               Read.sqGrad, Read.subnormal)
+                : relativeRoundingMoment(NumberFormat::FP32, *N) *
+                      *Read.moment);
   };
 
   // The PHIs, selects and local arrays that give a divisor which can vanish.
@@ -236,6 +232,8 @@ SiteFormats::of(Session &S, SiteState &Site,
   // Whether the item of `U`, `To`, cannot take the value of node `Src` in FP32
   // from FP64.
   auto keepsFormat = [&](const Use &U, int To, const FPNode *Src) {
+    if (Src && overflowsIn(NumberFormat::FP32, *Src))
+      return true;
     const auto *I = cast<Instruction>(U.getUser());
     if (G.Items[To].Op)
       return canVanish(*I, U.getOperandNo(), NumberFormat::FP32, Src);
@@ -297,7 +295,8 @@ SiteFormats::of(Session &S, SiteState &Site,
   for (Item &Op : G.Items)
     if (Op.Op)
       for (const Use &U : cast<Instruction>(Op.Op->value)->operands())
-        if (auto *C = dyn_cast<ConstantFP>(U); C && !exactInFP32(*C))
+        if (auto *C = dyn_cast<ConstantFP>(U);
+            C && !holdsLiteral(NumberFormat::FP32, *C))
           Op.Error += readError(U, nullptr);
   for (Item &Op : G.Items)
     Op.Fixed |= !std::isfinite(Op.Error);

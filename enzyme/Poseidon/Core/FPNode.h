@@ -282,6 +282,9 @@ struct Subgraph {
       : inputs(inputs), outputs(outputs), operations(operations) {}
 };
 
+/// How often the profiled run entered each block of a site.
+using BlockRuns = llvm::DenseMap<const llvm::BasicBlock *, double>;
+
 /// The expression graph of one site: the function it is built over, a node
 /// per value (the subgraphs' inputs and operations), and the value each symbol
 /// of a Herbie expression names. The graph owns every node created through it,
@@ -290,6 +293,8 @@ class FPGraph {
 public:
   /// The site's function.
   llvm::Function *F = nullptr;
+  /// How often the profiled run entered each block of F as written.
+  BlockRuns blockRuns;
   /// The node of each value of the subgraphs, and of a materialized rewrite's
   /// new output.
   llvm::DenseMap<llvm::Value *, FPNode *> valueToNodeMap;

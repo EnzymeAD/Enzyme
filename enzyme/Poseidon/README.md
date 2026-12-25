@@ -116,6 +116,8 @@ outputs differ in scale can have each weighed on its own: run the program once
 more per output, with `POSEIDON_PROFILE_OUTPUT=0`, `1` and so on. Each run
 writes its profiles into `output<n>` in the profile directory, and profile use
 reads the ones it finds there. `Outputs` in a site's profile is their number.
+All of these runs must take the same input, and each output must be in an
+allocation of its own; a run or a compile stops where that is not so.
 
 ### 4. Optimize
 

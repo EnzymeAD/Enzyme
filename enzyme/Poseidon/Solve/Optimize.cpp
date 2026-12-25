@@ -380,7 +380,7 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   else
     from.trafficCost = trafficCost(*from.streamPrices, profile.header.traffic);
 
-  from.blockRuns = blockRuns(F, profile);
+  st.blockRuns = blockRuns(F, profile);
   SmallVector<Subgraph, 0> lone = buildSubgraphs(O, profile.map, st);
 
   if (Error E = attachProfile(O, profile.map, st.errorSum, st, st.subgraphs))
@@ -499,6 +499,7 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
     for (const Technique *T : techniques())
       T->siteApplied(S, At);
 
+  forgetUnexecuted(F);
   // The emitted site is cleaned up without the target, which versions a loop
   // on a loop-invariant condition: that keeps a comparison of an operand left
   // in FP64 out of the loop of a rewrite to FP32, where the target's pipeline

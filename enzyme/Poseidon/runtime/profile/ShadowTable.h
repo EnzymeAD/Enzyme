@@ -48,14 +48,15 @@ public:
 
   // A pointer of a call: the object [base, base + bytes) it points into, base 0
   // for a null pointer, a number no other object of the run has, its offset
-  // there, and the element size of the output the call writes through it, 0 for
-  // none.
+  // there, the element size of the output the call writes through it, 0 for
+  // none, and whether the run seeds that output.
   struct Pointer {
     uintptr_t base = 0;
     size_t bytes = 0;
     uint64_t object = 0;
     size_t offset = 0;
     int seedWidth = 0;
+    bool seeds = false;
   };
 
   // Writes to `out` the shadow of each of the `n` pointers `ptrs` of one call
@@ -64,17 +65,26 @@ public:
   void shadowsOf(const Pointer *ptrs, size_t n, int site, const char *siteName,
                  void *stream, void **out) {
     for (size_t k = 0; k < n; ++k)
+      for (size_t j = 0; j < n; ++j)
+        if (ptrs[k].seeds && ptrs[j].seedWidth && !ptrs[j].seeds &&
+            ptrs[k].base == ptrs[j].base)
+          profileFail("%s writes two of its outputs into the allocation at %p, "
+                      "whose one shadow cannot be seeded for the one that "
+                      "POSEIDON_PROFILE_OUTPUT names alone. Allocate the two "
+                      "outputs separately.",
+                      siteName, (void *)ptrs[k].base);
+    for (size_t k = 0; k < n; ++k)
       out[k] = ptrs[k].base
                    ? shadowOf(ptrs[k], site, siteName, stream) + ptrs[k].offset
                    : nullptr;
   }
 
 private:
-  // The shadow of the object `at` points into. When `site` writes through `at`,
-  // the shadow carries the seed for that site once: a site's reverse pass runs
-  // right after it, in program order, so the first site that writes a buffer
-  // consumes its adjoint and leaves zero behind for the sites that write it
-  // later.
+  // The shadow of the object `at` points into. When `site` writes an output the
+  // run seeds through `at`, the shadow carries the seed for that site once: a
+  // site's reverse pass runs right after it, in program order, so the first
+  // site that writes a buffer consumes its adjoint and leaves zero behind for
+  // the sites that write it later.
   char *shadowOf(const Pointer &at, int site, const char *siteName,
                  void *stream) {
     Shadow &sb = shadowAt(at.base);
@@ -86,7 +96,7 @@ private:
       sb.width = 0;
       sb.seeded.size = 0;
     }
-    if (!at.seedWidth)
+    if (!at.seeds)
       return (char *)sb.p;
     if (sb.width && sb.width != at.seedWidth)
       profileFail("%s writes the allocation at %p as %d-byte elements, and it "

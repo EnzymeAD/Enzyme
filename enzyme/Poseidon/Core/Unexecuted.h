@@ -25,7 +25,7 @@ using BlockSet = llvm::SmallPtrSet<const llvm::BasicBlock *, 16>;
 /// profile-guided optimization does: its passes then keep that code, which
 /// stays as written, off the paths the run took. `Never` holds the blocks known
 /// not to have run, `Ran` those known to have; the others follow from the
-/// branches.
+/// branches. unexecutedBlocks finds the blocks until forgetUnexecuted.
 void markUnexecuted(llvm::Function &F, BlockSet Never, const BlockSet &Ran,
                     uint64_t Runs);
 
@@ -34,8 +34,11 @@ void markUnexecuted(llvm::Function &F, BlockSet Never, const BlockSet &Ran,
 /// and inlining does not hand it on.
 void shareEntryCount(llvm::Function &F);
 
-/// The blocks of `F` that only branches of weight 0 lead to.
+/// The blocks of `F` that markUnexecuted found never to have run.
 BlockSet unexecutedBlocks(const llvm::Function &F);
+
+/// Removes from `F` what unexecutedBlocks reads.
+void forgetUnexecuted(llvm::Function &F);
 
 } // namespace poseidon
 #endif // POSEIDON_CORE_UNEXECUTED_H

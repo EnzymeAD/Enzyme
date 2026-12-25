@@ -140,7 +140,7 @@
 ; RUN: FileCheck --check-prefix=UXIR %s < %t/loose.ll
 
 ; LOOSE: remark: matrix.c:1:0: Poseidon left 2 floating-point operation(s) as written that the profiling run never executed (matrix.c:9); profile an input that runs them{{$}}
-; LOOSE: [poseidon] preprocess_tester: tau=1.000000e-04 S=3.818938e+03 A0=2.850360e-11 selected cost=-4.375000e-01 accCost=2.794345e-02 rel=7.317073e-06
+; LOOSE: [poseidon] preprocess_tester: tau=1.000000e-04 S=3.818938e+03 A0=2.850360e-11 selected cost=-5.625000e-01 accCost=2.794345e-02 rel=7.317073e-06
 ; LOOSE-NEXT: [poseidon] preprocess_tester: memory traffic not priced, the cost model has no stream rows; the arithmetic decides
 ; LOOSE-NEXT: remark: <unknown>:0:0: Poseidon runs all 4 operations in float; modelled error 7.5e-15 -> 7.3e-06, cost 1 -> 0.5625 (-44%) [P0_0]
 ; LOOSE: [poseidon] pin: tester:P0=All FP64(0%) + FP32(100%)
@@ -168,6 +168,69 @@
 ; UXIR-NEXT: [[ZD]] = fpext float [[Z]] to double
 ; UXIR-DAG: [[ENTRY]] = !{!"function_entry_count", i64 64}
 ; UXIR-DAG: [[NEVER]] = !{!"branch_weights", i32 1, i32 0}
+
+; The profiling run ended in the call, so that what follows it never ran in a
+; block that did, which stays on the path the run took.
+; RUN: %opt %t/ends.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%t/prof \
+; RUN:   -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv \
+; RUN:   -poseidon-tau=1e-4 -pass-remarks-missed=poseidon -poseidon-cache=%t/ends -S -o - 2>&1 | FileCheck --check-prefix=ENDS --implicit-check-not='!prof' %s
+
+; ENDS: Poseidon left 1 floating-point operation(s) as written that the profiling run never executed
+; ENDS-LABEL: define void @preprocess_ending(
+; ENDS: fmul float
+; ENDS: call void @leave()
+; ENDS: fmul double %x, 3.000000e+00
+
+;--- prof/ending.fpprofile
+CanonicalHash = 8ef7a656db4b1066
+0
+	MinRes = 1.0
+	MaxRes = 2.0
+	SumSens = 64.0
+	SumGrad = 64.0
+	SumAbsGrad = 64.0
+	Exec = 64
+	NumOperands = 2
+	Operand[0] = [1.0, 2.0, 1.0]
+	Operand[1] = [1.0, 2.0, 1.0]
+1
+	MinRes = 1.0
+	MaxRes = 2.0
+	SumSens = 64.0
+	SumGrad = 64.0
+	SumAbsGrad = 64.0
+	Exec = 64
+	NumOperands = 2
+	Operand[0] = [1.0, 2.0, 1.0]
+	Operand[1] = [1.0, 2.0, 1.0]
+
+;--- ends.ll
+define void @ending(double %x, double %y, ptr %o, i1 %c) #0 {
+entry:
+  br i1 %c, label %last, label %exit
+
+last:
+  %m = fmul double %x, %y
+  %m2 = fmul double %m, %x
+  store double %m2, ptr %o, align 8
+  call void @leave()
+  %n = fmul double %x, 3.0
+  store double %n, ptr %o, align 8
+  br label %exit
+
+exit:
+  ret void
+}
+
+define void @site(double %x, double %y, ptr %o, ptr %do, i1 %c) #0 {
+entry:
+  tail call void (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @ending, double %x, double %y, metadata !"enzyme_dup", ptr %o, ptr %do, i1 %c)
+  ret void
+}
+
+declare void @leave()
+declare void @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- chain.ll
 define void @tester(double %x, double %y, ptr %o1, ptr %o2) #0 {

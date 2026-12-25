@@ -154,7 +154,7 @@ const ProbeABI &hostProbes() {
   static const ProbeABI P{
       "__poseidon_log_value",   "__poseidon_log_grad",
       "__poseidon_perturb",     "__poseidon_perturbf",
-      /*BlockDims=*/"",
+      "__poseidon_log_entry",
       /*PublishStatic=*/"",     "__poseidon_register_static",
       "__poseidon_seeds_output"};
   return P;

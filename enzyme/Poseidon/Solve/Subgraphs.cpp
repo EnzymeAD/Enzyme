@@ -247,15 +247,15 @@ buildSubgraphs(const Options &O, const ProfileMap &profileMap, SiteState &st) {
   if (!unexecuted.empty()) {
     reportUnexecuted(F, unexecuted);
     BlockSet never, ran;
-    uint64_t runs = 1;
-    for (const Instruction *I : unexecuted)
-      never.insert(I->getParent());
     for (const Instruction &I : instructions(F))
-      if (isOptimizable(I) && slotOf(&I) && executed(I, profileMap)) {
+      if (isOptimizable(I) && slotOf(&I) && executed(I, profileMap))
         ran.insert(I.getParent());
-        runs = std::max<uint64_t>(runs, profileMap.at(*slotOf(&I)).exec);
-      }
-    markUnexecuted(F, std::move(never), ran, runs);
+    // A call that does not return can leave the end of a block that ran.
+    for (const Instruction *I : unexecuted)
+      if (!ran.contains(I->getParent()))
+        never.insert(I->getParent());
+    markUnexecuted(F, std::move(never), ran,
+                   (uint64_t)st.blockRuns.lookup(&F.getEntryBlock()));
   }
 
   if (O.Diagnostics.Print) {

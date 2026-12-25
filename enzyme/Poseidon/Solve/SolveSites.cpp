@@ -655,22 +655,35 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
   std::vector<SitePricer> pricers;
   for (SiteState *st : sites)
     pricers.emplace_back(S, *st);
+  auto sumsDecide = [&](const SiteState &st, const Twine &why) {
+    if (print)
+      llvm::errs() << "[poseidon] " << st.F->getName()
+                   << ": strategies not priced over the whole site, since "
+                   << why << "; the solver's sums decide\n";
+    return std::optional<CostMap>();
+  };
+  double profiled = 0.0, whole = 0.0;
+  for (auto [k, st] : enumerate(sites)) {
+    if (contenders.empty())
+      break;
+    Expected<double> cost = pricers[k].costAsWritten();
+    if (!cost)
+      return sumsDecide(*st, toString(cost.takeError()));
+    profiled += st->profiledCost;
+    whole += *cost;
+  }
+  // The frontier counts in shares of the profiled operations' cost, which
+  // leaves out conversions and what the clean-up removes or duplicates.
+  const double unit = whole > 0.0 ? profiled / whole : 1.0;
   for (Contender &C : contenders)
     for (auto [k, st] : enumerate(sites)) {
       Expected<std::optional<double>> delta =
           pricers[k].costDelta(stepsOf(C.steps, *st));
-      if (delta && *delta && scale.toDPCost(C.whole + **delta)) {
-        C.whole += **delta;
-        continue;
-      }
-      std::string why = "a step of a strategy is priced against others";
       if (!delta)
-        why = toString(delta.takeError());
-      if (print)
-        llvm::errs() << "[poseidon] " << st->F->getName()
-                     << ": strategies not priced over the whole site, since "
-                     << why << "; the solver's sums decide\n";
-      return std::optional<CostMap>();
+        return sumsDecide(*st, toString(delta.takeError()));
+      if (!*delta || !scale.toDPCost(C.whole + unit * **delta))
+        return sumsDecide(*st, "a step of a strategy is priced against others");
+      C.whole += unit * **delta;
     }
 
   for (const Contender &C : contenders)
@@ -895,7 +908,7 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   if (tau > 0.0 && O.Solver.TauCheapest && O.Solver.WholeSitePrices) {
     SmallVector<SmallVector<SolutionStep>> proposed;
     if (sites.size() == 1) {
-      const BlockRuns &runs = sites.front()->get<SolvedFrom>().blockRuns;
+      const BlockRuns &runs = sites.front()->blockRuns;
       for (const Technique *T : techniques())
         if (Error E = T->proposeStrategies(
                 S, *sites.front(),

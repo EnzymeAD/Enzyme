@@ -484,16 +484,30 @@ bool foldDeviceSiteCallees(Function &F, const Twine &name) {
   const bool changed = inlineCallsWhile(F, [&](CallBase &CB) {
                          return foldsIntoSite(T, CB);
                        }) != 0;
-  // A recursive callee is still called after the bounded rounds; what it
+  // A recursive callee is still called from its inlined body; what that call
   // computes is outside the site.
+  SmallPtrSet<const Function *, 4> named;
   for (Instruction &I : instructions(F))
-    if (auto *CB = dyn_cast<CallBase>(&I); CB && foldsIntoSite(T, *CB))
+    if (auto *CB = dyn_cast<CallBase>(&I);
+        CB && foldsIntoSite(T, *CB) &&
+        named.insert(CB->getCalledFunction()).second)
       diagnose(*CB,
                name + " calls " + displayName(*CB->getCalledFunction()) +
                    ", which the pass cannot fold into the site; the "
                    "floating-point work it does is neither profiled nor "
                    "rewritten",
                DS_Warning);
+  return changed;
+}
+
+bool foldDeviceMarkerCallees(const Options &O, Module &M) {
+  if (!Target::of(M).isDevice())
+    return false;
+  bool changed = false;
+  SmallPtrSet<Function *, 4> folded;
+  for (Site &site : collectSites(O, M, {Site::Form::Marker}))
+    if (site.fn && !site.fn->isDeclaration() && folded.insert(site.fn).second)
+      changed |= foldDeviceSiteCallees(*site.fn, displayName(*site.fn));
   return changed;
 }
 

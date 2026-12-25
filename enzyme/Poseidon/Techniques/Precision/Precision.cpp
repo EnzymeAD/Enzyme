@@ -27,6 +27,7 @@
 #include "Profile/ProfileReader.h"
 #include "RelativeError.h"
 #include "SiteFormats.h"
+#include "Sites/Canonicalize.h"
 #include "Solve/Explain.h"
 #include "Support/Diagnostics.h"
 #include "Support/Parallel.h"
@@ -41,6 +42,7 @@
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/IR/Dominators.h"
@@ -178,7 +180,10 @@ static void changePrecision(Instruction *I, FormatChange &change,
       return Builder.CreateFPCast(operand, newType, "poseidon.const.fpcast");
     assert((isa<Argument>(operand) || isa<Instruction>(operand)) &&
            "an operand is a constant, an argument or an instruction");
-    return Builder.CreateFPCast(operand, newType, "poseidon.fpcast");
+    Value *converted =
+        Builder.CreateFPCast(operand, newType, "poseidon.fpcast");
+    markOperandConversion(converted);
+    return converted;
   };
 
   if (isa<UnaryOperator, BinaryOperator>(I)) {
@@ -345,31 +350,6 @@ void PrecisionCandidate::apply(const Options &O, Subgraph &subgraph,
   }
 }
 
-// The FP32 value V extends, if V is such an extension.
-static Value *floatExtSource(Value *V) {
-  if (auto *FE = dyn_cast<FPExtInst>(V))
-    if (FE->getOperand(0)->getType()->isFloatTy())
-      return FE->getOperand(0);
-  return nullptr;
-}
-
-// V as a float constant, if it is one exactly.
-static Constant *floatConstant(Value *V) {
-  if (isa<PoisonValue>(V))
-    return PoisonValue::get(Type::getFloatTy(V->getContext()));
-  if (isa<UndefValue>(V))
-    return UndefValue::get(Type::getFloatTy(V->getContext()));
-  auto *CFP = dyn_cast<ConstantFP>(V);
-  if (!CFP || !CFP->getType()->isDoubleTy())
-    return nullptr;
-  APFloat v = CFP->getValueAPF();
-  bool losesInfo = false;
-  v.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &losesInfo);
-  if (losesInfo)
-    return nullptr;
-  return ConstantFP::get(V->getContext(), v);
-}
-
 // The FP64 PHIs of F, in order, that the largest such set closes over: every
 // incoming is a member, a float extension or a float constant.
 static SmallVector<PHINode *, 16> demotablePhis(Function &F) {
@@ -388,8 +368,8 @@ static SmallVector<PHINode *, 16> demotablePhis(Function &F) {
       if (!demotable.count(P))
         continue;
       if (all_of(P->incoming_values(), [&](Value *IV) {
-            return demotable.count(IV) || floatExtSource(IV) ||
-                   floatConstant(IV);
+            return demotable.count(IV) || extendedFP32(IV) ||
+                   constantInFP32(IV);
           }))
         continue;
       demotable.erase(P);
@@ -425,9 +405,9 @@ static bool demoteFPCastPHIs(Function &F) {
       if (auto *IVP = dyn_cast<PHINode>(IV))
         fv = floatPhiOf.lookup(IVP);
       if (!fv)
-        fv = floatExtSource(IV);
+        fv = extendedFP32(IV);
       if (!fv)
-        fv = floatConstant(IV);
+        fv = constantInFP32(IV);
       assert(fv && "demoteFPCastPHIs: non-leaf incoming survived closure");
       NP->addIncoming(fv, P->getIncomingBlock(i));
     }
@@ -491,6 +471,52 @@ scoreCandidate(const PrecisionCandidate &candidate, ArrayRef<FPNode *> outputs,
   return out;
 }
 
+// Sets the accuracy cost of `candidate`, one of PU's, from `errors`, which
+// scoreCandidate found at `outputs`. Returns why it cannot be used, empty if it
+// can.
+static Expected<std::string> takeErrors(const Options &O, PrecisionUnit &PU,
+                                        FPGraph &G, ArrayRef<FPNode *> outputs,
+                                        const CandidateErrors &errors,
+                                        PrecisionCandidate &candidate) {
+  if (errors.nonFinite)
+    return "the accuracy model found that it returns a non-finite value at a "
+           "sampled input where the exact result is finite";
+  candidate.accuracyCost = 0.0;
+  if (PU.subgraph->errorSum == ErrorSum::Relative) {
+    RelativeCostParts parts;
+    Expected<double> cost = relativeAccuracyCost(
+        candidate, *PU.subgraph, G, candidate.perOutputAccCost, parts);
+    if (!cost)
+      return cost.takeError();
+    if (std::isinf(*cost))
+      return "-poseidon-error-sum=relative has no bound on how an operation it "
+             "lowers amplifies the rounding of an unprofiled operand it "
+             "converts";
+    candidate.accuracyCost = *cost;
+    if (O.Diagnostics.Print)
+      llvm::errs() << "[poseidon] relative accuracy cost of '" << candidate.desc
+                   << "': own " << format("%e", parts.own) << ", first order "
+                   << format("%e", parts.firstOrder) << ", range bound "
+                   << format("%e", parts.bound) << "; fma addends: own "
+                   << parts.addendOwn << ", carried " << parts.addendCarried
+                   << ", zero " << parts.addendZero << ", range "
+                   << parts.addendRange << "; as written "
+                   << format("%e", parts.asWritten) << "\n";
+    return "";
+  }
+  const ErrorMoment moment = PU.subgraph->moment();
+  for (FPNode *node : outputs) {
+    const CandidateErrors::Mean &mean = errors.at.at(node);
+    assert(mean.count != 0 && "No valid sample found for candidate subgraph");
+    candidate.perOutputAccCost[node] =
+        mean.sum / mean.count * accuracyWeight(*node, moment);
+    candidate.accuracyCost += candidate.perOutputAccCost[node];
+  }
+  assert(!std::isnan(candidate.accuracyCost) &&
+         "a kept candidate has an accuracy cost");
+  return "";
+}
+
 // Sets the accuracy cost of PU and of each candidate, the mean error at the
 // outputs over the subgraph's samples weighted by the outputs' accuracy
 // weights, both in the subgraph's moment, and drops the candidates that cannot
@@ -543,51 +569,14 @@ static Error priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
 
   SmallVector<PrecisionCandidate, 4> kept;
   for (auto [candidate, errors] : zip(PU.candidates, scored)) {
-    if (errors.nonFinite) {
-      PU.dropped.push_back({candidate.desc,
-                            "the accuracy model found that it returns a "
-                            "non-finite value at a sampled input where the "
-                            "exact result is finite"});
-      continue;
-    }
-    candidate.accuracyCost = 0.0;
-    if (PU.subgraph->errorSum == ErrorSum::Relative) {
-      RelativeCostParts parts;
-      Expected<double> cost = relativeAccuracyCost(
-          candidate, *PU.subgraph, G, candidate.perOutputAccCost, parts);
-      if (!cost)
-        return cost.takeError();
-      if (std::isinf(*cost)) {
-        PU.dropped.push_back(
-            {candidate.desc,
-             "-poseidon-error-sum=relative has no bound on how an operation "
-             "it lowers amplifies the rounding of an unprofiled operand it "
-             "converts"});
-        continue;
-      }
-      candidate.accuracyCost = *cost;
-      if (O.Diagnostics.Print)
-        llvm::errs() << "[poseidon] relative accuracy cost of '"
-                     << candidate.desc << "': own " << format("%e", parts.own)
-                     << ", first order " << format("%e", parts.firstOrder)
-                     << ", range bound " << format("%e", parts.bound)
-                     << "; fma addends: own " << parts.addendOwn << ", carried "
-                     << parts.addendCarried << ", zero " << parts.addendZero
-                     << ", range " << parts.addendRange << "; as written "
-                     << format("%e", parts.asWritten) << "\n";
+    Expected<std::string> why =
+        takeErrors(O, PU, G, outputs, errors, candidate);
+    if (!why)
+      return why.takeError();
+    if (why->empty())
       kept.push_back(std::move(candidate));
-      continue;
-    }
-    for (FPNode *node : outputs) {
-      const CandidateErrors::Mean &mean = errors.at[node];
-      assert(mean.count != 0 && "No valid sample found for candidate subgraph");
-      candidate.perOutputAccCost[node] =
-          mean.sum / mean.count * accuracyWeight(*node, moment);
-      candidate.accuracyCost += candidate.perOutputAccCost[node];
-    }
-    assert(!std::isnan(candidate.accuracyCost) &&
-           "a kept candidate has an accuracy cost");
-    kept.push_back(std::move(candidate));
+    else
+      PU.dropped.push_back({candidate.desc, std::move(*why)});
   }
   PU.candidates = std::move(kept);
   return Error::success();
@@ -1869,24 +1858,32 @@ Error PrecisionUnit::materialize(size_t i, SiteImage &At) {
   return Error::success();
 }
 
+Expected<std::string> PrecisionUnit::priceCost(PrecisionCandidate &c) {
+  Expected<double> cost = priceCandidate(session(), *subgraph, frequencies, c);
+  if (cost) {
+    c.compCost = *cost;
+    return "";
+  }
+  Error E = cost.takeError();
+  if (E.isA<UserError>())
+    return std::move(E);
+  return "its cost cannot be computed: " + toString(std::move(E));
+}
+
 Error PrecisionUnit::price() {
   SmallVector<PrecisionCandidate, 8> priced;
   std::string firstWhy;
   for (PrecisionCandidate &c : candidates) {
-    Expected<double> cost =
-        priceCandidate(session(), *subgraph, frequencies, c);
-    if (cost) {
-      c.compCost = *cost;
+    Expected<std::string> why = priceCost(c);
+    if (!why)
+      return why.takeError();
+    if (why->empty()) {
       priced.push_back(std::move(c));
       continue;
     }
-    Error E = cost.takeError();
-    if (E.isA<UserError>())
-      return E;
-    std::string why = "its cost cannot be computed: " + toString(std::move(E));
     if (firstWhy.empty())
-      firstWhy = why;
-    dropped.push_back({c.desc, std::move(why)});
+      firstWhy = *why;
+    dropped.push_back({c.desc, std::move(*why)});
   }
   if (!firstWhy.empty() && session().Opts.Diagnostics.Print)
     llvm::errs() << "[poseidon] "
@@ -1899,9 +1896,58 @@ Error PrecisionUnit::price() {
   return priceAccuracy(session().Opts, *this, graph());
 }
 
-Expected<size_t> PrecisionUnit::withNarrow(const SetVector<FPLLValue *> &narrow,
-                                           double errorScale) {
-  size_t ordinal = 0;
+Expected<std::string> PrecisionUnit::priceAlone(PrecisionCandidate &cand) {
+  Expected<std::string> why = priceCost(cand);
+  if (!why || !why->empty())
+    return why;
+  const Options &O = session().Opts;
+  FPGraph &G = graph();
+  SubgraphSamples &samples = samplesOf(O, *subgraph, G);
+  Expected<ArrayRef<SubgraphSamples::Point>> points = samples.points();
+  if (!points)
+    return "its subgraph cannot be priced: " + toString(points.takeError());
+  SmallVector<FPNode *, 4> outputs;
+  SmallVector<const SubgraphSamples::Reference *, 4> refs;
+  for (Instruction *output : subgraph->outputs) {
+    outputs.push_back(G.valueToNodeMap.lookup(output));
+    refs.push_back(&samples.reference(outputs.back()));
+  }
+  why = takeErrors(
+      O, *this, G, outputs,
+      scoreCandidate(cand, outputs, refs, *points, subgraph->moment()), cand);
+  cand.accuracyCost *= site().scaleFactor;
+  for (auto &[node, part] : cand.perOutputAccCost)
+    part *= site().scaleFactor;
+  return why;
+}
+
+// The name of the candidate of `subgraph` that has `narrow` in FP32, which ends
+// in their slots: "Site FP64(4) + FP32(6) at 0-4+7".
+static std::string nameOfSplit(const Subgraph &subgraph,
+                               const SetVector<FPLLValue *> &narrow) {
+  SmallVector<size_t> slots;
+  for (const FPLLValue *node : narrow)
+    slots.push_back(*slotOf(cast<Instruction>(node->value)));
+  llvm::sort(slots);
+  std::string name;
+  raw_string_ostream OS(name);
+  OS << "Site FP64(" << subgraph.operations.size() - narrow.size()
+     << ") + FP32(" << narrow.size() << ") at ";
+  ListSeparator plus("+");
+  for (size_t i = 0, next; i < slots.size(); i = next) {
+    for (next = i + 1;
+         next < slots.size() && slots[next] == slots[next - 1] + 1;)
+      ++next;
+    OS << plus << slots[i];
+    if (next - i > 1)
+      OS << '-' << slots[next - 1];
+  }
+  return name;
+}
+
+Expected<std::optional<size_t>>
+PrecisionUnit::withNarrow(const SetVector<FPLLValue *> &narrow) {
+  size_t ordinal = 0, at = candidates.size();
   for (size_t i = 0; i < candidates.size(); ++i) {
     const PrecisionCandidate &c = candidates[i];
     ordinal = std::max(ordinal, c.ordinal + 1);
@@ -1911,29 +1957,56 @@ Expected<size_t> PrecisionUnit::withNarrow(const SetVector<FPLLValue *> &narrow,
         all_of(narrow, [&](FPLLValue *node) {
           return c.changes.front().nodes.contains(node);
         }))
-      return i;
+      at = i;
   }
-  PrecisionCandidate cand(
-      {FormatChange(narrow, NumberFormat::FP64, NumberFormat::FP32)},
-      ("Site FP64(" + Twine(subgraph->operations.size() - narrow.size()) +
-       ") + FP32(" + Twine(narrow.size()) + ") #" + Twine(ordinal))
-          .str());
-  cand.ordinal = ordinal;
-  Expected<double> cost =
-      priceCandidate(session(), *subgraph, frequencies, cand);
-  if (!cost)
-    return cost.takeError();
-  cand.compCost = *cost;
-  RelativeCostParts parts;
-  Expected<double> error = relativeAccuracyCost(cand, *subgraph, graph(),
-                                                cand.perOutputAccCost, parts);
-  if (!error)
-    return error.takeError();
-  cand.accuracyCost = *error * errorScale;
-  for (auto &[node, part] : cand.perOutputAccCost)
-    part *= errorScale;
-  candidates.push_back(std::move(cand));
-  return candidates.size() - 1;
+  const bool listed = at < candidates.size();
+  if (listed && candidates[at].compCost)
+    return at;
+  // The candidates listed beside a solution read back from the cache are not
+  // priced, those pricing dropped among them.
+  PrecisionCandidate cand =
+      listed ? candidates[at]
+             : PrecisionCandidate({FormatChange(narrow, NumberFormat::FP64,
+                                                NumberFormat::FP32)},
+                                  nameOfSplit(*subgraph, narrow));
+  if (!listed)
+    cand.ordinal = ordinal;
+  if (is_contained(make_first_range(dropped), cand.desc))
+    return std::nullopt;
+  Expected<std::string> why = priceAlone(cand);
+  if (!why)
+    return why.takeError();
+  if (!why->empty()) {
+    dropped.push_back({cand.desc, std::move(*why)});
+    return std::nullopt;
+  }
+  if (listed)
+    candidates[at] = std::move(cand);
+  else
+    candidates.push_back(std::move(cand));
+  return at;
+}
+
+Expected<std::optional<size_t>>
+PrecisionUnit::describedCandidate(StringRef name) {
+  DenseSet<size_t> slots;
+  for (StringRef range : split(name.split(" at ").second, '+')) {
+    auto [from, to] = range.split('-');
+    size_t first, last;
+    if (from.getAsInteger(10, first) ||
+        (to.empty() ? from : to).getAsInteger(10, last) ||
+        last - first >= subgraph->operations.size())
+      return std::nullopt;
+    for (size_t slot = first; slot <= last; ++slot)
+      slots.insert(slot);
+  }
+  SetVector<FPLLValue *> narrow;
+  for (Instruction *I : subgraph->operations)
+    if (slots.contains(*slotOf(I)))
+      narrow.insert(cast<FPLLValue>(graph().valueToNodeMap.lookup(I)));
+  if (nameOfSplit(*subgraph, narrow) != name)
+    return std::nullopt;
+  return withNarrow(narrow);
 }
 
 void PrecisionUnit::scaleErrors(double factor) {
@@ -2087,10 +2160,12 @@ public:
       (*fits ? under : over) = std::move(mid);
     }
 
-    const size_t first =
-        found.size() - std::min(found.size(), kProposedSiteCuts);
-    for (const SiteFormats::Assignment &A : drop_begin(found, first)) {
+    size_t proposed = 0;
+    for (const SiteFormats::Assignment &A : reverse(found)) {
+      if (proposed == kProposedSiteCuts)
+        break;
       SmallVector<SolutionStep> steps;
+      const PrecisionUnit *refused = nullptr;
       for (PrecisionUnit &PU : PS.units) {
         SetVector<FPLLValue *> narrow;
         for (Instruction *I : PU.subgraph->operations)
@@ -2099,18 +2174,31 @@ public:
             narrow.insert(node);
         if (narrow.empty())
           continue;
-        Expected<size_t> i = PU.withNarrow(narrow, st.scaleFactor);
+        Expected<std::optional<size_t>> i = PU.withNarrow(narrow);
         if (!i)
           return i.takeError();
-        steps.push_back(SolutionStep(&PU, *i));
+        if (!*i) {
+          refused = &PU;
+          break;
+        }
+        steps.push_back(SolutionStep(&PU, **i));
       }
-      if (S.Opts.Diagnostics.Print)
+      if (S.Opts.Diagnostics.Print) {
         llvm::errs() << "[poseidon] site formats: " << A.Narrow.size()
                      << " operation(s) in FP32, cost " << A.Cost << ", error "
-                     << A.Error << '\n';
-      if (!steps.empty())
-        strategies.push_back(std::move(steps));
+                     << A.Error;
+        if (refused)
+          llvm::errs() << ", not proposed: P" << refused->indexInKind()
+                       << " drops its part";
+        llvm::errs() << '\n';
+      }
+      if (refused || steps.empty())
+        continue;
+      strategies.push_back(std::move(steps));
+      ++proposed;
     }
+    for (PrecisionUnit &PU : PS.units)
+      PU.subgraph->samples.reset();
     return Error::success();
   }
 

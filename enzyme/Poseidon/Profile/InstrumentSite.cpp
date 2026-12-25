@@ -75,6 +75,13 @@ struct InstrumentedSite {
   std::string profileName, header;
 };
 
+/// A body that markers name, and whether each of them lets a run seed any one
+/// output of it alone.
+struct MarkedBody {
+  InstrumentedSite site;
+  bool seedsApart = true;
+};
+
 } // namespace
 
 /// The id of the site whose profile is `profileName`. The runtimes tell the
@@ -136,11 +143,9 @@ static void keepCallsThatMayNotReturn(Function &clone) {
   }
 }
 
-static unsigned countOutputs(Function &clone);
-
 /// Canonicalize, slot-number and instrument a clone of the site body `F`
 /// exactly as profile use canonicalizes and slot-numbers it, with its memory
-/// traffic when `traffic` is set.
+/// traffic when `traffic` is set. publishHeader completes the site.
 static InstrumentedSite instrumentSite(Session &S, Function &F,
                                        bool traffic = false) {
   Function *clone = canonicalize(F);
@@ -168,16 +173,22 @@ static InstrumentedSite instrumentSite(Session &S, Function &F,
     raw_string_ostream os(site.header);
     os << kProfileKeySiteId << " = " << site.id << '\n' << techniqueHeader;
     os << kProfileKeyCanonicalHash << " = " << hash << '\n';
-    if (const unsigned outputs = countOutputs(*clone); outputs > 1)
-      os << kProfileKeyOutputs << " = " << outputs << '\n';
     if (traffic)
       os << instrumentTraffic(*clone, site.profileName);
   }
-  emitProfileStaticData(*clone, site.profileName, site.header);
   return site;
 }
 
-static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
+/// Completes the header of `site`, `outputs` of whose outputs a run can seed
+/// alone, and gives it to the profiles.
+static void publishHeader(InstrumentedSite &site, unsigned outputs) {
+  if (outputs > 1)
+    raw_string_ostream(site.header)
+        << kProfileKeyOutputs << " = " << outputs << '\n';
+  emitProfileStaticData(*site.clone, site.profileName, site.header);
+}
+
+static Expected<CallInst *> withShadows(CallInst *CI, MarkedBody &body,
                                         const MarkerArgs &marker, bool print);
 
 /// The reverse-mode request over `args`, whose first is the instrumented clone,
@@ -243,7 +254,7 @@ static CallBase *replaceByRequest(CallBase *CB, CallInst *request) {
 /// what puts the gradient record inside the reverse pass, so the host's AD
 /// needs no profiling mode of its own.
 static Expected<bool> profileMarker(Session &S, CallBase *CI,
-                                    DenseMap<Function *, Function *> &clones) {
+                                    MapVector<Function *, MarkedBody> &bodies) {
   Expected<Function *> target = markerTarget(CI);
   if (!target)
     return target.takeError();
@@ -254,15 +265,16 @@ static Expected<bool> profileMarker(Session &S, CallBase *CI,
 
   // Two annotations on the same body share one instrumented clone, so their
   // executions accumulate into one profile record.
-  Function *&clone = clones[F];
-  if (!clone) {
-    clone = instrumentSite(S, *F).clone;
-    if (!clone) {
+  MarkedBody &body = bodies[F];
+  if (!body.site.clone) {
+    body.site = instrumentSite(S, *F);
+    if (!body.site.clone) {
       diagnose(*CI, Twine("no profilable operation in ") + F->getName(),
                DS_Warning);
       return false;
     }
   }
+  Function *clone = body.site.clone;
   if (!marker->madeShadows.empty()) {
     auto *call = dyn_cast<CallInst>(CI);
     if (!call)
@@ -270,13 +282,15 @@ static Expected<bool> profileMarker(Session &S, CallBase *CI,
                                 " is reached through an invoke, so this call "
                                 "cannot be a Poseidon site");
     Expected<CallInst *> shadowed =
-        withShadows(call, *clone, *marker, S.Opts.Diagnostics.Print);
+        withShadows(call, body, *marker, S.Opts.Diagnostics.Print);
     if (!shadowed)
       return shadowed.takeError();
     CI = *shadowed;
     marker = parseMarker(CI, F);
     if (!marker)
       return marker.takeError();
+  } else {
+    body.seedsApart = false;
   }
 
   Module &M = *CI->getModule();
@@ -506,8 +520,8 @@ static void collectOutputFields(Function &clone,
 }
 
 /// How many outputs of the site instrumented as `clone` runs can seed one at a
-/// time: the pointers it writes floating-point values through. One if it
-/// returns such a value, which every run seeds.
+/// time: the pointers it writes floating-point values through, parameters
+/// first. One if it returns such a value, which every run seeds.
 static unsigned countOutputs(Function &clone) {
   if (clone.getReturnType()->isFPOrFPVectorTy())
     return 1;
@@ -741,7 +755,7 @@ static Expected<bool> profileKernel(Session &S, Function &K) {
     return outlined.takeError();
   CallInst *call = *outlined;
 
-  const InstrumentedSite site = instrumentSite(S, *body, /*traffic=*/true);
+  InstrumentedSite site = instrumentSite(S, *body, /*traffic=*/true);
   if (!site.clone) {
     diagnose(K, body->getSubprogram(),
              displayName(K) +
@@ -753,6 +767,7 @@ static Expected<bool> profileKernel(Session &S, Function &K) {
     return true;
   }
 
+  publishHeader(site, countOutputs(*site.clone));
   SmallVector<Shadowed, 8> shadowed = shadowedPointers(K, *site.clone);
   Function *P = createProfiledKernel(K, shadowed);
   emitProfiledBody(*P, K, *site.clone, shadowed);
@@ -985,7 +1000,7 @@ static bool profileHostBody(Session &S, Function &B) {
   LLVMContext &C = M.getContext();
   releaseHostBody(B);
   const std::string name = perCallSiteName(siteKeyOfBody(B));
-  const InstrumentedSite site = instrumentSite(S, B);
+  InstrumentedSite site = instrumentSite(S, B);
   if (!site.clone) {
     diagnose(B,
              name + " holds no floating-point operation the pass profiles; the "
@@ -994,6 +1009,7 @@ static bool profileHostBody(Session &S, Function &B) {
     markOutlineTransparent(&B);
     return false;
   }
+  publishHeader(site, countOutputs(*site.clone));
   HostSiteData D{site.clone, site.id, {}, nullptr, nullptr, nullptr, nullptr};
 
   SmallVector<unsigned, 8> seedWidth;
@@ -1206,7 +1222,8 @@ namespace {
 /// (addressOf), in bytes from their common root and terms: one shadow covers
 /// it, so that their shadows lie as far apart as they do and overlap where they
 /// do. Its byte `start` mirrors the byte `lo`, chosen so that the shadow keeps
-/// the strictest alignment an access claims. `outputs` is what the call writes.
+/// the strictest alignment an access claims. `outputs` is what the call writes,
+/// `writers` the parameters it writes it through.
 struct Region {
   const Value *root = nullptr;
   SmallVector<std::pair<const Value *, int64_t>, 2> terms;
@@ -1215,15 +1232,17 @@ struct Region {
   int64_t pointerAt = 0, lo = 0, hi = 0, alignedAt = 0, start = 0;
   uint64_t align = 1;
   FPScalars outputs;
+  SmallSetVector<unsigned, 1> writers;
   AllocaInst *shadow = nullptr;
 };
 
 /// A local object the call reaches first through `param`: the types of the
-/// floating-point scalars the call writes into it, and those of its scalars
-/// that are outputs.
+/// floating-point scalars the call writes into it, the parameters it writes
+/// them through, and those of its scalars that are outputs.
 struct ShadowedObject {
   unsigned param = 0;
   SmallSetVector<Type *, 2> written;
+  SmallSetVector<unsigned, 1> writers;
   FPScalars outputs;
   AllocaInst *shadow = nullptr;
 };
@@ -1290,8 +1309,10 @@ static Error planShadows(CallInst *CI, Function &clone,
       auto [it, fresh] = plan.objects.try_emplace(obj);
       if (fresh)
         it->second.param = S.param;
-      for (Type *T : make_second_range(writes[S.param]))
+      for (Type *T : make_second_range(writes[S.param])) {
         it->second.written.insert(T);
+        it->second.writers.insert(S.param);
+      }
       plan.objectOf[S.arg] = obj;
       continue;
     }
@@ -1336,9 +1357,11 @@ static Error planShadows(CallInst *CI, Function &clone,
       R.align = ext->align;
       R.alignedAt = at + ext->alignedAt;
     }
-    for (auto [offset, T] : writes[S.param])
+    for (auto [offset, T] : writes[S.param]) {
       if (!insertScalar(R.outputs, at + offset, T, DL))
         return mixedTypes(S.param);
+      R.writers.insert(S.param);
+    }
     plan.regionOf[S.arg] = {k, at};
   }
   for (auto &[obj, O] : plan.objects) {
@@ -1417,20 +1440,21 @@ static void initializeShadow(CallInst *CI, AllocaInst *shadow, uint64_t bytes,
   B.CreateMemCpy(shadow, shadow->getAlign(), from, shadow->getAlign(), bytes);
 }
 
-/// Makes the shadows of `plan` before `CI`. The seeds are numbered over the
-/// whole call, so that no two of its outputs are weighed alike.
-static void emitShadows(CallInst *CI, ShadowPlan &plan) {
+/// Makes the shadows of `plan` before `CI`, a call of the instrumented `clone`.
+/// The seeds are numbered over the whole call, so that no two of its outputs
+/// are weighed alike.
+static void emitShadows(CallInst *CI, Function &clone, ShadowPlan &plan) {
   const DataLayout &DL = CI->getModule()->getDataLayout();
   uint64_t seed = 0;
-  auto writes = [](const auto &made) { return !made.outputs.empty(); };
-  const bool several = llvm::count_if(make_second_range(plan.objects), writes) +
-                           llvm::count_if(plan.regions, writes) >
-                       1;
-  unsigned outputs = 0;
+  SmallVector<unsigned, 8> seedWidth;
+  collectOutputParams(clone, seedWidth);
+  const bool several = countOutputs(clone) > 1;
+  // The number of an output as countOutputs counts them.
   auto numberOf = [&](const auto &made) -> std::optional<unsigned> {
-    if (!several || !writes(made))
+    if (!several || made.outputs.empty())
       return std::nullopt;
-    return outputs++;
+    return llvm::count_if(ArrayRef(seedWidth).take_front(made.writers.front()),
+                          [](unsigned width) { return width != 0; });
   };
   for (auto &[obj, O] : plan.objects) {
     O.shadow = shadowObject(obj);
@@ -1558,9 +1582,11 @@ static void printShadows(StringRef site, const MarkerArgs &marker,
 /// zero and seeded wherever the call writes, since what it writes outlives the
 /// caller. Either is made at every execution of the call, because the object
 /// the call sees is a new one each time: its storage is reused, its value is
-/// not.
-static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
+/// not. `body`, which `CI` calls, learns whether a run can seed each output of
+/// this call alone: each needs a shadow made here to itself.
+static Expected<CallInst *> withShadows(CallInst *CI, MarkedBody &body,
                                         const MarkerArgs &marker, bool print) {
+  Function &clone = *body.site.clone;
   SmallVector<ParameterWrites, 8> writes(clone.arg_size());
   forEachWrite(clone, [&](const Value *obj, int64_t at, Type *scalar) {
     if (const auto *A = dyn_cast<Argument>(obj))
@@ -1571,7 +1597,15 @@ static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
   ShadowPlan plan;
   if (Error E = planShadows(CI, clone, marker, writes, site, plan))
     return std::move(E);
-  emitShadows(CI, plan);
+  auto written = [&](unsigned param) { return !writes[param].empty(); };
+  auto shared = [](const auto &made) { return made.writers.size() > 1; };
+  if (llvm::count_if(seq<unsigned>(0, writes.size()), written) !=
+          llvm::count_if(marker.madeShadows,
+                         [&](const auto &S) { return written(S.param); }) ||
+      llvm::any_of(make_second_range(plan.objects), shared) ||
+      llvm::any_of(plan.regions, shared))
+    body.seedsApart = false;
+  emitShadows(CI, clone, plan);
   emitOverlapChecks(CI, reachesOf(plan, CI->getModule()->getDataLayout()),
                     site);
   CallInst *NC = emitShadowedCall(CI, marker, plan);
@@ -1607,10 +1641,10 @@ static bool handlesExceptions(Function &F) {
 }
 
 /// Instruments the site and makes the call that reaches it a derivative
-/// request; whether it did. Markers of one body share `clones`' instrumented
-/// clone.
+/// request; whether it did. Markers of one body share the instrumented clone in
+/// `bodies`.
 static Expected<bool> profileSite(Session &S, const Site &site,
-                                  DenseMap<Function *, Function *> &clones) {
+                                  MapVector<Function *, MarkedBody> &bodies) {
   CallBase *at = site.marker;
   if (site.form == Site::Form::HostBody)
     if (SmallVector<CallBase *, 4> calls = callsOf(*site.fn); !calls.empty())
@@ -1624,7 +1658,7 @@ static Expected<bool> profileSite(Session &S, const Site &site,
                          "noexcept or handle the exception in its caller");
   switch (site.form) {
   case Site::Form::Marker:
-    return profileMarker(S, site.marker, clones);
+    return profileMarker(S, site.marker, bodies);
   case Site::Form::Kernel:
     return profileKernel(S, *site.fn);
   case Site::Form::HostBody:
@@ -1634,19 +1668,22 @@ static Expected<bool> profileSite(Session &S, const Site &site,
 }
 
 Expected<bool> profileSites(Session &S, Module &M, ArrayRef<Site> sites) {
-  DenseMap<Function *, Function *> clones;
+  MapVector<Function *, MarkedBody> bodies;
   bool instrumented = false;
   for (const Site &site : sites) {
-    Expected<bool> profiled = profileSite(S, site, clones);
+    Expected<bool> profiled = profileSite(S, site, bodies);
     if (!profiled)
       return profiled.takeError();
     instrumented |= *profiled;
   }
-  // Launch geometry is recorded per profiled function; the probe is keyed by
-  // the same poseidon.site.<name> global the value probes carry, so it has to
-  // be placed after they exist.
+  for (MarkedBody &body : make_second_range(bodies))
+    if (body.site.clone)
+      publishHeader(body.site,
+                    body.seedsApart ? countOutputs(*body.site.clone) : 1);
+  // The probe is keyed by the same poseidon.site.<name> global the value probes
+  // carry, so it has to be placed after they exist.
   if (instrumented)
-    injectBlockDimProbes(M, S.Opts.Diagnostics.Print);
+    injectEntryProbes(M, S.Opts.Diagnostics.Print);
   return instrumented;
 }
 

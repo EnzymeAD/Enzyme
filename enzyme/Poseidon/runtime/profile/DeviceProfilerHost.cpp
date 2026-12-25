@@ -572,7 +572,7 @@ POSEIDON_LAUNCH_PROFILED(const void *func, int site, const unsigned *grid,
     uint64_t object;
     poseidonAllocRange(p, base, size, object);
     at[k] = {(uintptr_t)base, size, object, (uintptr_t)p - (uintptr_t)base,
-             seeds ? seedWidth[k] : 0};
+             seedWidth[k],    seeds};
   }
   Shadows::get().shadowsOf(at, (size_t)nptr, site, "a profiled kernel", stream,
                            shadow);
