@@ -16,10 +16,12 @@
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Support/Utils.h"
+#include "Targets/MathLibrary.h"
 #include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
 #include "Utils.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/IR/Function.h"
@@ -381,6 +383,137 @@ void inlineKernelBody(CallInst *call, Function *body) {
                              inlined.getFailureReason() + ")");
   if (body->use_empty())
     body->eraseFromParent();
+}
+
+/// Whether `F` is the call operator of a lambda. A closure type demangles as
+/// 'lambda'(...), or as $_<n> where clang needs no mangling number for it (a
+/// lambda in a function of a host-only compile).
+static bool isLambdaCallOperator(const Function &F) {
+  std::optional<DemangledFunction> D = demangleFunction(F.getName());
+  return D && D->BaseName == "operator()" &&
+         (StringRef(D->Context).contains("'lambda") ||
+          StringRef(D->Context).rsplit("::").second.starts_with("$_"));
+}
+
+/// The host half of a CUDA or HIP compilation holds no host site: a function
+/// carrying POSEIDON_OPTIMIZE there compiles as written.
+Expected<bool> outlineHostSites(const Options &O, SiteRecords &T, Module &M) {
+  if (Target::of(M).isDevice() || isOffloadHostHalf(M))
+    return false;
+  MapVector<Function *, std::optional<double>> annotated =
+      annotatedFunctions(M);
+  if (annotated.empty())
+    return false;
+  const bool active = O.Profiling.profileAction();
+
+  SmallVector<CallInst *, 4> markers;
+  collectMarkerCalls(M, markers);
+
+  bool changed = false;
+  Error errors = Error::success();
+  for (auto &[F, tau] : annotated) {
+    if (F->hasFnAttribute(kSiteLowered))
+      continue;
+    // An annotated lambda marks the kernels that call it, which only a CUDA
+    // or HIP compilation has. Its closure is no pointer the profiler can
+    // shadow, so a host-only build leaves it alone.
+    if (isLambdaCallOperator(*F)) {
+      warnSite(*F, displayName(*F) +
+                       " is a lambda and this compilation has no GPU kernel "
+                       "that calls it, so it is left as written; "
+                       "POSEIDON_OPTIMIZE on a lambda marks the kernels that "
+                       "call it in a CUDA or HIP compilation");
+      continue;
+    }
+    if (!active) {
+      warnSite(*F, kNoProfileAction);
+      continue;
+    }
+    auto both = llvm::find_if(
+        markers, [F = F](CallInst *CI) { return markerTargetOrNull(CI) == F; });
+    if (both != markers.end()) {
+      errors = joinErrors(std::move(errors),
+                          annotatedCallError(**both, displayName(*F)));
+      continue;
+    }
+    if (std::optional<std::string> why = hostSiteRefusal(*F)) {
+      errors =
+          joinErrors(std::move(errors),
+                     userError(*F, displayName(*F) + " " + *why +
+                                       ", so it cannot be a Poseidon site"));
+      continue;
+    }
+    noteSiteTarget(O, *F, tau);
+    outlineHostFunction(T, *F, tau);
+    changed = true;
+  }
+  if (errors)
+    return std::move(errors);
+  return changed;
+}
+
+/// Whether `CB` calls code a device site folds in: a site's computation is
+/// everything its kernel runs on the device, whatever the inliner decided, but
+/// the math library, whose calls the solve prices as operations.
+static bool foldsIntoSite(const Target &T, CallBase &CB) {
+  Function *callee = CB.getCalledFunction();
+  return callee && !callee->isDeclaration() && !T.isKernel(*callee) &&
+         !deviceMathName(callee->getName());
+}
+
+/// At OptimizerEarly: the kernel is the site, so what the inliner left of the
+/// calls it makes (to the annotated function, the wrappers on the way to it,
+/// and what those call) is folded into it here. Inlining is not forced earlier:
+/// a site the solve leaves alone has to compile exactly as the kernel would
+/// without the annotation.
+bool foldDeviceSiteCallees(const Options &O, Module &M) {
+  const Target &T = Target::of(M);
+  if (!T.isDevice())
+    return false;
+  bool changed = false;
+  for (Site &site : collectSites(O, M, {Site::Form::Kernel})) {
+    Function *K = site.fn;
+    changed |= inlineCallsWhile(
+                   *K, [&](CallBase &CB) { return foldsIntoSite(T, CB); }) != 0;
+    // A recursive callee is still called after the bounded rounds; what it
+    // computes is outside the site.
+    for (Instruction &I : instructions(*K))
+      if (auto *CB = dyn_cast<CallBase>(&I); CB && foldsIntoSite(T, *CB))
+        diagnose(*CB,
+                 displayName(*K) + " calls " +
+                     displayName(*CB->getCalledFunction()) +
+                     ", which the pass cannot fold into the site; the "
+                     "floating-point work it does is neither profiled nor "
+                     "rewritten",
+                 DS_Warning);
+  }
+  return changed;
+}
+
+void warnSitesWithoutProfile(const Options &O, SiteRecords &T, Module &M) {
+  if (T.WarnedWithoutProfile)
+    return;
+  T.WarnedWithoutProfile = true;
+  for (Site &site : collectSites(O, M, {Site::Form::Kernel}))
+    diagnose(*site.fn, kNoProfileAction, DS_Warning);
+}
+
+/// At PipelineStart without a profile action, once the sites are known: they
+/// are reported and their annotations dropped. An annotation is a use of the
+/// function it names, which the inliner counts as a second caller (no last-call
+/// bonus, no deletion once inlined), so the module then compiles as its source
+/// does without them.
+bool leaveSitesAsWritten(const Options &O, SiteRecords &T, Module &M) {
+  warnSitesWithoutProfile(O, T, M);
+
+  bool changed = false;
+  for (Function &F : M)
+    for (StringRef attr : {kSiteCallee, kNotASite})
+      if (F.hasFnAttribute(attr)) {
+        F.removeFnAttr(attr);
+        changed = true;
+      }
+  return dropSiteAnnotations(M) || changed;
 }
 
 } // namespace poseidon

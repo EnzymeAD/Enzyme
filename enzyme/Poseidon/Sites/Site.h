@@ -95,6 +95,20 @@ outlineKernelBody(SiteRecords &T, llvm::Function &K, llvm::Function *&bodyOut);
 /// Inlines `body` back at `call`, undoing outlineKernelBody.
 void inlineKernelBody(llvm::CallInst *call, llvm::Function *body);
 
+/// Makes each annotated host function a wrapper around an outlined body that
+/// carries the site's accuracy target, recording the site's identity in `T`.
+llvm::Expected<bool> outlineHostSites(const Options &O, SiteRecords &T,
+                                      llvm::Module &M);
+/// Inlines into each device site kernel what it calls besides the math
+/// library, warning about a call that cannot be folded.
+bool foldDeviceSiteCallees(const Options &O, llvm::Module &M);
+/// Warns once per module about every annotated kernel of a compile without a
+/// profile action.
+void warnSitesWithoutProfile(const Options &O, SiteRecords &T, llvm::Module &M);
+/// For a compile without a profile action: warns about the sites once and
+/// removes their annotations and marks, so the module compiles as written.
+bool leaveSitesAsWritten(const Options &O, SiteRecords &T, llvm::Module &M);
+
 } // namespace poseidon
 
 #endif // POSEIDON_SITES_SITE_H

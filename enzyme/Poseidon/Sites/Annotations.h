@@ -79,26 +79,12 @@ void noteSiteTarget(const Options &O, const llvm::Function &F,
 /// Makes each kernel that calls an annotated device function a site, as if
 /// it carried the annotation itself.
 llvm::Expected<bool> propagateDeviceSites(const Options &O, llvm::Module &M);
-/// Inlines into each device site kernel what it calls besides the math
-/// library, warning about a call that cannot be folded.
-bool foldDeviceSiteCallees(const Options &O, llvm::Module &M);
 /// The error at `call`, a __poseidon_optimize of the annotated function `name`.
 llvm::Error annotatedCallError(llvm::CallBase &call, llvm::StringRef name);
 
-/// Warns once per module about every annotated kernel of a compile without a
-/// profile action.
-void warnSitesWithoutProfile(const Options &O, SiteRecords &T, llvm::Module &M);
 /// Removes the module's POSEIDON_OPTIMIZE annotations and what only they
 /// referred to; whether any was removed.
 bool dropSiteAnnotations(llvm::Module &M);
-/// For a compile without a profile action: warns about the sites once and
-/// removes their annotations and marks, so the module compiles as written.
-bool leaveSitesAsWritten(const Options &O, SiteRecords &T, llvm::Module &M);
-
-/// Makes each annotated host function a wrapper around an outlined body that
-/// carries the site's accuracy target, recording the site's identity in `T`.
-llvm::Expected<bool> outlineHostSites(const Options &O, SiteRecords &T,
-                                      llvm::Module &M);
 
 } // namespace poseidon
 
