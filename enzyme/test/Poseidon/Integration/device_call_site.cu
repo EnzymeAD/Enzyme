@@ -71,7 +71,8 @@ __global__ void vol_explicit(const float *g, float D1, float *res, int n) {
   if (i >= n)
     return;
   mat3 dudx = load(g, i);
-  float out, out_shadow = 1.0f;
+  // The seed the pass gives a call's first output: outputSeed(0).
+  float out, out_shadow = float(-1.3833108082136425);
   __poseidon_optimize<void>((void *)hooke_vol, poseidon_tau, 1e-6, enzyme_const,
                             &dudx, D1, enzyme_dup, &out, &out_shadow);
   res[i] = out;

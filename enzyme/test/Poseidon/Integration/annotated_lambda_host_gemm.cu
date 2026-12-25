@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
 // Lambda fields: nd +0, np +4, data pointers of Q, G, y at +16, +48, +80, sizes
 // from +24, +56, +88; only the output's pointer is seeded.
 // DESC: "profile generation": [
-// DESC-NEXT: "_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_ 0 2 3 1 1 1 0 0 8 off 16 48 80"{{$}}
+// DESC-NEXT: "_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_ {{[0-9]+}} 2 3 1 1 1 0 0 8 off 16 48 80"{{$}}
 // DESC-NEXT: ],
 
 // PRIMAL: DENSE: rel err ok

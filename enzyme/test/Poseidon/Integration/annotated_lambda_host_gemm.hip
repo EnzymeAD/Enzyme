@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
   return failed;
 }
 
-// DESC: "_ZL11HipKernel2D{{[^ ]*}} 0 2 3 1 1 1 0 0 8 off 16 48 80"
+// DESC: "_ZL11HipKernel2D{{[^ ]*}} {{[0-9]+}} 2 3 1 1 1 0 0 8 off 16 48 80"
 
 // PRIMAL: DENSE: rel err ok
 

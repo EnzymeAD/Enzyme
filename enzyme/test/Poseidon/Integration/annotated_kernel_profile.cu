@@ -105,9 +105,9 @@ int main() {
 }
 #endif
 
-// The site, its four launch arguments, the three pointers among them, and the
-// eight-byte seed the one output takes.
-// DESC: _Z4axpbPdPKdS1_i 0 4 3 0 1 2 8 0 0
+// The site and its id, its four launch arguments, the three pointers among
+// them, and the eight-byte seed the one output takes.
+// DESC: _Z4axpbPdPKdS1_i {{[0-9]+}} 4 3 0 1 2 8 0 0
 
 // PRIMAL: o[0] = 2.000 o[255] = 16.1525
 

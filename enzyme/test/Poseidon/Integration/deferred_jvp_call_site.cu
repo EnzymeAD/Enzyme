@@ -77,8 +77,10 @@ __global__ void jvp_explicit(const double *x, const double *dx, double *y,
   load(x, dx, i, xl, dxl);
   double x_sh[3] = {0.0, 0.0, 0.0};
   double dx_sh[3] = {0.0, 0.0, 0.0};
-  double y_sh[2] = {1.0, 1.0};
-  double dy_sh[2] = {1.0, 1.0};
+  // The seeds the pass gives the outputs of a call: outputSeed(0) to
+  // outputSeed(3).
+  double y_sh[2] = {-1.3833108082136425, -1.066561575172281};
+  double dy_sh[2] = {1.0911897341980794, -0.6134503420571545};
   __poseidon_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6, enzyme_dup,
                             xl, x_sh, enzyme_dup, dxl, dx_sh, enzyme_dup, yl,
                             y_sh, enzyme_dup, dyl, dy_sh);
