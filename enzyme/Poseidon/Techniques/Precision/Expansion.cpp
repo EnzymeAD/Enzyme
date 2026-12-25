@@ -14,12 +14,14 @@
 #include "Support/Options.h"
 #include "Support/Utils.h"
 #include "Targets/Target.h"
+#include "Techniques/Precision/ExpansionModel.h"
 #include "Techniques/Precision/ExpansionOps.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
@@ -438,11 +440,8 @@ Value *restoreOutside(Instruction *I, function_ref<bool(Instruction *)> inside,
   }
   if (outside.empty())
     return nullptr;
-  BasicBlock::iterator restorePos = std::next(BasicBlock::iterator(I));
-  if (isa<PHINode>(I))
-    // NOLINTNEXTLINE(enzyme-first-non-phi): ahead of the debug records
-    restorePos = I->getParent()->getFirstNonPHIIt();
-  IRBuilder<> RestoreB = builderAt(I->getParent(), restorePos);
+  IRBuilder<> RestoreB =
+      builderAt(I->getParent(), std::next(BasicBlock::iterator(I)));
   Value *restored = restore(RestoreB);
   assert(restored->getType() == I->getType() &&
          "a restore has the type of the value it restores");
@@ -472,15 +471,50 @@ static void restoreExternalUses(ExpansionMap &expansionMap,
   }
 }
 
-// Replaces each FP64 phi carried as an expansion, which the conversion leaves,
-// by one restore of its components: restoring it per use would collapse the
-// expansion every iteration.
+// The carried FP64 phis that stay beside their components: a reader outside
+// the conversion may get from them a value that was neither converted nor is
+// held exactly by n components.
+static SetVector<PHINode *> phisToKeep(const ExpansionMap &expansionMap,
+                                       unsigned n) {
+  auto isExact = [&](Value *in) {
+    if (auto *C = dyn_cast<ConstantFP>(in)) {
+      const double v = C->getValueAPF().convertToDouble();
+      return expansionToF64(expansionFromF64(v, n)) == v;
+    }
+    return expansionMap.count(in) != 0;
+  };
+  SetVector<PHINode *> kept;
+  for (auto &[val, v] : expansionMap) {
+    auto *phi = dyn_cast<PHINode>(val);
+    if (!phi || !phi->getType()->isDoubleTy() ||
+        all_of(phi->users(), [&](User *U) { return expansionMap.count(U); }))
+      continue;
+    // The phis the reader's value may come through, all of them carried.
+    SetVector<PHINode *> sources;
+    sources.insert(phi);
+    bool exact = true;
+    for (size_t i = 0; i < sources.size(); ++i)
+      for (Value *in : sources[i]->incoming_values()) {
+        exact &= isExact(in);
+        if (auto *source = dyn_cast<PHINode>(in))
+          sources.insert(source);
+      }
+    if (!exact)
+      kept.insert(sources.begin(), sources.end());
+  }
+  return kept;
+}
+
+// Replaces each other FP64 phi carried as an expansion by one restore of its
+// components: restoring it per use would collapse the expansion every
+// iteration.
 static void restoreCarriedPhis(ExpansionMap &expansionMap,
+                               const SetVector<PHINode *> &kept,
                                DenseMap<Value *, Value *> *restoredValues) {
   SmallVector<PHINode *, 8> carriedPhis;
   for (auto &[val, v] : expansionMap)
     if (auto *phi = dyn_cast<PHINode>(val))
-      if (!v.x.empty() && phi->getType()->isDoubleTy())
+      if (!v.x.empty() && phi->getType()->isDoubleTy() && !kept.contains(phi))
         carriedPhis.push_back(phi);
   for (PHINode *phi : carriedPhis) {
     // NOLINTNEXTLINE(enzyme-first-non-phi): ahead of the debug records
@@ -540,6 +574,7 @@ void applyExpansion(unsigned n, ArrayRef<Instruction *> instsToChange,
       d.phis[c]->addIncoming(inExpansion.x[c], d.block);
   }
 
+  const SetVector<PHINode *> kept = phisToKeep(expansionMap, n);
   restoreExternalUses(expansionMap, changed, restoredValues);
   for (Instruction *I : reverse(instsToChange)) {
     if (!expansionMap.count(I))
@@ -552,7 +587,7 @@ void applyExpansion(unsigned n, ArrayRef<Instruction *> instsToChange,
     }
     I->eraseFromParent();
   }
-  restoreCarriedPhis(expansionMap, restoredValues);
+  restoreCarriedPhis(expansionMap, kept, restoredValues);
 }
 
 #if LLVM_VERSION_MAJOR < 24

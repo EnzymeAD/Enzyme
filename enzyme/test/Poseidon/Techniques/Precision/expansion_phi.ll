@@ -25,3 +25,45 @@ join:
   %r = fadd double %p, %s
   ret double %r
 }
+
+; A reader outside the conversion gets the FP64 value an edge brings, not the
+; pair it rounds to; a start the pair holds exactly needs no FP64 phi.
+; CHECK-LABEL: define double @ex2_reader(
+; CHECK: [[JOIN:%.*]] = fadd double
+; CHECK-NEXT: br label %join
+; CHECK: %p = phi double [ %x, %entry ], [ [[JOIN]], %then ]
+; CHECK: call void @read(double %p)
+define double @ex2_reader(double %a, double %b, i1 %c, double %x) {
+entry:
+  br i1 %c, label %then, label %join
+
+then:
+  %t = fmul double %a, %b
+  br label %join
+
+join:
+  %p = phi double [ %x, %entry ], [ %t, %then ]
+  call void @read(double %p)
+  %r = fadd double %p, %b
+  ret double %r
+}
+
+; CHECK-LABEL: define double @ex2_zero_start(
+; CHECK-NOT: phi double
+; CHECK: call void @read(
+define double @ex2_zero_start(double %a, double %b, i1 %c) {
+entry:
+  br i1 %c, label %then, label %join
+
+then:
+  %t = fmul double %a, %b
+  br label %join
+
+join:
+  %p = phi double [ 0.0, %entry ], [ %t, %then ]
+  call void @read(double %p)
+  %r = fadd double %p, %b
+  ret double %r
+}
+
+declare void @read(double)

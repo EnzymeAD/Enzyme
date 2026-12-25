@@ -478,7 +478,7 @@ public:
         continue;
       SmallVector<Instruction *, 16> ops;
       for (Instruction &I : instructions(F))
-        if (I.getType()->isDoubleTy())
+        if (isOptimizable(I))
           ops.push_back(&I);
       expand(name[2] - '0', ops);
     }

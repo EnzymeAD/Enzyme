@@ -73,8 +73,7 @@ llvm::Value *emitExpansionToFP(llvm::IRBuilder<> &B, const ExpansionValue &v,
                                llvm::Type *targetTy);
 
 /// Gives each reader of `I` that `inside` rejects the value `restore` emits
-/// right after `I` (after the PHIs, for a PHI); that value, or null when every
-/// reader is inside.
+/// right after `I`; that value, or null when every reader is inside.
 llvm::Value *
 restoreOutside(llvm::Instruction *I,
                llvm::function_ref<bool(llvm::Instruction *)> inside,
