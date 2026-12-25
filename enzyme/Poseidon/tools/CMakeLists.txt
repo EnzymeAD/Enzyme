@@ -144,7 +144,7 @@ target_compile_definitions(
   PRIVATE
     POSEIDON_CALIBRATE_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>
     POSEIDON_CALIBRATE_HERBIE="${POSEIDON_HERBIE_BINARY_PATH}"
-    POSEIDON_CALIBRATE_PYTHON="${Python3_EXECUTABLE}"
+    POSEIDON_CALIBRATE_PYTHON="${POSEIDON_PYTHON}"
     POSEIDON_CALIBRATE_SRCDIR="${POSEIDON_SOURCE_DIR}")
 if(_calibrate_gpu_tools)
   add_dependencies(poseidon-calibrate ${_calibrate_gpu_tools})

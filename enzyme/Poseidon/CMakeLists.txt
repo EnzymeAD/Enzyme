@@ -91,9 +91,9 @@ if(_poseidon_missing)
       "installation prefix of each in CMAKE_PREFIX_PATH.")
 endif()
 
-find_package(Python3 COMPONENTS Interpreter QUIET)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(POSEIDON_PYTHON "${Python3_EXECUTABLE}"
-    CACHE INTERNAL "The Python poseidon-calibrate runs")
+    CACHE INTERNAL "The Python of poseidon-calibrate and the tests")
 
 string(TOUPPER "${POSEIDON_ENABLE_CUDA}" _poseidon_enable_cuda)
 if(NOT _poseidon_enable_cuda MATCHES "^(ON|OFF|AUTO)$")

@@ -3,7 +3,6 @@ message(STATUS "Poseidon: integration tests target ${POSEIDON_TEST_GPU_ARCH}")
 # The tests price from made-up cost models written into the build tree. A GPU
 # model a test runs Herbie under carries the Herbie platform generated from it,
 # as a calibrated model does. No test prices from a measurement.
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(POSEIDON_TEST_COST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/cost_models)
 set(_generator ${CMAKE_CURRENT_SOURCE_DIR}/Inputs/make_cost_models.py)
 set(_platform ${POSEIDON_SOURCE_DIR}/tools/calibrate/herbie_platform.py)
@@ -56,7 +55,7 @@ foreach(_model sm_120_synthetic sm_90_synthetic gpu_synthetic)
     APPEND
     _platforms
     COMMAND
-    ${Python3_EXECUTABLE}
+    ${POSEIDON_PYTHON}
     ${_platform}
     --csv
     ${_csv}
@@ -66,7 +65,7 @@ endforeach()
 add_custom_command(
   OUTPUT ${_outputs}
   COMMAND
-    ${Python3_EXECUTABLE} ${_generator} ${POSEIDON_TEST_COST_MODELS}
+    ${POSEIDON_PYTHON} ${_generator} ${POSEIDON_TEST_COST_MODELS}
     ${POSEIDON_TEST_GPU_ARCH} ${POSEIDON_TEST_HOST_CPU} ${_platforms}
   DEPENDS ${_generator} ${_platform}
   COMMENT "Writing the cost models of the Poseidon tests")

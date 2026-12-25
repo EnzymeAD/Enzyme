@@ -12,7 +12,7 @@ target has is listed under [How it works](#how-it-works).
 ## Build
 
 Poseidon is tested with LLVM 21 and newer, built with clang, and needs CMake
-3.18, MPFR and GMP. Its algebraic rewrites run Herbie:
+3.18, Python 3, MPFR and GMP. Its algebraic rewrites run Herbie:
 `-DPOSEIDON_HERBIE_BINARY=<herbie>` names a prebuilt one, and
 `-DPOSEIDON_BUILD_HERBIE=ON` builds it from source, which takes Rust and Racket.
 A build without Herbie proposes no algebraic rewrites and says so in a remark
@@ -393,7 +393,7 @@ implementation named.
 | ROCm: HIP runtime, hipBLAS | MIT | The HIP GEMM runtime and profiler, linked | For HIP targets |
 | cuMpSGEMM | MIT | The TCEC GEMM runtime, linked | Optional (`POSEIDON_CUMPSGEMM_ROOT`): without it, no TCEC candidate |
 | llvmlite | BSD 2-Clause | `poseidon-calibrate`'s host CPU microbenchmark | For host CPU cost models |
-| Python 3 | PSF-2.0 | `poseidon-calibrate`'s scripts, `poseidon-explain`, the tests | For those tools |
+| Python 3 | PSF-2.0 | `poseidon-calibrate`'s scripts, `poseidon-explain`, the tests | Always |
 
 ## License
 
