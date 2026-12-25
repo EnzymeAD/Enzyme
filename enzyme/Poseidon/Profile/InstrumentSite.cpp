@@ -895,8 +895,13 @@ static bool profileHostBody(Session &S, Function &B) {
   Module &M = *B.getParent();
   LLVMContext &C = M.getContext();
   releaseHostBody(B);
+  const std::string name = perCallSiteName(siteKeyOfBody(B));
   const InstrumentedSite site = instrumentSite(S, B);
   if (!site.clone) {
+    diagnose(B,
+             name + " holds no floating-point operation the pass profiles; the "
+                    "function is not profiled and stays as written",
+             DS_Warning);
     markOutlineTransparent(&B);
     return false;
   }
@@ -914,7 +919,6 @@ static bool profileHostBody(Session &S, Function &B) {
     seed.push_back(ConstantInt::get(I32, seedWidth[A.getArgNo()]));
     names.push_back(getStringPointer(M, "", paramName(B, A)));
   }
-  std::string name = perCallSiteName(siteKeyOfBody(B));
   if (!D.ptrParams.empty()) {
     D.name = getStringPointer(M, "", name);
     D.param = constantArray(M, I32, param);
