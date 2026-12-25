@@ -1,7 +1,15 @@
 # Writes OUT, the header naming this build of Poseidon by a digest of every
-# *.cpp and *.h under PASS_DIR, so that a result cached by another build misses.
+# *.cpp, *.def and *.h under PASS_DIR, so that a result cached by another build
+# misses.
 
-file(GLOB_RECURSE _files RELATIVE ${PASS_DIR} ${PASS_DIR}/*.cpp ${PASS_DIR}/*.h)
+file(
+  GLOB_RECURSE
+  _files
+  RELATIVE
+  ${PASS_DIR}
+  ${PASS_DIR}/*.cpp
+  ${PASS_DIR}/*.def
+  ${PASS_DIR}/*.h)
 set(_lines "")
 foreach(_file ${_files})
   file(SHA256 ${PASS_DIR}/${_file} _sha)

@@ -13,6 +13,12 @@
 // RUN: echo '// changed' >> %t/pass/tools/driver/driver.cpp
 // RUN: %cmake -DPASS_DIR=%t/pass -DOUT=%t/tool.h -P %S/../../../Poseidon/cmake/BuildIdentity.cmake
 // RUN: not diff %t/runtime.h %t/tool.h
+// RUN: echo 'FORMAT(Half)' > %t/pass/Solve/Formats.def
+// RUN: %cmake -DPASS_DIR=%t/pass -DOUT=%t/def.h -P %S/../../../Poseidon/cmake/BuildIdentity.cmake
+// RUN: echo 'FORMAT(Float)' >> %t/pass/Solve/Formats.def
+// RUN: %cmake -DPASS_DIR=%t/pass -DOUT=%t/def2.h -P %S/../../../Poseidon/cmake/BuildIdentity.cmake
+// RUN: not diff %t/def.h %t/def2.h
+// RUN: rm %t/pass/Solve/Formats.def
 // RUN: touch %t/pass/Solve/Added.h
 // RUN: %cmake -DPASS_DIR=%t/pass -DOUT=%t/added.h -P %S/../../../Poseidon/cmake/BuildIdentity.cmake
 // RUN: not diff %t/tool.h %t/added.h
@@ -23,7 +29,7 @@
 // RUN: %cmake -DPASS_DIR=%t/pass -DOUT=%t/other.h -P %S/../../../Poseidon/cmake/BuildIdentity.cmake
 // RUN: diff %t/tool.h %t/other.h
 
-// cmake/BuildIdentity.cmake digests every *.cpp and *.h under PASS_DIR: an
-// edit, an addition or a removal changes the identity; other files do not.
+// cmake/BuildIdentity.cmake digests every *.cpp, *.def and *.h under PASS_DIR:
+// an edit, an addition or a removal changes the identity; other files do not.
 
 // CHECK: kPassIdentity = "{{[0-9A-F]+}}";

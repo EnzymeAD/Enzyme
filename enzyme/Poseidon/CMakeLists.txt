@@ -303,8 +303,10 @@ endif()
 
 # What a cached result was computed by: Poseidon's sources. Hashed when they
 # change, not when the build is configured.
-file(GLOB_RECURSE POSEIDON_SOURCE_FILES CONFIGURE_DEPENDS
-     ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
+file(
+  GLOB_RECURSE POSEIDON_SOURCE_FILES CONFIGURE_DEPENDS
+  ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/*.def
+  ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
 # A source removed or moved leaves no newer time stamp behind, so the list is a
 # dependency too; GENERATE rewrites it only when it changes.
 string(REPLACE ";" "\n" _poseidon_source_list "${POSEIDON_SOURCE_FILES}")
