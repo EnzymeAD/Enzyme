@@ -115,6 +115,8 @@ struct SiteProfileHeader {
   uint32_t maxGridDim[3] = {0, 0, 0};
   /// Number of blocks run, over all launches; 0 where unknown.
   uint64_t launchCount = 0;
+  /// How often a host site was entered; 0 where unknown.
+  uint64_t entries = 0;
   /// Slot -> reduction trip count at profile scale, which the profile-use
   /// compile cannot recompute.
   std::map<size_t, unsigned> redTrip;

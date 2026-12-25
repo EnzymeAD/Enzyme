@@ -44,8 +44,8 @@ struct SiteState;
 /// The runs of the blocks of the site `F`: the count of a profiled operation of
 /// the block or, in a block without one, that of the nearest dominating block
 /// of the same loop or of the enclosing code. A block before every profiled
-/// operation runs as often as the site is entered, at most once per thread of
-/// each launch the profile's header records.
+/// operation runs as often as the site is entered, by the profile's header, or
+/// as the operation that runs most if the header does not say.
 BlockRuns blockRuns(llvm::Function &F, const SiteProfileData &P);
 
 /// Prices strategies over one site.

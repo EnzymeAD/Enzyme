@@ -41,6 +41,7 @@
 ; the comparison is written, and a constant operand is recorded as such.
 ; CHECK: define internal { double, double } @diffepreprocess_test_maxnum_zero(double %x, double %[[differet:.+]]) #{{[0-9]+}} {
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_maxnum_zero)
 ; CHECK-NEXT:   %[[alloca:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[maxnum:.+]] = call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0:[0-9]+]]
 ; CHECK-NEXT:   %[[probed:.+]] = call fast double @__poseidon_probe_preprocess_test_maxnum_zero_0_aug(double %[[maxnum]])
@@ -50,14 +51,17 @@
 ; CHECK-NEXT:   call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_maxnum_zero, i64 0, double %[[probed]], i64 2, ptr %[[alloca]])
 ; CHECK: define internal { double, double } @diffepreprocess_test_maxnum_zero_reversed(
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_maxnum_zero_reversed)
 ; CHECK-NEXT:   alloca [2 x double], align 8
 ; CHECK-NEXT:   call {{.*}}double @llvm.maxnum.f64(double %x, double 0.000000e+00){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK: define internal { double, double, double } @diffepreprocess_test_maxnum_general(
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_maxnum_general)
 ; CHECK-NEXT:   alloca [2 x double], align 8
 ; CHECK-NEXT:   call {{.*}}double @llvm.maxnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK: define internal { double, double, double } @diffepreprocess_test_minnum_general(
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_minnum_general)
 ; CHECK-NEXT:   alloca [2 x double], align 8
 ; CHECK-NEXT:   call {{.*}}double @llvm.minnum.f64(double %x, double %y){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 
@@ -65,6 +69,7 @@
 ; operand array records the probed (not the raw) value of its producer.
 ; CHECK: define internal { double, double, double, double } @diffepreprocess_test_combined(double %x, double %y, double %z, double %[[differet:.+]]) #{{[0-9]+}} {
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_combined)
 ; CHECK-NEXT:   %[[alloca0:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[alloca1:.+]] = alloca [2 x double], align 8
 ; CHECK-NEXT:   %[[alloca2:.+]] = alloca [2 x double], align 8
@@ -92,6 +97,7 @@
 ; CHECK-NEXT:   %[[g1:.+]] = extractvalue { double } %[[gc1]], 0
 ; CHECK: define internal { double, double, double } @diffepreprocess_test_fadd(
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_fadd)
 ; CHECK-NEXT:   alloca [2 x double], align 8
 ; CHECK-NEXT:   fadd fast double %x, %y, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK:        call void @__poseidon_log_value(ptr @poseidon.site.preprocess_test_fadd, i64 0, double %{{.+}}, i64 2, ptr %{{.+}})
@@ -99,6 +105,7 @@
 ; An fmuladd logs its three operands.
 ; CHECK: define internal { double, double, double, double } @diffepreprocess_test_fma(double %x, double %y, double %z, double %[[differet:.+]]) #{{[0-9]+}} {
 ; CHECK-NEXT: entry:
+; CHECK-NEXT:   call void @__poseidon_log_entry(ptr @poseidon.site.preprocess_test_fma)
 ; CHECK-NEXT:   %[[alloca:.+]] = alloca [3 x double], align 8
 ; CHECK-NEXT:   %[[fmuladd:.+]] = call fast double @llvm.fmuladd.f64(double %x, double %y, double %z){{.*}}, !enzyme_active !{{[0-9]+}}, !poseidon.slot ![[idx0]]
 ; CHECK-NEXT:   %[[probed:.+]] = call fast double @__poseidon_probe_preprocess_test_fma_0_aug(double %[[fmuladd]])

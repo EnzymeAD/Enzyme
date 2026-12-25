@@ -93,10 +93,12 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
         Count = Runs.lookup(Outer->getBlock());
       } else {
         const SiteProfileHeader &H = P.header;
-        Count = (double)H.launchCount;
-        for (unsigned D = 0; D < 3; ++D)
-          Count *= (double)H.maxBlockDim[D] * (double)H.maxGridDim[D];
-        Count = Count == 0.0 ? Most : std::min(Count, Most);
+        Count = (double)H.launchCount * H.maxBlockDim[0] * H.maxBlockDim[1] *
+                H.maxBlockDim[2];
+        if (H.entries)
+          Count = (double)H.entries;
+        if (Count == 0.0)
+          Count = Most;
       }
     }
     Runs[BB] = bounded(BB, Count);

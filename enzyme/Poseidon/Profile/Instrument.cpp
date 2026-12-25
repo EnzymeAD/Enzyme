@@ -581,9 +581,9 @@ void recordProfileTableSize(LaunchManifest &L, Module &M) {
     for (Instruction &I : instructions(F)) {
       auto *CI = dyn_cast<CallInst>(&I);
       const Function *callee = CI ? CI->getCalledFunction() : nullptr;
-      if (!callee || !is_contained({P.LogValue, P.LogGradient, P.BlockDims,
-                                    P.PublishStatic},
-                                   callee->getName()))
+      if (!callee ||
+          !is_contained({P.LogValue, P.LogGradient, P.Entry, P.PublishStatic},
+                        callee->getName()))
         continue;
       auto *name =
           dyn_cast<GlobalVariable>(CI->getArgOperand(0)->stripPointerCasts());
@@ -634,8 +634,8 @@ static Error refuseProbe(const Target &target, const Function &caller) {
 static Error refuseUnservedProbes(const Target &target, Module &M) {
   const ProbeABI &P = target.probes();
   const StringRef probes[] = {
-      P.LogValue,  P.LogGradient,   P.PerturbF64,  P.PerturbF32,
-      P.BlockDims, P.PublishStatic, P.SeedsOutput, P.OverlappingArguments,
+      P.LogValue, P.LogGradient,   P.PerturbF64,  P.PerturbF32,
+      P.Entry,    P.PublishStatic, P.SeedsOutput, P.OverlappingArguments,
       P.LogAccess};
   for (Function &F : M)
     for (Instruction &I : instructions(F))
@@ -832,10 +832,8 @@ bool defineProfileDirectory(const Options &O, Module &M) {
 
 /// The probe is keyed by the poseidon.site.<name> global the value probes use,
 /// which exists only after AD.
-void injectBlockDimProbes(Module &M, bool print) {
+void injectEntryProbes(Module &M, bool print) {
   const Target &T = Target::of(M);
-  if (!T.isDevice())
-    return;
   const ProbeABI &P = T.probes();
   Function *logFn = M.getFunction(P.LogValue);
   if (!logFn)
@@ -843,11 +841,11 @@ void injectBlockDimProbes(Module &M, bool print) {
   LLVMContext &Ctx = M.getContext();
   Type *PtrTy = getInt8PtrTy(Ctx);
   FunctionCallee probeFn = getProfilerHook(
-      M, P.BlockDims, FunctionType::get(Type::getVoidTy(Ctx), {PtrTy}, false));
+      M, P.Entry, FunctionType::get(Type::getVoidTy(Ctx), {PtrTy}, false));
 
   unsigned placed = 0;
   for (Function &F : M) {
-    if (F.isDeclaration() || callsFunctionNamed(F, P.BlockDims))
+    if (F.isDeclaration() || callsFunctionNamed(F, P.Entry))
       continue;
     Value *nameArg = nullptr;
     for (Instruction &I : instructions(F))
@@ -872,7 +870,7 @@ void injectBlockDimProbes(Module &M, bool print) {
     B.CreateCall(probeFn, {nameAtEntry})->setDoesNotThrow();
     ++placed;
   }
-  if (print && placed)
+  if (print && placed && T.isDevice())
     llvm::errs() << "[poseidon] block-geometry probe placed in " << placed
                  << " profiled function(s)\n";
 }

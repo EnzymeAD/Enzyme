@@ -183,6 +183,7 @@ inline constexpr char kProfileKeyOutputs[] = "Outputs";
 inline constexpr char kProfileKeyKappa[] = "Kappa";
 inline constexpr char kProfileKeyKappaMark[] = "KappaMark";
 inline constexpr char kProfileKeyExecuted[] = "Executed";
+inline constexpr char kProfileKeyEntries[] = "Entries";
 inline constexpr char kProfileKeyMaxBlockDims[] = "MaxBlockDims";
 inline constexpr char kProfileKeyMaxGridDims[] = "MaxGridDims";
 inline constexpr char kProfileKeyLaunchCount[] = "LaunchCount";

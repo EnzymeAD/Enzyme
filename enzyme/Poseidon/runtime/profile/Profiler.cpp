@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -85,6 +86,8 @@ struct Site {
   // By slot index, the order the records are written in: the profile's bytes
   // key the site's cached DP table.
   Array<Instruction> instructions;
+  // How often the site was entered.
+  uint64_t entries = 0;
   // Whether this file, or the device profiler of this process, wrote a profile
   // of its executions.
   bool written = false, writtenByDevice = false;
@@ -166,6 +169,7 @@ static void writeSite(Site &site) {
   ProfileOutput out(profilePath(site), site.name);
   if (site.header)
     fputs(site.header, out);
+  fprintf(out, "%s = %" PRIu64 "\n", kProfileKeyEntries, site.entries);
   const auto records =
       std::count_if(site.instructions.begin(), site.instructions.end(),
                     [](const Instruction &i) { return i.recorded; });
@@ -365,6 +369,7 @@ static bool forked = false;
 static void startChild() {
   for (Site *site = sites; site; site = site->next) {
     site->instructions.size = 0;
+    site->entries = 0;
     site->written = site->writtenByDevice = false;
   }
   metricName = nullptr;
@@ -463,6 +468,14 @@ void __poseidon_profile_written(const char *funcName) {
   requireNonNull(funcName, "__poseidon_profile_written", "function name");
   Guard guard(lock);
   siteNamed(funcName).writtenByDevice = true;
+}
+
+void __poseidon_log_entry(const char *funcName) {
+  if (metricOnly)
+    return;
+  requireNonNull(funcName, "__poseidon_log_entry", "function name");
+  Guard guard(lock);
+  ++siteNamed(funcName).entries;
 }
 
 void __poseidon_log_grad(const char *funcName, size_t idx, double value,

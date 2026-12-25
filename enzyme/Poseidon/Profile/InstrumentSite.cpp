@@ -1680,11 +1680,10 @@ Expected<bool> profileSites(Session &S, Module &M, ArrayRef<Site> sites) {
     if (body.site.clone)
       publishHeader(body.site,
                     body.seedsApart ? countOutputs(*body.site.clone) : 1);
-  // Launch geometry is recorded per profiled function; the probe is keyed by
-  // the same poseidon.site.<name> global the value probes carry, so it has to
-  // be placed after they exist.
+  // The probe is keyed by the same poseidon.site.<name> global the value probes
+  // carry, so it has to be placed after they exist.
   if (instrumented)
-    injectBlockDimProbes(M, S.Opts.Diagnostics.Print);
+    injectEntryProbes(M, S.Opts.Diagnostics.Print);
   return instrumented;
 }
 

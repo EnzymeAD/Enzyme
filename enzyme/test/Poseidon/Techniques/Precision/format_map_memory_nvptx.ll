@@ -33,7 +33,7 @@
 ;--- prof/k.fpprofile
 MaxBlockDims = 256 1 1
 MaxGridDims = 2 1 1
-LaunchCount = 1
+LaunchCount = 2
 CanonicalHash = ed2e1072e7765bb5
 0
 	MinRes = 1.0

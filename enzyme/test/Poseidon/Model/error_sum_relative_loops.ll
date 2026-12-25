@@ -5,7 +5,7 @@
 ; RUN:   -poseidon-precision-tier-step=50 -poseidon-cache=%t/c -S -o /dev/null 2>&1 | FileCheck %s
 
 ; Every value is 1, and an operation the loops run 100 times has a SumSqSens of
-; 100. In argument the 100 conversions of %y are one rounding and add up in %s:
+; 100. In argument, entered once and without an operation outside its loop, the 100 conversions of %y are one rounding and add up in %s:
 ; they cost 100 x 100 x u^2/3. Those of %z reach one element each, at
 ; 100 x u^2/3 in all, as do those of %v, a new value each time.
 ; In producer the conversions of %a are all that reads it, so they cost its own
@@ -43,8 +43,7 @@ loop:
   br i1 %done, label %exit, label %loop
 
 exit:
-  %r = fmul double %s, %s
-  ret double %r
+  ret double %s
 }
 
 define double @argument_opt(ptr %in, ptr %out, double %y, double %z) {
@@ -136,7 +135,8 @@ declare double @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- prof/argument.fpprofile
-CanonicalHash = 638d4faead3401ae
+Entries = 1
+CanonicalHash = 3aff46d9c586c006
 0
 	MinRes = 1.0
 	MaxRes = 1.0
@@ -170,18 +170,6 @@ CanonicalHash = 638d4faead3401ae
 	SumSqGrad = 100.0
 	SumSqSens = 100.0
 	Exec = 100
-	NumOperands = 2
-	Operand[0] = [1.0, 1.0, 1.0]
-	Operand[1] = [1.0, 1.0, 1.0]
-3
-	MinRes = 1.0
-	MaxRes = 1.0
-	SumSens = 1.0
-	SumGrad = 1.0
-	SumAbsGrad = 1.0
-	SumSqGrad = 1.0
-	SumSqSens = 1.0
-	Exec = 1
 	NumOperands = 2
 	Operand[0] = [1.0, 1.0, 1.0]
 	Operand[1] = [1.0, 1.0, 1.0]
