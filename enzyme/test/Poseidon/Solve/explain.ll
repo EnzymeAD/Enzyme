@@ -63,6 +63,31 @@
 ; KEPT-NEXT: remark: wave.c:4:26: Poseidon rejected the precision change P0_5 to exp(x[i] * (double)((float)x[i] * -0.5f)) * cos(x[i] * 4.0): modelled error 1.1e-09 is above the target 1e-12 (cost change -0.03125){{$}}
 ; KEPT: [poseidon] no rewrite applied for preprocess_tester; calling original body {{[^ ]+}} (bit-transparent no-op){{$}}
 
+; The reasons of a solve read from the cache, whose candidates are not priced;
+; of a site no pin names; and of the most accurate solution.
+; RUN: %{opt} < %t/precision.ll -poseidon-profile-use=%S/../Inputs/explain/precision -poseidon-early-prune -poseidon-cache=%t/b -poseidon-tau=1e-12 -poseidon-explain=%t/b
+; RUN: FileCheck --check-prefix=CACHED %s < %t/b/tester.explain.json
+; RUN: not %{opt} < %t/precision.ll -poseidon-profile-use=%S/../Inputs/explain/precision -poseidon-cache=%t/pinned -poseidon-tau=1e-6 -poseidon-pin=other:P0_0 -poseidon-explain=%t/pinned
+; RUN: FileCheck --check-prefix=UNPINNED %s < %t/pinned/tester.explain.json
+; RUN: %{opt} < %t/precision.ll -poseidon-profile-use=%S/../Inputs/explain/precision -poseidon-cache=%t/accurate -poseidon-tau=1e-6 -poseidon-tau-cheapest=false -poseidon-explain=%t/accurate
+; RUN: FileCheck --check-prefix=ACCURATE %s < %t/accurate/tester.explain.json
+
+; CACHED: "id": "P0_0",
+; CACHED: "reason": "every frontier point that holds it is above the target 1e-12",
+; CACHED-NEXT: "status": "rejected",
+; CACHED: "id": "P0_1",
+; CACHED: "reason": "not on the Pareto frontier of the site",
+; CACHED: "left_as_written": "the selected frontier point leaves the site as written",
+; CACHED: "from_cache": true,
+
+; UNPINNED: "id": "P0_0",
+; UNPINNED: "reason": "not named by -poseidon-pin",
+; UNPINNED: "left_as_written": "not named by -poseidon-pin",
+
+; ACCURATE: "id": "P0_0",
+; ACCURATE: "reason": "on the Pareto frontier; -poseidon-pin=P0_0 applies it",
+; ACCURATE: "left_as_written": "the most accurate solution leaves it as written",
+
 ; LONG: [poseidon] explanation written to {{.*}}/long/tester{{x{154}~}}851579e7fddbfcd5.explain.json{{$}}
 
 ; LONGFILES: {{^}}tester{{x{154}~}}851579e7fddbfcd5.explain.json{{$}}

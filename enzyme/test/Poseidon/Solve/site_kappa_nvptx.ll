@@ -67,6 +67,9 @@
 ; The explanation has no number for it, only its mark.
 ; EXPLAINED: "kappa_factor": 1,
 ; EXPLAINED-NEXT: "kappa_mark": "diverged",
+; EXPLAINED: "id": "M0_0",
+; EXPLAINED: "reason": "the site was not solved: its profiling runs diverged",
+; EXPLAINED: "left_as_written": "the site was not solved: its profiling runs diverged",
 
 source_filename = "tcec_matmul.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

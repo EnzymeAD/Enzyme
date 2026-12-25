@@ -460,6 +460,9 @@ class Explainer final : public Explanation {
   std::string costStr(int64_t c) const {
     return formatv("{0}", format("%.6g", scale.share(c))).str();
   }
+  std::string budgetStr() const {
+    return costStr(scale.fromShare(Sess.Opts.Solver.CostBudget));
+  }
 
   static std::pair<const SiteUnit *, size_t> keyOf(const SolutionStep &step) {
     return {&unitOf(step), step.candidateIndex};
@@ -518,6 +521,10 @@ class Explainer final : public Explanation {
 
   void markSteps();
   Error buildSubgraph(size_t s);
+  // The solution the selection takes, as the applied candidates' reason.
+  std::string selectionRule() const;
+  // Why no solve weighed the site's candidates; "" when one did.
+  std::string unsolvedReason() const;
   void judge(UnitExplanation &U);
   // A candidate on the frontier point `point` the selection passed over.
   void markPareto(Alternative &A, DPCost point) const;
@@ -527,8 +534,8 @@ class Explainer final : public Explanation {
   std::optional<double> selectedAcc() const;
   // Why the solve left the site as written, when it applied no step.
   std::string siteLeftReason() const;
-  // Whether the selected point was left for the code as written, which its
-  // memory traffic makes no slower or whose gain -poseidon-min-gain discounts.
+  // Whether the selected point was not applied, for its memory traffic or for
+  // -poseidon-min-gain.
   bool selectedNotTaken() const {
     return (rec.time && !rec.time->taken) || rec.belowMinGain;
   }
@@ -594,7 +601,31 @@ Expected<int64_t> Explainer::onAxis(double cost) const {
   return userError(F, offAxisMessage("a cost of", cost));
 }
 
+std::string Explainer::selectionRule() const {
+  if (tau == 0.0)
+    return "the most accurate solution within the cost budget";
+  if (!Sess.Opts.Solver.TauCheapest)
+    return "the most accurate solution";
+  const bool cheaperMeets = llvm::any_of(rec.verdicts, [&](const auto &point) {
+    return point.first < *rec.selected &&
+           point.second == PointVerdict::Outranked;
+  });
+  if (cheaperMeets)
+    return "a more accurate solution whose cost ties, within the prices' "
+           "band, with the cheapest one that meets the target";
+  return "the cheapest solution that meets the target";
+}
+
+std::string Explainer::unsolvedReason() const {
+  if (rec.selector == SolveSelector::Pinned)
+    return "not named by -poseidon-pin";
+  if (st.get<SolvedFrom>().kappaMark == KappaMark::Diverged)
+    return "the site was not solved: its profiling runs diverged";
+  return "";
+}
+
 void Explainer::judge(UnitExplanation &U) {
+  const std::string unsolved = unsolvedReason();
   for (Alternative &A : U.alts) {
     if (!A.unit)
       continue;
@@ -602,17 +633,19 @@ void Explainer::judge(UnitExplanation &U) {
     if (applied.count(key)) {
       A.standing = Standing::Applied;
       U.applied = true;
-      if (rec.selector == SolveSelector::Pinned)
-        A.reason = "selected by -poseidon-pin";
-      else if (tau > 0.0)
-        A.reason = "part of the cheapest solution that meets the target";
-      else
-        A.reason = "part of the most accurate solution within the cost budget";
+      A.reason = rec.selector == SolveSelector::Pinned
+                     ? "selected by -poseidon-pin"
+                     : "part of " + selectionRule();
       continue;
     }
     if (skipped.count(key)) {
       A.reason = "another selected rewrite of the same output was applied "
                  "first";
+      A.standing = Standing::Far;
+      continue;
+    }
+    if (!unsolved.empty()) {
+      A.reason = unsolved;
       A.standing = Standing::Far;
       continue;
     }
@@ -628,6 +661,14 @@ void Explainer::judge(UnitExplanation &U) {
       A.standing = A.costDelta && *A.costDelta < 0
                        ? Standing::CheaperAboveTarget
                        : Standing::Near;
+      continue;
+    }
+    if (frontier != onFrontier.end() &&
+        frontier->second.first == PointVerdict::Excluded) {
+      A.reason = "every frontier point that holds it is above the " +
+                 (tau > 0.0 ? "target " + remarkNumber(tau)
+                            : "cost budget " + budgetStr());
+      A.standing = Standing::Near;
       continue;
     }
     if (A.costDelta && A.accDelta && *A.costDelta >= 0 && *A.accDelta >= 0) {
@@ -672,8 +713,7 @@ void Explainer::judge(UnitExplanation &U) {
     if (tau == 0.0 && A.costDelta &&
         *A.costDelta > scale.fromShare(Sess.Opts.Solver.CostBudget)) {
       A.reason = "its cost change " + costStr(*A.costDelta) +
-                 " is above the budget " +
-                 costStr(scale.fromShare(Sess.Opts.Solver.CostBudget));
+                 " is above the budget " + budgetStr();
       A.standing = Standing::Near;
       continue;
     }
@@ -709,6 +749,13 @@ std::string Explainer::leftReason(const UnitExplanation &U) {
     why.erase(std::unique(why.begin(), why.end()), why.end());
     return joinWords(why);
   }
+  if (std::string why = unsolvedReason(); !why.empty())
+    return why;
+  // The candidates of a solve read from the cache are not priced.
+  if (rec.fromCache)
+    return steps.empty() ? siteLeftReason()
+                         : "not part of the solution selected from the cached "
+                           "DP table";
   if (tau > 0.0) {
     const Alternative *best = nullptr;
     for (const Alternative &A : U.alts)
@@ -725,7 +772,7 @@ std::string Explainer::leftReason(const UnitExplanation &U) {
       return A.unit && A.err && *A.err <= tau && A.costDelta &&
              *A.costDelta < 0;
     });
-    if (!cheaperMeets)
+    if (!cheaperMeets && Sess.Opts.Solver.TauCheapest)
       return "no alternative that meets the target " + remarkNumber(tau) +
              " is cheaper than as written";
     if (!rec.selected && steps.empty())
@@ -733,13 +780,15 @@ std::string Explainer::leftReason(const UnitExplanation &U) {
              remarkNumber(tau);
     if (selectedNotTaken())
       return notTakenReason();
+    if (!Sess.Opts.Solver.TauCheapest)
+      return "the most accurate solution leaves it as written";
     return "its alternatives do not fit the target together with the "
            "selected rewrites";
   }
   if (selectedNotTaken())
     return notTakenReason();
   return "no alternative lowers the modelled error within the cost budget " +
-         costStr(scale.fromShare(Sess.Opts.Solver.CostBudget));
+         budgetStr();
 }
 
 Error Explainer::buildSubgraph(size_t s) {
@@ -1156,8 +1205,7 @@ std::string Explainer::siteLeftReason() const {
   if (!rec.table.empty() && !rec.selected) {
     if (tau > 0.0)
       return "no frontier point meets the accuracy target " + remarkNumber(tau);
-    return "no frontier point is within the cost budget " +
-           costStr(scale.fromShare(Sess.Opts.Solver.CostBudget));
+    return "no frontier point is within the cost budget " + budgetStr();
   }
   if (rec.selector == SolveSelector::Pinned)
     return "no -poseidon-pin item names a candidate of this site";
@@ -1190,9 +1238,7 @@ void Explainer::emitRemarks() {
     if (tau > 0.0)
       R << "target " << ore::NV("Tau", remarkNumber(tau));
     else
-      R << "cost budget "
-        << ore::NV("Budget",
-                   costStr(scale.fromShare(Sess.Opts.Solver.CostBudget)));
+      R << "cost budget " << ore::NV("Budget", budgetStr());
     double asWritten = relErr(0.0);
     if (std::isfinite(asWritten))
       R << "; modelled error as written "
