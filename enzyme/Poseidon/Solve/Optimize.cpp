@@ -380,7 +380,7 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
   else
     from.trafficCost = trafficCost(*from.streamPrices, profile.header.traffic);
 
-  from.blockRuns = blockRuns(F, profile);
+  st.blockRuns = blockRuns(F, profile);
   SmallVector<Subgraph, 0> lone = buildSubgraphs(O, profile.map, st);
 
   if (Error E = attachProfile(O, profile.map, st.errorSum, st, st.subgraphs))

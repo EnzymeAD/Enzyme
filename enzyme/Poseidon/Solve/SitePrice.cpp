@@ -185,7 +185,7 @@ Expected<double> SitePricer::price(ArrayRef<SolutionStep> Steps) {
     for (const Technique *T : techniques())
       T->siteApplied(S, At);
 
-  const BlockRuns &SiteRuns = Site.get<SolvedFrom>().blockRuns;
+  const BlockRuns &SiteRuns = Site.blockRuns;
   SmallVector<BasicBlock *, 16> Blocks;
   SmallVector<double, 16> Marked;
   for (BasicBlock &BB : *Site.F) {

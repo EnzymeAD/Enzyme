@@ -201,8 +201,6 @@ struct SolvedFrom {
   /// the stream rows price it and the profile records it; otherwise why not.
   std::optional<double> trafficCost;
   std::string noTrafficReason;
-  /// How often the profiled run entered each block of the site as written.
-  BlockRuns blockRuns;
   /// Set when the site is solved against the DP table cache.
   std::unique_ptr<DPTable> table;
 };

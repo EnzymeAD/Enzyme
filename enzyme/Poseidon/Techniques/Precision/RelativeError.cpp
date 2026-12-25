@@ -16,6 +16,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 
@@ -44,29 +46,44 @@ unsigned significandBits(NumberFormat f) {
   return APFloat::semanticsPrecision(info.Semantics());
 }
 
+// The format whose exponent range `f` has: an expansion's is its components'.
+static const NumberFormatInfo &rangeFormat(NumberFormat f) {
+  return expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+}
+
+// Whether the profiled magnitudes of `value` lie in the normal range of `f`.
+static bool inNormalRange(NumberFormat f, const FPNode &value) {
+  const NumberFormatInfo &info = rangeFormat(f);
+  if (!info.Semantics)
+    return true;
+  const fltSemantics &sem = info.Semantics();
+  std::optional<std::pair<double, double>> range = value.profiledRange();
+  std::optional<double> least = value.leastMagnitude();
+  return range &&
+         std::max(std::fabs(range->first), std::fabs(range->second)) <=
+             APFloat::getLargest(sem).convertToDouble() &&
+         !(least &&
+           *least < APFloat::getSmallestNormalized(sem).convertToDouble());
+}
+
+bool holdsLiteral(NumberFormat f, const ConstantFP &C) {
+  APFloat v = C.getValueAPF();
+  bool inexact = false;
+  v.convert(rangeFormat(f).LLVMType(C.getContext())->getFltSemantics(),
+            APFloat::rmNearestTiesToEven, &inexact);
+  return !inexact;
+}
+
 double relativeRoundingMoment(NumberFormat f, const FPNode &value) {
-  const NumberFormatInfo &info =
-      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
-  if (info.Semantics) {
-    const fltSemantics &sem = info.Semantics();
-    double largest = APFloat::getLargest(sem).convertToDouble();
-    double smallest = APFloat::getSmallestNormalized(sem).convertToDouble();
-    std::optional<std::pair<double, double>> range = value.profiledRange();
-    std::optional<double> least = value.leastMagnitude();
-    if (!range ||
-        std::max(std::fabs(range->first), std::fabs(range->second)) > largest)
-      return 1.0;
-    if (least && *least < smallest)
-      return 1.0;
-  }
+  if (!inNormalRange(f, value))
+    return 1.0;
   double u = std::ldexp(1.0, -int(significandBits(f)));
   return u * u / 3.0;
 }
 
 double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
                     double sqGrad, double sqSensSubnormal) {
-  const NumberFormatInfo &info =
-      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+  const NumberFormatInfo &info = rangeFormat(f);
   double moment = relativeRoundingMoment(f, value);
   std::optional<std::pair<double, double>> range = value.profiledRange();
   if (moment < 1.0 || !info.Semantics || !range)
@@ -171,6 +188,61 @@ LoopInfo &ReadErrors::loops() {
   return *LI;
 }
 
+// Whether a loop-carried value or a location of memory gathers the results of
+// `I` over the iterations of `L`. Memory is written over unless `L` reads the
+// object as well, other than to update the element it writes.
+static bool gathersIn(const Loop &L, Instruction *I) {
+  SmallPtrSet<Instruction *, 16> seen;
+  SmallVector<Instruction *, 16> work{I};
+  auto gathersAt = [&](Value *pointer) {
+    if (L.isLoopInvariant(pointer))
+      return true;
+    const Value *object = getUnderlyingObject(pointer);
+    return any_of(L.blocks(), [&](BasicBlock *BB) {
+      return any_of(*BB, [&](Instruction &other) {
+        auto *load = dyn_cast<LoadInst>(&other);
+        return load && load->getPointerOperand() != pointer &&
+               getUnderlyingObject(load->getPointerOperand()) == object;
+      });
+    });
+  };
+  while (!work.empty())
+    for (User *U : work.pop_back_val()->users()) {
+      auto *reader = cast<Instruction>(U);
+      if (!L.contains(reader))
+        continue;
+      if (isa<PHINode>(reader) && reader->getParent() == L.getHeader())
+        return true;
+      if (isa<AtomicRMWInst>(reader))
+        return true;
+      if (auto *store = dyn_cast<StoreInst>(reader)) {
+        if (gathersAt(store->getPointerOperand()))
+          return true;
+        continue;
+      }
+      if (reader->getType()->isFPOrFPVectorTy() && seen.insert(reader).second)
+        work.push_back(reader);
+    }
+  return false;
+}
+
+double ReadErrors::repeats(Instruction *I, Value *V) {
+  double times = 1.0;
+  auto *def = dyn_cast<Instruction>(V);
+  for (const Loop *L = loops().getLoopFor(I->getParent());
+       L && !(def && L->contains(def)); L = L->getParentLoop()) {
+    if (!gathersIn(*L, I))
+      continue;
+    double entered = 0.0;
+    for (BasicBlock *from : predecessors(L->getHeader()))
+      if (!L->contains(from))
+        entered += G.blockRuns.lookup(from);
+    if (entered > 0.0)
+      times *= std::max(1.0, G.blockRuns.lookup(L->getHeader()) / entered);
+  }
+  return times;
+}
+
 // The largest profiled magnitude of `V`.
 static std::optional<double> magnitude(const FPGraph &G, Value *V) {
   if (auto *C = dyn_cast<ConstantFP>(V))
@@ -248,11 +320,12 @@ OperandMoment ReadErrors::of(Instruction *I, FPNode *node, unsigned i) {
              loops().getLoopFor(P->getParent()) ==
                  loops().getLoopFor(I->getParent())) {
     // P executes at most once per execution of the fma, its only use. An
-    // incoming value reaches P, sharing P's gradient, on each of its
-    // executions with a nonzero gradient when P is its only use, or when P
-    // heads the loop, the value comes round the loop, and its other uses lie
-    // outside the loop (they read only the last execution, which leaves the
-    // loop instead). Its SumSqSens then bounds its share of P's sum.
+    // incoming value that is computed anew each time it comes in reaches P,
+    // sharing P's gradient, on each of its executions with a nonzero gradient
+    // when P is its only use, or when P heads the loop, the value comes round
+    // the loop, and its other uses lie outside the loop (they read only the
+    // last execution, which leaves the loop instead). Its SumSqSens then bounds
+    // its share of P's sum.
     const Loop *L = loops().getLoopFor(P->getParent());
     bool header = L && L->getHeader() == P->getParent();
     double sum = 0.0;
@@ -261,12 +334,14 @@ OperandMoment ReadErrors::of(Instruction *I, FPNode *node, unsigned i) {
       if (isZero(in))
         continue;
       std::optional<double> sens = profiledSens(in);
+      const Loop *around = loops().getLoopFor(from);
       bool shares =
-          in->hasOneUse() ||
-          (header && L->contains(from) && all_of(in->users(), [&](User *U) {
-             return U == P || !L->contains(cast<Instruction>(U));
-           }));
-      if (!sens || !shares) {
+          sens && (!around || around->contains(cast<Instruction>(in))) &&
+          (in->hasOneUse() ||
+           (header && L->contains(from) && all_of(in->users(), [&](User *U) {
+              return U == P || !L->contains(cast<Instruction>(U));
+            })));
+      if (!shares) {
         bounded = false;
         break;
       }
@@ -298,8 +373,7 @@ bool canVanish(const Instruction &I, unsigned i, NumberFormat f,
                const FPNode *node) {
   if (I.getOpcode() != Instruction::FDiv || i != 1 || !node)
     return false;
-  const NumberFormatInfo &info =
-      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+  const NumberFormatInfo &info = rangeFormat(f);
   std::optional<double> least = node->leastMagnitude();
   return least && info.Semantics &&
          *least < std::sqrt(APFloat::getSmallestNormalized(info.Semantics())
@@ -311,14 +385,13 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
                                       MapVector<FPNode *, double> &perOutput,
                                       RelativeCostParts &parts,
                                       bool WholeSite) {
-  DenseMap<FPNode *, NumberFormat> lowered;
+  MapVector<FPNode *, NumberFormat> lowered;
   for (const FormatChange &ch : candidate.changes)
     if (ch.newType != ch.oldType)
       for (FPLLValue *node : ch.nodes)
         lowered[node] = ch.newType;
   auto formatAt = [&](Value *V, FPNode *node) {
-    auto it = node ? lowered.find(node) : lowered.end();
-    if (it != lowered.end())
+    if (auto *it = lowered.find(node); it != lowered.end())
       return it->second;
     const NumberFormatInfo *info = formatOf(V->getType());
     assert(info && "an FP operand has a format");
@@ -330,17 +403,21 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
                             "record; re-run profile generation");
   };
 
-  // Whether `V` is a literal `f` holds exactly.
-  auto exactIn = [](Value *V, NumberFormat f) {
-    auto *C = dyn_cast<ConstantFP>(V);
-    if (!C)
+  // Whether `f` holds `V`, a value of the format `from`: as a literal, or by
+  // its significand and, where its exponents reach less far, the profiled
+  // range.
+  auto exactIn = [](Value *V, const FPNode *node, NumberFormat from,
+                    NumberFormat f) {
+    if (auto *C = dyn_cast<ConstantFP>(V); C && holdsLiteral(f, *C))
+      return true;
+    if (significandBits(from) > significandBits(f))
       return false;
-    APFloat v = C->getValueAPF();
-    bool inexact = false;
-    const NumberFormatInfo &to =
-        expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
-    v.convert(to.Semantics(), APFloat::rmNearestTiesToEven, &inexact);
-    return !inexact;
+    const NumberFormatInfo &narrow = rangeFormat(f), &wide = rangeFormat(from);
+    if (!narrow.Semantics ||
+        (wide.Semantics && APFloat::semanticsMaxExponent(narrow.Semantics()) >=
+                               APFloat::semanticsMaxExponent(wide.Semantics())))
+      return true;
+    return node && inNormalRange(f, *node);
   };
   // Whether `V` is a loop-carried value or a select every incoming value of
   // which is a literal `f` holds exactly, an operation the candidate computes
@@ -361,9 +438,9 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
         work.push_back(S->getFalseValue());
         continue;
       }
-      if (exactIn(X, f))
+      if (auto *C = dyn_cast<ConstantFP>(X); C && holdsLiteral(f, *C))
         continue;
-      auto it = lowered.find(G.valueToNodeMap.lookup(X));
+      auto *it = lowered.find(G.valueToNodeMap.lookup(X));
       if (it == lowered.end() || it->second != f)
         return false;
     }
@@ -379,7 +456,7 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
     SmallVector<std::pair<FPNode *, std::optional<double>>, 4> reads;
   };
   MapVector<std::pair<FPNode *, unsigned>, Conversion> conversions;
-  DenseMap<FPNode *, double> charged;
+  MapVector<FPNode *, double> charged;
   for (auto &[node, f] : lowered) {
     auto *I = cast<Instruction>(cast<FPLLValue>(node)->value);
     if (std::isnan(node->sqSens))
@@ -390,19 +467,22 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
     parts.own += own;
     for (const auto &[i, operand] : enumerate(fpOperands(*I))) {
       FPNode *src = G.valueToNodeMap.lookup(operand);
-      if (significandBits(formatAt(operand, src)) <= significandBits(f) ||
-          exactIn(operand, f) || carriedIn(operand, f))
+      if (exactIn(operand, src, formatAt(operand, src), f) ||
+          carriedIn(operand, f))
         continue;
       if (WholeSite && canVanish(*I, i, f, src))
         return std::numeric_limits<double>::infinity();
       OperandMoment read = reads.of(I, node, i);
+      const double times = reads.repeats(I, operand);
       if (src && !std::isnan(src->sqSens) && isa<Instruction>(operand)) {
         conversions.try_emplace({src, unsigned(f)}, Conversion{src, f, {}})
             .first->second.reads.push_back(
-                {node, read.moment ? std::optional<double>(roundingCost(
-                                         f, *src, *read.moment, read.sqGrad,
-                                         read.subnormal))
-                                   : std::nullopt});
+                {node,
+                 read.moment
+                     ? std::optional<double>(
+                           times * roundingCost(f, *src, *read.moment,
+                                                read.sqGrad, read.subnormal))
+                     : std::nullopt});
         continue;
       }
       if (read.missing)
@@ -412,9 +492,9 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
         // the profile has no record of: the candidate is not priced.
         return std::numeric_limits<double>::infinity();
       bool factor = operandUse(*I, i) == OperandUse::Factor;
-      double c =
-          src ? roundingCost(f, *src, *read.moment, read.sqGrad, read.subnormal)
-              : rho * *read.moment;
+      double c = times * (src ? roundingCost(f, *src, *read.moment, read.sqGrad,
+                                             read.subnormal)
+                              : rho * *read.moment);
       charged[node] += c;
       (factor ? parts.firstOrder : parts.bound) += c;
     }
@@ -477,8 +557,10 @@ Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
   for (Instruction *out : SG.outputs)
     perOutput[G.valueToNodeMap.lookup(out)] = 0.0;
   for (auto &[node, cost] : charged) {
+    // An operation nothing reads feeds none.
     const SmallVector<FPNode *, 2> &outs = reachedBy[node];
-    assert(!outs.empty() && "every operation feeds an output");
+    if (outs.empty())
+      continue;
     for (FPNode *out : outs)
       perOutput[out] += cost / outs.size();
     total += cost;

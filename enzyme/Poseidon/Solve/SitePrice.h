@@ -41,9 +41,6 @@ class SiteImage;
 struct SiteProfileData;
 struct SiteState;
 
-/// How often the profiled run entered each block of a site.
-using BlockRuns = llvm::DenseMap<const llvm::BasicBlock *, double>;
-
 /// The runs of the blocks of the site `F`: the count of a profiled operation of
 /// the block or, in a block without one, that of the nearest dominating block
 /// of the same loop or of the enclosing code. A block before every profiled

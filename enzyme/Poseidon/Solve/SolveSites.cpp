@@ -895,7 +895,7 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   if (tau > 0.0 && O.Solver.TauCheapest && O.Solver.WholeSitePrices) {
     SmallVector<SmallVector<SolutionStep>> proposed;
     if (sites.size() == 1) {
-      const BlockRuns &runs = sites.front()->get<SolvedFrom>().blockRuns;
+      const BlockRuns &runs = sites.front()->blockRuns;
       for (const Technique *T : techniques())
         if (Error E = T->proposeStrategies(
                 S, *sites.front(),
