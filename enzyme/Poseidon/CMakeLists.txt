@@ -235,65 +235,21 @@ include(${CLANG_CMAKE_DIR}/AddClang.cmake)
 
 # --- The passes
 
-set(POSEIDON_SRC
-    Support/CacheKey.cpp
-    Sites/Canonicalize.cpp
-    Model/CostModel.cpp
-    Model/CostTable.cpp
-    Targets/MathLibrary.cpp
-    Targets/Target.cpp
-    Targets/NVPTX.cpp
-    Targets/AMDGPU.cpp
-    Targets/OffloadRuntime.cpp
-    Pass/Actions.cpp
-    Sites/Markers.cpp
-    Sites/Annotations.cpp
-    Sites/CallSites.cpp
-    Profile/InstrumentSite.cpp
-    Pass/AsWritten.cpp
-    Pass/Clang.cpp
-    Pass/Pipeline.cpp
-    Model/Evaluators.cpp
-    Techniques/Precision/Expansion.cpp
-    Techniques/Precision/ExpansionModel.cpp
-    Solve/Explain.cpp
-    Pass/Flags.cpp
-    Techniques/Algebraic/Algebraic.cpp
-    Core/FPCore.cpp
-    Techniques/Algebraic/HerbieAnswers.cpp
-    Techniques/Algebraic/HerbieRun.cpp
-    Support/Parallel.cpp
-    Solve/DP.cpp
-    Support/UniformReal.cpp
-    Techniques/Matmul/RealizeLibraryCall.cpp
-    Techniques/Matmul/RealizeInKernel.cpp
-    Profile/Instrument.cpp
-    Sites/LaunchManifest.cpp
-    Solve/Optimize.cpp
-    Sites/Site.cpp
-    Sites/SiteIdentity.cpp
-    Techniques/Precision/Precision.cpp
-    Core/NumberFormat.cpp
-    Profile/ProfileReader.cpp
-    Model/Sampling.cpp
-    Solve/SolveSites.cpp
-    Solve/Pins.cpp
-    Solve/Subgraphs.cpp
-    Techniques/Precision/Narrowing.cpp
-    Core/Unit.cpp
-    Model/SubgraphUnit.cpp
-    Techniques/Techniques.cpp
-    Core/FPNode.cpp
-    Support/Utils.cpp
-    Support/Diagnostics.cpp
-    Support/HostRuntime.cpp
-    Techniques/Matmul/Accuracy.cpp
-    Techniques/Matmul/Matmul.cpp
-    Techniques/Matmul/Simulation.cpp
-    Techniques/Matmul/Recognize.cpp
-    Techniques/Matmul/RecognizeRuntimeShape.cpp
-    Techniques/Matmul/RecognizeConstantShape.cpp)
-
+file(
+  GLOB_RECURSE
+  POSEIDON_SRC
+  CONFIGURE_DEPENDS
+  RELATIVE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  Core/*.cpp
+  Model/*.cpp
+  Pass/*.cpp
+  Profile/*.cpp
+  Sites/*.cpp
+  Solve/*.cpp
+  Support/*.cpp
+  Targets/*.cpp
+  Techniques/*.cpp)
 add_library(PoseidonObjects OBJECT ${POSEIDON_SRC})
 set_target_properties(PoseidonObjects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 llvm_update_compile_flags(PoseidonObjects)
