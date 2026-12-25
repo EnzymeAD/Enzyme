@@ -73,55 +73,58 @@ public:
   };
 
   // Writes to `out` the shadow of each of the `n` pointers `ptrs` of one call
-  // of `site`, null for a null pointer. An allocation the call writes through
-  // any of its pointers is an output of the call. The caller serializes the
-  // calls of all threads.
+  // of `site`, null for a null pointer. The caller serializes the calls of all
+  // threads.
   void shadowsOf(const Pointer *ptrs, size_t n, int site, const char *siteName,
                  void *stream, void **out) {
-    for (size_t k = 0; k < n; ++k) {
-      const Pointer &p = ptrs[k];
-      int width = 0;
-      for (size_t j = 0; j < n; ++j)
-        if (ptrs[j].base == p.base)
-          width = std::max(width, ptrs[j].seedWidth);
-      out[k] = p.base ? (char *)shadowOf(p.base, p.bytes, site, width, siteName,
-                                         stream) +
-                            p.offset
-                      : nullptr;
-    }
+    for (size_t k = 0; k < n; ++k)
+      out[k] = ptrs[k].base
+                   ? shadowOf(ptrs[k], site, siteName, stream) + ptrs[k].offset
+                   : nullptr;
   }
 
 private:
-  // The shadow of the allocation [base, base + bytes). A base seen with a
+  // The shadow of the allocation `at` points into. A base seen with a
   // different extent is a reused address, not the same buffer: the previous
-  // allocation was freed and its shadow is stale. When `width` is the element
-  // size of an output of `site`, the shadow carries the seed for that site
-  // once: a site's reverse pass runs right after it, in program order,
-  // so the first site that writes a buffer consumes its adjoint and leaves
-  // zero behind for the sites that write it later.
-  void *shadowOf(uintptr_t base, size_t bytes, int site, int width,
-                 const char *siteName, void *stream) {
-    Shadow &sb = shadowAt(base);
-    if (!sb.p || sb.bytes != bytes) {
+  // allocation was freed and its shadow is stale. When `site` writes through
+  // `at`, the shadow carries the seed for that site once: a site's reverse pass
+  // runs right after it, in program order, so the first site that writes a
+  // buffer consumes its adjoint and leaves zero behind for the sites that write
+  // it later.
+  char *shadowOf(const Pointer &at, int site, const char *siteName,
+                 void *stream) {
+    Shadow &sb = shadowAt(at.base);
+    if (!sb.p || sb.bytes != at.bytes) {
       if (sb.p)
         Ops::free(sb.p);
-      sb.p = Ops::allocZeroed(bytes, siteName, stream);
-      sb.bytes = bytes;
+      sb.p = Ops::allocZeroed(at.bytes, siteName, stream);
+      sb.bytes = at.bytes;
+      sb.width = 0;
       sb.seeded.size = 0;
     }
-    if (width && std::find(sb.seeded.begin(), sb.seeded.end(), site) ==
-                     sb.seeded.end()) {
+    if (!at.seedWidth)
+      return (char *)sb.p;
+    if (sb.width && sb.width != at.seedWidth)
+      profileFail("%s writes the allocation at %p as %d-byte elements, and it "
+                  "is written as %d-byte elements too, which one shadow cannot "
+                  "be seeded for. Allocate the two arrays separately.",
+                  siteName, (void *)at.base, at.seedWidth, sb.width);
+    sb.width = at.seedWidth;
+    if (std::find(sb.seeded.begin(), sb.seeded.end(), site) ==
+        sb.seeded.end()) {
       sb.seeded.push(site);
-      seed(sb.p, bytes, width, stream);
+      seed(sb.p, sb.bytes, sb.width, stream);
     }
-    return sb.p;
+    return (char *)sb.p;
   }
 
   struct Shadow {
     uintptr_t base = 0;
     size_t bytes = 0;
     void *p = nullptr;
-    // The sites that have written the buffer.
+    // The size of the elements the buffer is written in, 0 before it is, and
+    // the sites that have written it.
+    int width = 0;
     Array<int> seeded;
   };
 
