@@ -193,21 +193,21 @@ __global__ void shiftsStridedReduceKernel(const double *part, int R, int nChunk,
 void computeShifts(const double *src, size_t ld, int R, int K, bool contiguous,
                    short *sft, double *part, float log2P, gpuStream_t stream) {
   if (contiguous) {
-    shiftsContiguousKernel<<<R, kOzakiIINormThreads, 0, stream>>>(src, ld, K,
-                                                                  sft, log2P);
+    launchKernel(shiftsContiguousKernel, R, kOzakiIINormThreads, stream, src,
+                 ld, K, sft, log2P);
     return;
   }
   const int gx = (R + 31) / 32;
   if (K < kOzakiIINormSplitK) {
-    shiftsStridedKernel<<<gx, dim3(32, 32), 0, stream>>>(src, ld, R, K, sft,
-                                                         log2P);
+    launchKernel(shiftsStridedKernel, gx, dim3(32, 32), stream, src, ld, R, K,
+                 sft, log2P);
     return;
   }
   const int nChunk = (K + kOzakiIINormChunk - 1) / kOzakiIINormChunk;
-  stridedPartialSumsKernel<<<dim3(gx, nChunk), dim3(32, 32), 0, stream>>>(
-      src, ld, R, K, part);
-  shiftsStridedReduceKernel<<<(R + 7) / 8, dim3(32, 8), 0, stream>>>(
-      part, R, nChunk, sft, log2P);
+  launchKernel(stridedPartialSumsKernel, dim3(gx, nChunk), dim3(32, 32), stream,
+               src, ld, R, K, part);
+  launchKernel(shiftsStridedReduceKernel, (R + 7) / 8, dim3(32, 8), stream,
+               part, R, nChunk, sft, log2P);
 }
 
 // Scaled operand entry: trunc(2^sft * x), exact (scalbn only moves the
@@ -509,7 +509,7 @@ static int ensureScratch(OzakiDevice &dev, int Mp, int Kp, int Ncols) {
     }
     if (e != gpuErrorMemoryAllocation)
       poseidon::fatalCall("gpuMalloc", gpuGetErrorString(e));
-    // The failure is the last error of this thread; the entry checks that.
+    // Not left for the application to find as its own.
     (void)gpuGetLastError();
     s.refused = std::min(s.refused, bytes);
     if (Ncp == kOzakiIIPadTile) {
@@ -535,9 +535,9 @@ static void residues(const double *src, int ld, int R, int K, int transposed,
                 stream);
   const unsigned gr = (Rp + 31) / 32, gk = (Kp + 31) / 32;
   forGridY(transposed ? gk : gr, [&](unsigned y0, unsigned n) {
-    fillResiduesKernel<NM>
-        <<<dim3(transposed ? gr : gk, n), dim3(32, 8), 0, stream>>>(
-            src, sft, dst, R, K, ld, transposed, Rp, Kp, y0);
+    launchKernel(fillResiduesKernel<NM>, dim3(transposed ? gr : gk, n),
+                 dim3(32, 8), stream, src, sft, dst, R, K, ld, transposed, Rp,
+                 Kp, y0);
   });
 }
 
@@ -587,9 +587,9 @@ static void multiply(Call<OzakiDevice> &call, double *C, const double *A,
                  Kp, sc.part, q.log2P, stream);
     int8Products(h, sc, NM, ncp, Mp, Kp);
     forGridY((M + 31) / 32, [&](unsigned y0, unsigned n) {
-      crtKernel<NM><<<dim3((nc + 31) / 32, n), dim3(8, 32), 0, stream>>>(
-          sc.Cr, sc.sA, sc.sB, Cc, M, nc, Mp, ncp, ldc, cColMajor, alpha, beta,
-          q, y0);
+      launchKernel(crtKernel<NM>, dim3((nc + 31) / 32, n), dim3(8, 32), stream,
+                   sc.Cr, sc.sA, sc.sB, Cc, M, nc, Mp, ncp, ldc, cColMajor,
+                   alpha, beta, q, y0);
     });
   }
 }

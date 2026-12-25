@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -138,8 +139,25 @@ struct ScratchBuffer {
 };
 
 //===----------------------------------------------------------------------===//
-// Launch geometry
+// Launches
 //===----------------------------------------------------------------------===//
+
+// kernel<<<grid, block, 0, stream>>>(args...), stopping the program when the
+// launch fails. <<<>>> reports a failure only as the thread's last error, which
+// may as well be one the application has yet to look at.
+template <class... Params, class... Args>
+void launchKernel(void (*kernel)(Params...), dim3 grid, dim3 block,
+                  gpuStream_t stream, Args... args) {
+  std::tuple<Params...> values(args...);
+  std::apply(
+      [&](Params &...value) {
+        void *pointers[] = {&value...};
+        POSEIDON_GPU_CHECK(
+            gpuLaunchKernel(reinterpret_cast<const void *>(kernel), grid, block,
+                            pointers, 0, stream));
+      },
+      values);
+}
 
 // The block of an elementwise kernel over a matrix: kTile x kTile threads, x
 // along the matrix's contiguous axis.
@@ -211,11 +229,11 @@ inline void scaleByBeta(double *C, int M, int Ncols, int ldc, int cColMajor,
   const int slow = stridedExtent(M, Ncols, cColMajor);
   forTiles(fast, slow, [&](dim3 grid, unsigned y0) {
     if (beta == 0.0)
-      scaleKernel<true><<<grid, dim3(kTile, kTile), 0, stream>>>(C, fast, slow,
-                                                                 ldc, beta, y0);
+      launchKernel(scaleKernel<true>, grid, dim3(kTile, kTile), stream, C, fast,
+                   slow, ldc, beta, y0);
     else
-      scaleKernel<false><<<grid, dim3(kTile, kTile), 0, stream>>>(
-          C, fast, slow, ldc, beta, y0);
+      launchKernel(scaleKernel<false>, grid, dim3(kTile, kTile), stream, C,
+                   fast, slow, ldc, beta, y0);
   });
 }
 
@@ -240,7 +258,6 @@ void runEntry(const char *entry, double *C, int M, int Ncols, int K, int ldc,
     Call<State> call(static_cast<gpuStream_t>(stream), scratch);
     multiply(call);
   }
-  POSEIDON_GPU_CHECK(gpuGetLastError());
 }
 
 //===----------------------------------------------------------------------===//
@@ -311,15 +328,15 @@ void pack(T *dst, const double *src, int rows, int cols, int ld,
   const int fast = contiguousExtent(rows, cols, srcColMajor);
   if (srcColMajor == dstColMajor && ld == fast) {
     const size_t n = (size_t)rows * cols;
-    packFlatKernel<<<flatBlocks(n), kFlatBlock, 0, stream>>>(dst, src, n,
-                                                             narrow);
+    launchKernel(packFlatKernel<T, Narrow>, flatBlocks(n), kFlatBlock, stream,
+                 dst, src, n, narrow);
     return;
   }
   forTiles(fast, stridedExtent(rows, cols, srcColMajor),
            [&](dim3 grid, unsigned y0) {
-             packKernel<<<grid, dim3(kTile, kTile), 0, stream>>>(
-                 dst, src, rows, cols, ld, srcColMajor, dstColMajor, narrow,
-                 y0);
+             launchKernel(packKernel<T, Narrow>, grid, dim3(kTile, kTile),
+                          stream, dst, src, rows, cols, ld, srcColMajor,
+                          dstColMajor, narrow, y0);
            });
 }
 
@@ -367,16 +384,16 @@ void unpack(double *C, const float *P, int M, int Ncols, int ldc, int cColMajor,
     constexpr bool Accumulate = decltype(accumulate)::value;
     if (cColMajor == pColMajor && ldc == fast) {
       const size_t n = (size_t)M * Ncols;
-      unpackFlatKernel<Accumulate><<<flatBlocks(n), kFlatBlock, 0, stream>>>(
-          C, P, n, alpha, beta, widen);
+      launchKernel(unpackFlatKernel<Accumulate, Widen>, flatBlocks(n),
+                   kFlatBlock, stream, C, P, n, alpha, beta, widen);
       return;
     }
-    forTiles(
-        fast, stridedExtent(M, Ncols, cColMajor), [&](dim3 grid, unsigned y0) {
-          unpackKernel<Accumulate><<<grid, dim3(kTile, kTile), 0, stream>>>(
-              C, P, M, Ncols, ldc, cColMajor, pColMajor, alpha, beta, widen,
-              y0);
-        });
+    forTiles(fast, stridedExtent(M, Ncols, cColMajor),
+             [&](dim3 grid, unsigned y0) {
+               launchKernel(unpackKernel<Accumulate, Widen>, grid,
+                            dim3(kTile, kTile), stream, C, P, M, Ncols, ldc,
+                            cColMajor, pColMajor, alpha, beta, widen, y0);
+             });
   };
   if (beta != 0.0)
     launch(std::true_type());

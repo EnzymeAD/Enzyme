@@ -23,6 +23,8 @@
 //   streams:  calls interleaved on two streams return the bits each returns alone.
 //   memory:   Ozaki-II products of swapped large extents, whose larger extents
 //             together would need more scratch than the device has, in turn.
+//   pending:  an allocation the device refused before a call neither stops the
+//             program in it nor, on CUDA, is lost as the thread's last error.
 //   negative: a negative extent stops the program with a message.
 #include <algorithm>
 #include <cmath>
@@ -627,12 +629,48 @@ int memory() {
   return failed;
 }
 
+int pending() {
+  Problem p(kShapes[0]);
+  const Shape &s = p.s;
+  size_t freeBytes = 0, totalBytes = 0;
+  CK(gpuMemGetInfo(&freeBytes, &totalBytes));
+  void *refused;
+  if (gpuMalloc(&refused, 2 * totalBytes) != gpuErrorMemoryAllocation) {
+    printf("pending: the device did not refuse %zu bytes\n", 2 * totalBytes);
+    return 1;
+  }
+  int failed = 0;
+  auto check = [&](const char *name, double bound) {
+    std::vector<double> out;
+    CK(gpuDeviceSynchronize());
+    const bool ok = p.error(out) <= bound;
+    printf("pending %s %s\n", name, ok ? "ok" : "WRONG");
+    failed |= !ok;
+    p.reset(p.dC);
+  };
+  __poseidon_native_dgemm(p.dC, p.dA, p.dB, s.M, s.Ncols, s.K, p.lda, p.ldb,
+                          p.ldc, 0, 0, 0, 1.0, 0.0, nullptr);
+  check("native", 1e-14);
+  __poseidon_ozakiii_dgemm(p.dC, p.dA, p.dB, s.M, s.Ncols, s.K, p.lda, p.ldb,
+                           p.ldc, 0, 0, 0, 1.0, 0.0, nullptr, 10);
+  check("ozaki", 1e-10);
+  __poseidon_direct_dgemm(p.dC, p.dA, p.dB, s.M, s.Ncols, s.K, p.lda, p.ldb,
+                          p.ldc, 0, 0, 0, 1.0, 0.0, nullptr, 4);
+  check("direct", 1e-5);
+#ifndef __HIP__
+  const bool kept = gpuGetLastError() == gpuErrorMemoryAllocation;
+  printf("pending error %s\n", kept ? "kept" : "LOST");
+  failed |= !kept;
+#endif
+  return failed;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   if (argc < 2) {
     printf("usage: %s ozaki|ozaki-record|direct <floors>|empty|streams|"
-           "memory|negative\n",
+           "memory|pending|negative\n",
            argv[0]);
     return 2;
   }
@@ -653,6 +691,8 @@ int main(int argc, char **argv) {
     failed = streams();
   else if (!strcmp(argv[1], "memory"))
     failed = memory();
+  else if (!strcmp(argv[1], "pending"))
+    failed = pending();
   else if (!strcmp(argv[1], "negative"))
     __poseidon_ozakiii_dgemm(nullptr, nullptr, nullptr, 16, 16, -1, 16, 16, 16, 0,
                            0, 0, 1.0, 0.0, nullptr, 10);
@@ -718,5 +758,11 @@ int main(int argc, char **argv) {
 // MEMORY-NEXT: memory ozaki tall err={{.*}} ok
 // MEMORY-NEXT: memory ozaki wide err={{.*}} ok
 // MEMORY-NEXT: PASS
+
+// PENDING: pending native ok
+// PENDING-NEXT: pending ozaki ok
+// PENDING-NEXT: pending direct ok
+// PENDING-CUDA-NEXT: pending error kept
+// PENDING-NEXT: PASS
 
 // NEGATIVE: [poseidon] __poseidon_ozakiii_dgemm with M = 16, Ncols = 16, K = -1: an extent is negative

@@ -100,8 +100,8 @@ void maxMagnitude(const double *X, unsigned long long *out, int rows, int cols,
       (stridedExtent(rows, cols, colMajor) + kMaxRun - 1) / kMaxRun;
   const dim3 grid((inner + kMaxThreads - 1) / kMaxThreads,
                   std::min<unsigned>(runs, kMaxGridY));
-  maxMagnitudeKernel<<<grid, kMaxThreads, 0, stream>>>(X, out, rows, cols, ld,
-                                                       colMajor);
+  launchKernel(maxMagnitudeKernel, grid, kMaxThreads, stream, X, out, rows,
+               cols, ld, colMajor);
 }
 
 __global__ void scaleExponentsKernel(const unsigned long long *maxBits,
@@ -142,7 +142,7 @@ void scaleExponents(TcecDevice &dev, const double *A, const double *B, int M,
       cudaMemsetAsync(dev.maxBits, 0, 2 * sizeof(unsigned long long), stream));
   maxMagnitude(A, dev.maxBits, M, K, lda, aColMajor, stream);
   maxMagnitude(B, dev.maxBits + 1, K, Ncols, ldb, bColMajor, stream);
-  scaleExponentsKernel<<<1, 1, 0, stream>>>(dev.maxBits, dev.scaleExp);
+  launchKernel(scaleExponentsKernel, 1, 1, stream, dev.maxBits, dev.scaleExp);
 }
 
 // Scale and pack, one NN call of cuMpSGEMM with alpha = 1 and beta = 0 into

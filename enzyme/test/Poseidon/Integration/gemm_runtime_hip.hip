@@ -8,4 +8,5 @@
 // RUN: %t.exe empty | FileCheck --check-prefix=EMPTY %S/../Inputs/gemm_runtime.cpp
 // RUN: %t.exe streams | FileCheck --check-prefix=STREAMS %S/../Inputs/gemm_runtime.cpp
 // RUN: %t.exe memory | FileCheck --check-prefix=MEMORY %S/../Inputs/gemm_runtime.cpp
+// RUN: %t.exe pending | FileCheck --check-prefix=PENDING %S/../Inputs/gemm_runtime.cpp
 // RUN: not --crash %t.exe negative 2>&1 | FileCheck --check-prefix=NEGATIVE %S/../Inputs/gemm_runtime.cpp
