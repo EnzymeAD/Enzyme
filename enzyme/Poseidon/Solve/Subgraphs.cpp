@@ -375,6 +375,10 @@ static bool isSplitPoint(const Options &O, Instruction *I,
     }
   }
 
+  // Nothing is left to split `I` from.
+  if (internalUses == 0)
+    return false;
+
   if (!forced && (O.Candidates.SubgraphSplitUses == 0 ||
                   internalUses < O.Candidates.SubgraphSplitUses)) {
     return false;
@@ -518,6 +522,9 @@ static void splitSubgraphs(const Options &O,
 void shapeSubgraphs(const Options &O, Function &F,
                     SmallVectorImpl<Subgraph> &subgraphs) {
   splitSubgraphs(O, subgraphs);
+  // Operations on constants alone have no input to sample.
+  llvm::erase_if(subgraphs,
+                 [](const Subgraph &sg) { return sg.inputs.empty(); });
 
   if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] After splitting, have " << subgraphs.size()

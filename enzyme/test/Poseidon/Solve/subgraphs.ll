@@ -66,6 +66,17 @@
 ; SHARED-NEXT: [[R:%.+]] = fadd double [[Q]], 1.000000e+00
 ; SHARED-NEXT: ret double [[R]]
 
+; A subgraph of constants alone has no input to sample and is dropped, and a
+; split call no operation of its subgraph reads stays where it is. Profile:
+; host profiler, x and y as above.
+; RUN: %opt %t/unread.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/unread_call -poseidon-enable-algebraic=false -poseidon-tau=1e-9 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/unread -poseidon-print -S -o /dev/null 2>&1 | FileCheck --check-prefix=UNREAD %s
+; RUN: %opt %t/unread.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/unread_call -poseidon-enable-algebraic=false -poseidon-tau=1e-9 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/unread -poseidon-print -poseidon-subgraph-split-calls=sin -S -o /dev/null 2>&1 | FileCheck --check-prefix=UNREAD %s
+
+; UNREAD: Found a subgraph with 3 operations and 2 inputs and 2 outputs
+; UNREAD: Found a subgraph with 2 operations and 0 inputs and 1 outputs
+; UNREAD-NOT: Bottleneck:
+; UNREAD: [poseidon] After splitting, have 1 subgraphs in preprocess_tester
+
 ; An operation with an operand the accuracy model has no node for (undef, a
 ; constant expression, a non-FP argument) is left out of the FP subgraph and
 ; its result is an input. Profiles: host profiler, x = 0.5 + i/4, y = 0.5 +
@@ -174,6 +185,31 @@ attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- shared_answers/results.json
 {"tests":[{"bits":64,"name":"0","status":"imp-start","prec":"binary64","output":"(+.f64 #s(literal 1 binary64) (sqrt.f64 (*.f64 v1 v2)))","cost-accuracy":[[1.0,30.0],[1.0,0.5,"(+.f64 #s(literal 1 binary64) (sqrt.f64 (*.f64 v1 v2)))"],[]]}]}
+
+;--- unread.ll
+define void @tester(double %x, double %y, ptr %o1, ptr %o2, ptr %o3) #0 {
+entry:
+  %t = fmul double %x, %y
+  %s = call double @llvm.sin.f64(double %t)
+  %u = fadd double %t, 1.000000e+00
+  %c = call double @cbrt(double 2.000000e+00)
+  %d = fmul double %c, 3.000000e+00
+  store double %s, ptr %o1, align 8
+  store double %u, ptr %o2, align 8
+  store double %d, ptr %o3, align 8
+  ret void
+}
+
+define void @site(double %x, double %y, ptr %o1, ptr %do1, ptr %o2, ptr %do2, ptr %o3, ptr %do3) #0 {
+entry:
+  tail call void (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, double %x, double %y, metadata !"enzyme_dup", ptr %o1, ptr %do1, metadata !"enzyme_dup", ptr %o2, ptr %do2, metadata !"enzyme_dup", ptr %o3, ptr %do3)
+  ret void
+}
+
+declare double @llvm.sin.f64(double)
+declare double @cbrt(double)
+declare void @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- unmodelled.ll
 @g = global i64 0
