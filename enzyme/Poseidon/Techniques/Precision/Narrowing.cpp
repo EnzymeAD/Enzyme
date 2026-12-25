@@ -46,36 +46,26 @@ namespace poseidon {
 namespace {
 
 // A site whose body Proxy is solved in F, Proxy itself or a pricing clone of
-// it, and the functions that can run in the same launch: those that make the
-// site call, those that call them, and everything any of them or F calls. The
-// body the site was cut from and the site a clone copies never run with F.
+// it, and the functions that can run in the launches of the call it is solved
+// for: the caller, its callers up to the kernels, and everything any of them or
+// F calls.
 class SiteLaunch {
 public:
   SiteLaunch(const Session &S, const Function &F, const Function &Proxy);
 
   // Narrowing a shared buffer changes the layout every access to it in the
   // launch reads, and the narrowings rewrite F's accesses alone. So G may be
-  // narrowed only if F reaches it through a generic pointer and no other
-  // function of the launch reads or writes it, except by handing it to the
-  // site.
+  // narrowed only if F reaches it through a generic pointer and nothing else in
+  // the launch reads or writes it, another call of the same site included.
   bool onlySiteAccesses(const GlobalVariable &G) const;
 
-  // Whether all calls of the site pass the same buffers and target. The
-  // arguments are recorded for one call; another buffer would be narrowed
-  // unchecked, and another target can choose another layout.
-  bool callsAgree() const;
-
 private:
-  // Whether I hands what it is given to the site: a call of a site function,
-  // or the marker call naming one.
-  bool callsSite(const Instruction &I) const;
-
   const Function &F;
-  SmallPtrSet<const Function *, 4> site;
+  // The call F is solved for.
+  const CallBase *call;
+  // The functions that run beside F.
   SmallPtrSet<const Function *, 16> mates;
-  SmallVector<const CallBase *, 2> calls;
 };
-
 } // namespace
 
 // Calls `visit(I, viaCast)` on each instruction that uses `V`, directly or
@@ -109,64 +99,33 @@ static bool allInstructionUsers(ValueT &V, Visit visit) {
 
 SiteLaunch::SiteLaunch(const Session &S, const Function &F,
                        const Function &Proxy)
-    : F(F) {
-  site.insert(&F);
-  site.insert(&Proxy);
-  if (const Function *source = siteOriginOf(S.get<SiteRecords>(), Proxy))
-    site.insert(source);
-
-  SmallVector<const Function *> callers;
-  auto addCallersOf = [&](const Function &Callee) {
-    allInstructionUsers(Callee, [&](const Instruction &I, bool) {
-      const Function *Caller = I.getFunction();
-      if (callsSite(I))
-        calls.push_back(cast<CallBase>(&I));
-      if (!site.contains(Caller) && mates.insert(Caller).second)
-        callers.push_back(Caller);
+    : F(F), call(siteCallOf(S.get<SiteRecords>(), Proxy)) {
+  assert(call && "a site is solved for a call");
+  SmallVector<const Function *> todo;
+  auto add = [&](const Function *Mate) {
+    if (Mate && !Mate->isDeclaration() && mates.insert(Mate).second)
+      todo.push_back(Mate);
+  };
+  add(call->getFunction());
+  for (size_t i = 0; i < todo.size(); ++i)
+    allInstructionUsers(*todo[i], [&](const Instruction &I, bool) {
+      add(I.getFunction());
       return true;
     });
-  };
-  for (const Function *SiteFunction : site)
-    addCallersOf(*SiteFunction);
-  for (size_t i = 0; i < callers.size(); ++i)
-    addCallersOf(*callers[i]);
 
-  SmallVector<const Function *> todo(callers.begin(), callers.end());
   todo.push_back(&F);
   while (!todo.empty()) {
-    const Function *Caller = todo.pop_back_val();
-    for (const Instruction &I : instructions(*Caller))
-      if (auto *CB = dyn_cast<CallBase>(&I))
-        if (const Function *Callee = CB->getCalledFunction();
-            Callee && !Callee->isDeclaration() && !site.contains(Callee) &&
-            mates.insert(Callee).second)
-          todo.push_back(Callee);
+    for (const Instruction &I : instructions(*todo.pop_back_val())) {
+      auto *CB = dyn_cast<CallBase>(&I);
+      if (!CB || CB == call)
+        continue;
+      const Function *Callee = CB->getCalledFunction();
+      add(Callee);
+      if (Callee && isMarkerCall(Callee->getName()))
+        for (const Use &A : CB->args())
+          add(dyn_cast<Function>(A->stripPointerCasts()));
+    }
   }
-}
-
-bool SiteLaunch::callsSite(const Instruction &I) const {
-  auto *CB = dyn_cast<CallBase>(&I);
-  const Function *Callee = CB ? CB->getCalledFunction() : nullptr;
-  if (!Callee)
-    return false;
-  if (site.contains(Callee))
-    return true;
-  return isMarkerCall(Callee->getName()) &&
-         any_of(CB->args(), [&](const Use &A) {
-           return site.contains(dyn_cast<Function>(A->stripPointerCasts()));
-         });
-}
-
-bool SiteLaunch::callsAgree() const {
-  auto plain = [](const Value *V) {
-    return !isa<Constant>(V) || isa<ConstantInt>(V);
-  };
-  return all_of(calls, [&](const CallBase *CB) {
-    return equal(CB->args(), calls.front()->args(),
-                 [&](const Value *A, const Value *B) {
-                   return A == B || (plain(A) && plain(B));
-                 });
-  });
 }
 
 bool SiteLaunch::onlySiteAccesses(const GlobalVariable &G) const {
@@ -174,7 +133,7 @@ bool SiteLaunch::onlySiteAccesses(const GlobalVariable &G) const {
     const Function *Accessor = I.getFunction();
     if (Accessor == &F)
       return generic || isa<AddrSpaceCastInst>(I);
-    return !mates.contains(Accessor) || callsSite(I);
+    return !mates.contains(Accessor) || &I == call;
   });
 }
 
@@ -489,13 +448,8 @@ void narrowSharedStaging(Session &S, Function &F, Function &Proxy) {
   for (GlobalVariable &G : F.getParent()->globals()) {
     if (!target.isShared(G))
       continue;
-    if (!launch) {
+    if (!launch)
       launch.emplace(S, F, Proxy);
-      if (!launch->callsAgree()) {
-        leftAlone(O, "calls of the site differ in buffer or target", G);
-        return;
-      }
-    }
     if (!launch->onlySiteAccesses(G)) {
       leftAlone(O, "the launch reads or writes it beside the site", G);
       continue;
@@ -509,6 +463,8 @@ void narrowSharedStaging(Session &S, Function &F, Function &Proxy) {
       if (!acc)
         continue;
       rewriteStaged(*acc, ds);
+      if (&F == &Proxy)
+        S.SolvedForOneCall.insert(&F);
       if (O.Diagnostics.Print)
         llvm::errs() << "[poseidon] narrowed shared buffer @" << G.getName()
                      << " to " << (ds ? "df64" : "fp32") << " ("

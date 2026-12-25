@@ -108,9 +108,12 @@
 ; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
 ; F32: load double, ptr %upper, align 8
 
-; twice: the body is solved for the first call and serves the second, which
-; passes another buffer, and that one the kernel reads itself.
+; twice: two calls of one body in a kernel, each with its own buffer; the kernel
+; reads the second itself.
 ; F32-LABEL: define void @preprocess_twice_body(
+; F32: store float {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 4
+; F32: load float, ptr %sm, align 4
+; F32-LABEL: define void @preprocess_twice_body{{[0-9]+}}(
 ; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
 ; F32: load double, ptr %sm, align 8
 

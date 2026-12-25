@@ -20,11 +20,17 @@
 ; RUN: %{opt} %t/ext.ll -poseidon-print -poseidon-cache=%t/ext-ds -poseidon-pin=P0_2 -o %t/ext-ds.ll 2> %t/ext-ds.log
 ; RUN: FileCheck --check-prefix=EXT-LOG %s < %t/ext-ds.log
 ; RUN: FileCheck --check-prefix=EXT-IR %s < %t/ext-ds.ll
+; RUN: sed -n '/^define .*ptx_kernel/,/^}/p' %s | sed -e 's/@_Z13staged_kernel/@_Z13second_kernel/' -e 's/@_ZZ13staged_kernelPKdS0_PdS1_E1s/@second/' \
+; RUN:   -e 's/^  ret void/  call void @ext_reader(ptr addrspacecast (ptr addrspace(3) @second to ptr))\n&/' \
+; RUN:   -e '$a @second = internal addrspace(3) global [256 x double] undef, align 8\ndeclare void @ext_reader(ptr)' > %t/second.ll
+; RUN: cat %s %t/second.ll > %t/two.ll
+; RUN: %{opt} %t/two.ll -poseidon-cache=%t/two -poseidon-pin=P0_0 | FileCheck --check-prefix=TWO-IR %s
 
 ; Two contractions staged through a __shared__ buffer that reaches the body as a
 ; pointer parameter: the chosen tier narrows the buffer through the parameter;
 ; with the subgraph flags the contractions join one unit priced per loop depth.
-; A kernel that also hands the buffer to an external reader keeps it FP64.
+; A kernel that also hands the buffer to an external reader keeps it FP64, also
+; when another kernel's call of the body had its own buffer narrowed (TWO-IR).
 ; Module of staged_body.cu (staged_body, staged_kernel) via clang -x cuda
 ; --cuda-device-only --cuda-gpu-arch=sm_120 -O2 -ffp-contract=on; profile from
 ; two launches <<<1, dim3(16, 16)>>> on an sm_120 GPU.
@@ -67,6 +73,16 @@
 ; EXT-IR: store double %{{.+}}, ptr %{{.+}}, align 8
 ; EXT-IR-NEXT: tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
 ; EXT-IR: load double, ptr %{{.+}}, align 8
+
+; TWO-IR-LABEL: define {{.*}} @_Z13staged_kernelPKdS0_PdS1_(
+; TWO-IR: call void @[[FIRST:.+]](ptr addrspacecast (ptr addrspace(3) @_ZZ13staged_kernelPKdS0_PdS1_E1s to ptr)
+; TWO-IR-LABEL: define {{.*}} @_Z13second_kernelPKdS0_PdS1_(
+; TWO-IR: call void @[[SECOND:.+]](ptr addrspacecast (ptr addrspace(3) @second to ptr)
+; TWO-IR: define {{.*}} @[[FIRST]](
+; TWO-IR: store float
+; TWO-IR: define {{.*}} @[[SECOND]](
+; TWO-IR: store double %{{.+}}, ptr %{{.+}}, align 8
+; TWO-IR-NEXT: tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
 
 source_filename = "Techniques/Precision/Inputs/staging_param/staged_body.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
