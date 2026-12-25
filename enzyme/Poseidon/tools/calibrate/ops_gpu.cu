@@ -162,13 +162,10 @@ static __device__ __forceinline__ double inputAfter(double result, double x,
   template <int N> __global__ void fn##_##T(T *out) {                          \
     const uint32_t zero = blockIdx.y;                                          \
     const T x = input<T>(lo, hi, 0), y = input<T>(lo2, hi2, 1);                \
-    T a = x, b = y;                                                            \
+    T a = x, b = y, r;                                                         \
     _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i) {                 \
-      CHAIN32({                                                                \
-        T r = libfn(a, b);                                                     \
-        a = inputAfter(r, x, zero);                                            \
-        b = inputAfter(r, y, zero);                                            \
-      })                                                                       \
+      CHAIN32(r = libfn(a, b); a = inputAfter(r, x, zero);                     \
+              b = inputAfter(r, y, zero);)                                     \
     }                                                                          \
     out[threadIdx.x + blockIdx.x * blockDim.x] = a + b;                        \
   }

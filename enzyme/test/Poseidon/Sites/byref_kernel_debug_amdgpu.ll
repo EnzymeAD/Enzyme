@@ -1,5 +1,5 @@
 ; REQUIRES: amdgpu-registered-target
-; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize,verify" -poseidon-kernels=k -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t -S 2>/dev/null | FileCheck %s
+; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize,verify" -poseidon-kernels=k -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t -S | FileCheck %s
 
 ; The debug record of a parameter an AMDGPU kernel takes by reference moves
 ; with the kernel's code into the body that takes its place.

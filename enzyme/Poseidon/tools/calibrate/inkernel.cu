@@ -167,7 +167,8 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  double ns = gpu_timing::timeNs([&] { matmul_opt<<<GG, GB>>>(C, A, B); }, reps);
+  double ns =
+      gpu_timing::timeNs([&] { matmul_opt<<<GG, GB>>>(C, A, B); }, reps);
   printf("shape = %dx%dx%d\nreps = %d\ntime_ms = %.6f\n", CAL_M, CAL_N, CAL_K,
          reps, ns / 1e6);
   return 0;
