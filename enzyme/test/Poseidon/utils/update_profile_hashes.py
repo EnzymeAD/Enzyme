@@ -5,9 +5,11 @@ to the canonical form (an LLVM update, a change to Sites/Canonicalize.cpp).
 Runs the suite of a build, reads the (old, new) pairs of the "recorded against
 a different canonical form" failures, and replaces old by new in each fixture
 that carries it and in the tests that copy or check it, until a run reports no
-new pair; then lists the tests that still fail. Only the hash is rewritten: a
-form change that renumbers slots leaves a failing test, whose fixture has to
-be recorded again from its program.
+new pair or five rounds are done; then lists the tests that still fail. Only
+the hash is rewritten: a form change that renumbers slots leaves a failing
+test, whose fixture has to be recorded again from its program. The hash that
+Integration/deferred_jvp_call_site.cu checks is in no fixture: update it by
+hand.
 
   update_profile_hashes.py --build <build dir> [test path ...]
 
@@ -114,10 +116,9 @@ def main():
 
     subprocess.run(["cmake", "--build", args.build, "--target",
                     "poseidon-test-deps"], check=True)
-    tests = args.tests
+    out, failing = run_lit(lit, build_root, args.tests)
     for round_ in range(1, 6):
         known = recorded_hashes(test_root)
-        out, failing = run_lit(lit, build_root, tests)
         renames, conflicts = {}, set()
         for old, fresh in MISMATCH.findall(out):
             if old not in known:
@@ -133,7 +134,7 @@ def main():
             break
         for path in rewrite(test_root, renames):
             print("round %d: %s" % (round_, path))
-        tests = failing
+        out, failing = run_lit(lit, build_root, failing)
     if failing:
         print("still failing:")
         for t in failing:
