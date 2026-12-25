@@ -6,7 +6,8 @@
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: cp %t/two_ops %t/prof/offset.fpprofile
 ; RUN: cp %t/two_ops %t/prof/both_body.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: cp %t/two_ops %t/prof/part_body.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
@@ -54,6 +55,12 @@
 ; F32: store float {{%[0-9]+}}, ptr [[SLOT]], align 4
 ; F32: [[OTHER:%[a-z0-9]+]] = getelementptr {{.*}}[4 x i8], ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), i64
 ; F32-NEXT: load float, ptr [[OTHER]], align 4
+
+; part: the site is passed the buffer and the buffer's second half. What it
+; reaches through the second is not found from the first, so nothing narrows.
+; F32-LABEL: define void @preprocess_part_body(
+; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
+; F32: load double, ptr %upper, align 8
 
 ;--- prof/tiles.fpprofile
 MaxBlockDims = 4 1 1
@@ -202,6 +209,29 @@ define void @both_body(ptr %sm, ptr %in, ptr %out) #0 {
 
 define ptx_kernel void @both(ptr %in, ptr %out) #0 {
   call void (ptr, ...) @__poseidon_optimize(ptr @both_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @both.sm to ptr), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
+  ret void
+}
+
+@part.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define void @part_body(ptr %sm, ptr %upper, ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %slot = getelementptr inbounds nuw [8 x i8], ptr %sm, i64 %i
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %v = load double, ptr %upper, align 8
+  %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
+  ret void
+}
+
+define ptx_kernel void @part(ptr %in, ptr %out) #0 {
+  call void (ptr, ...) @__poseidon_optimize(ptr @part_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @part.sm to ptr), metadata !"enzyme_const", ptr getelementptr inbounds (i8, ptr addrspacecast (ptr addrspace(3) @part.sm to ptr), i64 16), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
   ret void
 }
 

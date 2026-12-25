@@ -307,22 +307,18 @@ struct StagedAccess {
   SmallVector<StoreInst *> stores;
   // The copies of whole slots into the buffer, struct assignments as written.
   SmallVector<MemCpyInst *> tileCopies;
-  // The parameters of F the site binds to the buffer.
-  SmallVector<unsigned, 2> argIdx;
+  // Whether the site binds a parameter of F to the buffer.
+  bool viaParam = false;
 };
 
 } // namespace
 
-// The parameters of F the site binds to G.
-static SmallVector<unsigned, 2> stagedParams(const Session &S, Function &F,
-                                             Function &Proxy,
-                                             GlobalVariable &G) {
-  SmallVector<unsigned, 2> argIdx;
-  for (unsigned i = 0; i < F.arg_size(); ++i)
-    if (Value *SA = siteArg(S.get<SiteRecords>(), &Proxy, i))
-      if (SA->stripPointerCasts() == &G)
-        argIdx.push_back(i);
-  return argIdx;
+// Whether V is G or a constant built from it.
+static bool refersTo(const Value *V, const GlobalVariable &G) {
+  return V == &G || (isa<ConstantExpr, ConstantAggregate>(V) &&
+                     any_of(cast<Constant>(V)->operands(), [&](const Use &U) {
+                       return refersTo(U.get(), G);
+                     }));
 }
 
 // The instructions of F that use G, through constant expressions or not.
@@ -429,10 +425,18 @@ static std::optional<StagedAccess> collectStaged(const Session &S, Function &F,
                                                  Function &Proxy,
                                                  GlobalVariable &G, bool ds) {
   StagedAccess acc;
-  acc.argIdx = stagedParams(S, F, Proxy, G);
   SmallVector<Value *> roots;
-  for (unsigned i : acc.argIdx)
-    roots.push_back(F.getArg(i));
+  for (Argument &A : F.args()) {
+    Value *bound = siteArg(S.get<SiteRecords>(), &Proxy, A.getArgNo());
+    if (!bound || !refersTo(bound, G))
+      continue;
+    if (bound->stripPointerCasts() != &G) {
+      leftAlone(S.Opts, "the site is passed a part of it", *bound);
+      return std::nullopt;
+    }
+    roots.push_back(&A);
+  }
+  acc.viaParam = !roots.empty();
   for (Instruction *I : usersIn(F, G)) {
     if (!isa<AddrSpaceCastInst>(I)) {
       leftAlone(S.Opts,
@@ -492,9 +496,8 @@ void narrowSharedStaging(Session &S, Function &F, Function &Proxy,
                                           /*RemoveDeadConstants=*/false);
     for (bool ds : {false, true}) {
       std::optional<StagedAccess> acc = collectStaged(S, F, Proxy, G, ds);
-      if (!acc ||
-          (!acc->argIdx.empty() &&
-           param == (ds ? ParamNarrowing::FP32 : ParamNarrowing::Pairs)))
+      if (!acc || (acc->viaParam && param == (ds ? ParamNarrowing::FP32
+                                                 : ParamNarrowing::Pairs)))
         continue;
       rewriteStaged(*acc, ds);
       if (O.Diagnostics.Print)
