@@ -10,6 +10,16 @@
 ; COMPUTED: [poseidon] cancellation-aware sampling active
 ; COMPUTED-NEXT: [poseidon] joint sampling: 2 leaves, 64 of {{[0-9]+}} draws inside the profiled input box
 
+; (x - y) / (x^2 - y^2) with x in [2^-60, 2^-59]. The separations sampled are
+; relative to the range of x and y, so that x^2 - y^2 loses its digits in FP32
+; when the profile has it near zero (y = x - 2^(-60 - i), i <= 45), and no pair
+; is drawn close when it is only small (i <= 8).
+; RUN: %{opt} %t/small.ll -poseidon-profile-use=%S/Inputs/small_values/near -poseidon-tau=1e-3 -poseidon-cache=%t/near 2>&1 | FileCheck --check-prefix=NEAR %s
+; RUN: %{opt} %t/small.ll -poseidon-profile-use=%S/Inputs/small_values/far -poseidon-tau=1e-3 -poseidon-cache=%t/far 2>&1 | FileCheck --check-prefix=FAR --implicit-check-not=cancellation-aware %s
+; NEAR: [poseidon] cancellation-aware sampling active
+; NEAR: selected cost=0.000000e+00
+; FAR: [poseidon] Applying solution for precision change All FP64(0%) + FP32(100%)
+
 ;--- computed.ll
 define double @tester(double %x, double %y) #0 {
 entry:
@@ -32,5 +42,25 @@ entry:
 
 declare double @exp(double)
 declare double @llvm.sqrt.f64(double)
+declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- small.ll
+define double @tester(double %x, double %y) #0 {
+entry:
+  %xx = fmul double %x, %x
+  %yy = fmul double %y, %y
+  %den = fsub double %xx, %yy
+  %num = fsub double %x, %y
+  %r = fdiv double %num, %den
+  ret double %r
+}
+
+define double @site(double %x, double %y) #0 {
+entry:
+  %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, double %x, double %y)
+  ret double %0
+}
+
 declare double @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }

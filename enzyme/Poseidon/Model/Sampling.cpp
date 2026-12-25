@@ -35,7 +35,11 @@ using namespace llvm;
 
 namespace poseidon {
 
+// A divisor or radicand is near zero when its smallest magnitude is below this
+// share of its largest one.
 static constexpr double kCancellationThreshold = 1e-12;
+// The smallest separation of a near-coincident pair, over the pair's range.
+static constexpr double kSmallestSeparation = 1e-18;
 static constexpr double kCancellationFraction = 0.5;
 static constexpr size_t kJointDrawFactor = 64;
 static constexpr size_t kMinJointSamples = 32;
@@ -63,17 +67,16 @@ buildCancellationPlan(const Options &O, const Subgraph &subgraph,
   CancellationPlan plan;
   const SetVector<Value *> &inputs = subgraph.inputs;
 
-  // Smallest magnitude the profiler observed for a node. A range straddling
-  // zero can be arbitrarily small (treated as 0); otherwise the closer
-  // endpoint.
-  auto minMagnitude = [](FPNode *n) -> double {
+  // Whether the profiled range of a node straddles zero, or comes near it.
+  auto nearZero = [](const FPNode *n) {
     std::optional<std::pair<double, double>> range = n->profiledRange();
     if (!range)
-      return std::numeric_limits<double>::infinity();
+      return false;
     auto [lb, ub] = *range;
     if (lb <= 0.0 && ub >= 0.0)
-      return 0.0;
-    return std::min(std::fabs(lb), std::fabs(ub));
+      return true;
+    auto [smallest, largest] = std::minmax({std::fabs(lb), std::fabs(ub)});
+    return smallest < kCancellationThreshold * largest;
   };
 
   bool nearSingular = false;
@@ -97,11 +100,9 @@ buildCancellationPlan(const Options &O, const Subgraph &subgraph,
           plan.pairs.push_back({a->value, b->value});
       }
     } else if (node->is(fpcore::Sqrt) && node->operands.size() >= 1) {
-      if (minMagnitude(node->operands[0]) < kCancellationThreshold)
-        nearSingular = true;
+      nearSingular |= nearZero(node->operands[0]);
     } else if (node->is(fpcore::Div) && node->operands.size() == 2) {
-      if (minMagnitude(node->operands[1]) < kCancellationThreshold)
-        nearSingular = true;
+      nearSingular |= nearZero(node->operands[1]);
     }
   }
 
@@ -260,24 +261,25 @@ void JointSampler::drawCoincident(
     SmallVectorImpl<SubgraphSamples::Point> &out) {
   const size_t budget = kJointDrawFactor * O.Model.NumSamples;
   double maxRange = 0.0;
-  for (const auto &pr : pairs) {
-    const SmallVector<double, 2> &range = leafBox.find(pr.first)->second;
-    double r = range[1] - range[0];
-    if (std::isfinite(r) && r > maxRange)
-      maxRange = r;
-  }
+  for (const auto &pr : pairs)
+    for (Value *leaf : {pr.first, pr.second}) {
+      const SmallVector<double, 2> &range = leafBox.find(leaf)->second;
+      double r = range[1] - range[0];
+      if (std::isfinite(r) && r > maxRange)
+        maxRange = r;
+    }
   if (!(maxRange > 0.0))
     maxRange = 1.0;
 
-  constexpr double kSmallestSeparation = 1e-18;
   SmallVector<double, 8> results;
   while (out.size() < target && drawn < budget) {
     ++drawn;
     SubgraphSamples::Point leafPoint;
     for (const auto &[leaf, range] : leafBox)
       leafPoint.insert({leaf, uniformReal(gen, range[0], range[1])});
-    double scale = std::exp(
-        uniformReal(gen, std::log(kSmallestSeparation), std::log(maxRange)));
+    double scale =
+        maxRange *
+        std::exp(uniformReal(gen, std::log(kSmallestSeparation), 0.0));
     for (const auto &pr : pairs) {
       double anchor = leafPoint[pr.first];
       double jitter = uniformReal(gen, 0.5, 1.5);
