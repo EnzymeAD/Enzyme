@@ -1,0 +1,25 @@
+MaxBlockDims = 4 1 1
+MaxGridDims = 1 1 1
+LaunchCount = 1
+SiteId = 1
+CanonicalHash = 1d3d77162e52ced1
+0
+	MinRes = 5.0e-01
+	MaxRes = 2.0e+00
+	SumSens = 1.6e+01
+	SumGrad = 1.6e+01
+	SumAbsGrad = 1.6e+01
+	Exec = 4
+	NumOperands = 2
+	Operand[0] = [5.0e-01, 2.0e+00, 5.0e-01]
+	Operand[1] = [5.0e-01, 2.0e+00, 5.0e-01]
+1
+	MinRes = 5.0e-01
+	MaxRes = 2.0e+00
+	SumSens = 1.6e+01
+	SumGrad = 1.6e+01
+	SumAbsGrad = 1.6e+01
+	Exec = 4
+	NumOperands = 2
+	Operand[0] = [5.0e-01, 2.0e+00, 5.0e-01]
+	Operand[1] = [5.0e-01, 2.0e+00, 5.0e-01]

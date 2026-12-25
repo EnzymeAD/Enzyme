@@ -276,7 +276,7 @@ static void halveOffset(GetElementPtrInst *GEP) {
     Value *half =
         isa<ConstantInt>(off)
             ? (Value *)B.getInt64(cast<ConstantInt>(off)->getSExtValue() / 2)
-            : B.CreateLShr(off, ConstantInt::get(off->getType(), 1), "",
+            : B.CreateAShr(off, ConstantInt::get(off->getType(), 1), "",
                            /*isExact=*/true);
     halved = B.CreateGEP(I8Ty, GEP->getPointerOperand(), half, GEP->getName(),
                          GEP->isInBounds());
@@ -310,7 +310,8 @@ struct GlobalStagedAccess {
 } // namespace
 
 // The element GEPs of `casts` in F, all of one stride whose element holds a
-// whole number of slots of the layout. False if F also uses a cast otherwise.
+// whole number of slots of the layout. False if F also uses a cast otherwise,
+// directly or through a constant offset into the buffer.
 static bool collectElementGEPs(Function &F, ArrayRef<Value *> casts, bool ds,
                                GlobalStagedAccess &acc) {
   bool fits = true;
@@ -319,8 +320,11 @@ static bool collectElementGEPs(Function &F, ArrayRef<Value *> casts, bool ds,
       auto *GEP = dyn_cast<GetElementPtrInst>(U);
       if (!GEP || GEP->getFunction() != &F) {
         if (auto *I = dyn_cast<Instruction>(U))
-          if (I->getFunction() == &F)
-            fits = false;
+          fits &= I->getFunction() != &F;
+        else
+          fits &= allInstructionUsers(*U, [&](const Instruction &I, bool) {
+            return I.getFunction() != &F;
+          });
         continue;
       }
       auto *AT = dyn_cast<ArrayType>(GEP->getSourceElementType());
@@ -347,7 +351,7 @@ static bool addGlobalStagedUser(User *U, Value *P, bool ds, bool trace,
                                 SmallPtrSetImpl<Value *> &seen,
                                 SmallVectorImpl<Value *> &worklist) {
   if (auto *L = dyn_cast<LoadInst>(U)) {
-    if (!L->getType()->isDoubleTy() || L->getPointerOperand() != P) {
+    if (!L->getType()->isDoubleTy() || !L->isSimple()) {
       if (trace)
         llvm::errs() << "[poseidon] narrowing: bail: load " << *L << '\n';
       return false;
@@ -369,7 +373,7 @@ static bool addGlobalStagedUser(User *U, Value *P, bool ds, bool trace,
   }
   if (auto *S = dyn_cast<StoreInst>(U)) {
     if (!S->getValueOperand()->getType()->isDoubleTy() ||
-        S->getPointerOperand() != P)
+        S->getPointerOperand() != P || !S->isSimple())
       return false;
     acc.stores.push_back(S);
     return true;
@@ -390,7 +394,7 @@ static bool addGlobalStagedUser(User *U, Value *P, bool ds, bool trace,
     // A tile load lowered to a struct memcpy: the staging pointer is its
     // destination and one slot its length.
     auto *Len = dyn_cast<ConstantInt>(MC->getLength());
-    if (MC->getArgOperand(0) != P || !Len ||
+    if (MC->getArgOperand(0) != P || MC->isVolatile() || !Len ||
         Len->getZExtValue() != (uint64_t)acc.strideK ||
         (acc.strideK % 8) != 0) {
       if (trace)
@@ -713,7 +717,7 @@ static bool walkStaged(const Options &O, Function &F, ArrayRef<Value *> roots,
           worklist.push_back(GEP);
         }
       } else if (auto *L = dyn_cast<LoadInst>(U)) {
-        if (!L->getType()->isDoubleTy() || L->getPointerOperand() != P) {
+        if (!L->getType()->isDoubleTy() || !L->isSimple()) {
           if (O.Diagnostics.Print)
             llvm::errs() << "[poseidon] narrowing parameters: bail: load " << *L
                          << '\n';
@@ -724,7 +728,7 @@ static bool walkStaged(const Options &O, Function &F, ArrayRef<Value *> roots,
         out.loads.push_back(L);
       } else if (auto *S = dyn_cast<StoreInst>(U)) {
         if (!S->getValueOperand()->getType()->isDoubleTy() ||
-            S->getPointerOperand() != P) {
+            S->getPointerOperand() != P || !S->isSimple()) {
           if (O.Diagnostics.Print)
             llvm::errs() << "[poseidon] narrowing parameters: bail: store "
                          << *S << '\n';
