@@ -1,16 +1,17 @@
 // REQUIRES: cuda-toolkit
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
-// RUN: rm -rf %t && mkdir -p %t/prof %t/wide %t/gated
+// RUN: rm -rf %t && mkdir -p %t/prof %t/wide %t/gated %t/captured
 // RUN: cp %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~4e0dd8e341e6247a.fpprofile
 // RUN: sed 's/^MaxBlockDims = 1 64 1$/MaxBlockDims = 4 64 1/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/wide/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~4e0dd8e341e6247a.fpprofile
 // RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 35f30366bcfd6f97/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/gated/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~4e0dd8e341e6247a.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = ec8a91ad004ef65f/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/captured/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~4e0dd8e341e6247a.fpprofile
 // DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/eq 2>&1 | FileCheck --check-prefixes=EQ,ONE %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/wide -mllvm -poseidon-cache=%t/wide-c 2>&1 | FileCheck --check-prefixes=WIDE,ONE %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/and '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_x() != 0' 2>&1 | FileCheck --check-prefix=ONE %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/ne '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_y() >= nd || __nvvm_read_ptx_sreg_tid_x() != 0' 2>&1 | FileCheck --check-prefix=ONE %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/plane '-DXSTART=__nvvm_read_ptx_sreg_tid_x() - 1' '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_x() != 1' 2>&1 | FileCheck --check-prefix=PLANE --implicit-check-not='wrote descriptor' %s
-// RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/second '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_y() >= nd || e >= ldq' 2>&1 | FileCheck --check-prefix=SECOND --implicit-check-not='wrote descriptor' %s
+// RUN: %{cc} -mllvm -poseidon-profile-use=%t/captured -mllvm -poseidon-cache=%t/second '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_y() >= nd || e >= ldq' 2>&1 | FileCheck --check-prefix=SECOND --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/seven '-DRETURN_IF=e >= 7' 2>&1 | FileCheck --check-prefix=SECOND --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/gated -mllvm -poseidon-cache=%t/gated-c '-DSTORE_IF=i <= e' 2>&1 | FileCheck --check-prefix=GATED --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cache=%t/merged '-DRETURN_IF=__nvvm_read_ptx_sreg_tid_x() != 0 || __nvvm_read_ptx_sreg_tid_y() > e' 2>&1 | FileCheck --check-prefix=GATED --implicit-check-not='wrote descriptor' %s

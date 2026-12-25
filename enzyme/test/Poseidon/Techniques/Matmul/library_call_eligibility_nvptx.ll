@@ -12,7 +12,7 @@
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/fused_c_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/row_skip_b_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/gemm_body.fpprofile
-; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/shifted_body.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = fea337c617ef94c9/' %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > %t/prof/shifted_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/fused_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/two_store_body.fpprofile
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/unmapped_body.fpprofile

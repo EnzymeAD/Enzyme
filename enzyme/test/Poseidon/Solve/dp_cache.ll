@@ -2,6 +2,7 @@
 ; DEFINE:   -poseidon-enable-precision=true -poseidon-print -S -o /dev/null
 ; DEFINE: %{cm} = -poseidon-cost-model=%cost_models/cm_cpu_native.csv
 ; DEFINE: %{profiles} = -poseidon-profile-use=%S/../Inputs/pow_term/profiles -poseidon-early-prune
+; DEFINE: %{scaled} = -poseidon-profile-use=%t/scaled -poseidon-early-prune
 ; DEFINE: %{out0} = -poseidon-profile-use=%S/../Inputs/pow_term/out0 -poseidon-early-prune
 ; DEFINE: %{herbie} = %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-enable-algebraic=true \
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv \
@@ -15,6 +16,8 @@
 ; RUN: sed -e '/%ys = /d' -e 's/%k, %ys/%k, %y/' -e '/^declare double @scale_/d' %t/tester.ll > %t/noscale.ll
 ; RUN: sed 's/1.000000e-20/2.000000e-20/' %t/tester.ll > %t/const.ll
 ; RUN: sed 's/@scale_a(double %y)/@scale_b(double %y)/' %t/tester.ll > %t/callee.ll
+; RUN: mkdir %t/scaled
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = f8950abba09a5c95/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/scaled/tester.fpprofile
 
 ; The DP table cache of the site below (noscale.ll: without the call of
 ; scale_a). An entry is filed under the key of everything it is solved from:
@@ -69,24 +72,25 @@
 
 ; Changing one input of the table (profile byte, cost-model row, solve flag,
 ; constant, callee) solves into an entry of its own; no change reads it back.
-; RUN: mkdir %t/parts %t/parts/p
-; RUN: sed '0,/Exec = 64/s//Exec = 65/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/parts/p/tester.fpprofile
+; RUN: mkdir %t/parts %t/parts/p %t/parts/q
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = f8950abba09a5c95/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/parts/q/tester.fpprofile
+; RUN: sed '0,/Exec = 64/s//Exec = 65/' %t/scaled/tester.fpprofile > %t/parts/p/tester.fpprofile
 ; RUN: sed 's/^fadd,float,1$/fadd,float,2/' %cost_models/cm_cpu_native.csv > %t/parts/cm.csv
-; RUN: not cmp -s %S/../Inputs/pow_term/profiles/tester.fpprofile %t/parts/p/tester.fpprofile
+; RUN: not cmp -s %t/scaled/tester.fpprofile %t/parts/p/tester.fpprofile
 ; RUN: not cmp -s %cost_models/cm_cpu_native.csv %t/parts/cm.csv
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/base 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/base 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: cp -r %t/parts/base %t/parts/same
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/same 2>&1 | FileCheck --check-prefix=HIT %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/same 2>&1 | FileCheck --check-prefix=HIT %s
 ; RUN: cp -r %t/parts/base %t/parts/profile
 ; RUN: %opt %t/tester.ll %{pass} -poseidon-profile-use=%t/parts/p -poseidon-early-prune %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/profile 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: cp -r %t/parts/base %t/parts/costmodel
-; RUN: %opt %t/tester.ll %{pass} %{profiles} -poseidon-cost-model=%t/parts/cm.csv -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/costmodel 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} -poseidon-cost-model=%t/parts/cm.csv -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/costmodel 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: cp -r %t/parts/base %t/parts/flag
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/flag -poseidon-random-seed=7 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/flag -poseidon-random-seed=7 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: cp -r %t/parts/base %t/parts/const
-; RUN: %opt %t/const.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/const 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
+; RUN: %opt %t/const.ll %{pass} -poseidon-profile-use=%t/parts/q -poseidon-early-prune %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/const 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: cp -r %t/parts/base %t/parts/callee
-; RUN: %opt %t/callee.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/callee 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
+; RUN: %opt %t/callee.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/parts/callee 2>&1 | FileCheck --check-prefixes=NOENTRY,SOLVED %s
 ; RUN: ls %t/parts/same/dp_*.json | count 1
 ; RUN: ls %t/parts/profile/dp_*.json | count 2
 ; RUN: ls %t/parts/costmodel/dp_*.json | count 2
@@ -96,9 +100,9 @@
 
 ; A stored key with parts this compile lacks names the first of them by name.
 ; RUN: mkdir %t/extra
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefix=SOLVED %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefix=SOLVED %s
 ; RUN: sed -i 's/"key": {/"key": {"zz extra": "1", "aa extra": "1", "mm extra": "1",/' %t/extra/c/dp_*.json
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefixes=EXTRA,SOLVED %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/extra/c 2>&1 | FileCheck --check-prefixes=EXTRA,SOLVED %s
 
 ; EXTRA: [poseidon] DP cache entry for preprocess_tester was solved for a different aa extra; re-solving.
 
@@ -128,12 +132,12 @@
 ; Two concurrent compiles of different units into one cache keep both tables.
 ; RUN: mkdir %t/shared
 ; RUN: %python %S/../Inputs/shell.py together \
-; RUN:   %t/shared/with.err %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c -- \
+; RUN:   %t/shared/with.err %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c -- \
 ; RUN:   %t/shared/without.err %opt %t/noscale.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c
 ; RUN: FileCheck --check-prefix=SOLVED %s < %t/shared/with.err
 ; RUN: FileCheck --check-prefix=SOLVED %s < %t/shared/without.err
 ; RUN: ls %t/shared/c/dp_*.json | count 2
-; RUN: %opt %t/tester.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c 2>&1 | FileCheck --check-prefix=HIT %s
+; RUN: %opt %t/tester.ll %{pass} %{scaled} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c 2>&1 | FileCheck --check-prefix=HIT %s
 ; RUN: %opt %t/noscale.ll %{pass} %{profiles} %{cm} -poseidon-cost-budget=-0.09 -poseidon-cache=%t/shared/c 2>&1 | FileCheck --check-prefix=HIT %s
 
 ; A cached DP table applies, under the same rewrite id, what its solve picked.
