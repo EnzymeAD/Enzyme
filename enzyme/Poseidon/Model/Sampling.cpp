@@ -299,7 +299,7 @@ void JointSampler::drawCoincident(
 // to the first `target` in the box.
 void JointSampler::drawIndependent(
     size_t target, SmallVectorImpl<SubgraphSamples::Point> &out) {
-  const size_t budget = kJointDrawFactor * O.Model.NumSamples;
+  const size_t budget = drawn + kJointDrawFactor * O.Model.NumSamples;
   const size_t numLeaves = leafBox.size();
   SmallVector<double, 0> leafValues;
   SmallVector<SubgraphSamples::Point, 0> points;
