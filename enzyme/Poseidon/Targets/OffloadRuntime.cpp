@@ -33,7 +33,10 @@ using namespace llvm;
 namespace poseidon {
 
 OffloadRuntime offloadRuntimeOf(const Module &M) {
-  if (!M.getSDKVersion().empty() || M.getFunction("__cudaRegisterFatBinary"))
+  // Clang records the version of Apple's SDK the same way as CUDA's.
+  const bool cudaSDK =
+      !M.getSDKVersion().empty() && !Triple(M.getTargetTriple()).isOSDarwin();
+  if (cudaSDK || M.getFunction("__cudaRegisterFatBinary"))
     return OffloadRuntime::CUDA;
   if (compilationUnitId(M))
     return OffloadRuntime::HIP;
