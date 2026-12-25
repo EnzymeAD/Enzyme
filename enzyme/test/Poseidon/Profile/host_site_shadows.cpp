@@ -14,7 +14,7 @@
 // RUN: FileCheck --check-prefix=FLUX %s < %t/prof4/_Z4fluxPKdPdi.fpprofile
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c5 -DCOPY -poseidon-print %s -o %t/copy 2>&1 | FileCheck --check-prefix=COPY-GEN %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof5 %t/copy
-// RUN: FileCheck --check-prefix=COPY %s < %t/prof5/_Z4fillPKdP5statei.fpprofile
+// RUN: FileCheck --check-prefix=COPY %s < %t/prof5/_Z4fillPKdP5stateS0_i.fpprofile
 
 // Host site shadows are sized from the allocation each pointer points into:
 // every heap allocator, static arrays, stack arrays (also through a call that
@@ -24,7 +24,8 @@
 // only (MARKER_ONLY) keeps the C library's allocator. A flux added to one
 // output and subtracted from the next (FLUX), which the sum of the outputs does
 // not depend on, has a sensitivity under the seed. A struct the site fills and
-// copies out (COPY) is an output.
+// copies out (COPY) is an output; a pointer the site does not use has no shadow
+// and may point anywhere.
 
 #include <cstdlib>
 
@@ -77,7 +78,7 @@ struct state {
 };
 
 __attribute__((poseidon_optimize)) void fill(const double *x, state *out,
-                                             int last) {
+                                             const double *unused, int last) {
   state s;
   for (int i = 0; i < 8; ++i)
     s.v[i] = x[i] * x[i];
@@ -90,7 +91,7 @@ int main() {
   state *out = (state *)malloc(sizeof(state));
   for (int i = 0; i < 8; ++i)
     x[i] = 0.5 + 0.01 * i;
-  fill(x, out, 7);
+  fill(x, out, (const double *)16, 7);
   return out->v[0] > 1.0;
 }
 #else
@@ -204,5 +205,5 @@ int main() {
 // FLUX-NEXT: SumSqSens = 1.3342142892{{[0-9]+}}e+01
 // FLUX-NEXT: Exec = 32
 // FLUX-NOT: {{^3$}}
-// COPY-GEN: [poseidon] fill(double const*, state*, int): site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1,
+// COPY-GEN: [poseidon] fill(double const*, state*, double const*, int): site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1,
 // COPY: SumAbsGrad = 1.383310808{{[0-9]+}}e+00
