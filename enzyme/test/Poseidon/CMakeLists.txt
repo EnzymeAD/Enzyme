@@ -184,6 +184,9 @@ endif()
 if(TARGET herbie)
   list(APPEND POSEIDON_TEST_DEPS herbie)
 endif()
+if(TARGET poseidon-mlir-opt)
+  list(APPEND POSEIDON_TEST_DEPS poseidon-mlir-opt)
+endif()
 
 # What the tests read besides the compiler, for a tool that runs part of the
 # suite (utils/update_profile_hashes.py).
