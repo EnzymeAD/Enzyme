@@ -146,6 +146,8 @@ static constexpr unsigned kF64SignBit = 63;
 double Rounding::operator()(double x) const {
   if (precision == 0)
     return x;
+  if (kind == NumberFormat::FP32)
+    return (float)x;
   uint64_t bits;
   std::memcpy(&bits, &x, sizeof(bits));
   const uint64_t sign = bits & (uint64_t(1) << kF64SignBit);
