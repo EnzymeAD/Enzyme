@@ -20,7 +20,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
-#include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/Constants.h"
@@ -31,6 +31,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <optional>
 #include <set>
 #include <string>
 
@@ -159,7 +160,7 @@ void buildSubgraphs(const Options &O, const ProfileMap &profileMap,
     }
   }
 
-  SmallSet<Value *, 8> processed;
+  SmallPtrSet<Value *, 8> processed;
   for (auto &BB : F) {
     for (auto &I : BB) {
       if (!inSubgraph(I)) {
@@ -357,11 +358,11 @@ static SetVector<Instruction *> movedOperations(const Subgraph &subgraph,
   return movedOps;
 }
 
-static bool isSplitPoint(const Options &O, Instruction *I,
-                         const Subgraph &subgraph) {
-  if (subgraph.outputs.contains(I) && subgraph.outputs.size() <= 1) {
-    return false;
-  }
+// The operations a split at I moves, unless `subgraph` is not split there.
+static std::optional<SetVector<Instruction *>>
+movedBySplit(const Options &O, Instruction *I, const Subgraph &subgraph) {
+  if (subgraph.outputs.contains(I) && subgraph.outputs.size() <= 1)
+    return std::nullopt;
   const bool forced =
       isa<CallInst>(I) &&
       is_contained(O.Candidates.SubgraphSplitCalls, fpcoreName(*I));
@@ -377,18 +378,17 @@ static bool isSplitPoint(const Options &O, Instruction *I,
 
   // Nothing is left to split `I` from.
   if (internalUses == 0)
-    return false;
+    return std::nullopt;
 
   if (!forced && (O.Candidates.SubgraphSplitUses == 0 ||
-                  internalUses < O.Candidates.SubgraphSplitUses)) {
-    return false;
-  }
+                  internalUses < O.Candidates.SubgraphSplitUses))
+    return std::nullopt;
 
   SetVector<Instruction *> movedOps = movedOperations(subgraph, I);
 
-  bool isBottleneck =
-      forced || movedOps.size() >= O.Candidates.SubgraphSplitOps;
-  if (O.Diagnostics.Print && isBottleneck) {
+  if (!forced && movedOps.size() < O.Candidates.SubgraphSplitOps)
+    return std::nullopt;
+  if (O.Diagnostics.Print) {
     llvm::errs() << "[poseidon] Bottleneck: " << *I << '\n';
     llvm::errs() << "  Num of operations that would be moved: "
                  << movedOps.size() << " (>=" << O.Candidates.SubgraphSplitOps
@@ -400,16 +400,14 @@ static bool isSplitPoint(const Options &O, Instruction *I,
       llvm::errs() << '\t' << *op << '\n';
     }
   }
-  return isBottleneck;
+  return movedOps;
 }
 
 static void splitSubgraphAtBottleneck(const Subgraph &currentSubgraph,
                                       Instruction *bottleneck,
+                                      const SetVector<Instruction *> &movedOps,
                                       Subgraph &newSubgraph,
                                       Subgraph &remainingSubgraph) {
-  SetVector<Instruction *> movedOps =
-      movedOperations(currentSubgraph, bottleneck);
-
   newSubgraph.operations = movedOps;
   newSubgraph.outputs.insert(bottleneck);
   newSubgraph.inputs = inputsOf(newSubgraph.operations);
@@ -455,9 +453,10 @@ static void splitSubgraphs(const Options &O,
       assert(currentSubgraph.operations.contains(I) &&
              "a split moves only operations upstream of the bottleneck");
 
-      if (isSplitPoint(O, I, currentSubgraph)) {
+      if (std::optional<SetVector<Instruction *>> movedOps =
+              movedBySplit(O, I, currentSubgraph)) {
         Subgraph newSubgraph, remainingSubgraph;
-        splitSubgraphAtBottleneck(currentSubgraph, I, newSubgraph,
+        splitSubgraphAtBottleneck(currentSubgraph, I, *movedOps, newSubgraph,
                                   remainingSubgraph);
 
         if (O.Diagnostics.Print) {
