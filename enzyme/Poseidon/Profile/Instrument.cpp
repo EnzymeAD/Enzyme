@@ -365,7 +365,7 @@ std::string instrumentTraffic(Function &clone, StringRef profileName) {
     return "";
   const DataLayout &DL = M.getDataLayout();
 
-  /// A load (kind 0), a store (1) or an atomic (2) of `Bytes` through `Ptr`,
+  /// A load (kind 0), a store (1) or both (2) of `Bytes` through `Ptr`,
   /// counted against traffic record `Record`.
   struct Access {
     Instruction *I;
@@ -376,7 +376,29 @@ std::string instrumentTraffic(Function &clone, StringRef profileName) {
   };
   SmallVector<Access, 32> Accesses;
   std::map<SmallVector<TrafficRoot, 2>, unsigned> Records;
+  const Instruction *Unsized = nullptr;
+  // Bytes of 0 stand for a size only the run knows.
+  auto access = [&](Instruction &I, Value *Ptr, uint64_t Bytes, unsigned Kind) {
+    SmallVector<TrafficRoot, 2> Roots = trafficRoots(Ptr, T);
+    if (Roots.empty())
+      return;
+    if (!Bytes)
+      Unsized = &I;
+    unsigned Record =
+        Records.try_emplace(std::move(Roots), Records.size()).first->second;
+    Accesses.push_back({&I, Ptr, Bytes, Kind, Record});
+  };
   for (Instruction &I : instructions(clone)) {
+    if (auto *Mem = dyn_cast<AnyMemIntrinsic>(&I)) {
+      const auto *Length = dyn_cast<ConstantInt>(Mem->getLength());
+      if (Length && Length->isZero())
+        continue;
+      const uint64_t Bytes = Length ? Length->getZExtValue() : 0;
+      if (auto *Copy = dyn_cast<AnyMemTransferInst>(Mem))
+        access(I, Copy->getRawSource(), Bytes, 0);
+      access(I, Mem->getRawDest(), Bytes, 1);
+      continue;
+    }
     Value *Ptr = getLoadStorePointerOperand(&I);
     Type *Ty = Ptr ? getLoadStoreType(&I) : nullptr;
     unsigned Kind = isa<StoreInst>(I);
@@ -389,18 +411,20 @@ std::string instrumentTraffic(Function &clone, StringRef profileName) {
       Ty = CX->getNewValOperand()->getType();
       Kind = 2;
     }
-    if (!Ptr)
-      continue;
-    SmallVector<TrafficRoot, 2> Roots = trafficRoots(Ptr, T);
-    if (Roots.empty())
-      continue;
-    unsigned Record =
-        Records.try_emplace(std::move(Roots), Records.size()).first->second;
-    Accesses.push_back(
-        {&I, Ptr, DL.getTypeStoreSize(Ty).getFixedValue(), Kind, Record});
+    if (Ptr)
+      access(I, Ptr, DL.getTypeStoreSize(Ty).getFixedValue(), Kind);
   }
   if (Accesses.empty())
     return "";
+  if (Unsized) {
+    diagnose(*Unsized,
+             perCallSiteName(profileName) +
+                 " copies or sets a number of bytes that is not a constant; "
+                 "its traffic is not profiled and it is priced on its "
+                 "arithmetic alone",
+             DS_Warning);
+    return "";
+  }
   if (Records.size() > POSEIDON_MAX_TRAFFIC_RECORDS) {
     diagnose(clone, clone.getSubprogram(),
              perCallSiteName(profileName) + " reaches " +
