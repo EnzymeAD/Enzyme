@@ -297,9 +297,10 @@ add_custom_command(
   VERBATIM)
 add_custom_target(poseidon_build_identity DEPENDS ${POSEIDON_BUILD_IDENTITY})
 add_dependencies(PoseidonObjects poseidon_build_identity)
+# The identity and the bitcode of the runtimes (runtime/CMakeLists.txt).
 target_include_directories(
   PoseidonObjects
-  PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/identity)
+  PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/identity ${CMAKE_CURRENT_BINARY_DIR})
 
 # Every operation of the passes is rounded as written, so that its accuracy
 # estimates, and the decisions made from them, are the same on every host: a

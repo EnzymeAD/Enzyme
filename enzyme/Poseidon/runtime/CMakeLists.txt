@@ -51,7 +51,6 @@ function(poseidon_embed_runtime name source consumer)
     VERBATIM)
   add_custom_target(poseidon_embed_${name} DEPENDS ${_inc})
   add_dependencies(PoseidonObjects poseidon_embed_${name})
-  target_include_directories(PoseidonObjects PRIVATE ${POSEIDON_BINARY_DIR})
   set_property(
     SOURCE ${consumer}
     DIRECTORY ${POSEIDON_SOURCE_DIR}

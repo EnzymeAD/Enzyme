@@ -57,24 +57,21 @@ if(POSEIDON_HAS_CUDA)
   add_executable(poseidon-calibrate-ops-cuda calibrate/ops_gpu.cu)
   add_executable(poseidon-calibrate-stream-cuda calibrate/stream.cu)
   add_executable(poseidon-calibrate-library-cuda calibrate/library.cu)
+  foreach(_tool ops stream library)
+    target_include_directories(
+      poseidon-calibrate-${_tool}-cuda
+      PRIVATE
+        ${POSEIDON_SOURCE_DIR} ${POSEIDON_SOURCE_DIR}/runtime
+        ${POSEIDON_INCLUDE_DIR})
+  endforeach()
   target_compile_definitions(
     poseidon-calibrate-library-cuda
     PRIVATE POSEIDON_TCEC=$<BOOL:${POSEIDON_HAS_TCEC}>)
-  target_include_directories(
-    poseidon-calibrate-ops-cuda
-    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
-  target_include_directories(
-    poseidon-calibrate-stream-cuda
-    PRIVATE ${POSEIDON_SOURCE_DIR} ${POSEIDON_INCLUDE_DIR})
-  target_include_directories(
-    poseidon-calibrate-library-cuda
-    PRIVATE
-      ${POSEIDON_SOURCE_DIR} ${POSEIDON_SOURCE_DIR}/runtime
-      ${POSEIDON_INCLUDE_DIR})
   target_link_libraries(
     poseidon-calibrate-library-cuda
     PRIVATE poseidon_gemm_cuda CUDA::cublas CUDA::cudart)
-  # The toolkit's directory is named as for poseidon_gemm_cuda.
+  # CMake leaves the toolkit out of the run path here as well
+  # (runtime/CMakeLists.txt).
   set_property(
     TARGET poseidon-calibrate-library-cuda
     PROPERTY BUILD_RPATH ${CUDAToolkit_LIBRARY_DIR})
