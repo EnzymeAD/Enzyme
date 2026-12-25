@@ -7,7 +7,8 @@
 ; RUN: cp %t/two_ops %t/prof/offset.fpprofile
 ; RUN: cp %t/two_ops %t/prof/both_body.fpprofile
 ; RUN: cp %t/two_ops %t/prof/part_body.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: cp %t/two_ops %t/prof/backwards.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
@@ -48,6 +49,11 @@
 ; F32: store float {{%[0-9]+}}, ptr [[SLOT:%[a-z0-9]+]], align 4
 ; F32: load float, ptr [[SLOT]], align 4
 ; F32-NEXT: load float, ptr getelementptr {{.*}}(i8, ptr addrspacecast (ptr addrspace(3) @offset.sm to ptr), i64 4), align 4
+
+; backwards: elements at negative byte offsets from the last one.
+; F32-LABEL: define internal void @preprocess_backwards_poseidon_body(
+; F32: [[OFF:%[a-z0-9]+]] = mul nsw i64 {{%[a-z0-9]+}}, -8
+; F32-NEXT: ashr exact i64 [[OFF]], 1
 
 ; both: the buffer is written through a parameter and read through its address.
 ; F32-LABEL: define void @preprocess_both_body(
@@ -232,6 +238,25 @@ define void @part_body(ptr %sm, ptr %upper, ptr %in, ptr %out) #0 {
 
 define ptx_kernel void @part(ptr %in, ptr %out) #0 {
   call void (ptr, ...) @__poseidon_optimize(ptr @part_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @part.sm to ptr), metadata !"enzyme_const", ptr getelementptr inbounds (i8, ptr addrspacecast (ptr addrspace(3) @part.sm to ptr), i64 16), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
+  ret void
+}
+
+@backwards.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define ptx_kernel void @backwards(ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %off = mul nsw i64 %i, -8
+  %slot = getelementptr inbounds i8, ptr getelementptr inbounds (i8, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), i64 24), i64 %off
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %v = load double, ptr addrspacecast (ptr addrspace(3) @backwards.sm to ptr), align 8
+  %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
   ret void
 }
 

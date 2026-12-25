@@ -274,12 +274,7 @@ static void halveOffset(GetElementPtrInst *GEP) {
                          GEP->getPointerOperand(), idx, GEP->getName(),
                          GEP->isInBounds());
   } else if (Source->isIntegerTy(8)) {
-    Value *off = GEP->getOperand(1);
-    Value *half =
-        isa<ConstantInt>(off)
-            ? (Value *)B.getInt64(cast<ConstantInt>(off)->getSExtValue() / 2)
-            : B.CreateLShr(off, ConstantInt::get(off->getType(), 1), "",
-                           /*isExact=*/true);
+    Value *half = B.CreateAShr(idx[0], 1, "", /*isExact=*/true);
     halved = B.CreateGEP(I8Ty, GEP->getPointerOperand(), half, GEP->getName(),
                          GEP->isInBounds());
   } else {
