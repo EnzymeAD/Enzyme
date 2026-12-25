@@ -6,9 +6,16 @@
 ; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-matmul-library-calls=false -poseidon-tau=1e-6 \
 ; RUN:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-print -S -o %t/out.ll 2>&1 | FileCheck --implicit-check-not='Applying solution for matmul' %s
 ; RUN: FileCheck --check-prefix=IR --implicit-check-not=wmma --implicit-check-not=barrier %s < %t/out.ll
+; RUN: mkdir %t/small && sed 's/^MaxBlockDims = 16 16 1/MaxBlockDims = 4 4 1/' %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > %t/small/matmul_body.fpprofile
+; RUN: %opt %S/../../Inputs/stale_cache/matmul_device.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%t/small -poseidon-early-prune -poseidon-cache=%t/c \
+; RUN:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-matmul-library-calls=false -poseidon-tau=1e-3 \
+; RUN:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-print -S 2>&1 | FileCheck --check-prefix=SMALL --implicit-check-not='Applying solution for matmul' %s
 
 ; No in-kernel raise where not every thread of the block reaches the loop or the
-; site, or where the kernel's static shared memory leaves no room for the tiles.
+; site, where the kernel's static shared memory leaves no room for the tiles, or
+; in a block smaller than a warp.
+
+; SMALL: [poseidon]   not offered: in-kernel raise: a block of 16 threads has no full warp, which a tensor-core operation needs
 
 ; CHECK: [poseidon] preprocess_tri_body: not every thread of the block reaches the reduction loop once, so it has no in-kernel raise
 ; CHECK: [poseidon] matmul[0] candidates

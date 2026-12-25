@@ -44,6 +44,10 @@ inline const llvm::Instruction &anchorOf(const RecognizedMatmul &m) {
   return *m.footprint.front();
 }
 
+/// The threads that execute one tensor-core operation of the in-kernel raise
+/// together.
+constexpr unsigned kWarpSize = 32;
+
 /// The multiply-add and the loads of a reduction phi.
 struct ReductionCycle {
   /// The accumulating multiply-add: llvm.fma, llvm.fmuladd or a contractable

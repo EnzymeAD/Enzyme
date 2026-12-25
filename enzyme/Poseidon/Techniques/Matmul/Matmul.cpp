@@ -1139,7 +1139,14 @@ static Error generateMatmulCandidates(Session &S,
           {"in-kernel raise", m.scalarLoop().otherWork +
                                   ", and the raise takes the place of the "
                                   "whole loop"});
-    if (m.isConstantShape() && m.scalarLoop().inKernelRaisable &&
+    const unsigned threads =
+        m.isConstantShape() ? m.scalarLoop().blockThreads() : 0;
+    if (m.isConstantShape() && threads < kWarpSize)
+      cm.dropped.push_back(
+          {"in-kernel raise", "a block of " + std::to_string(threads) +
+                                  " threads has no full warp, which a "
+                                  "tensor-core operation needs"});
+    if (threads >= kWarpSize && m.scalarLoop().inKernelRaisable &&
         siteReachedByWholeBlock(S, m)) {
       if (Error E = proposeInKernelRaises(P, inKernelSite(S, m), cm))
         return E;

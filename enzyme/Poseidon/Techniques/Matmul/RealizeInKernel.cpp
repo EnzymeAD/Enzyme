@@ -58,8 +58,6 @@ namespace poseidon {
 // The NVPTX instructions the raised code is built from: the WMMA fragment
 // operations, the block barrier, the TF32 rounding and the thread geometry.
 
-// The threads that execute one WMMA fragment operation together.
-static constexpr unsigned kWarpSize = 32;
 // log2 of kWarpSize.
 static constexpr unsigned kLog2WarpSize = 5;
 static_assert(1u << kLog2WarpSize == kWarpSize);
