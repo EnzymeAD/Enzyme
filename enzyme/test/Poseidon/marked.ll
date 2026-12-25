@@ -1,0 +1,21 @@
+; RUN: %opt < %s %OPnewLoadEnzyme -passes="poseidon" -disable-output 2>&1 | FileCheck %s --implicit-check-not=warning
+
+@.str = private unnamed_addr constant [18 x i8] c"poseidon_optimize\00", section "llvm.metadata"
+@.str.1 = private unnamed_addr constant [6 x i8] c"other\00", section "llvm.metadata"
+@llvm.global.annotations = appending global [4 x { ptr, ptr, ptr, i32, ptr }] [
+  { ptr, ptr, ptr, i32, ptr } { ptr @marked, ptr @.str, ptr null, i32 1, ptr null },
+  { ptr, ptr, ptr, i32, ptr } { ptr @marked, ptr @.str, ptr null, i32 1, ptr null },
+  { ptr, ptr, ptr, i32, ptr } { ptr @other, ptr @.str.1, ptr null, i32 2, ptr null },
+  { ptr, ptr, ptr, i32, ptr } { ptr @declared, ptr @.str, ptr null, i32 3, ptr null }
+], section "llvm.metadata"
+
+; CHECK: warning: {{.*}}in function marked{{.*}}this function is marked poseidon_optimize, but Poseidon does not optimize anything yet; it is left as written
+define double @marked(double %x) {
+  ret double %x
+}
+
+define double @other(double %x) {
+  ret double %x
+}
+
+declare double @declared(double)
