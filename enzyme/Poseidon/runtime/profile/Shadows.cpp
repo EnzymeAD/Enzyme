@@ -55,9 +55,29 @@ struct Extent {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void *extents = nullptr;
 
-// Set while the registry itself allocates, so that its own nodes are not
-// recorded through the hooks below.
+// Set while this thread holds the registry, whose own allocations the hooks
+// below do not record.
 static __thread bool inRegistry __attribute__((tls_model("initial-exec")));
+
+static void acquire() {
+  pthread_mutex_lock(&lock);
+  inRegistry = true;
+}
+
+static void release() {
+  inRegistry = false;
+  pthread_mutex_unlock(&lock);
+}
+
+namespace {
+class Registry {
+public:
+  Registry() { acquire(); }
+  Registry(const Registry &) = delete;
+  Registry &operator=(const Registry &) = delete;
+  ~Registry() { release(); }
+};
+} // namespace
 
 // The stack objects the calls in flight on this thread were passed, innermost
 // last.
@@ -83,7 +103,7 @@ static bool findExtent(const void *p, Extent &out) {
       out = *e;
       return true;
     }
-  Guard guard(lock);
+  Registry registry;
   void *found = tfind(&key, &extents, holds);
   if (found)
     out = **(Extent **)found;
@@ -93,42 +113,42 @@ static bool findExtent(const void *p, Extent &out) {
 static void note(void *p, size_t bytes) {
   if (!p || inRegistry)
     return;
-  inRegistry = true;
+  // A forked child finds the registry free. Asked for at the first allocation
+  // of the process, so that the fork takes this lock last: whoever holds
+  // another may allocate.
+  static bool first = true;
+  if (first) {
+    first = false;
+    inRegistry = true;
+    pthread_atfork(acquire, release, release);
+    inRegistry = false;
+  }
+  Registry registry;
   auto *e = (Extent *)malloc(sizeof(Extent));
   if (!e)
     profileFail("out of memory.");
   *e = {(uintptr_t)p, bytes};
-  {
-    Guard guard(lock);
-    auto **at = (Extent **)tsearch(e, &extents, byBase);
-    if (!at)
-      profileFail("out of memory.");
-    if (*at != e) {
-      **at = *e;
-      free(e);
-    }
+  auto **at = (Extent **)tsearch(e, &extents, byBase);
+  if (!at)
+    profileFail("out of memory.");
+  if (*at != e) {
+    **at = *e;
+    free(e);
   }
-  inRegistry = false;
 }
 
 // Returns the size the extent at `p` had, 0 for none.
 static size_t forget(void *p) {
   if (!p || inRegistry)
     return 0;
-  inRegistry = true;
+  Registry registry;
   Extent key{(uintptr_t)p, 0};
-  Extent *e = nullptr;
-  {
-    Guard guard(lock);
-    if (void *found = tfind(&key, &extents, byBase)) {
-      e = *(Extent **)found;
-      tdelete(e, &extents, byBase);
-    }
-  }
-  if (e)
+  if (void *found = tfind(&key, &extents, byBase)) {
+    Extent *e = *(Extent **)found;
     key = *e;
-  free(e);
-  inRegistry = false;
+    tdelete(e, &extents, byBase);
+    free(e);
+  }
   return key.bytes;
 }
 
@@ -281,5 +301,6 @@ extern "C" void POSEIDON_HOST_SHADOWS(const char *fn, int site, int nptr,
           paramName[k][0] ? "')" : "", fn, ptrs[k]);
     at[k] = {ext.base, ext.bytes, (uintptr_t)ptrs[k] - ext.base, seedWidth[k]};
   }
+  Registry registry;
   Shadows::get().shadowsOf(at, (size_t)nptr, site, fn, nullptr, out);
 }

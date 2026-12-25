@@ -342,6 +342,24 @@ static void writeNeverExecuted(const Site &site) {
   }
 }
 
+static void acquire() { pthread_mutex_lock(&lock); }
+static void release() { pthread_mutex_unlock(&lock); }
+
+// Whether this process was forked by one that profiles.
+static bool forked = false;
+
+// A child records on its own what it runs: its parent writes what it had
+// recorded at the fork.
+static void startChild() {
+  for (Site *site = sites; site; site = site->next) {
+    site->instructions.size = 0;
+    site->written = site->writtenByDevice = false;
+  }
+  metricName = nullptr;
+  forked = true;
+  release();
+}
+
 // The device profiler's exit handler may run before or after this one: before,
 // the kernels it wrote are skipped here; after, it replaces what was written
 // here for them.
@@ -350,12 +368,14 @@ static void writeProfilesAtExit() {
   if (!metricOnly && !sites)
     return;
   profileMkdirP(outputDir);
-  if (!metricOnly)
-    for (Site *site = sites; site; site = site->next)
+  if (!metricOnly) {
+    for (Site *site = sites; site; site = site->next) {
       if (site->instructions.size)
         writeSite(*site);
-      else if (site->header && !site->writtenByDevice)
+      else if (site->header && !site->writtenByDevice && !forked)
         writeNeverExecuted(*site);
+    }
+  }
   writeMetric();
   answerKappaRequest();
 }
@@ -368,6 +388,7 @@ __attribute__((constructor)) static void startProfiler() {
   outputDir = copyOf(profileDirectory());
   command = quotedCommandLine();
   atexit(writeProfilesAtExit);
+  pthread_atfork(acquire, release, startChild);
 }
 
 // An entry called with a null name would drop what the name keys without a

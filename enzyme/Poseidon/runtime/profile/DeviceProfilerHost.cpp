@@ -34,6 +34,9 @@
 using namespace poseidon;
 
 static const char *profileDir;
+// The process and the device the tables were set up in.
+static pid_t g_process = 0;
+static int g_device = -1;
 
 // What every profiled device module's table holds, and the host shadows of
 // those tables: one per translation unit, registered by that unit's module
@@ -256,6 +259,9 @@ static void writeRow(ProfileTables &t, int fi) {
 }
 
 static void writeDeviceProfiles() {
+  // A forked child has the handler, and no device.
+  if (getpid() != g_process)
+    return;
   Guard guard(lock);
   poseidonProfileExitCheck();
   // A kappa run, or a program that profiled no kernel, has no tables.
@@ -275,8 +281,6 @@ static void writeDeviceProfiles() {
 
 static bool g_deviceInitDone = false;
 static size_t g_heapBytes = 0;
-// The device the tables were set up on.
-static int g_device = -1;
 
 static void poseidonBindModule(const void *table) {
   POSEIDON_GPU_CHECK(gpuMemcpyToSymbol(table, &g_table, sizeof(g_table)));
@@ -351,6 +355,7 @@ static void initDevice() {
   g_deviceInitDone = true;
 
   profileDir = strdup(profileDirectory());
+  g_process = getpid();
   POSEIDON_GPU_CHECK(gpuGetDevice(&g_device));
 
   // A profiled kernel's reverse pass caches what it cannot recompute in the

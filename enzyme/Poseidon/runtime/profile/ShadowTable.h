@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <pthread.h>
 #include <search.h>
 
 namespace poseidon {
@@ -75,11 +74,10 @@ public:
 
   // Writes to `out` the shadow of each of the `n` pointers `ptrs` of one call
   // of `site`, null for a null pointer. An allocation the call writes through
-  // any of its pointers is an output of the call. Calls from several threads
-  // share the table.
+  // any of its pointers is an output of the call. The caller serializes the
+  // calls of all threads.
   void shadowsOf(const Pointer *ptrs, size_t n, int site, const char *siteName,
                  void *stream, void **out) {
-    Guard guard(lock);
     for (size_t k = 0; k < n; ++k) {
       const Pointer &p = ptrs[k];
       int width = 0;
@@ -157,7 +155,6 @@ private:
   }
 
   void *shadows = nullptr; // tsearch's tree
-  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 };
 
 } // namespace poseidon

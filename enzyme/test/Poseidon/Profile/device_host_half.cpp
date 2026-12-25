@@ -15,7 +15,8 @@
 // launches, and the profile of a function that two device modules hold a copy
 // of, unless the two were compiled from different code. A program whose main is
 // in a C++ unit sets the tables up at its first launch, and threads that launch
-// at the same time lose no traffic.
+// at the same time lose no traffic. A child forked by the program exits as it
+// does without the profiler.
 
 #include "DeviceProfiler.h"
 
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -36,6 +38,7 @@ static std::mutex lock;
 static std::map<char *, size_t> allocations;
 static DeviceProfileTable modules[2];
 static int launches;
+static bool forked;
 
 // What the probes of one launch of module `m`'s copy of k record.
 static void probes(int m, double value) {
@@ -73,7 +76,8 @@ int cudaDeviceSetLimit(int, size_t bytes) {
   printf("heap %zu MiB\n", bytes >> 20);
   return 0;
 }
-int cudaDeviceSynchronize() { return 0; }
+// Fails in a forked child, as CUDA's does.
+int cudaDeviceSynchronize() { return forked; }
 int cudaStreamSynchronize(void *) {
   usleep(1000);
   return 0;
@@ -168,7 +172,13 @@ int main(int argc, char **) {
   if (argc == 1) {
     __poseidon_profile_init_device();
     launch();
-    return 0;
+    if (!fork()) {
+      forked = true;
+      exit(0);
+    }
+    int status;
+    wait(&status);
+    return status != 0;
   }
   std::thread a(launch), b(launch);
   a.join();
