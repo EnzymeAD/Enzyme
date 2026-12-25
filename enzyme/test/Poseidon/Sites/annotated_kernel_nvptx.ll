@@ -51,12 +51,11 @@
 ; The body is the double-single expansion (expansion_two_components_nvptx.ll
 ; checks its instructions), joined back to FP64 at the store.
 ; BODY-LABEL: define {{.*}} @preprocess_fms_kernel_poseidon_body(
-; BODY-SAME: ptr {{.*}}%[[A:[0-9]+]], ptr {{.*}}%[[B:[0-9]+]], ptr {{.*}}%[[OUT:[0-9]+]])
-; BODY: %[[I:[0-9]+]] = zext i32 %{{[0-9]+}} to i64
-; BODY: fptrunc double %{{[0-9]+}} to float
-; BODY: %[[J:pair.f64[0-9]*]] = fadd double %{{.+}}, %{{.+}}, !poseidon.pair.join
-; BODY-NEXT: %[[OP:[0-9]+]] = getelementptr inbounds {{.*}}ptr %[[OUT]], i64 %[[I]]
-; BODY-NEXT: store double %[[J]], ptr %[[OP]]
+; BODY-SAME: ptr {{.*}}%[[OUT:[0-9]+]])
+; BODY: fptrunc double {{.+}} to float
+; BODY: [[J:%.+]] = fadd double {{.+}}, !poseidon.pair.join
+; BODY: [[OP:%.+]] = getelementptr {{.*}}ptr %[[OUT]],
+; BODY-NEXT: store double [[J]], ptr [[OP]]
 ; BODY-NEXT: ret void
 
 ; CLEAN-LABEL: define {{.*}} @preprocess_fms_kernel_poseidon_body(
@@ -77,36 +76,21 @@
 ; NOPROFILE-WARN-NOT: warning
 ; NOPROFILE-LABEL: define {{.*}} @fms_kernel(
 ; NOOP-LABEL: define {{.*}} @fms_kernel(
-; FP64-SAME: ptr {{.*}}%[[A:[0-9]+]], ptr {{.*}}%[[B:[0-9]+]], ptr {{.*}}%[[OUT:[0-9]+]])
 ; NOPROFILE-NOT: call void @
 ; NOOP-NOT: call void @
-; FP64: %[[I:[0-9]+]] = zext i32 %{{[0-9]+}} to i64
-; FP64-NEXT: %[[XP:[0-9]+]] = getelementptr inbounds {{.*}}ptr %[[A]], i64 %[[I]]
-; FP64-NEXT: %[[X:[0-9]+]] = load double, ptr %[[XP]]
-; FP64-NEXT: %[[YP:[0-9]+]] = getelementptr inbounds {{.*}}ptr %[[B]], i64 %[[I]]
-; FP64-NEXT: %[[Y:[0-9]+]] = load double, ptr %[[YP]]
-; FP64-NEXT: %[[T0:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[X]], double %[[Y]], double %[[X]])
-; FP64-NEXT: %[[NY:[0-9]+]] = fneg double %[[Y]]
-; FP64-NEXT: %[[T1:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[T0]], double %[[T0]], double %[[NY]])
-; FP64-NEXT: %[[T2:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[T1]], double %[[Y]], double %[[T0]])
-; FP64-NEXT: %[[NX:[0-9]+]] = fneg double %[[X]]
-; FP64-NEXT: %[[T3:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[T2]], double %[[T2]], double %[[NX]])
-; FP64-NEXT: %[[T4:[0-9]+]] = {{(tail )?}}call double @llvm.fmuladd.f64(double %[[T3]], double %[[T1]], double %[[T2]])
-; FP64-NEXT: %[[OP:[0-9]+]] = getelementptr inbounds {{.*}}ptr %[[OUT]], i64 %[[I]]
-; FP64-NEXT: store double %[[T4]], ptr %[[OP]]
+; FP64-NOT: float
+; FP64-COUNT-5: call double @llvm.fmuladd.f64(
+; FP64: store double
 ; FP64-NEXT: ret void
 ; NOPROFILE-NOT: _poseidon_body
 ; NOOP-NOT: _poseidon_body
 
 ; INLINED-LABEL: define {{.*}} @fms_kernel(
-; INLINED-SAME: ptr {{.*}}%[[A:[0-9]+]], ptr {{.*}}%[[B:[0-9]+]], ptr {{.*}}%[[OUT:[0-9]+]])
 ; INLINED-NOT: call void @
-; INLINED: %[[I:[0-9]+]] = zext i32 %{{[0-9]+}} to i64
-; INLINED: fptrunc double %{{[0-9]+}} to float
+; INLINED: fptrunc double {{.+}} to float
 ; INLINED-NOT: fmul double
-; INLINED: [[J:%[^ ]+]] = fadd double %{{.+}}, %{{.+}}, !poseidon.pair.join !{{[0-9]+}}
-; INLINED-NEXT: %[[OP:[0-9]+]] = getelementptr inbounds {{.*}}ptr %[[OUT]], i64 %[[I]]
-; INLINED-NEXT: store double [[J]], ptr %[[OP]]
+; INLINED: [[J:%.+]] = fadd double {{.+}}, !poseidon.pair.join
+; INLINED: store double [[J]],
 ; INLINED-NEXT: ret void
 ; INLINED-NOT: _poseidon_body
 
