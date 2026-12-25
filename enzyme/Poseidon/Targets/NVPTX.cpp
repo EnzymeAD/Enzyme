@@ -159,6 +159,8 @@ public:
   }
 
   bool hasInKernelMatrixRaise() const override { return true; }
+  bool hasTF32LibraryCall() const override { return true; }
+  bool hasTcecLibraryCall() const override { return true; }
 
   StringRef profilerBitcode() const override {
 #ifdef POSEIDON_DEVICE_PROFILER

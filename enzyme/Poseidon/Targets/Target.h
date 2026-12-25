@@ -162,6 +162,11 @@ public:
   /// Whether a matrix product can be raised onto matrix instructions inside
   /// its kernel.
   virtual bool hasInKernelMatrixRaise() const { return false; }
+  /// Whether the library calls of the GEMM runtime include the product of TF32
+  /// operands.
+  virtual bool hasTF32LibraryCall() const { return false; }
+  /// Whether they include the error-corrected product.
+  virtual bool hasTcecLibraryCall() const { return false; }
 
   /// The profiler runtime: the host profiler, or the device profiler both GPU
   /// targets share.

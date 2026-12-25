@@ -730,6 +730,10 @@ static Expected<LibrarySite> librarySite(Session &S,
   return L;
 }
 
+static const Target &targetOf(const RecognizedMatmul &m) {
+  return Target::of(*anchorOf(m).getFunction());
+}
+
 static MatmulCandidate libraryOption(const SchemeVariant &v, unsigned tileM,
                                      unsigned tileN, unsigned tileK) {
   MatmulCandidate opt;
@@ -858,6 +862,8 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
 // repacks operands rather than padding to a square, so no shape ratio is
 // charged.
 static Error proposeLibrarySplit(const Product &P, MatmulUnit &cm) {
+  if (!targetOf(P.m).hasTcecLibraryCall())
+    return Error::success();
   const SchemeVariant v =
       SchemeVariant::tcec(NumberFormat::FP16, NumberFormat::FP32, 2);
   if (!kHaveTcecRuntime) {
@@ -912,6 +918,9 @@ static Error proposeLibraryDirect(const Product &P, const LibrarySite &L,
   const LibraryShape shape = libraryShape(P.m, L);
   SmallVector<std::string, 4> estimated;
   for (const LibraryDirectVariant &d : kLibraryDirectVariants) {
+    if (d.variant.operand == NumberFormat::TF32 &&
+        !targetOf(P.m).hasTF32LibraryCall())
+      continue;
     const std::string cls = schemeFormats(d.variant, '_');
     switch (
         proposeLibraryCall(P, cm, d.variant, d.tileM, d.tileN, d.tileK,
