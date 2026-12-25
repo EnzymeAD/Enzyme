@@ -47,10 +47,8 @@ install(
   EXPORT PoseidonTargets
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(
-  CODE
-  "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
-             poseidon-clang
-             \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/poseidon-clang++\")")
+  FILES $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++
+  DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # --- poseidon-calibrate
 

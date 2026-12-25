@@ -15,7 +15,7 @@
 //
 // The same from an installation of this build tree.
 // RUN: %cmake --install %plugin_dir --prefix %t/inst > /dev/null
-// RUN: %cmake --install %poseidon_package_dir --prefix %t/inst > /dev/null
+// RUN: %cmake --install %poseidon_package_dir --prefix %t/inst | FileCheck --check-prefix=INSTALL -DPREFIX=%t/inst %s
 // RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/igen -DCMAKE_CXX_COMPILER=%clang++ -DCMAKE_PREFIX_PATH=%t/inst -DPOSEIDON_MODE=instrument > %t/igen.log
 // RUN: FileCheck --check-prefix=INST -DLIBDIR=%install_libdir -DPREFIX=%t/inst %s < %t/igen.log
 // RUN: %cmake --build %t/igen -v > %t/igen.build.log
@@ -47,6 +47,7 @@
 // USE: clang++ {{.*}}CMakeFiles/host.dir/host.cpp.o -o host && :{{$}}
 // NEWER: Could not find a configuration file for package "Poseidon" that is
 // NEWER: compatible with requested version "99"
+// INSTALL: -- Installing: [[PREFIX]]/bin/poseidon-clang++
 // INST: -- Poseidon 0.1 from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
 // INST-NEXT: -- Poseidon plugin [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so
 // INST-NEXT: -- Poseidon include [[PREFIX]]/include
