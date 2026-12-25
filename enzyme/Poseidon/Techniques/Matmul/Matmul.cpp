@@ -180,10 +180,10 @@ static Error reportEstimatedRow(Session &S, const RecognizedMatmul &m,
 //       (M, K) of RecognizedMatmul::profileShape, for a library call whose
 //       extents are run-time values; measured at many columns.
 //   library_ozaki_rel,nm<k> and ,dgemm, library_direct_rel,<class>
-//       A square, read as they are. The estimate of a missing rectangular
-//       Ozaki-II row multiplies the square row by the padding of profileShape
-//       (squarePaddingRatio), that of a missing native DGEMM or direct row is
-//       the square row.
+//       The square of the calibration's --n: the rows of a library call whose
+//       run-time extents were square in the profile, and the estimates of
+//       missing rows of the forms above, times the padding of profileShape
+//       (squarePaddingRatio) for Ozaki-II.
 //   library_tcec_rel,fp16tcec
 //       Every shape.
 // The command that measures a device's cost model; the rows of the extents of
@@ -681,6 +681,9 @@ struct LibraryShape {
   bool square() const {
     return extents[0] == extents[1] && extents[1] == extents[2];
   }
+  // Whether the square rows, measured at the calibration's --n, only estimate
+  // this shape. They are the rows of a run-time square, whose size a run sets.
+  bool squareRowEstimates() const { return constant || !square(); }
   // "MxNxK" or "MxK", as the calibration's arguments spell it.
   std::string text() const {
     const std::string M = std::to_string(extents[0]),
@@ -697,7 +700,7 @@ struct LibraryShape {
   }
   // The command that measures the rows of this shape.
   std::string measure() const {
-    if (square())
+    if (!squareRowEstimates())
       return std::string(kCalibrate);
     return std::string(kCalibrate) +
            (constant ? " --product " : " --ozaki-rect ") + text();
@@ -842,7 +845,8 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
   // One row name for all the moduli of the shape.
   const std::string rows =
       family + ",nm<nm>" + (square ? std::string() : "_" + shapeKey);
-  const std::string measure = shape.measure();
+  const std::string measure =
+      square ? std::string(kCalibrate) : shape.measure();
   if (!estimated.empty())
     if (Error E = reportEstimatedRow(
             P.S, m, "ozaki-ii library call at nm=" + estimated, rows, measure,
@@ -929,7 +933,7 @@ static Error proposeLibraryDirect(const Product &P, const LibrarySite &L,
     case LibraryPrice::Measured:
       continue;
     case LibraryPrice::Estimated:
-      if (!shape.square())
+      if (shape.squareRowEstimates())
         estimated.push_back(cls);
       continue;
     case LibraryPrice::Missing:
@@ -968,7 +972,7 @@ static Error proposeLibraryNative(const Product &P, const LibrarySite &L,
   case LibraryPrice::Measured:
     return Error::success();
   case LibraryPrice::Estimated:
-    if (shape.square())
+    if (!shape.squareRowEstimates())
       return Error::success();
     return reportEstimatedRow(
         P.S, m, "native-dgemm library call at " + shape.text(),

@@ -48,7 +48,7 @@
 ; RUN: %{opt} -poseidon-profile-use=%t/rect -poseidon-early-prune -poseidon-cost-model=%t/rowonly.csv -poseidon-cache=%t/c_rowonly -poseidon-print 2>&1 | FileCheck --check-prefix=HIGH \
 ; RUN:   --implicit-check-not='native-dgemm library call' %s
 ; RUN: %{opt} -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/c_square \
-; RUN:   -poseidon-print 2>&1 | FileCheck --check-prefix=SQ --implicit-check-not='native-dgemm library call' %s
+; RUN:   -poseidon-print 2>&1 | FileCheck --check-prefixes=SQUARE,SQ %s
 ; RUN: %{opt} -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cost-model=%t/square.csv -poseidon-cache=%t/c_squarerow -poseidon-print 2>&1 | FileCheck \
 ; RUN:   --check-prefix=HIGH --implicit-check-not='native-dgemm library call' %s
 ; RUN: %{opt} -poseidon-profile-use=%S/../../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cost-model=%t/none.csv -poseidon-cache=%t/c_none 2>&1 | FileCheck --check-prefix=NONE \
@@ -81,6 +81,8 @@
 ; OZEST: Poseidon: matrix product 0, 16x16x16: ozaki-ii library call at nm=8, 9, 10, 11, 12, 13, 14 is priced as the square product it embeds in (the square row times 64.00): this device's cost model carries no measured 'library_ozaki_rect_rel,nm<nm>_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
 ; WARN: Poseidon: matrix product 0, 16x16x16: direct library call as f16_f32, bf16_f32, tf32_f32 at 128x16x16 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
 ; WARN: Poseidon: matrix product 0, 16x16x16: native-dgemm library call at 128x16x16 is priced from the square 'library_ozaki_rel,dgemm' row: this device's cost model carries no measured 'library_ozaki_rect_rel,dgemm_m128n16k16' row; poseidon-calibrate --gpu <id> --product 128x16x16 measures it
+; SQUARE: Poseidon: matrix product 0, 16x16x16: direct library call as f16_f32, bf16_f32, tf32_f32 at 16x16x16 is priced from the square 'library_direct_rel,<class>' row: this device's cost model carries no measured 'library_direct_rect_rel,<class>_m16n16k16' row; poseidon-calibrate --gpu <id> --product 16x16x16 measures it
+; SQUARE: Poseidon: matrix product 0, 16x16x16: native-dgemm library call at 16x16x16 is priced from the square 'library_ozaki_rel,dgemm' row: this device's cost model carries no measured 'library_ozaki_rect_rel,dgemm_m16n16k16' row; poseidon-calibrate --gpu <id> --product 16x16x16 measures it
 ; SQ: native-dgemm cublas f64/f64  compCost/MAC=2.560000e+02  rel=5.000000e-01
 ; LOW: native-dgemm cublas f64/f64  compCost/MAC=2.560000e+01  rel=5.000000e-02
 ; HIGH: native-dgemm cublas f64/f64  compCost/MAC=1.024000e+02  rel=2.000000e-01
