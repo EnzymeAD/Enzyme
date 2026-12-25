@@ -43,6 +43,7 @@
 // RUN: %clang %t/main.o %t/first.plain.o %t/second.plain.o -o %t/plain
 // RUN: cd %t && %t/plain | FileCheck --check-prefix=OUT %s
 // RUN: not ls %t/poseidon.profile
+// RUN: llvm-nm %t/plain | FileCheck --check-prefix=PLAIN --implicit-check-not=oseidon %s
 
 // A C program compiled with Enzyme's clang plugin links the profiler with the C
 // driver and no option of its own, whichever of its units are instrumented:
@@ -98,3 +99,4 @@ int main(void) {
 // SYM-NOT: startProfiler
 // SYM: W __poseidon_log_value
 // SYM: W malloc{{$}}
+// PLAIN: w __poseidon_metric

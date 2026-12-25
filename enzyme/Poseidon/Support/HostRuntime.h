@@ -26,9 +26,10 @@ class Module;
 
 namespace poseidon {
 
-/// Links into the host module `M` the parts of the runtime it calls. An error
-/// when `M` is compiled for another target than the runtime was.
-llvm::Error linkHostRuntime(llvm::Module &M);
+/// Links into the host module `M` the parts of the runtime it calls, the
+/// profiler only when the build generates a profile. An error when `M` is
+/// compiled for another target than the runtime was.
+llvm::Error linkHostRuntime(llvm::Module &M, bool profileGenerate);
 
 } // namespace poseidon
 

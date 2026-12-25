@@ -1,5 +1,5 @@
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang++ -O1 %loadClangEnzyme %s -o %t/meet
+// RUN: %clang++ -O1 %loadClangEnzyme -mllvm -poseidon-profile-generate %s -o %t/meet
 // RUN: env POSEIDON_PROFILE_DIR=%t/first MEET=device-first %t/meet | FileCheck --check-prefix=DEVICE-FIRST %s
 // RUN: diff %t/first.expected %t/first/k_ran.fpprofile
 // RUN: FileCheck --check-prefix=NEVER %s < %t/first/k_never.fpprofile

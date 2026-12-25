@@ -1,6 +1,6 @@
 // REQUIRES: cuda-toolkit
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang++ -O1 -I%poseidon_profile_inc %loadClangEnzyme %s -o %t/run
+// RUN: %clang++ -O1 -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-generate %s -o %t/run
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/run | FileCheck --check-prefix=LAUNCH %s
 // RUN: ls %t/prof | FileCheck --check-prefix=FILES %s
 // RUN: FileCheck --check-prefix=PROF %s < %t/prof/k.fpprofile

@@ -513,7 +513,7 @@ public:
     if (Error E =
             linkDeviceProfiler(M, O.Profiling.generatesProfile()).takeError())
       return stopOnError(S, M, std::move(E));
-    if (Error E = linkHostRuntime(M))
+    if (Error E = linkHostRuntime(M, O.Profiling.generatesProfile()))
       return stopOnError(S, M, std::move(E));
     if (Error E = requireDeviceCallees(M, O.Profiling.generatesProfile()))
       return stopOnError(S, M, std::move(E));

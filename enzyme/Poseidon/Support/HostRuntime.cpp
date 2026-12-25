@@ -51,6 +51,8 @@ namespace {
 
 struct Part {
   ArrayRef<unsigned char> Bitcode;
+  /// Whether it is for a build that generates a profile, and no other.
+  bool Profiles;
   /// The GPU runtime whose host modules alone it is for.
   OffloadRuntime For = OffloadRuntime::None;
   /// The library it opens (runtime/gemm/LibraryCalls.cpp).
@@ -60,15 +62,15 @@ struct Part {
 /// A part comes before those it calls.
 constexpr Part kParts[] = {
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
-    {kDeviceProfilerHostCUDA, OffloadRuntime::CUDA},
+    {kDeviceProfilerHostCUDA, true, OffloadRuntime::CUDA},
 #endif
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_HIP
-    {kDeviceProfilerHostHIP, OffloadRuntime::HIP},
+    {kDeviceProfilerHostHIP, true, OffloadRuntime::HIP},
 #endif
-    {kHostShadows},
-    {kHostProfiler},
-    {kLibraryCalls, OffloadRuntime::CUDA, "libposeidon_gemm_cuda.so"},
-    {kLibraryCalls, OffloadRuntime::HIP, "libposeidon_gemm_hip.so"},
+    {kHostShadows, true},
+    {kHostProfiler, true},
+    {kLibraryCalls, false, OffloadRuntime::CUDA, "libposeidon_gemm_cuda.so"},
+    {kLibraryCalls, false, OffloadRuntime::HIP, "libposeidon_gemm_hip.so"},
 };
 
 } // namespace
@@ -134,12 +136,13 @@ static void makeGroup(Module &L) {
   }
 }
 
-Error linkHostRuntime(Module &M) {
+Error linkHostRuntime(Module &M, bool profileGenerate) {
   if (Target::of(M).isDevice())
     return Error::success();
   const OffloadRuntime Runtime = offloadRuntimeOf(M);
   for (const Part &P : kParts) {
-    if (P.For != OffloadRuntime::None && P.For != Runtime)
+    if ((P.Profiles && !profileGenerate) ||
+        (P.For != OffloadRuntime::None && P.For != Runtime))
       continue;
     if (none_of(M, [](const Function &F) {
           return F.isDeclaration() && F.getName().starts_with("__poseidon_");
