@@ -1,16 +1,21 @@
-// RUN: rm -rf %t && mkdir -p %t/refused/_Z1fPKdPdi.fpprofile
+// RUN: rm -rf %t && mkdir -p %t/idle %t/refused/_Z1fPKdPdi.fpprofile
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c %s -o %t/gen
 // RUN: env POSEIDON_PROFILE_DIR=%t/one %t/gen run
 // RUN: env MEANWHILE="%t/gen run" POSEIDON_PROFILE_DIR=%t/two %t/gen run
 // RUN: ls -A %t/two | count 1
 // RUN: diff -r %t/one %t/two
+// RUN: echo "CanonicalHash = 0" > %t/idle/_Z1fPKdPdi.fpprofile
+// RUN: env MEANWHILE="%t/gen run" POSEIDON_PROFILE_DIR=%t/idle %t/gen
+// RUN: diff -r %t/one %t/idle
 // RUN: not env POSEIDON_PROFILE_DIR=%t/refused %t/gen run 2>&1 | FileCheck --check-prefix=REFUSED %s
 // RUN: ls -A %t/refused | count 1
 
 // A profile is written through a file no other process has, even one with this
 // process's id (42), as of another host or container, that writes the same
-// profile meanwhile. A profile that cannot be put in place stops the run and
-// leaves nothing else behind.
+// profile meanwhile. A process that did not execute the site replaces the
+// profile of other code, and not the one a process that did writes meanwhile.
+// A profile that cannot be put in place stops the run and leaves nothing else
+// behind.
 
 #include <cstdio>
 #include <cstdlib>

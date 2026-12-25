@@ -82,8 +82,8 @@ struct Site {
   // By slot index, the order the records are written in: the profile's bytes
   // key the site's cached DP table.
   Array<Instruction> instructions;
-  // Whether this file, or the device profiler of this process, wrote its
-  // profile.
+  // Whether this file, or the device profiler of this process, wrote a profile
+  // of its executions.
   bool written = false, writtenByDevice = false;
 };
 
@@ -160,10 +160,6 @@ static void writeSite(Site &site) {
   ProfileOutput out(profilePath(site), site.name);
   if (site.header)
     fputs(site.header, out);
-  // Lets profile use tell a site this run never executed from one the
-  // profiled program did not contain, which leaves no file at all.
-  if (!site.instructions.size)
-    fprintf(out, "%s\n", kProfileNeverExecuted);
   for (size_t slot = 0; slot < site.instructions.size; ++slot)
     if (site.instructions.data[slot].recorded)
       writeProfileRecord(out, slot, site.instructions.data[slot]);
@@ -302,23 +298,53 @@ static void answerKappaRequest() {
          metricName, measured.size, 1 + measured.size * steps, command);
 }
 
-// Whether the profile at `path` holds a record, which only a run that executed
-// its site writes: a line that is a slot index.
-static bool holdsRecords(const char *path) {
-  bool found = false;
-  profileReadLines(path, [&](const char *line) {
-    found = profileIsSlotLine(line);
-    return !found;
+// What a file holds of a site.
+enum class Found { Nothing, OtherCode, Header, Records };
+
+static Found findProfile(const char *path, const Site &site) {
+  const Text hash = profileCanonicalHash(site.header);
+  Found found = Found::Header;
+  const bool read = profileReadLines(path, [&](const char *line) {
+    if (!strncmp(line, kProfileKeyCanonicalHash,
+                 strlen(kProfileKeyCanonicalHash)) &&
+        strcmp(line, hash))
+      found = Found::OtherCode;
+    else if (profileIsSlotLine(line))
+      found = Found::Records;
+    return found == Found::Header;
   });
-  return found;
+  if (!read && errno != ENOENT)
+    profileWriteFatal(path, site.name);
+  return read ? found : Found::Nothing;
 }
 
-// A site that logged nothing is written from its registered header alone,
-// unless the directory already holds a profile of its executions, which
-// another program sharing the site and the directory wrote. The device
-// profiler's exit handler may run before or after this one: before, the
-// kernels it wrote are skipped here; after, it replaces what was written here
-// for them.
+// Writes the profile of a site this run did not execute, its header alone,
+// which tells profile use such a site from one the profiled program did not
+// contain. It never replaces a profile of the same code: another process may
+// write one of its executions at any time. So a profile of other code is moved
+// away and looked at again before it is dropped.
+static void writeNeverExecuted(const Site &site) {
+  const Text path = profilePath(site);
+  const Text text("%s%s\n\n", site.header, kProfileNeverExecuted);
+  while (!profileCreate(path, text, site.name)) {
+    const Found found = findProfile(path, site);
+    if (found == Found::Header || found == Found::Records)
+      return;
+    const Text aside = profileCreateBeside(path, "", site.name);
+    if (rename(path, aside) != 0 && errno != ENOENT)
+      profileWriteFatal(path, site.name);
+    if (findProfile(aside, site) == Found::Records) {
+      if (rename(aside, path) != 0)
+        profileWriteFatal(path, site.name);
+      return;
+    }
+    unlink(aside);
+  }
+}
+
+// The device profiler's exit handler may run before or after this one: before,
+// the kernels it wrote are skipped here; after, it replaces what was written
+// here for them.
 static void writeProfilesAtExit() {
   Guard guard(lock);
   if (!metricOnly && !sites)
@@ -326,9 +352,10 @@ static void writeProfilesAtExit() {
   profileMkdirP(outputDir);
   if (!metricOnly)
     for (Site *site = sites; site; site = site->next)
-      if (site->instructions.size || (site->header && !site->writtenByDevice &&
-                                      !holdsRecords(profilePath(*site))))
+      if (site->instructions.size)
         writeSite(*site);
+      else if (site->header && !site->writtenByDevice)
+        writeNeverExecuted(*site);
   writeMetric();
   answerKappaRequest();
 }

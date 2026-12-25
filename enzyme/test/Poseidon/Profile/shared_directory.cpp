@@ -15,10 +15,15 @@
 // RUN: env POSEIDON_PROFILE_DIR=%t/only %t/b > /dev/null
 // RUN: env POSEIDON_PROFILE_DIR=%t/only %t/b > /dev/null
 // RUN: FileCheck --check-prefix=NEVER %s < %t/only/_Z1fPKdPdi.fpprofile
+// RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c -DPROGRAM_B -DEDITED %s -o %t/edited
+// RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/edited > /dev/null
+// RUN: FileCheck --check-prefix=NEVER %s < %t/prof/_Z1fPKdPdi.fpprofile
+// RUN: not diff %t/prof/_Z1fPKdPdi.fpprofile %t/only/_Z1fPKdPdi.fpprofile
 
 // Programs a (f, h) and b (g, h) write one profile directory: b's run keeps
 // a's profile of f (with or without a condition number) and measures its own
-// sites; a site no run executed is written as never executed.
+// sites; a site no run executed is written as never executed, and so is one
+// edited since the run that did.
 
 #include "poseidon/poseidon.h"
 #include <cmath>
@@ -27,7 +32,11 @@
 
 __attribute__((poseidon_optimize)) void f(const double *x, double *y, int n) {
   for (int i = 0; i < n; ++i)
+#ifdef EDITED
+    y[i] = std::exp(-0.5 * x[i] * x[i]) * std::sin(4.0 * x[i]);
+#else
     y[i] = std::exp(-0.5 * x[i] * x[i]) * std::cos(4.0 * x[i]);
+#endif
 }
 
 __attribute__((poseidon_optimize)) void g(const double *x, double *y, int n) {

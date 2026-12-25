@@ -74,15 +74,6 @@ static void poseidonProfileExitCheck() {
 // Tells the host profiler which kernels this writer wrote a profile for.
 extern "C" void __poseidon_profile_written(const char *funcName);
 
-// The canonical form a record was taken against, from its static header lines;
-// empty for none.
-static Text canonicalHash(const char *header) {
-  const char *p = strstr(header, Text("%s = ", kProfileKeyCanonicalHash));
-  if (!p)
-    p = "";
-  return Text("%.*s", (int)strcspn(p, "\n"), p);
-}
-
 // The n elements at the device address `from`. The tables live until exit,
 // so a copy that finds them gone means the program reset the device first.
 template <typename T> static T *poseidonReadBack(const T *from, size_t n) {
@@ -199,8 +190,8 @@ static void mergeModuleCopies(ProfileTables &t) {
       continue;
     // Two functions of one name (a static kernel, or a lambda of a static
     // function, in two units) cannot share one profile file.
-    const Text ha = canonicalHash(t.header(to));
-    const Text hb = canonicalHash(t.header(fi));
+    const Text ha = profileCanonicalHash(t.header(to));
+    const Text hb = profileCanonicalHash(t.header(fi));
     if (*ha && *hb && strcmp(ha, hb))
       profileFail("two different functions were profiled under the name '%s' "
                   "in two device modules (%s, %s), and one profile file "

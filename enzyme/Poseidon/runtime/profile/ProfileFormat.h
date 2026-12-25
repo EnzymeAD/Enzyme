@@ -210,6 +210,15 @@ inline bool profileIsSlotLine(const char *line) {
   return *line && !line[strspn(line, "0123456789")];
 }
 
+// The canonical form a site was profiled in, from its static header lines;
+// empty for none.
+inline Text profileCanonicalHash(const char *header) {
+  const char *p = strstr(header, Text("%s = ", kProfileKeyCanonicalHash));
+  if (!p)
+    p = "";
+  return Text("%.*s", (int)strcspn(p, "\n"), p);
+}
+
 // Writes the record of the instruction at `slot`.
 inline void writeProfileRecord(FILE *out, size_t slot, const ProfileRecord &r) {
   fprintf(out,
@@ -341,7 +350,7 @@ private:
 };
 
 // Hands `use` each line of the file `path`, without its newline, until it
-// returns false; whether the file could be read.
+// returns false; whether the file could be read, errno saying why not.
 template <typename F> bool profileReadLines(const char *path, F use) {
   FILE *in = fopen(path, "r");
   if (!in)
@@ -353,9 +362,11 @@ template <typename F> bool profileReadLines(const char *path, F use) {
     if (!use(line))
       break;
   }
-  free(line);
   const bool read = !ferror(in);
+  const int error = errno;
+  free(line);
   fclose(in);
+  errno = error;
   return read;
 }
 
