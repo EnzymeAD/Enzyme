@@ -178,7 +178,10 @@ static void changePrecision(Instruction *I, FormatChange &change,
       return Builder.CreateFPCast(operand, newType, "poseidon.const.fpcast");
     assert((isa<Argument>(operand) || isa<Instruction>(operand)) &&
            "an operand is a constant, an argument or an instruction");
-    return Builder.CreateFPCast(operand, newType, "poseidon.fpcast");
+    Value *converted =
+        Builder.CreateFPCast(operand, newType, "poseidon.fpcast");
+    markOperandConversion(converted);
+    return converted;
   };
 
   if (isa<UnaryOperator, BinaryOperator>(I)) {

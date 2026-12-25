@@ -53,6 +53,8 @@ static bool isDemotion(const User *U) {
   return T && T->getType()->isFloatTy();
 }
 
+static constexpr StringLiteral kOperandConversion = "poseidon.rounds";
+
 // The block a use runs in: for a PHI's, the one the value comes from.
 static BasicBlock *blockOf(const Use &U) {
   if (auto *P = dyn_cast<PHINode>(U.getUser()))
@@ -94,9 +96,17 @@ private:
   // The values node `N` gives, unless `Ran` also to code that never ran.
   SmallVector<Instruction *, 4> given(Instruction *N, bool Ran = true) const;
 
-  // `V` as an FP32 constant, exactly or, for a comparison, rounded within the
-  // normal range.
-  static Constant *constant(Value *V, bool Rounded);
+  // `V` as an FP32 constant, exactly or, given `Rounding`, rounded so within
+  // the normal range.
+  static Constant *constant(Value *V,
+                            std::optional<RoundingMode> Rounding = {});
+  // Constant operand `i` of `C` for the comparison in FP32, null if there is
+  // none that keeps the result.
+  Constant *comparedConstant(const FCmpInst &C, unsigned i) const;
+  // Whether `V` holds an FP32 value.
+  bool holdsFP32(Value *V) const {
+    return extended(V) || Exact.contains(nodeOf(V));
+  }
   // Whether every reader of `V` in code that ran reads it in FP32, and every
   // other one unless `Aside`.
   bool readInFP32(const Value *V, bool Aside) const {
@@ -110,14 +120,9 @@ private:
     });
   }
 
-  // Whether an operation or a node of `Read` in code that ran reads `V` in
-  // FP32.
-  bool alsoReadInFP32(const Value *V) const {
-    return any_of(V->uses(), [&](const Use &U) {
-      return isa<Instruction>(U.getUser()) && !Never.contains(blockOf(U)) &&
-             (isDemotion(U.getUser()) || Read.contains(takerOf(U)));
-    });
-  }
+  // The values and the nodes of `Read` that an operation the changes converted
+  // reads in FP32 in code that ran, through nodes of `Read` or itself.
+  SmallPtrSet<const Value *, 16> roundedByChanges() const;
 
   // `V` in FP32 for a reader `B` is at.
   Value *inFP32(Value *V, IRBuilder<> &B);
@@ -136,6 +141,11 @@ private:
 
 } // namespace
 
+void markOperandConversion(Value *V) {
+  if (auto *I = dyn_cast<Instruction>(V))
+    I->setMetadata(kOperandConversion, MDNode::get(I->getContext(), {}));
+}
+
 // Whether `GEP` moves by whole slots of eight bytes.
 static bool movesBySlots(const GetElementPtrInst &GEP) {
   const DataLayout &DL = GEP.getDataLayout();
@@ -143,7 +153,8 @@ static bool movesBySlots(const GetElementPtrInst &GEP) {
        ++It) {
     auto *Index = dyn_cast<ConstantInt>(It.getOperand());
     if (StructType *T = It.getStructTypeOrNull()) {
-      if (DL.getStructLayout(T)->getElementOffset(Index->getZExtValue()) % 8)
+      if (!Index ||
+          DL.getStructLayout(T)->getElementOffset(Index->getZExtValue()) % 8)
         return false;
       continue;
     }
@@ -252,7 +263,7 @@ SmallVector<Instruction *, 4> FormatMap::given(Instruction *N, bool Ran) const {
   return Loads;
 }
 
-Constant *FormatMap::constant(Value *V, bool Rounded) {
+Constant *FormatMap::constant(Value *V, std::optional<RoundingMode> Rounding) {
   Type *Float = Type::getFloatTy(V->getContext());
   if (isa<PoisonValue>(V))
     return PoisonValue::get(Float);
@@ -263,10 +274,53 @@ Constant *FormatMap::constant(Value *V, bool Rounded) {
     return nullptr;
   APFloat X = C->getValueAPF();
   bool Loses = false;
-  X.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &Loses);
-  if (Loses && !(Rounded && X.isNormal()))
+  X.convert(APFloat::IEEEsingle(),
+            Rounding.value_or(APFloat::rmNearestTiesToEven), &Loses);
+  if (Loses && !(Rounding && X.isNormal()))
     return nullptr;
   return ConstantFP::get(V->getContext(), X);
+}
+
+Constant *FormatMap::comparedConstant(const FCmpInst &C, unsigned i) const {
+  Value *V = C.getOperand(i);
+  if (Constant *Same = constant(V))
+    return Same;
+  if (!holdsFP32(C.getOperand(1 - i)))
+    return constant(V, APFloat::rmNearestTiesToEven);
+  // No FP32 value lies between a constant and either of its neighbors.
+  switch (CmpInst::getUnorderedPredicate(i == 1 ? C.getPredicate()
+                                                : C.getSwappedPredicate())) {
+  case CmpInst::FCMP_UGT:
+  case CmpInst::FCMP_ULE:
+    return constant(V, APFloat::rmTowardNegative);
+  case CmpInst::FCMP_UGE:
+  case CmpInst::FCMP_ULT:
+    return constant(V, APFloat::rmTowardPositive);
+  default:
+    return nullptr;
+  }
+}
+
+SmallPtrSet<const Value *, 16> FormatMap::roundedByChanges() const {
+  SmallPtrSet<const Value *, 16> Rounded;
+  SmallVector<const Value *, 16> Work;
+  auto add = [&](const Value *V) {
+    if (Instruction *N = nodeOf(V))
+      V = N;
+    if (Rounded.insert(V).second)
+      Work.push_back(V);
+  };
+  for (const Instruction &I : instructions(F))
+    if (isDemotion(&I) && I.hasMetadata(kOperandConversion) &&
+        !Never.contains(I.getParent()))
+      add(I.getOperand(0));
+  while (!Work.empty()) {
+    auto *N = dyn_cast<Instruction>(Work.pop_back_val());
+    if (N && Read.contains(N))
+      for (const Value *V : taken(const_cast<Instruction *>(N)))
+        add(V);
+  }
+  return Rounded;
 }
 
 void FormatMap::collect() {
@@ -280,11 +334,18 @@ void FormatMap::collect() {
   }
   for (auto &[Array, _] : Memory.Accesses)
     Exact.insert(Array);
-  // A constant from code that never ran must still be one of FP32's.
+  // A constant from code that never ran must still be one of FP32's, and a
+  // value its block ends by computing leaves no place to convert it.
   Exact.remove_if([&](Instruction *N) {
-    return any_of(taken(N, /*Ran=*/false), [](Value *V) {
-      return isa<ConstantFP>(V) && !constant(V, true);
-    });
+    auto *P = dyn_cast<PHINode>(N);
+    return any_of(taken(N, /*Ran=*/false),
+                  [](Value *V) {
+                    return isa<ConstantFP>(V) &&
+                           !constant(V, APFloat::rmNearestTiesToEven);
+                  }) ||
+           (P && any_of(zip(P->incoming_values(), P->blocks()), [](auto In) {
+              return std::get<0>(In).get() == std::get<1>(In)->getTerminator();
+            }));
   });
   const SetVector<Instruction *> Nodes = Exact;
   // The conditions refer to the sets themselves: the largest sets that meet
@@ -292,9 +353,7 @@ void FormatMap::collect() {
   auto shrink = [](SetVector<Instruction *> &Set, auto Keeps) {
     return Set.remove_if([&](Instruction *I) { return !Keeps(I); });
   };
-  auto isExact = [&](Value *V) {
-    return constant(V, false) || extended(V) || Exact.contains(nodeOf(V));
-  };
+  auto isExact = [&](Value *V) { return constant(V) || holdsFP32(V); };
   while (
       shrink(Exact, [&](Instruction *N) { return all_of(taken(N), isExact); }))
     ;
@@ -315,15 +374,19 @@ void FormatMap::collect() {
       return all_of(given(N, Aside),
                     [&](Instruction *V) { return readInFP32(V, Aside); });
     });
+    const SmallPtrSet<const Value *, 16> Rounded = roundedByChanges();
     Shrunk |= shrink(Compared, [&](Instruction *C) {
       const bool WithZero = any_of(C->operands(), [](Value *V) {
         return PatternMatch::match(V, PatternMatch::m_AnyZeroFP());
       });
-      return all_of(C->operands(), [&](Value *V) {
-        return constant(V, true) || extended(V) || Exact.contains(nodeOf(V)) ||
-               (isa<Instruction, Argument>(V) &&
-                (readInFP32(V, /*Aside=*/true) ||
-                 (WithZero && alsoReadInFP32(V))));
+      return all_of(C->operands(), [&](const Use &U) {
+        Value *V = U;
+        if (isa<Constant>(V))
+          return comparedConstant(*cast<FCmpInst>(C), U.getOperandNo()) !=
+                 nullptr;
+        const Value *Node = nodeOf(V);
+        return holdsFP32(V) || (Rounded.contains(Node ? Node : V) &&
+                                (WithZero || readInFP32(V, /*Aside=*/true)));
       });
     });
   }
@@ -390,7 +453,7 @@ void FormatMap::keepLinked(ArrayRef<SetVector<Instruction *> *> Sets) {
 Value *FormatMap::inFP32(Value *V, IRBuilder<> &B) {
   if (Value *New = Changed.lookup(V))
     return New;
-  if (Constant *C = constant(V, true))
+  if (Constant *C = constant(V, APFloat::rmNearestTiesToEven))
     return C;
   if (Value *Source = extended(V))
     return Source;
@@ -459,9 +522,13 @@ void FormatMap::rewrite() {
   for (Instruction *C : Compared) {
     IRBuilder<> B(C);
     B.setFastMathFlags(C->getFastMathFlags());
-    Value *L = inFP32(C->getOperand(0), B);
-    Value *R = inFP32(C->getOperand(1), B);
-    Value *New = B.CreateFCmp(cast<FCmpInst>(C)->getPredicate(), L, R);
+    auto *Cmp = cast<FCmpInst>(C);
+    auto operand = [&](unsigned i) -> Value * {
+      Value *V = Cmp->getOperand(i);
+      return isa<Constant>(V) ? comparedConstant(*Cmp, i) : inFP32(V, B);
+    };
+    Value *L = operand(0), *R = operand(1);
+    Value *New = B.CreateFCmp(Cmp->getPredicate(), L, R);
     New->takeName(C);
     C->replaceAllUsesWith(New);
     C->eraseFromParent();
@@ -569,6 +636,8 @@ static bool shareConversions(Function &F, PassBuilder &PB) {
 
 bool settleFormats(Function &F, PassBuilder &PB) {
   const bool Settled = FormatMap(F).settle();
+  for (Instruction &I : instructions(F))
+    I.setMetadata(kOperandConversion, nullptr);
   return shareConversions(F, PB) || Settled;
 }
 
