@@ -63,6 +63,58 @@ using namespace llvm;
 
 namespace poseidon {
 
+/// Enzyme declares every call of what it differentiates to return, after which
+/// the optimizer moves code above a call that ends the program, or drops the
+/// call. It does neither past a volatile access, so one follows each call that
+/// may not return; one that never does is hidden in a function that does not
+/// say so, since nothing would be left behind it.
+static void keepCallsThatMayNotReturn(Function &clone) {
+  // Enzyme takes the unwind edges away as well.
+  for (BasicBlock &BB : clone)
+    if (auto *II = dyn_cast<InvokeInst>(BB.getTerminator()))
+      changeToCall(II);
+  removeUnreachableBlocks(clone);
+
+  SmallVector<CallInst *, 8> calls;
+  for (Instruction &I : instructions(clone))
+    if (auto *CI = dyn_cast<CallInst>(&I);
+        CI && !CI->willReturn() && !CI->isMustTailCall())
+      calls.push_back(CI);
+  if (calls.empty())
+    return;
+  IRBuilder<> B(&*clone.getEntryBlock().getFirstInsertionPt());
+  Value *fence = B.CreateAlloca(B.getInt8Ty(), nullptr, "poseidon.fence");
+  for (CallInst *CI : calls) {
+    B.SetInsertPoint(CI->getNextNode());
+    B.CreateStore(B.getInt8(0), fence, /*isVolatile=*/true);
+    if (!CI->doesNotReturn() || !CI->getCalledFunction())
+      continue;
+    SmallVector<Value *, 4> args;
+    SmallVector<Type *, 4> types;
+    for (Value *A : CI->args())
+      if (!isa<Constant>(A)) {
+        args.push_back(A);
+        types.push_back(A->getType());
+      }
+    Function *leave = Function::Create(
+        FunctionType::get(B.getVoidTy(), types, false),
+        GlobalValue::InternalLinkage, "poseidon.leave", clone.getParent());
+    leave->addFnAttr(Attribute::NoInline);
+    leave->addFnAttr(Attribute::OptimizeNone);
+    B.SetInsertPoint(CI);
+    B.CreateCall(leave, args)->setDebugLoc(CI->getDebugLoc());
+    B.SetInsertPoint(BasicBlock::Create(B.getContext(), "entry", leave));
+    if (!CI->use_empty())
+      CI->replaceAllUsesWith(PoisonValue::get(CI->getType()));
+    CI->removeFromParent();
+    B.Insert(CI);
+    CI->setDebugLoc(DebugLoc());
+    for (auto [value, param] : zip(args, leave->args()))
+      CI->replaceUsesOfWith(value, &param);
+    B.CreateUnreachable();
+  }
+}
+
 /// Canonicalize, slot-number and instrument a clone of the site body `F`
 /// exactly as profile use canonicalizes and slot-numbers it, with its memory
 /// traffic when `traffic` is set. Null if the body holds nothing profilable.
@@ -79,6 +131,8 @@ static Function *instrumentedClone(Session &S, Function &F, unsigned siteId,
   for (const Technique *T : techniques())
     if (T->enabled(S.Opts))
       T->writeProfileHeader(S.Opts, *clone, techniqueOS);
+  if (!Target::of(*F.getParent()).isDevice())
+    keepCallsThatMayNotReturn(*clone);
   const std::string profileName = bodyProfileStem(S.get<SiteRecords>(), F);
   if (!instrumentForProfiling(*clone, siteId, profileName)) {
     clone->eraseFromParent();

@@ -141,20 +141,6 @@ std::string canonicalFormHash(const Function &F) {
   return utohexstr(h, /*LowerCase=*/true, /*Width=*/16);
 }
 
-/// A noreturn call marked willreturn is UB, which turns the guard in front of
-/// an exit() into an assume in the clone that ships.
-static void setFullWillReturn(Function *NewF) {
-  for (auto &BB : *NewF) {
-    for (auto &I : BB) {
-      auto *CB = dyn_cast<CallBase>(&I);
-      if (!CB || !isa<CallInst, InvokeInst>(CB) || CB->doesNotReturn())
-        continue;
-      CB->addFnAttr(Attribute::WillReturn);
-      CB->addFnAttr(Attribute::MustProgress);
-    }
-  }
-}
-
 namespace {
 
 /// The operand of a fused multiply-add that is negated before the fusion.
@@ -266,7 +252,6 @@ Function *canonicalize(Function &F) {
   // The clone ships, so it may promise no more than the original: a body that
   // can call exit() or spin forever is neither willreturn nor mustprogress.
   NewF->setAttributes(F.getAttributes());
-  setFullWillReturn(NewF);
   resetClonedGUID(NewF);
 
   // The analyses Enzyme canonicalizes a function under.
