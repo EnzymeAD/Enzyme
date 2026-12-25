@@ -1891,9 +1891,10 @@ static Expected<RewriteNotes> notesOf(StringRef text, Explanation &E,
       continue;
     Expected<SmallVector<std::string, 1>> specC =
         fpcoreToC(spec, E.scratch(), how, "");
+    // Only shown, so it may hold an operator Poseidon does not model.
+    std::string specText = clip(specC ? specC->front() : spec, 120);
     if (!specC)
-      return specC.takeError();
-    std::string specText = clip(specC->front(), 120);
+      consumeError(specC.takeError());
     Expected<bool> polynomial = isPolynomial(impl, E.scratch());
     if (!polynomial)
       return polynomial.takeError();

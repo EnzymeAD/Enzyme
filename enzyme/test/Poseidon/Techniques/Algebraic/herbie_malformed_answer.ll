@@ -21,6 +21,9 @@
 ; RUN: %{opt} -poseidon-herbie-binary=%t/no-herbie -poseidon-strict-mode 2>&1 | FileCheck --check-prefix=ZERO-ALTERNATIVES %s
 ; RUN: cp %t/answers/approx_without_result.json %t/c/herbie_*.json
 ; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=APPROX %s
+; RUN: cp %t/answers/approx_specification.json %t/c/herbie_*.json
+; RUN: %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=SPECIFICATION %s
+; RUN: %{opt} -poseidon-herbie-binary=%t/no-herbie -poseidon-explain=%t/explain -pass-remarks=poseidon 2>&1 | FileCheck --check-prefixes=SPECIFICATION,EXPLAINED %s
 ; RUN: cp %t/answers/literal_binary16.json %t/c/herbie_*.json
 ; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=LITERAL %s
 ; RUN: cp %t/answers/operator_f16.json %t/c/herbie_*.json
@@ -57,6 +60,10 @@
 
 ; ZERO-ALTERNATIVES: Applying solution for (- (sqrt (+ (* v0 v0) (* v1 v1))) v0) --(0)-> (/.f64 (*.f64 v1 v1)
 
+; What an approx form approximates is only shown, so Poseidon need not model it.
+; EXPLAINED: remark: {{.*}}: Poseidon rewrote sqrt(v0 * v0 + v1 * v1) - v0 as [[C:.+]] ([[C]] in place of (- (exp (logb v0)) v0)) [A0_0]
+; SPECIFICATION: Applying solution for (- (sqrt (+ (* v0 v0) (* v1 v1))) v0) --(0)-> #s(approx (- (exp (logb v0)) v0)
+
 ; APPROX: error: <unknown>:0:0: in function preprocess_tester double (double, double): Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}/c/herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (an approx form without its specification and result in '#s(approx v0)'); remove the file to search again, or turn algebraic rewriting off with -poseidon-enable-algebraic=0{{$}}
 ; LITERAL: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (a literal of the unmodelled format binary16 in '#s(literal 1 binary16)')
 ; OPERATOR: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (the operator +.f16 of an unmodelled format in '(+.f16 v0 v1)')
@@ -65,6 +72,8 @@
 ; ARRAY: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (an array of 2 element(s) for 1 output(s) in '(array<binary64:binary64> v0 v1)')
 ; ZERO-DENOMINATOR: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (a rational literal with denominator 0 in '#s(literal 1/0 binary64)')
 
+;--- approx_specification.json
+{"key": {"Herbie binary": "0000000000000000", "format": "1"}, "value": {"tests": [{"bits": 64, "name": "0", "status": "imp-start", "output": "#s(approx (- (exp (logb v0)) v0) (/.f64 (*.f64 v1 v1) (+.f64 (sqrt.f64 (+.f64 (*.f64 v0 v0) (*.f64 v1 v1))) v0)))", "cost-accuracy": [[1.0, 30.0], [1.4, 0.6], []]}]}}
 ;--- approx_without_result.json
 {"key": {"Herbie binary": "0000000000000000", "format": "1"}, "value": {"tests": [{"bits": 64, "name": "0", "status": "imp-start", "output": "#s(approx v0)", "cost-accuracy": [[1.0, 30.0], [1.4, 0.6], []]}]}}
 ;--- array_for_one_output.json
