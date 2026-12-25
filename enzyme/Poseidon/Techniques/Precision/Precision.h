@@ -152,10 +152,10 @@ public:
       Session &S,
       llvm::ArrayRef<std::pair<size_t, llvm::ArrayRef<SolutionStep>>> requests);
   /// The position of the priced candidate that computes `narrow`, operations
-  /// of the subgraph, in FP32 and the others as written; added, its errors on
-  /// the scale `errorScale`, when there is none.
-  llvm::Expected<size_t> withNarrow(const llvm::SetVector<FPLLValue *> &narrow,
-                                    double errorScale);
+  /// of the subgraph, in FP32 and the others as written, added when there is
+  /// none; none when pricing drops it. Once the site's errors are scaled.
+  llvm::Expected<std::optional<size_t>>
+  withNarrow(const llvm::SetVector<FPLLValue *> &narrow);
   /// The key of candidate `candidateIndex` priced after `steps`.
   RepriceKey repriceKey(size_t candidateIndex,
                         llvm::ArrayRef<SolutionStep> steps) const;
@@ -171,6 +171,8 @@ public:
   std::string candidateName(size_t i) const override {
     return candidates[i].desc;
   }
+  llvm::Expected<std::optional<size_t>>
+  describedCandidate(llvm::StringRef name) override;
   std::string selectionText(size_t i) const override {
     return candidates[i].desc;
   }
@@ -190,6 +192,12 @@ public:
                           const Alternative &Rival) const override;
 
 private:
+  /// Prices the cost of `c`; why it cannot be priced, empty if it can.
+  llvm::Expected<std::string> priceCost(PrecisionCandidate &c);
+  /// Prices `cand` in cost and accuracy as price does, on the site's scale of
+  /// errors; why pricing drops it, empty if it does not.
+  llvm::Expected<std::string> priceAlone(PrecisionCandidate &cand);
+
   /// What a repricing by the solve could not price, whose cost it took as 0.
   DeferredError pricingError;
 };

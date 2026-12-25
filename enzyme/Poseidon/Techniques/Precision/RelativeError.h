@@ -101,6 +101,10 @@ private:
   std::optional<llvm::LoopInfo> LI;
 };
 
+/// Whether the profile saw a magnitude of `value` past the largest one `f`
+/// holds.
+bool overflowsIn(NumberFormat f, const FPNode &value);
+
 /// Whether operand `i` of `I`, the value of `node`, is a divisor that converted
 /// to `f` can be zero where it is not: one the profile saw closer to zero than
 /// half of `f`'s exponent range allows. A larger problem than the profiled one

@@ -138,6 +138,7 @@ SiteFormats::of(Session &S, SiteState &Site,
         return Wide.takeError();
       const double Runs = N->executions;
       Item Op{N, *Wide * Runs, 0.0, roundingCost(NumberFormat::FP32, *N)};
+      Op.Fixed = overflowsIn(NumberFormat::FP32, *N);
       if (Expected<double> Narrow = instructionCostIn(CM, I, "float"))
         Op.Narrow = *Narrow * Runs;
       else {
@@ -231,6 +232,8 @@ SiteFormats::of(Session &S, SiteState &Site,
   // Whether the item of `U`, `To`, cannot take the value of node `Src` in FP32
   // from FP64.
   auto keepsFormat = [&](const Use &U, int To, const FPNode *Src) {
+    if (Src && overflowsIn(NumberFormat::FP32, *Src))
+      return true;
     const auto *I = cast<Instruction>(U.getUser());
     if (G.Items[To].Op)
       return canVanish(*I, U.getOperandNo(), NumberFormat::FP32, Src);

@@ -51,17 +51,22 @@ static const NumberFormatInfo &rangeFormat(NumberFormat f) {
   return expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
 }
 
+bool overflowsIn(NumberFormat f, const FPNode &value) {
+  const NumberFormatInfo &info = rangeFormat(f);
+  std::optional<std::pair<double, double>> range = value.profiledRange();
+  return range && info.Semantics &&
+         std::max(std::fabs(range->first), std::fabs(range->second)) >
+             APFloat::getLargest(info.Semantics()).convertToDouble();
+}
+
 // Whether the profiled magnitudes of `value` lie in the normal range of `f`.
 static bool inNormalRange(NumberFormat f, const FPNode &value) {
   const NumberFormatInfo &info = rangeFormat(f);
   if (!info.Semantics)
     return true;
   const fltSemantics &sem = info.Semantics();
-  std::optional<std::pair<double, double>> range = value.profiledRange();
   std::optional<double> least = value.leastMagnitude();
-  return range &&
-         std::max(std::fabs(range->first), std::fabs(range->second)) <=
-             APFloat::getLargest(sem).convertToDouble() &&
+  return value.profiledRange() && !overflowsIn(f, value) &&
          !(least &&
            *least < APFloat::getSmallestNormalized(sem).convertToDouble());
 }
@@ -85,13 +90,10 @@ double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
                     double sqGrad, double sqSensSubnormal) {
   const NumberFormatInfo &info = rangeFormat(f);
   double moment = relativeRoundingMoment(f, value);
-  std::optional<std::pair<double, double>> range = value.profiledRange();
-  if (moment < 1.0 || !info.Semantics || !range)
+  if (moment < 1.0 || !info.Semantics || !value.profiledRange() ||
+      overflowsIn(f, value))
     return moment * sqSens;
   const fltSemantics &sem = info.Semantics();
-  if (std::max(std::fabs(range->first), std::fabs(range->second)) >
-      APFloat::getLargest(sem).convertToDouble())
-    return moment * sqSens;
   double u = std::ldexp(1.0, -int(significandBits(f)));
   double least = APFloat::getSmallestNormalized(sem).convertToDouble();
   double lost = sqSens;
