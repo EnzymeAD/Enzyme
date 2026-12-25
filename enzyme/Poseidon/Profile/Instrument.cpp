@@ -56,6 +56,12 @@
 
 using namespace llvm;
 
+// Enzyme/PreserveNVVM.cpp: keeps a function a custom derivative names until
+// Enzyme has run.
+bool preserveLinkage(bool Begin, Function &F, bool Inlining,
+                     bool CopyCalleeAttrs,
+                     Function::LinkageTypes ReplacementLinkage);
+
 namespace poseidon {
 
 GlobalVariable *privateConstant(Module &M, Constant *Init, const Twine &Name) {
@@ -212,6 +218,9 @@ struct ProbeBuilder {
                        MDTuple::get(Ctx, {ValueAsMetadata::get(aug)}));
     probe->setMetadata("enzyme_gradient",
                        MDTuple::get(Ctx, {ValueAsMetadata::get(rev)}));
+    for (Function *F : {aug, rev})
+      preserveLinkage(/*Begin=*/true, *F, /*Inlining=*/false,
+                      /*CopyCalleeAttrs=*/false, GlobalValue::ExternalLinkage);
     return probe;
   }
 };

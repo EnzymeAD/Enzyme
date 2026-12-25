@@ -283,12 +283,12 @@ public:
       Post.run(*F, AMs.FAM);
   }
 
-  // Runs Enzyme once more, by its registered pipeline name, to lower the
+  // Runs Enzyme once more, by its registered pipeline names, to lower the
   // reverse-mode request profile generation emits for a deferred clone; nothing
   // later in the pipeline would.
   void runEnzyme(PassBuilder &PB, Module &M, LocalAnalysisManagers &AMs) {
     ModulePassManager MPM;
-    cantFail(PB.parsePassPipeline(MPM, "enzyme"));
+    cantFail(PB.parsePassPipeline(MPM, "enzyme,preserve-nvvm-end"));
     MPM.run(M, AMs.MAM);
   }
 

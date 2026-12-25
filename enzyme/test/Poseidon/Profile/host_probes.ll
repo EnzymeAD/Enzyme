@@ -1,11 +1,16 @@
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: %opt < %t/probes.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-generate -S | FileCheck %s
+; RUN: %opt < %t/probes.ll %newLoadEnzyme -passes="poseidon,enzyme,preserve-nvvm-end,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-profile-generate -S | FileCheck %s
 ; RUN: %opt < %t/fixed.ll %newLoadEnzyme -passes="poseidon" -poseidon-profile-generate -S | FileCheck --check-prefix=FIXED-REQ %s
 ; RUN: %opt < %t/fixed.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck --check-prefix=FIXED %s
+; RUN: %opt < %t/fixed.ll %loadLLDEnzymeOpt -load=%plugin_dir/LLDEnzyme-%llvmver%shlibext -passes="lto<O2>" -poseidon-profile-generate -S | FileCheck --check-prefix=LTO %s
 
 ; Host profile generation: probes, their gradients and the logged operands
 ; (probes.ll); a marker with a fixed parameter list whose poseidon_tau and
-; target the request leaves out, which takes a variadic type (fixed.ll).
+; target the request leaves out, which takes a variadic type (fixed.ll). A full
+; LTO link drops what no function refers to before Enzyme runs.
+
+; LTO: call void @__poseidon_log_grad(ptr {{.*}}@poseidon.site.preprocess_sq, i64 1,
+; LTO: call void @__poseidon_log_grad(ptr {{.*}}@poseidon.site.preprocess_sq, i64 0,
 
 ; CHECK: @poseidon.site.preprocess_test_maxnum_zero = private unnamed_addr constant [17 x i8] c"test_maxnum_zero\00", align 1
 ; CHECK: @poseidon.site.preprocess_test_maxnum_zero_reversed = private unnamed_addr constant [26 x i8] c"test_maxnum_zero_reversed\00", align 1
