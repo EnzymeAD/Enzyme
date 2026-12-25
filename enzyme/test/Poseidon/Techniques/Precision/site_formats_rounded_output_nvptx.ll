@@ -4,18 +4,21 @@
 ; DEFINE:   -poseidon-precision-expansions=false -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-error-sum=relative \
 ; DEFINE:   -poseidon-print -S
-; RUN: %{opt} -poseidon-cache=%t/c -poseidon-tau=3e-8 2>&1 | FileCheck %s
+; RUN: %{opt} -poseidon-cache=%t/c -poseidon-tau=3e-8 2>&1 | FileCheck --check-prefixes=PRICED,CHECK %s
 ; RUN: %{opt} -poseidon-cache=%t/d -poseidon-tau=1e-7 2>&1 | FileCheck --check-prefix=LOOSE %s
 ; RUN: %{opt} -poseidon-cache=%t/d -poseidon-tau=3e-8 2>&1 | FileCheck %s
 
-; Where the site returns an FP32 sum rounded to FP32, the clean-up folds the
-; output of the subgraph away and leaves nothing to price a split by. Such a
-; split is not proposed, also when the candidates come from the DP table of
-; another target, which keeps the ones that pricing dropped.
+; Where the site returns an FP32 sum rounded to FP32, the clean-up computes the
+; sum in FP32 and folds the output of the subgraph away. The price of a split
+; follows the conversion that takes the sum over, so that the split is proposed,
+; and one that keeps the sum in FP64 costs what all of FP32 does, at a smaller
+; error.
 
-; CHECK: [poseidon] site formats: 8 operation(s) in FP32, {{.*}}, not proposed: P0 drops its part
-; CHECK: [poseidon] pin: k:P0=All FP64(70%) + FP32(30%)
-; LOOSE: [poseidon] pin: k:P0=All FP64(0%) + FP32(100%)
+; PRICED: precision candidate 'All FP64(0%) + FP32(100%)': initial=5.632000e+03 cand=2.670000e+02
+; PRICED: precision candidate 'All FP64(10%) + FP32(90%)': initial=5.632000e+03 cand=2.670000e+02
+; CHECK: [poseidon] site formats: 8 operation(s) in FP32, cost
+; CHECK: [poseidon] pin: k:P0=All FP64(30%) + FP32(70%)
+; LOOSE: [poseidon] pin: k:P0=All FP64(10%) + FP32(90%)
 
 ;--- prof/k.fpprofile
 MaxBlockDims = 256 1 1

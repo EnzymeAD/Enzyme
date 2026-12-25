@@ -108,13 +108,16 @@ static std::optional<DPCost> addDPCost(DPCost a, DPCost b,
   return std::nullopt;
 }
 
-// Candidate i's cost change on the axis, with `prior` before it; none, with
-// the error kept in `deferred`, when the axis cannot hold it.
+// Candidate i's cost change on the axis, with `prior` before it; none when it
+// cannot be priced after them and, with the error kept in `deferred`, when the
+// axis cannot hold it.
 static std::optional<DPCost> costOnAxis(const CostScale &scale,
                                         OptimizationUnit &unit, size_t i,
                                         ArrayRef<SolutionStep> prior,
                                         DeferredError &deferred) {
   const double delta = unit.costDelta(i, prior);
+  if (delta == std::numeric_limits<double>::infinity())
+    return std::nullopt;
   std::optional<DPCost> cost = scale.toDPCost(delta);
   if (!cost)
     deferred.set(make_error<StringError>(

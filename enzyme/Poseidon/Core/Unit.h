@@ -83,7 +83,9 @@ public:
   virtual size_t numCandidates() const = 0;
 
   /// Candidate i's cost change against the code as written, in cost-model units
-  /// over the profiled run, given the steps already in the strategy.
+  /// over the profiled run, given the steps already in the strategy. Infinity
+  /// where what those steps leave of it cannot be priced: the solver does not
+  /// take it after them.
   virtual double costDelta(size_t i, llvm::ArrayRef<SolutionStep> prior) = 0;
   /// Candidate i's error change, on the application's scale, given the steps
   /// already in the strategy.

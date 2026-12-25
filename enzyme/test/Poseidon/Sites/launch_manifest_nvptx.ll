@@ -75,7 +75,7 @@
 
 ; WRITE-GEN:      "library calls": [],
 ; WRITE-GEN-NEXT: "profile generation": [
-; WRITE-GEN-NEXT:   "_Z13matmul_kernelPKdS0_PdS1_ {{[0-9]+}} 4 4 0 1 2 3 0 0 8 0"
+; WRITE-GEN-NEXT:   "_Z13matmul_kernelPKdS0_PdS1_ {{[0-9]+}} 4 3 0 1 2 0 0 8"
 ; WRITE-GEN-NEXT: ],
 
 ; Without -poseidon-compilation-id a unit is named by HIP's compilation-unit id,

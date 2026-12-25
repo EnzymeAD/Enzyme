@@ -610,11 +610,9 @@ public:
     FClone->eraseFromParent();
   }
 
-  // Why the clone cannot be priced; empty when it can.
-  const std::string &unpriceable() const { return unpricedReason; }
-
   // The cost of the cone of outputs[i] for each i in `which`, in that order,
-  // and of the expansion roots. Only for a clone that can be priced.
+  // and of the expansion roots; an error saying why where it cannot be priced,
+  // a UserError for a cost-model row the clone lacks.
   Expected<double> cost(Session &S, const MeasuredFrequencies &freq,
                         ArrayRef<size_t> which);
 
@@ -643,8 +641,10 @@ private:
   Function &F;
   Function *FClone = nullptr;
   SmallVector<WeakTrackingVH, 8> trackedInputs;
-  // A handle per output, then one per expansion root; each with the FP32
-  // operand of the extension it tracks, should the extension fold away.
+  // A handle per output, then one per expansion root; each with what holds its
+  // work should it fold away: the FP32 operand of the extension it tracks, or
+  // else the conversion of the site's that rounds it, which can take its
+  // operation over in the narrower format.
   SmallVector<WeakTrackingVH, 8> trackedOutputs;
   SmallVector<WeakTrackingVH, 8> trackedOutputFallbacks;
   size_t numOutputs = 0;
@@ -661,6 +661,10 @@ private:
 };
 
 } // namespace
+
+static constexpr StringLiteral kOutputsErased =
+    "the simplified clone of the site erased every output of the candidate "
+    "while computing it in other instructions";
 
 // Whether a simplification left the handle on a constant.
 static bool lost(const WeakTrackingVH &VH) {
@@ -775,12 +779,19 @@ void CandidateClone::applyCandidate(Session &S, Subgraph &subgraph,
 
   // Once the accumulator roundtrips fold, a tracked output ext can be DCE'd
   // without a RAUW and the handle nulls; keep its FP32 operand as a fallback
-  // root so the accumulation cone stays priced.
+  // root so the accumulation cone stays priced. So does an FP64 operation on
+  // extended operands when its reader's conversion narrows it.
   trackedOutputFallbacks.resize(trackedOutputs.size());
-  for (size_t i = 0; i < trackedOutputs.size(); ++i)
-    if (trackedOutputs[i].pointsToAliveValue())
-      if (auto *FE = dyn_cast_or_null<FPExtInst>((Value *)trackedOutputs[i]))
-        trackedOutputFallbacks[i] = FE->getOperand(0);
+  for (size_t i = 0; i < trackedOutputs.size(); ++i) {
+    auto *Root = dyn_cast_or_null<Instruction>((Value *)trackedOutputs[i]);
+    if (!Root)
+      continue;
+    if (auto *FE = dyn_cast<FPExtInst>(Root))
+      trackedOutputFallbacks[i] = FE->getOperand(0);
+    else if (auto Trunc = find_if(Root->users(), IsaPred<FPTruncInst>);
+             Trunc != Root->user_end())
+      trackedOutputFallbacks[i] = *Trunc;
+  }
 }
 
 void CandidateClone::simplify(Session &S) {
@@ -888,8 +899,7 @@ std::string CandidateClone::lostRoot(ArrayRef<Instruction *> outputs) {
   // handle reaches it.
   if (none_of(seq<size_t>(0, trackedOutputs.size()),
               [&](size_t i) { return rootAt(i); }))
-    return "the simplified clone of the site erased every output of the "
-           "candidate while computing it in other instructions";
+    return kOutputsErased.str();
   return "";
 }
 
@@ -915,11 +925,6 @@ CandidateClone::cone(ArrayRef<size_t> roots) const {
       if (writtenRoots.contains(I->getMetadata(tagKind)))
         clonedInputs.erase(I);
     }
-  // price() kept only clones with a root; a subset of outputs left none.
-  if (clonedOutputs.empty())
-    report_fatal_error("Poseidon: none of the outputs a precision candidate is "
-                       "priced over is left in its simplified clone");
-
   return backwardCone(clonedOutputs.getArrayRef(),
                       [&](Value *V) { return clonedInputs.contains(V); });
 }
@@ -927,13 +932,16 @@ CandidateClone::cone(ArrayRef<size_t> roots) const {
 Expected<double> CandidateClone::cost(Session &S,
                                       const MeasuredFrequencies &freq,
                                       ArrayRef<size_t> which) {
-  assert(unpricedReason.empty() && "the clone cannot be priced");
+  if (!unpricedReason.empty())
+    return createStringError(unpricedReason);
 
   // In output order: the walk sums the cost in the order it reaches the
   // instructions.
   SmallVector<size_t, 8> roots(which.begin(), which.end());
   for (size_t i = numOutputs; i < trackedOutputs.size(); ++i)
     roots.push_back(i);
+  if (none_of(roots, [&](size_t i) { return rootAt(i); }))
+    return createStringError(kOutputsErased);
   SmallVector<Instruction *, 32> coneInsts = cone(roots);
 
   // A conversion the simplified clone hoists out of every loop runs at most
@@ -980,8 +988,6 @@ static Expected<double> priceCandidate(Session &S, Subgraph &subgraph,
                                        const MeasuredFrequencies &freq,
                                        PrecisionCandidate &pt) {
   CandidateClone clone(S, subgraph, subgraph.outputs.getArrayRef(), pt);
-  if (!clone.unpriceable().empty())
-    return createStringError(clone.unpriceable());
   return clone.cost(S, freq,
                     to_vector(seq<size_t>(0, subgraph.outputs.size())));
 }
@@ -1530,13 +1536,6 @@ void PrecisionUnit::priceRequests(
   for (Group &G : groups) {
     CandidateClone clone(S, G.subgraph, subgraph->outputs.getArrayRef(),
                          candidates[G.candidateIndex]);
-    // price() kept only candidates priced over the whole subgraph.
-    if (!clone.unpriceable().empty())
-      report_fatal_error("Poseidon: precision candidate '" +
-                         Twine(candidates[G.candidateIndex].desc) +
-                         "' is priced over its whole subgraph but not over "
-                         "what a rewrite leaves of it: " +
-                         clone.unpriceable());
     for (Request &R : G.requests) {
       // The solve cannot unwind: a cost it cannot compute is taken as 0 and
       // its error kept for the caller of the solve.
@@ -1555,8 +1554,21 @@ void PrecisionUnit::priceRequests(
       double initialCompCost = initial->second;
       Expected<double> clonePrice = clone.cost(S, frequencies, R.which);
       if (!clonePrice) {
-        pricingError.set(clonePrice.takeError());
-        compCostDeltaCache[R.key] = 0.0;
+        Error E = clonePrice.takeError();
+        if (E.isA<UserError>()) {
+          pricingError.set(std::move(E));
+          compCostDeltaCache[R.key] = 0.0;
+          continue;
+        }
+        // price() could price it over the whole subgraph, but not over what
+        // the rewrites leave of it.
+        compCostDeltaCache[R.key] = std::numeric_limits<double>::infinity();
+        std::string why = toString(std::move(E));
+        if (S.Opts.Diagnostics.Print)
+          llvm::errs() << "[poseidon] precision candidate '"
+                       << candidates[G.candidateIndex].desc
+                       << "' not taken after " << R.key.rewrites.size()
+                       << " rewrite(s) of its subgraph: " << why << '\n';
         continue;
       }
       double candidateCompCost = *clonePrice;

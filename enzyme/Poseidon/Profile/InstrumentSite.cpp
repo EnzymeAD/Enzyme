@@ -547,7 +547,8 @@ struct Shadowed {
 } // namespace
 
 /// The pointers of kernel `K` whose shadows its profiled form takes, in
-/// parameter order, seeded as the outputs of the instrumented `clone`.
+/// parameter order, seeded as the outputs of the instrumented `clone`; none
+/// for a parameter the clone does not use, whose argument may be anything.
 static SmallVector<Shadowed, 8> shadowedPointers(Function &K, Function &clone) {
   const DataLayout &DL = K.getParent()->getDataLayout();
   SmallVector<unsigned, 8> seedWidth;
@@ -565,6 +566,8 @@ static SmallVector<Shadowed, 8> shadowedPointers(Function &K, Function &clone) {
   };
   SmallVector<Shadowed, 8> shadowed;
   for (unsigned i = 0; i < K.arg_size(); ++i) {
+    if (clone.getArg(i)->use_empty())
+      continue;
     if (Type *T = aggregateOf(i)) {
       SmallVector<unsigned, 4> path;
       SmallVector<PointerField, 8> fields;
@@ -927,6 +930,7 @@ namespace {
 struct HostSiteData {
   Function *clone;
   unsigned siteId;
+  // The pointer parameters the clone uses, in order.
   SmallVector<unsigned, 8> ptrParams;
   Constant *name, *param, *seed, *paramNames;
 };
@@ -977,7 +981,7 @@ static void emitProfiledHostBody(Function &F, const HostSiteData &D) {
     args.push_back(activityArg(C, "enzyme_primal_return"));
   unsigned k = 0;
   for (Argument &A : F.args()) {
-    if (A.getType()->isPointerTy()) {
+    if (k < nptr && D.ptrParams[k] == A.getArgNo()) {
       args.push_back(activityArg(C, "enzyme_dup"));
       args.push_back(&A);
       args.push_back(B.CreateLoad(
@@ -1017,7 +1021,9 @@ static bool profileHostBody(Session &S, Function &B) {
   SmallVector<Constant *, 8> param, seed, names;
   Type *I32 = Type::getInt32Ty(C);
   for (Argument &A : B.args()) {
-    if (!A.getType()->isPointerTy())
+    // LLVM makes the argument of an unused parameter poison.
+    if (!A.getType()->isPointerTy() ||
+        site.clone->getArg(A.getArgNo())->use_empty())
       continue;
     D.ptrParams.push_back(A.getArgNo());
     param.push_back(ConstantInt::get(I32, A.getArgNo() + 1));
