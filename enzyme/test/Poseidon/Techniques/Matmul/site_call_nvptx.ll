@@ -33,6 +33,28 @@
 ; MIDDLE-ONCE: define {{.*}} @middle(
 ; MIDDLE-ONCE: call void @preprocess_gemm_body(
 
+; What is applied for one kernel's call of a body is not reused for another's:
+; the later kernels keep their other work, offset and condition.
+; RUN: cat %t/body.ll %t/plain.ll %t/work.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=PLAIN,WORK --implicit-check-not='wrote descriptor' %s
+; RUN: cat %t/body.ll %t/plain.ll %t/offset.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=PLAIN,OFFSET --implicit-check-not='wrote descriptor' %s
+; RUN: cat %t/body.ll %t/plain.ll %t/guarded.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=RAISED,KEPT %s
+; RUN: cat %t/body.ll %t/plain.ll %t/work.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=RAISED,RAISED-TWICE --implicit-check-not='call void @gemm_body(' %s
+; PLAIN: [poseidon] wrote descriptor for plain_kernel: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
+; PLAIN: define {{.*}} @plain_kernel(
+; PLAIN: call void @preprocess_gemm_body(
+; RAISED: define {{.*}} @plain_kernel(
+; RAISED: call void @preprocess_gemm_body(
+; WORK: define {{.*}} @work_kernel(
+; WORK: call void @gemm_body(
+; WORK: store double 1.000000e+00, ptr %D
+; OFFSET: define {{.*}} @offset_kernel(
+; OFFSET: %[[OFF:.+]] = getelementptr inbounds i8, ptr %A, i64 2048
+; OFFSET: call void @gemm_body(ptr %[[OFF]],
+; KEPT: define {{.*}} @guarded_kernel(
+; KEPT: call void @gemm_body(
+; RAISED-TWICE: define {{.*}} @work_kernel(
+; RAISED-TWICE: call void @preprocess_gemm_body{{.+}}(
+
 //--- body.ll
 source_filename = "site_call.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
@@ -134,5 +156,28 @@ again:
   br label %done
 
 done:
+  ret void
+}
+
+//--- plain.ll
+define dso_local ptx_kernel void @plain_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %A, i32 %const, ptr %B, i32 %const, ptr %C)
+  ret void
+}
+
+//--- work.ll
+define dso_local ptx_kernel void @work_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C, ptr noundef %D) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %A, i32 %const, ptr %B, i32 %const, ptr %C)
+  store double 1.000000e+00, ptr %D, align 8
+  ret void
+}
+
+//--- offset.ll
+define dso_local ptx_kernel void @offset_kernel(ptr noundef %A, ptr noundef %B, ptr noundef %C) #1 {
+  %const = load i32, ptr addrspacecast (ptr addrspace(1) @enzyme_const to ptr), align 4
+  %off = getelementptr inbounds i8, ptr %A, i64 2048
+  call void (ptr, ...) @__poseidon_optimize(ptr noundef nonnull @gemm_body, i32 %const, ptr %off, i32 %const, ptr %B, i32 %const, ptr %C)
   ret void
 }

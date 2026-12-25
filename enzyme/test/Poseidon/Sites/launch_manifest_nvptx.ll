@@ -153,7 +153,7 @@
 ; RUN: cmp %t/order/joint1.json %t/order/c/launches_tcec_matmul.cu_*.json
 
 ; ORDER-LOG: Applying solution for matmul[0] -> ozaki-ii nm=12 wmma m16n16k16 s8/s32 (#7){{$}}
-; ORDER-LOG: [poseidon] matmul_body: same body and target as an earlier site; reusing its solve (preprocess_matmul_body){{$}}
+; ORDER-LOG: Applying solution for matmul[0] -> ozaki-ii nm=12 wmma m16n16k16 s8/s32 (#7){{$}}
 ; ORDER-LOG: [poseidon] wrote descriptor for _Z12alpha_kernelPKdS0_PdS1_: C=arg2 A=arg1 B=arg0 16x16x16 nm=12 (standalone)
 ; ORDER-LOG-NEXT: [poseidon] wrote descriptor for _Z13matmul_kernelPKdS0_PdS1_: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 

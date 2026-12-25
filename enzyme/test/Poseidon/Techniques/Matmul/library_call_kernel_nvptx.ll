@@ -13,7 +13,7 @@
 ; WORK: Applying solution for matmul[0] -> tcec n=2 wmma m16n16k16 f16/f32
 ; TWO: [poseidon] preprocess_gemm_body: its kernel _Z13matmul_kernelPKdS0_PdS1_ does more than call this site, and the library call takes the place of the whole launch
 ; TWO: Applying solution for matmul[0] -> tcec n=2 wmma m16n16k16 f16/f32
-; TWO: [poseidon] gemm_body: same body and target as an earlier site; reusing its solve (preprocess_gemm_body)
+; TWO: Applying solution for matmul[0] -> tcec n=2 wmma m16n16k16 f16/f32
 
 source_filename = "work.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

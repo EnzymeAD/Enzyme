@@ -275,7 +275,8 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
                        << " (bit-transparent no-op)\n";
         F = sourceBody;
       }
-      S.SolvedSites[key] = F;
+      if (!S.SolvedForOneCall.contains(F))
+        S.SolvedSites[key] = F;
     }
   }
 
@@ -566,6 +567,7 @@ Error finalizeModule(Session &S, Module &M) {
   }
   S.SiteClones.clear();
   S.SolvedSites.clear();
+  S.SolvedForOneCall.clear();
   restoreHostWrapperDebugInfo(M, S.Opts.Profiling.generatesProfile());
   return Error::success();
 }
