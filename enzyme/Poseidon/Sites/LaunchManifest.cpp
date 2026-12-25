@@ -14,6 +14,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/Options.h"
 #include "Targets/OffloadRuntime.h"
+#include "Targets/Target.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
@@ -41,6 +42,7 @@ static constexpr LaunchKind kKinds[] = {LaunchKind::LibraryCall,
 
 static constexpr StringLiteral kProfileHeaders = "profile headers";
 static constexpr StringLiteral kProfileTable = "profile table";
+static constexpr StringLiteral kProcessor = "target processor";
 
 static StringRef kindName(LaunchKind kind) {
   return kind == LaunchKind::LibraryCall ? "library calls"
@@ -64,28 +66,32 @@ static std::string unitName(const Options &O, const Module &M) {
 
 namespace {
 
-struct Manifest {
-  SmallString<256> path;
+/// Where the manifests of a unit are: one per processor, each named
+/// `stem`<processor digest>.json, under one key.
+struct UnitManifests {
+  StringRef dir;
+  std::string stem;
   CacheKey key;
 };
 
 } // namespace
 
-/// The manifest of M, in the -poseidon-launch-dir directory or else the
+/// The manifests of M's unit, in the -poseidon-launch-dir directory or else the
 /// -poseidon-cache one, keyed by M's source file and unit name; none when
 /// neither names a directory.
-static std::optional<Manifest> manifestOf(const Options &O, const Module &M) {
-  StringRef dir = O.Cache.LaunchDir.empty() ? O.Cache.Dir : O.Cache.LaunchDir;
-  if (dir.empty())
+static std::optional<UnitManifests> manifestsOf(const Options &O,
+                                                const Module &M) {
+  UnitManifests m;
+  m.dir = O.Cache.LaunchDir.empty() ? O.Cache.Dir : O.Cache.LaunchDir;
+  if (m.dir.empty())
     return std::nullopt;
-  Manifest m;
   StringRef source = M.getSourceFileName();
   m.key.add("source file", source);
   m.key.add("unit", unitName(O, M));
-  m.path = dir;
-  sys::path::append(
-      m.path, "launches_" + profileNameStem(sys::path::filename(source).str()) +
-                  "_" + m.key.digest() + ".json");
+  // Cut so that the name of the file fits in one, temporary suffix included.
+  m.stem = ("launches_" + sys::path::filename(source).take_front(160) + "_" +
+            m.key.digest())
+               .str();
   return m;
 }
 
@@ -108,29 +114,57 @@ static void warnUnusable(const Module &M, StringRef path, const Twine &why,
       DS_Warning));
 }
 
-/// The manifest of M read back; none when M has none, or when the one found is
-/// unreadable or was written for another compile, which is a warning that ends
-/// in `unused`, what is not read from it.
-static std::optional<ReadManifest>
+/// What the device halves of M's unit recorded; none when there is no manifest,
+/// or when one is unreadable or was written for another compile, which is a
+/// warning that ends in `unused`, what is not read from it. An error when two
+/// processors differ: M launches the code of both.
+static Expected<std::optional<ReadManifest>>
 readManifest(const Options &O, const Module &M, StringRef unused) {
-  std::optional<Manifest> m = manifestOf(O, M);
+  std::optional<UnitManifests> m = manifestsOf(O, M);
   if (!m)
     return std::nullopt;
-  CacheEntryRead read = readCacheEntry(m->path, m->key);
-  json::Object *value = read.value ? read.value->getAsObject() : nullptr;
-  if (read.value && !value)
-    read.unreadable = "it holds no JSON object";
-  if (!read.unreadable.empty() || !read.differs.empty()) {
-    warnUnusable(M, m->path,
-                 read.unreadable.empty()
-                     ? " was written for a different " + read.differs
-                     : " is unreadable (" + read.unreadable + ")",
-                 unused);
-    return std::nullopt;
+  SmallVector<std::string, 2> paths;
+  std::error_code EC;
+  for (sys::fs::directory_iterator it(m->dir, EC), end; !EC && it != end;
+       it.increment(EC)) {
+    StringRef name = sys::path::filename(it->path());
+    if (name.starts_with(m->stem) && name.ends_with(".json"))
+      paths.push_back(it->path());
   }
-  if (!value)
-    return std::nullopt;
-  return ReadManifest{m->path, std::move(*value)};
+  llvm::sort(paths);
+  std::optional<ReadManifest> found;
+  std::string foundFor;
+  for (StringRef path : paths) {
+    CacheEntryRead read = readCacheEntry(path, m->key);
+    json::Object *value = read.value ? read.value->getAsObject() : nullptr;
+    if (read.value && !value)
+      read.unreadable = "it holds no JSON object";
+    if (!read.unreadable.empty() || !read.differs.empty()) {
+      warnUnusable(M, path,
+                   read.unreadable.empty()
+                       ? " was written for a different " + read.differs
+                       : " is unreadable (" + read.unreadable + ")",
+                   unused);
+      return std::nullopt;
+    }
+    if (!value)
+      continue;
+    const std::string processor =
+        value->getString(kProcessor).value_or("").str();
+    value->erase(kProcessor);
+    if (!found) {
+      found = ReadManifest{SmallString<256>(path), std::move(*value)};
+      foundFor = processor;
+    } else if (found->value != *value) {
+      return userError("the device code of this unit takes other launches on " +
+                       foundFor + " than on " + processor + " (" + found->path +
+                       " and " + path +
+                       "), and one host half launches both; compile for one "
+                       "GPU architecture, and remove the manifest of another "
+                       "an earlier compile left");
+    }
+  }
+  return found;
 }
 
 /// The error for a malformed `what` in the manifest at `path`.
@@ -168,8 +202,11 @@ void recordProfileTable(LaunchManifest &L, unsigned functions, unsigned slots) {
 
 Expected<std::pair<unsigned, unsigned>> readProfileTable(const Options &O,
                                                          const Module &M) {
-  std::optional<ReadManifest> m =
+  Expected<std::optional<ReadManifest>> read =
       readManifest(O, M, "its profile table is not read");
+  if (!read)
+    return read.takeError();
+  const std::optional<ReadManifest> &m = *read;
   const json::Value *entry = m ? m->value.get(kProfileTable) : nullptr;
   if (!entry)
     return std::make_pair(0u, 0u);
@@ -190,7 +227,13 @@ Error writeLaunchManifest(const Options &O, LaunchManifest &L,
       L.ProfiledFunctions || llvm::any_of(kKinds, [&](LaunchKind kind) {
         return !recorded(L, kind).empty();
       });
-  std::optional<Manifest> found = manifestOf(O, M);
+  const Target &T = Target::of(M);
+  auto K = llvm::find_if(M, [&](const Function &F) {
+    return !F.isDeclaration() && T.isKernel(F);
+  });
+  if (K == M.end())
+    return Error::success();
+  std::optional<UnitManifests> found = manifestsOf(O, M);
   if (!found) {
     if (any)
       return userError("this device compile hands the launches of its sites "
@@ -199,24 +242,15 @@ Error writeLaunchManifest(const Options &O, LaunchManifest &L,
                        "-poseidon-launch-dir=<dir> to both halves");
     return Error::success();
   }
-  const Manifest &m = *found;
-  // The device code is already compiled for the rewritten stubs (a dispatched
-  // product fissioned out of its kernel, a profiled kernel taking shadow
-  // buffers), so a host half reading no manifest or an earlier one would build
-  // a wrong program.
-  auto cannot = [&](StringRef action, const Twine &why) {
-    return userError("cannot " + action + " the launch manifest " + m.path +
-                     ": " + why +
-                     "; make the -poseidon-launch-dir directory, or else the "
-                     "-poseidon-cache one, writable");
-  };
-  if (!any) {
-    if (sys::fs::exists(m.path))
-      if (std::error_code EC = sys::fs::remove(m.path))
-        return cannot("remove", EC.message());
-    return Error::success();
-  }
-  json::Object value;
+  const UnitManifests &m = *found;
+  // gfx90a:xnack+ and gfx90a:xnack- differ in their features alone.
+  CacheKey target;
+  target.add("processor", T.processor(*K));
+  target.add("features",
+             K->getFnAttribute("target-features").getValueAsString());
+  SmallString<256> path(m.dir);
+  sys::path::append(path, m.stem + target.digest().substr(0, 8) + ".json");
+  json::Object value{{kProcessor, T.processor(*K)}};
   for (LaunchKind kind : kKinds) {
     json::Array lines;
     for (const auto &[kernel, r] : recorded(L, kind))
@@ -235,8 +269,19 @@ Error writeLaunchManifest(const Options &O, LaunchManifest &L,
   if (L.ProfiledFunctions)
     value[kProfileTable] = json::Object{{"functions", L.ProfiledFunctions},
                                         {"slots", L.ProfiledSlots}};
-  if (Error E = writeCacheEntry(m.path, m.key, std::move(value)))
-    return cannot("write", toString(std::move(E)));
+  if (Error E = writeCacheEntry(path, m.key, std::move(value))) {
+    std::string why = toString(std::move(E));
+    // Nothing to hand over, in a directory no half of the unit can write.
+    if (!any && !sys::fs::exists(path))
+      return Error::success();
+    // The device code is already compiled for the rewritten stubs (a dispatched
+    // product fissioned out of its kernel, a profiled kernel taking shadow
+    // buffers), so a host half reading no manifest or an earlier one would
+    // build a wrong program.
+    return userError("cannot write the launch manifest " + path + ": " + why +
+                     "; make the -poseidon-launch-dir directory, or else the "
+                     "-poseidon-cache one, writable");
+  }
   for (LaunchKind kind : kKinds) {
     if (O.Diagnostics.Print)
       for (const auto &[kernel, r] : recorded(L, kind))
@@ -251,7 +296,10 @@ Error writeLaunchManifest(const Options &O, LaunchManifest &L,
 Error readDescriptors(const Options &O, const Module &M, LaunchKind kind,
                       function_ref<Error(ArrayRef<StringRef>)> parse) {
   constexpr StringLiteral unused = "no launch stub is rewritten from it";
-  std::optional<ReadManifest> m = readManifest(O, M, unused);
+  Expected<std::optional<ReadManifest>> read = readManifest(O, M, unused);
+  if (!read)
+    return read.takeError();
+  const std::optional<ReadManifest> &m = *read;
   if (!m)
     return Error::success();
   const json::Array *lines = m->value.getArray(kindName(kind));
@@ -278,8 +326,11 @@ Error readDescriptors(const Options &O, const Module &M, LaunchKind kind,
 
 Error readProfileHeaders(const Options &O, const Module &M,
                          function_ref<void(StringRef, StringRef)> use) {
-  std::optional<ReadManifest> m =
+  Expected<std::optional<ReadManifest>> read =
       readManifest(O, M, "no profile header is registered from it");
+  if (!read)
+    return read.takeError();
+  const std::optional<ReadManifest> &m = *read;
   const json::Value *entry = m ? m->value.get(kProfileHeaders) : nullptr;
   if (!entry)
     return Error::success();

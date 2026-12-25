@@ -9,22 +9,22 @@
 
 ; The launch manifest a device compile writes for the products it dispatches
 ; to the host, and what the host compile of the same unit does with it. A
-; device compile that dispatches nothing removes the unit's manifest; a module
-; without a site creates no cache; a host compile with no manifest is silent
-; and keeps the launch.
+; device compile that dispatches nothing leaves a manifest without a launch, also
+; for a module without a site; a host compile with no manifest is silent and
+; keeps the launch.
 ; RUN: mkdir %t/write
 ; RUN: sed 's/ozaki_stub\.cu/tcec_matmul.cu/g' %S/../Inputs/library_call/ozaki_stub_host.ll > %t/write/host.ll
 ; RUN: %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/write/c -poseidon-compilation-id=u
 ; RUN: ls %t/write/c | FileCheck --check-prefix=WRITE-FILES --implicit-check-not=launches_ %s
 ; RUN: cat %t/write/c/launches_*.json | FileCheck --check-prefix=WRITE-FULL %s
 ; RUN: %opt %{dev} %{pass} -poseidon-enable-matmul=false %{flags} -poseidon-cache=%t/write/c -poseidon-compilation-id=u -poseidon-print 2>&1 | FileCheck --check-prefix=WRITE-NONE %s
-; RUN: ls %t/write/c | FileCheck --allow-empty --check-prefix=WRITE-AFTER %s
+; RUN: cat %t/write/c/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
 ; RUN: %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/write/c -mllvm -poseidon-compilation-id=u -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 ; RUN: grep -v __poseidon_fp_optimize %{dev} > %t/write/siteless.ll
 ; RUN: %opt %t/write/siteless.ll %{pass} -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/write/fresh -S -o /dev/null
-; RUN: not ls %t/write/fresh
+; RUN: cat %t/write/fresh/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
 ; RUN: %opt %t/write/siteless.ll %{pass} -poseidon-profile-generate -poseidon-cache=%t/write/freshgen -S -o /dev/null
-; RUN: not ls %t/write/freshgen
+; RUN: cat %t/write/freshgen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
 ; RUN: %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/write/none -mllvm -poseidon-compilation-id=u -S -emit-llvm -o %t/write/use.ll 2> %t/write/use.err
 ; RUN: count 0 < %t/write/use.err
 ; RUN: FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/use.ll
@@ -44,13 +44,16 @@
 ; WRITE-FULL-NEXT: "library calls": [
 ; WRITE-FULL-NEXT: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 ; WRITE-FULL-NEXT: ],
-; WRITE-FULL-NEXT: "profile generation": []
+; WRITE-FULL-NEXT: "profile generation": [],
+; WRITE-FULL-NEXT: "target processor": "sm_120"
 
 ; WRITE-NONE-NOT: wrote descriptor
 ; WRITE-NONE: [poseidon] no rewrite applied for preprocess_matmul_body; calling original body {{[^ ]+}} (bit-transparent no-op){{$}}
 ; WRITE-NONE-NOT: wrote descriptor
 
-; WRITE-AFTER-NOT: launches_
+; WRITE-EMPTY: "library calls": [],
+; WRITE-EMPTY-NEXT: "profile generation": [],
+; WRITE-EMPTY-NEXT: "target processor": "sm_120"
 
 ; OTHER: source_filename = "other_matmul.cu"
 ; OTHERUNIT: source_filename = "tcec_matmul.cu"
@@ -66,7 +69,7 @@
 ; RUN: %if nvptx-device-profiler %{ %opt %S/../Inputs/stale_cache/matmul_annotated_device.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
 ; RUN: %if nvptx-device-profiler %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-GEN %s %}
 ; RUN: %if nvptx-device-profiler %{ %opt %t/write/plain.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
-; RUN: %if nvptx-device-profiler %{ ls %t/write/gen | FileCheck --allow-empty --check-prefix=WRITE-AFTER %s %}
+; RUN: %if nvptx-device-profiler %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s %}
 ; RUN: %if nvptx-device-profiler %{ %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/write/gen -S -emit-llvm -o %t/write/gen-after.ll %}
 ; RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/gen-after.ll %}
 

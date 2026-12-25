@@ -10,16 +10,18 @@
 //
 // Device and host code are separate compilations, so a device-side solve that
 // changes how a kernel must be launched reaches the host through a file: the
-// manifest of the translation unit in the cache directory. The device compile
-// writes it whole once its sites are processed, and the host compile of the
-// same source and unit reads it and no other.
+// manifest of the translation unit and processor in the cache directory. The
+// device compile writes it whole once its sites are processed, also when they
+// change no launch. The host compile of the same source and unit reads those of
+// every processor and no other; as its one launch stub serves them all, they
+// have to hold the same.
 //
 // The manifest is a cache entry (Support/CacheKey.h) whose value is a JSON
 // object: "library calls" and "profile generation", each the list of the
-// single-line descriptors of that LaunchKind, one per wrapper kernel; and from
-// a profile-generate compile, "profile headers", which maps a kernel to
+// single-line descriptors of that LaunchKind, one per wrapper kernel; from a
+// profile-generate compile, "profile headers", which maps a kernel to
 // {"profile": <profile name>, "header": <header text>}, and "profile table",
-// {"functions": <count>, "slots": <count>}.
+// {"functions": <count>, "slots": <count>}; and "target processor".
 //
 //===----------------------------------------------------------------------===//
 
@@ -128,15 +130,15 @@ void recordProfileTable(LaunchManifest &L, unsigned functions, unsigned slots);
 
 /// What the device half of host module M recorded with recordProfileTable;
 /// zero counts when it profiles nothing or its manifest cannot be read, which
-/// is a warning; an error when the entry is not two counts.
+/// is a warning; an error when the entry is not two counts, or when the
+/// manifests of two processors differ, as for the readers below.
 llvm::Expected<std::pair<unsigned, unsigned>>
 readProfileTable(const Options &O, const llvm::Module &M);
 
-/// Replaces the manifest of device module M by the descriptors recorded since
-/// the last write and, under -poseidon-print, prints their messages, all in
-/// order of kernel name; with none recorded, removes it, since no manifest
-/// means nothing to rewrite. An error when the manifest cannot be written or
-/// removed.
+/// Replaces the manifest of device module M, unless it holds no kernel, by the
+/// descriptors recorded since the last write and, under -poseidon-print, prints
+/// their messages, all in order of kernel name. An error when the manifest
+/// cannot be written and either has descriptors or replaces another.
 llvm::Error writeLaunchManifest(const Options &O, LaunchManifest &L,
                                 const llvm::Module &M);
 

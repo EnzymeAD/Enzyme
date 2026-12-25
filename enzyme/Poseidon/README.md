@@ -294,6 +294,8 @@ device half hands the launches of its sites to the host half in a small
 manifest, in the `-poseidon-cache` directory or in the one
 `-poseidon-launch-dir` names, so that both halves are compiled on one machine.
 `poseidon-clang` names a temporary directory that lives as long as the compile.
+A unit compiled for several GPU architectures has one host half, which stops
+when their device halves hand it different launches.
 
 ### The cache directory
 
