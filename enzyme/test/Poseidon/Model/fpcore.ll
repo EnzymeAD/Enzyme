@@ -7,7 +7,7 @@
 ; and math functions (binary64 is libm's, to the last place); comparisons with
 ; a NaN are IEEE's (all false but !=), and so are logical operations over them.
 
-!poseidon.test.fpcore = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !11, !12, !13, !14}
+!poseidon.test.fpcore = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !11, !12, !13, !14, !15, !16, !17, !18, !19, !20}
 
 ; EVAL: (E.f64): reference 2.7182818284590451 binary64 2.7182818284590451
 !0 = !{!"(E.f64)"}
@@ -39,6 +39,21 @@
 !13 = !{!"(if (or (<=.f64 (NAN.f64) (NAN.f64)) (>=.f64 (NAN.f64) (NAN.f64))) #s(literal 1 binary64) #s(literal 0 binary64))"}
 ; EVAL-NEXT: (if (not (<.f64 (NAN.f64) #s(literal 1 binary64))) #s(literal 1 binary64) #s(literal 0 binary64)): reference 1 binary64 1
 !14 = !{!"(if (not (<.f64 (NAN.f64) #s(literal 1 binary64))) #s(literal 1 binary64) #s(literal 0 binary64))"}
+
+; An operand that rounds to 1 decides nothing: the reference is evaluated at a
+; precision that tells it from 1.
+; EVAL-NEXT: {{.*}}: reference 0.5 binary64 0
+!15 = !{!"(/.f64 (-.f64 #s(literal 1 binary64) (cos.f64 #s(literal 1/100000000000000000000 binary64))) (*.f64 #s(literal 1/100000000000000000000 binary64) #s(literal 1/100000000000000000000 binary64)))"}
+; EVAL-NEXT: {{.*}}: reference 9.9999999999999993e-41 binary64 0
+!16 = !{!"(log.f64 (+.f64 #s(literal 1 binary64) #s(literal 1/10000000000000000000000000000000000000000 binary64)))"}
+; EVAL-NEXT: {{.*}}: reference 1 binary64 0
+!17 = !{!"(if (<.f64 (cos.f64 #s(literal 1/100000000000000000000 binary64)) #s(literal 1 binary64)) #s(literal 1 binary64) #s(literal 0 binary64))"}
+; EVAL-NEXT: {{.*}}: reference 0 binary64 0
+!18 = !{!"(-.f64 (sqrt.f64 #s(literal 2 binary64)) (sqrt.f64 #s(literal 2 binary64)))"}
+; EVAL-NEXT: {{.*}}: reference 0 binary64 0
+!19 = !{!"(floor.f64 (sqrt.f64 #s(literal 1/2 binary64)))"}
+; EVAL-NEXT: {{.*}}: reference 0 binary64 0
+!20 = !{!"(fdim.f64 (sqrt.f64 #s(literal 2 binary64)) (sqrt.f64 #s(literal 3 binary64)))"}
 
 ;--- lower.ll
 ; Herbie's constants lower to their binary64 values and a comparison to its

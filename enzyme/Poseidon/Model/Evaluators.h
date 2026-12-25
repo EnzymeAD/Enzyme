@@ -119,8 +119,9 @@ void getFPValues(llvm::ArrayRef<FPNode *> outputs,
                  llvm::ArrayRef<FormatChange> changes = {});
 
 /// The exact values, evaluated in MPFR at increasing precision until the first
-/// 53 significand bits of each output stop changing; NaN for an output that
-/// does not settle by 1024 bits. Returns how many outputs did not.
+/// 53 significand bits of each output stop changing and no rounded operand
+/// decides it; NaN for an output that does not settle by 1024 bits. Returns how
+/// many outputs did not.
 unsigned
 getMPFRValues(llvm::ArrayRef<FPNode *> outputs,
               const llvm::MapVector<llvm::Value *, double> &inputValues,

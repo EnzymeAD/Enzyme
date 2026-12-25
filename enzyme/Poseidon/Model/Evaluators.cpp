@@ -219,6 +219,11 @@ class MPFREvaluator {
   struct CachedValue {
     mpfr_t value;
     unsigned prec;
+    // Whether no operation behind the value rounded.
+    bool exact = true;
+    // Whether the rounding of an operand may have decided the value, as it
+    // does when 1 - cos(x) is 0: only a higher precision tells.
+    bool undecided = false;
 
     explicit CachedValue(unsigned prec);
     CachedValue(const CachedValue &) = delete;
@@ -236,17 +241,17 @@ public:
 
   void evaluateNode(const FPNode *node,
                     const MapVector<Value *, double> &inputValues);
-  mpfr_t &getResult(const FPNode *node);
+  const CachedValue &getResult(const FPNode *node) const;
 
 private:
   // An if: the value of the arm its condition picks, at that arm's
   // precision.
   void evaluateChoice(const FPNode *node,
                       const MapVector<Value *, double> &inputValues);
-  // Any other operation, into `res`.
+  // Any other operation, into `result`.
   void evaluateOperation(const FPNode *node,
                          const MapVector<Value *, double> &inputValues,
-                         mpfr_t &res);
+                         CachedValue &result);
 };
 
 } // namespace
@@ -257,7 +262,7 @@ MPFREvaluator::CachedValue::CachedValue(unsigned prec) : prec(prec) {
 }
 
 MPFREvaluator::CachedValue::CachedValue(CachedValue &&other) noexcept
-    : prec(other.prec) {
+    : prec(other.prec), exact(other.exact), undecided(other.undecided) {
   mpfr_init2(value, other.prec);
   mpfr_swap(value, other.value);
 }
@@ -279,7 +284,7 @@ void MPFREvaluator::evaluateNode(
     return;
   } else {
     cache.emplace(node, CachedValue(prec));
-    evaluateOperation(node, inputValues, cache.at(node).value);
+    evaluateOperation(node, inputValues, cache.at(node));
     return;
   }
   CachedValue cv(std::numeric_limits<double>::digits);
@@ -290,63 +295,66 @@ void MPFREvaluator::evaluateNode(
 void MPFREvaluator::evaluateChoice(
     const FPNode *node, const MapVector<Value *, double> &inputValues) {
   evaluateNode(node->operands[0], inputValues);
+  const CachedValue &condition = getResult(node->operands[0]);
   const FPNode *arm =
-      node->operands[0 == mpfr_cmp_ui(getResult(node->operands[0]), 1) ? 1 : 2];
+      node->operands[0 == mpfr_cmp_ui(condition.value, 1) ? 1 : 2];
   evaluateNode(arm, inputValues);
-  cache.emplace(node, CachedValue(cache.at(arm).prec));
-  mpfr_set(cache.at(node).value, getResult(arm), MPFR_RNDN);
+  const CachedValue &picked = getResult(arm);
+  CachedValue result(picked.prec);
+  mpfr_set(result.value, picked.value, MPFR_RNDN);
+  result.exact = picked.exact;
+  result.undecided = picked.undecided || condition.undecided;
+  cache.emplace(node, std::move(result));
+}
+
+// Whether `O` rounds to an integer.
+static bool roundsToInteger(const FPCoreOperator &O) {
+  return is_contained({"ceil", "floor", "rint", "round", "trunc"}, O.Name);
 }
 
 void MPFREvaluator::evaluateOperation(
     const FPNode *node, const MapVector<Value *, double> &inputValues,
-    mpfr_t &res) {
-  // The operands, evaluated in order and rounded to this precision.
-  auto rounded = [&]() {
-    SmallVector<mpfr_ptr, 3> ops;
-    for (const auto &operand : node->operands)
-      evaluateNode(operand, inputValues);
-    for (const auto &operand : node->operands) {
-      mpfr_ptr op = getResult(operand);
-      mpfr_prec_round(op, prec, MPFR_RNDN);
-      ops.push_back(op);
-    }
-    return ops;
-  };
-  // The operands as they are, evaluated in order.
-  auto operands = [&]() {
-    SmallVector<mpfr_ptr, 2> ops;
-    for (const auto &operand : node->operands)
-      evaluateNode(operand, inputValues);
-    for (const auto &operand : node->operands)
-      ops.push_back(getResult(operand));
-    return ops;
-  };
+    CachedValue &result) {
+  SmallVector<mpfr_srcptr, 3> ops;
+  for (const auto &operand : node->operands)
+    evaluateNode(operand, inputValues);
+  for (const auto &operand : node->operands) {
+    const CachedValue &op = getResult(operand);
+    ops.push_back(op.value);
+    result.exact &= op.exact;
+    result.undecided |= op.undecided;
+  }
   auto truth = [](mpfr_srcptr x) { return 0 == mpfr_cmp_ui(x, 1); };
+  auto singular = [](mpfr_srcptr x) { return mpfr_zero_p(x) || mpfr_inf_p(x); };
 
   const FPCoreOperator *O = node->op;
   assert(O && "the parser admits only modelled operators");
+  mpfr_ptr res = result.value;
+  // Whether rounded operands may put the operation on the wrong side of a
+  // point at which its value jumps, vanishes or is infinite.
+  bool atSingularity = false;
+  // MPFR's ternary value: 0 when `res` is not rounded.
+  int rounding = 0;
+  mpfr_clear_flags();
   if (O->MPFRUnary) {
-    O->MPFRUnary(res, rounded()[0], MPFR_RNDN);
+    rounding = O->MPFRUnary(res, ops[0], MPFR_RNDN);
   } else if (O->MPFRBinary) {
-    SmallVector<mpfr_ptr, 3> ops = rounded();
-    O->MPFRBinary(res, ops[0], ops[1], MPFR_RNDN);
+    rounding = O->MPFRBinary(res, ops[0], ops[1], MPFR_RNDN);
   } else if (node->is(fpcore::Fma)) {
-    SmallVector<mpfr_ptr, 3> ops = rounded();
-    mpfr_fma(res, ops[0], ops[1], ops[2], MPFR_RNDN);
+    rounding = mpfr_fma(res, ops[0], ops[1], ops[2], MPFR_RNDN);
   } else if (O->Predicate != CmpInst::BAD_FCMP_PREDICATE) {
-    SmallVector<mpfr_ptr, 2> ops = operands();
     std::optional<int> order;
     if (!mpfr_unordered_p(ops[0], ops[1]))
       order = mpfr_cmp(ops[0], ops[1]);
     mpfr_set_ui(res, comparisonHolds(O->Predicate, order), MPFR_RNDN);
+    atSingularity = order == 0;
   } else if (O->MPFRConstant) {
-    O->MPFRConstant(res, MPFR_RNDN);
+    rounding = O->MPFRConstant(res, MPFR_RNDN);
   } else if (node->is(fpcore::And) || node->is(fpcore::Or)) {
-    SmallVector<mpfr_ptr, 2> ops = operands();
     bool a = truth(ops[0]), b = truth(ops[1]);
     mpfr_set_ui(res, node->is(fpcore::And) ? a && b : a || b, MPFR_RNDN);
   } else if (node->is(fpcore::Not)) {
-    mpfr_set_ui(res, !truth(operands()[0]), MPFR_RNDN);
+    mpfr_set_ui(res, !truth(ops[0]), MPFR_RNDN);
   } else if (node->is(fpcore::True) || node->is(fpcore::False)) {
     mpfr_set_ui(res, node->is(fpcore::True), MPFR_RNDN);
   } else {
@@ -354,13 +362,26 @@ void MPFREvaluator::evaluateOperation(
     // narrow.
     assert((node->is(fpcore::ToBinary32) || node->is(fpcore::ToBinary64)) &&
            "every other operator has a row the evaluator reads");
-    mpfr_set(res, operands()[0], MPFR_RNDN);
+    rounding = mpfr_set(res, ops[0], MPFR_RNDN);
   }
+
+  // A rounding to an integer and fdim are 0 on ranges of their operands, and
+  // not only at single points.
+  const bool vanishesOnRange =
+      roundsToInteger(*O) ||
+      (O->MPFRBinary == mpfr_dim && mpfr_less_p(ops[0], ops[1]));
+  if (O->MPFRUnary || O->MPFRBinary || node->is(fpcore::Fma))
+    atSingularity = singular(res) && none_of(ops, singular) &&
+                    !vanishesOnRange && !mpfr_underflow_p() &&
+                    !mpfr_overflow_p();
+  result.undecided |= !result.exact && atSingularity;
+  result.exact &= rounding == 0 || roundsToInteger(*O);
 }
 
-mpfr_t &MPFREvaluator::getResult(const FPNode *node) {
+const MPFREvaluator::CachedValue &
+MPFREvaluator::getResult(const FPNode *node) const {
   assert(cache.count(node) > 0 && "MPFREvaluator: Unexpected unevaluated node");
-  return cache.at(node).value;
+  return cache.at(node);
 }
 
 void getFPValues(ArrayRef<FPNode *> outputs,
@@ -422,8 +443,12 @@ unsigned getMPFRValues(ArrayRef<FPNode *> outputs,
     for (size_t i = 0; i < n; ++i) {
       if (settled[i])
         continue;
-      LeadingBits now = leadingBits(evaluator.getResult(outputs[i]));
-      if (previous[i] == now)
+      const auto &value = evaluator.getResult(outputs[i]);
+      LeadingBits now = leadingBits(value.value);
+      // Operands that agree to the last precision are taken as equal, as in
+      // sqrt(x) - sqrt(y) at x = y.
+      if ((value.exact || previous[i] == now) &&
+          (!value.undecided || prec == kMaxMPFRPrecision))
         settled.set(i);
       else
         previous[i] = std::move(now);
@@ -432,9 +457,10 @@ unsigned getMPFRValues(ArrayRef<FPNode *> outputs,
       continue;
     // Every value is read at the last precision evaluated.
     for (size_t i = 0; i < n; ++i)
-      results[i] = settled[i]
-                       ? mpfr_get_d(evaluator.getResult(outputs[i]), MPFR_RNDN)
-                       : std::numeric_limits<double>::quiet_NaN();
+      results[i] =
+          settled[i]
+              ? mpfr_get_d(evaluator.getResult(outputs[i]).value, MPFR_RNDN)
+              : std::numeric_limits<double>::quiet_NaN();
     return n - settled.count();
   }
 }
