@@ -1404,8 +1404,8 @@ void findRuntimeShapeMatmuls(const Options &O, Function &F, ScalarEvolution &SE,
       }
       std::string why = toString(m.takeError());
       if (O.Diagnostics.Print)
-        llvm::errs() << "[poseidon]   reject phi in "
-                     << L->getHeader()->getName() << ": " << why << '\n';
+        llvm::errs() << "[poseidon]   reject phi in " << F.getName() << ": "
+                     << why << ':' << phi << '\n';
     }
   });
   if (O.Diagnostics.Print)

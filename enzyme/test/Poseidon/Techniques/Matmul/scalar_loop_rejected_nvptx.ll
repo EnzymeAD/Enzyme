@@ -15,7 +15,7 @@
 
 ; CHECK: [poseidon] reject loop in preprocess_trip_body: trip count is not a known constant
 ; CHECK: [poseidon] reject loop in preprocess_exit_body: the loop exits from a block other than its latch
-; CHECK: [poseidon]   reject phi in loop: the loop exits from a block other than its latch
+; CHECK: [poseidon]   reject phi in preprocess_exit_body: the loop exits from a block other than its latch:  %{{.+}} = phi double
 ; CHECK: [poseidon] reject loop in preprocess_seed_body: the accumulator does not start at +0.0
 
 ; IR-LABEL: define {{.*}} @trip_kernel(

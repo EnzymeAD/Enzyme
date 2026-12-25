@@ -417,7 +417,7 @@ static void forEachScalarLoopReduction(
         continue;
       Expected<ReductionCycle> rc = matchReductionCycle(L, phi, latch);
       if (!rc) {
-        consumeError(rc.takeError());
+        reject(toString(rc.takeError()));
         continue;
       }
       Expected<ScalarLoopHandle> h = scalarLoopHandle(L, *rc, SE, DL);
@@ -598,18 +598,13 @@ constantShapeLibraryNote(const Options &O, Function &F,
   };
   GemmBodyNote note;
 
-  // The raiser reports m.M/m.N as the per-block tile and m.K as the K-loop
-  // trip, which for a full-reduction square GEMM is the global dim, so the
-  // dispatch dimension is m.K. Require FP64, A contiguous along K, and B either
-  // row-major K-strided by N or col-major (K-contiguous).
+  // The library call takes FP64 operands: A in rows along K, B either in
+  // columns along K or in rows of K elements.
   const ScalarLoopHandle &h = m.scalarLoop();
   if (std::optional<std::string> why = libraryElementRefusal(m.elemType))
     return refuse(*why);
-  int64_t K = (int64_t)m.K;
-  if (m.K == ~0u || K <= 0)
-    return refuse("the reduction length is not known");
-  if (h.aStrideByte != 8)
-    return refuse("A is not a row-major matrix of doubles");
+  assert(h.aStrideByte == 8 && "A's row is contiguous along the reduction");
+  const int64_t K = m.K;
   bool bColMajor;
   if (h.bStrideByte == 8)
     bColMajor = true;

@@ -340,7 +340,7 @@ struct RecognizedMatmul {
 
   /// Global launch geometry from the profile; M/N above are the per-CTA tile.
   /// 0 = unknown.
-  unsigned gridCTAs = 0;             // CTAs the in-kernel launch issues
+  unsigned gridCTAs = 0;             // blocks of the profiled launch
   unsigned globalM = 0, globalN = 0; // full GEMM output extent
   /// Profile-scale reduction length, so that with globalM/globalN the shape is
   /// at one scale.
