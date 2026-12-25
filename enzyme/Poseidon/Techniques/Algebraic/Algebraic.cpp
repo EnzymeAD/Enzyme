@@ -2151,9 +2151,17 @@ public:
   /// no unit edits in place: such a unit's baseline covers every output of its
   /// subgraph.
   double baseline(SiteState &st, unsigned &unpriced) const override {
-    SmallPtrSet<const Value *, 8> arrayPriced, priced, leftOut;
+    SmallPtrSet<const Value *, 8> counted, leftOut;
     double baseline = 0.0;
-    for (const AlgebraicUnit &RU : st.get<AlgebraicSiteState>().units) {
+    // The array units first: each prices all of its outputs at once.
+    auto units =
+        to_vector(make_pointer_range(st.get<AlgebraicSiteState>().units));
+    llvm::stable_sort(units,
+                      [](const AlgebraicUnit *a, const AlgebraicUnit *b) {
+                        return a->isArray() && !b->isArray();
+                      });
+    for (const AlgebraicUnit *U : units) {
+      const AlgebraicUnit &RU = *U;
       if (llvm::any_of(st.units, [&](const SiteUnit *unit) {
             return unit->subgraphOf() == RU.subgraph &&
                    unit->rewrittenOutputs().empty();
@@ -2165,18 +2173,15 @@ public:
         leftOut.insert(RU.roots.begin(), RU.roots.end());
         continue;
       }
-      priced.insert(RU.roots.begin(), RU.roots.end());
-      // An array core prices all of its outputs at once; each output's
-      // baseline is counted once however many cores cover it.
+      // An output's baseline is counted once however many units cover it.
       if (llvm::any_of(RU.roots,
-                       [&](const Value *V) { return arrayPriced.contains(V); }))
+                       [&](const Value *V) { return counted.contains(V); }))
         continue;
-      if (RU.isArray())
-        arrayPriced.insert(RU.roots.begin(), RU.roots.end());
+      counted.insert(RU.roots.begin(), RU.roots.end());
       baseline += RU.initialAccCost;
     }
     unpriced += llvm::count_if(
-        leftOut, [&](const Value *V) { return !priced.contains(V); });
+        leftOut, [&](const Value *V) { return !counted.contains(V); });
     return baseline;
   }
 

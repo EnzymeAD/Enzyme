@@ -30,10 +30,10 @@ attributes #0 = { "target-cpu"="x86-64" }
 
 ; CHECK: [poseidon] Using cached Herbie output from {{.*}}herbie_default_958ABA9C1BC0AE00.json
 
-; CHEAPEST: [poseidon] preprocess_tester: tau=5.000000e-01 S=1.500000e+02 A0=1.618931e-13 selected cost=-2.500000e-01 accCost=7.671461e-05 rel=5.114307e-07{{$}}
+; CHEAPEST: [poseidon] preprocess_tester: tau=5.000000e-01 S=1.500000e+02 A0=8.094653e-14 selected cost=-2.500000e-01 accCost=7.671461e-05 rel=5.114307e-07{{$}}
 ; CHEAPEST: Applying solution for (* (+ v0 v1) v2) --(0)-> (fma.f32 v1 v2 (*.f32 v2 v0)){{$}}
 ; CHEAPEST: [poseidon] pin: tester:A1=(fma.f32 v1 v2 (*.f32 v2 v0)){{$}}
-; ACCURATE: [poseidon] preprocess_tester: tau=5.000000e-01 S=1.500000e+02 A0=1.618931e-13 selected cost=1.000000e+00 accCost=-5.436190e-14 rel=7.168745e-16{{$}}
+; ACCURATE: [poseidon] preprocess_tester: tau=5.000000e-01 S=1.500000e+02 A0=8.094653e-14 selected cost=1.000000e+00 accCost=-5.436190e-14 rel=1.772309e-16{{$}}
 ; ACCURATE: Applying solution for (* (+ v0 v1) v2) --(0)-> (fma.f64 (fmax.f64 v0 v1) v2 (*.f64 v2 (fmin.f64 v0 v1))){{$}}
 ; ACCURATE: [poseidon] pin: tester:A0=(fma.f64 (fmax.f64 v0 v1) v2 (*.f64 v2 (fmin.f64 v0 v1))){{$}}
 

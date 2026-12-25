@@ -101,6 +101,11 @@
 ; RUN: rm -rf %t/cache
 ; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %clang -O0 -x ir -c %t/remarks.ll -o /dev/null %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/explain/cancellation -mllvm -poseidon-early-prune -mllvm -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -mllvm -poseidon-herbie-threads=1 -mllvm -poseidon-cost-model=%cost_models/cm_cpu_native.csv -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-tau=1e-6 -Rpass=poseidon 2>&1 | FileCheck --check-prefix=RPASS %s
 
+; A scalar and an array core price the output, and the baseline counts its error
+; once: the series, which has nearly none, meets a tight target.
+; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %opt < %t/remarks.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/explain/cancellation -poseidon-enable-precision=false -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/once -poseidon-tau=1e-12 -poseidon-print -disable-output 2>&1 | FileCheck --check-prefix=ONCE %s
+; ONCE: [poseidon] Applying 1 step(s)
+
 ; remarks.ll: (1 - cos x) / x^2 on [1e-8, 1e-4], replayed Herbie's series.
 
 ; REMARK: cancellation.c:9:3: Poseidon site tester: target 1e-06; modelled error as written {{.*}}
