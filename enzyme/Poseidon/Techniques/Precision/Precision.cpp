@@ -660,6 +660,8 @@ private:
   // The metadata kind of the tags, and the tag of each handle's instruction.
   unsigned tagKind = 0;
   SmallVector<MDNode *, 16> inputTags, rootTags, fallbackTags;
+  // The tags of the instructions that were roots before the simplification.
+  SmallPtrSet<const MDNode *, 8> writtenRoots;
   std::optional<DominatorTree> cloneDT;
   std::optional<LoopInfo> cloneLI;
   // The cost-model price of each instruction walked so far.
@@ -801,6 +803,10 @@ void CandidateClone::simplify(Session &S) {
   rootTags.assign(trackedOutputs.size(), nullptr);
   fallbackTags.assign(trackedOutputs.size(), nullptr);
   retrackHandles();
+  for (ArrayRef<MDNode *> tags : {ArrayRef(rootTags), ArrayRef(fallbackTags)})
+    for (const MDNode *Tag : tags)
+      if (Tag && !is_contained(inputTags, Tag))
+        writtenRoots.insert(Tag);
   // The profile's counts are those of the loops as they are: an unrolled copy
   // of an instruction would be charged the count of them all.
   DominatorTree DT(*FClone);
@@ -909,8 +915,13 @@ CandidateClone::cone(ArrayRef<size_t> roots) const {
 
   SmallSetVector<Value *, 8> clonedOutputs;
   for (size_t i : roots)
-    if (Instruction *I = rootAt(i))
+    if (Instruction *I = rootAt(i)) {
       clonedOutputs.insert(I);
+      // Rotating a loop replaces the PHI that carries a root around it, an
+      // input, by the root, whose work is still to be walked.
+      if (writtenRoots.contains(I->getMetadata(tagKind)))
+        clonedInputs.erase(I);
+    }
   // price() kept only clones with a root; a subset of outputs left none.
   if (clonedOutputs.empty())
     report_fatal_error("Poseidon: none of the outputs a precision candidate is "
