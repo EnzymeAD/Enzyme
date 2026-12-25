@@ -41,8 +41,6 @@ namespace enzyme {
 } // namespace enzyme
 } // namespace mlir
 
-namespace {
-
 static int64_t computeTensorElementCount(RankedTensorType tensorType) {
   int64_t elemCount = 1;
   for (auto dim : tensorType.getShape()) {
@@ -240,6 +238,31 @@ static ArrayAttr buildSubSelection(OpBuilder &builder, ArrayAttr selection,
   return builder.getArrayAttr(subAddresses);
 }
 
+/// Returns the columns of the addresses below the nested call `targetSymbol`,
+/// as [start, limit) ranges in the order of `addresses`.
+static FailureOr<SmallVector<std::pair<int64_t, int64_t>>>
+computeNestedColumnRanges(Operation *op, FunctionOpInterface fn,
+                          ArrayAttr addresses, Attribute targetSymbol,
+                          SymbolTableCollection &symbolTable) {
+  auto sampleMap = buildSampleOpMap(fn);
+  SmallVector<std::pair<int64_t, int64_t>> ranges;
+  int64_t start = 0;
+  for (auto address : addresses.getAsRange<ArrayAttr>()) {
+    int64_t limit = start;
+    if (!computePositionSizeForAddress(op, sampleMap, address.getValue(),
+                                       symbolTable, limit))
+      return failure();
+    if (address[0] == targetSymbol && address.size() > 1) {
+      if (!ranges.empty() && ranges.back().second == start)
+        ranges.back().second = limit;
+      else
+        ranges.emplace_back(start, limit);
+    }
+    start = limit;
+  }
+  return ranges;
+}
+
 static int64_t
 computeOffsetForNestedSample(Operation *op, FunctionOpInterface fn,
                              ArrayAttr selection, Attribute targetSymbol,
@@ -265,6 +288,8 @@ computeOffsetForNestedSample(Operation *op, FunctionOpInterface fn,
 
   return -1;
 }
+
+namespace {
 
 struct ExpandImpulsePass
     : public enzyme::impl::ExpandImpulsePassBase<ExpandImpulsePass> {
@@ -1824,56 +1849,50 @@ struct ExpandImpulsePass
               return WalkResult::interrupt();
             }
 
-            // The columns of the addresses below this call, as one (offset,
-            // size) pair per contiguous block.
-            SmallVector<std::pair<int64_t, int64_t>> blocks;
-            auto sampleMap = buildSampleOpMap(fn);
-            int64_t end = 0;
-            for (auto address :
-                 CI.getConstrainedAddressesAttr().getAsRange<ArrayAttr>()) {
-              int64_t start = end;
-              if (!computePositionSizeForAddress(
-                      CI, sampleMap, address.getValue(), symbolTable, end))
-                return WalkResult::interrupt();
-              if (address[0] != sampleOp.getSymbolAttr() || address.size() == 1)
-                continue;
-              if (blocks.empty() ||
-                  blocks.back().first + blocks.back().second != start)
-                blocks.emplace_back(start, 0);
-              blocks.back().second += end - start;
-            }
+            FailureOr<SmallVector<std::pair<int64_t, int64_t>>> ranges =
+                computeNestedColumnRanges(
+                    sampleOp, fn, CI.getConstrainedAddressesAttr(),
+                    sampleOp.getSymbolAttr(), symbolTable);
+            if (failed(ranges))
+              return WalkResult::interrupt();
+
+            auto sliceConstraint = [&](int64_t start, int64_t limit) {
+              return impulse::SliceOp::create(
+                  rewriter, sampleOp.getLoc(),
+                  RankedTensorType::get({1, limit - start},
+                                        rewriter.getF64Type()),
+                  constraint, rewriter.getDenseI64ArrayAttr({0, start}),
+                  rewriter.getDenseI64ArrayAttr({1, limit}),
+                  rewriter.getDenseI64ArrayAttr({1, 1}));
+            };
 
             Value subConstraint;
-            auto subConstraintType = RankedTensorType::get(
-                {1, subConstraintSize}, rewriter.getF64Type());
-            if (blocks.size() != 1)
+            if (ranges->size() == 1) {
+              auto [start, limit] = ranges->front();
+              subConstraint = sliceConstraint(start, limit);
+            } else {
+              auto subConstraintType = RankedTensorType::get(
+                  {1, subConstraintSize}, rewriter.getF64Type());
               subConstraint = arith::ConstantOp::create(
                   rewriter, sampleOp.getLoc(), subConstraintType,
                   DenseElementsAttr::get(subConstraintType, {0.0}));
-
-            int64_t subOffset = 0;
-            for (auto [offset, size] : blocks) {
-              auto block = impulse::SliceOp::create(
-                  rewriter, sampleOp.getLoc(),
-                  RankedTensorType::get({1, size}, rewriter.getF64Type()),
-                  constraint, rewriter.getDenseI64ArrayAttr({0, offset}),
-                  rewriter.getDenseI64ArrayAttr({1, offset + size}),
-                  rewriter.getDenseI64ArrayAttr({1, 1}));
-              if (blocks.size() == 1) {
-                subConstraint = block;
-                break;
-              }
-              SmallVector<Value> indices;
-              auto i64S = RankedTensorType::get({}, rewriter.getI64Type());
-              for (int64_t index : {int64_t(0), subOffset})
-                indices.push_back(arith::ConstantOp::create(
+              int64_t column = 0;
+              for (auto [start, limit] : *ranges) {
+                auto i64S = RankedTensorType::get({}, rewriter.getI64Type());
+                auto row0 = arith::ConstantOp::create(
                     rewriter, sampleOp.getLoc(), i64S,
                     DenseElementsAttr::get(i64S,
-                                           rewriter.getI64IntegerAttr(index))));
-              subConstraint = impulse::DynamicUpdateSliceOp::create(
-                  rewriter, sampleOp.getLoc(), subConstraintType, subConstraint,
-                  block, indices);
-              subOffset += size;
+                                           rewriter.getI64IntegerAttr(0)));
+                auto colOff = arith::ConstantOp::create(
+                    rewriter, sampleOp.getLoc(), i64S,
+                    DenseElementsAttr::get(i64S,
+                                           rewriter.getI64IntegerAttr(column)));
+                subConstraint = impulse::DynamicUpdateSliceOp::create(
+                    rewriter, sampleOp.getLoc(), subConstraintType,
+                    subConstraint, sliceConstraint(start, limit),
+                    ValueRange{row0, colOff});
+                column += limit - start;
+              }
             }
 
             // Build result types: (trace, weight, original_returns...)

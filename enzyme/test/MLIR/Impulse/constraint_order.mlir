@@ -25,11 +25,6 @@ module {
     return %b#0, %b#1 : tensor<2xui64>, tensor<f64>
   }
 
-  func.func @one_level(%rng : tensor<2xui64>, %mean : tensor<f64>, %constraint : tensor<1x3xf64>) -> tensor<f64> {
-    %res:4 = impulse.generate @model(%rng, %mean) given %constraint <{ selection = [[#impulse.symbol<1>, #impulse.symbol<11>], [#impulse.symbol<1>, #impulse.symbol<12>], [#impulse.symbol<2>]], constrained_addresses = [[#impulse.symbol<1>, #impulse.symbol<11>], [#impulse.symbol<2>], [#impulse.symbol<1>, #impulse.symbol<12>]] }> : (tensor<2xui64>, tensor<f64>, tensor<1x3xf64>) -> (tensor<1x3xf64>, tensor<f64>, tensor<2xui64>, tensor<f64>)
-    return %res#1 : tensor<f64>
-  }
-
   func.func @two_levels(%rng : tensor<2xui64>, %mean : tensor<f64>, %constraint : tensor<1x4xf64>) -> tensor<f64> {
     %res:4 = impulse.generate @outer(%rng, %mean) given %constraint <{ selection = [[#impulse.symbol<3>, #impulse.symbol<1>, #impulse.symbol<11>], [#impulse.symbol<3>, #impulse.symbol<1>, #impulse.symbol<12>], [#impulse.symbol<3>, #impulse.symbol<2>], [#impulse.symbol<4>]], constrained_addresses = [[#impulse.symbol<3>, #impulse.symbol<1>, #impulse.symbol<12>], [#impulse.symbol<4>], [#impulse.symbol<3>, #impulse.symbol<2>], [#impulse.symbol<3>, #impulse.symbol<1>, #impulse.symbol<11>]] }> : (tensor<2xui64>, tensor<f64>, tensor<1x4xf64>) -> (tensor<1x4xf64>, tensor<f64>, tensor<2xui64>, tensor<f64>)
     return %res#1 : tensor<f64>
@@ -58,13 +53,11 @@ module {
 // CHECK-NEXT: %[[SUB2:.+]] = impulse.dynamic_update_slice %[[SUB1]], %[[REST]], %[[C0]], %[[C1]] : (tensor<1x2xf64>, tensor<1x1xf64>, tensor<i64>, tensor<i64>) -> tensor<1x2xf64>
 // CHECK-NEXT: %{{.+}}:4 = call @inner.generate(%[[SUB2]], %[[RNG]], %[[MEAN]])
 
-// CHECK-LABEL: func.func @model.generate_0(
-// CHECK-SAME: %[[CONSTRAINT:.+]]: tensor<1x3xf64>, %[[RNG:.+]]: tensor<2xui64>, %[[MEAN:.+]]: tensor<f64>)
-// CHECK-DAG: %[[C0:.+]] = arith.constant dense<0> : tensor<i64>
-// CHECK-DAG: %[[C1:.+]] = arith.constant dense<1> : tensor<i64>
-// CHECK-DAG: %[[INIT:.+]] = arith.constant dense<0.000000e+00> : tensor<1x2xf64>
-// CHECK: %[[FIRST:.+]] = impulse.slice %[[CONSTRAINT]] <start_indices = [0, 0], limit_indices = [1, 1], strides = [1, 1]> : (tensor<1x3xf64>) -> tensor<1x1xf64>
-// CHECK-NEXT: %[[SUB1:.+]] = impulse.dynamic_update_slice %[[INIT]], %[[FIRST]], %[[C0]], %[[C0]] : (tensor<1x2xf64>, tensor<1x1xf64>, tensor<i64>, tensor<i64>) -> tensor<1x2xf64>
-// CHECK-NEXT: %[[REST:.+]] = impulse.slice %[[CONSTRAINT]] <start_indices = [0, 2], limit_indices = [1, 3], strides = [1, 1]> : (tensor<1x3xf64>) -> tensor<1x1xf64>
-// CHECK-NEXT: %[[SUB2:.+]] = impulse.dynamic_update_slice %[[SUB1]], %[[REST]], %[[C0]], %[[C1]] : (tensor<1x2xf64>, tensor<1x1xf64>, tensor<i64>, tensor<i64>) -> tensor<1x2xf64>
-// CHECK-NEXT: %{{.+}}:4 = call @inner.generate_0(%[[SUB2]], %[[RNG]], %[[MEAN]])
+// CHECK-LABEL: func.func @inner.generate(
+// CHECK-SAME: %[[CONSTRAINT:.+]]: tensor<1x2xf64>, %[[RNG:.+]]: tensor<2xui64>, %[[MEAN:.+]]: tensor<f64>)
+// CHECK: %[[Z_COLUMN:.+]] = impulse.slice %[[CONSTRAINT]] <start_indices = [0, 1], limit_indices = [1, 2], strides = [1, 1]> : (tensor<1x2xf64>) -> tensor<1x1xf64>
+// CHECK-NEXT: %[[Z:.+]] = impulse.reshape %[[Z_COLUMN]] : (tensor<1x1xf64>) -> tensor<f64>
+// CHECK-NEXT: %{{.+}} = call @logpdf(%[[Z]], %[[MEAN]])
+// CHECK: %[[Y_COLUMN:.+]] = impulse.slice %[[CONSTRAINT]] <start_indices = [0, 0], limit_indices = [1, 1], strides = [1, 1]> : (tensor<1x2xf64>) -> tensor<1x1xf64>
+// CHECK-NEXT: %[[Y:.+]] = impulse.reshape %[[Y_COLUMN]] : (tensor<1x1xf64>) -> tensor<f64>
+// CHECK-NEXT: %{{.+}} = call @logpdf(%[[Y]], %[[Z]])
