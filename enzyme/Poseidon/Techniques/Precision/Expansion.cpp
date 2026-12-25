@@ -565,6 +565,12 @@ void applyExpansion(unsigned n, ArrayRef<Instruction *> instsToChange,
   // another.
   while (!deferred.empty()) {
     DeferredPhiIn d = deferred.pop_back_val();
+    // A phi has one value per block, however many edges lead from it.
+    if (int i = d.phis.front()->getBasicBlockIndex(d.block); i >= 0) {
+      for (PHINode *phi : d.phis)
+        phi->addIncoming(phi->getIncomingValue(i), d.block);
+      continue;
+    }
     IRBuilder<> predB(d.block->getTerminator());
     ExpansionValue inExpansion =
         getOrSplitOperand(predB, d.incoming, n, expansionMap, deferred);
