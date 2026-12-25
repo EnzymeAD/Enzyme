@@ -60,7 +60,7 @@ namespace poseidon {
 // derivative requests Poseidon emits, whose metadata operands and parameters
 // the verifier accepts only until they are lowered. A call's result reads as
 // poison.
-static void eraseUnloweredCalls(Module &M) {
+static PreservedAnalyses eraseUnloweredCalls(Module &M) {
   SmallVector<Function *, 4> callees;
   for (Function &F : M)
     if (F.isDeclaration() && (F.getName().starts_with(kAutodiffRequest) ||
@@ -80,6 +80,7 @@ static void eraseUnloweredCalls(Module &M) {
     if (F->use_empty())
       F->eraseFromParent();
   }
+  return callees.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
 }
 
 PreservedAnalyses stopOnError(Session &S, Module &M, Error E) {
@@ -99,8 +100,10 @@ SessionAnalysis::Result SessionAnalysis::run(Module &M,
   } else {
     R.Owned = std::make_unique<Session>(*Opts, *PB);
     R.S = R.Owned.get();
-    if (Error E = validateOptions(*Opts))
-      stopOnError(*R.S, M, std::move(E));
+    if (Error E = validateOptions(*Opts)) {
+      diagnoseUserErrors(M.getContext(), std::move(E));
+      R.S->Stopped = true;
+    }
   }
   return R;
 }
@@ -160,7 +163,7 @@ public:
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
-      return PreservedAnalyses::all();
+      return eraseUnloweredCalls(M);
     const Options &O = S.Opts;
     Expected<bool> perCall = lowerAnnotatedSites(S, M);
     if (!perCall)
@@ -299,7 +302,7 @@ public:
 
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
-      return PreservedAnalyses::all();
+      return eraseUnloweredCalls(M);
     const Options &O = S.Opts;
     LocalAnalysisManagers AMs(
         S.PB, S,
@@ -408,7 +411,7 @@ public:
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
-      return PreservedAnalyses::all();
+      return eraseUnloweredCalls(M);
     const Options &O = S.Opts;
     bool changed = false;
     if (Target::of(M).isDevice()) {
@@ -492,7 +495,7 @@ public:
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
-      return PreservedAnalyses::all();
+      return eraseUnloweredCalls(M);
     const Options &O = S.Opts;
     for (Function &F : M)
       if (F.isDeclaration() && !F.use_empty() &&
@@ -577,7 +580,7 @@ public:
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     Session &S = sessionOf(M, MAM);
     if (S.Stopped)
-      return PreservedAnalyses::all();
+      return eraseUnloweredCalls(M);
     const Options &O = S.Opts;
     if (!hasSite(O, M))
       return O.Profiling.generatesProfile() &&
