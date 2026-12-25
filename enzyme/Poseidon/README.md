@@ -11,16 +11,17 @@ target has is listed under [How it works](#how-it-works).
 
 ## Build
 
-Poseidon is tested with LLVM 21 and newer, built with clang, and needs MPFR and
-GMP. Its algebraic rewrites run Herbie: `-DPOSEIDON_HERBIE_BINARY=<herbie>`
-names a prebuilt one, and `-DPOSEIDON_BUILD_HERBIE=ON` builds it from source,
-which takes Rust and Racket. A build without Herbie proposes no algebraic
-rewrites and says so in a remark (`-Rpass-missed=poseidon`); asking for them
-with `-poseidon-enable-algebraic` is then an error, unless the `-poseidon-cache`
-directory holds Herbie's answers from another build.
+Poseidon is tested with LLVM 21 and newer, built with clang, and needs CMake
+3.18, MPFR and GMP. Its algebraic rewrites run Herbie:
+`-DPOSEIDON_HERBIE_BINARY=<herbie>` names a prebuilt one, and
+`-DPOSEIDON_BUILD_HERBIE=ON` builds it from source, which takes Rust and Racket.
+A build without Herbie proposes no algebraic rewrites and says so in a remark
+(`-Rpass-missed=poseidon`); asking for them with `-poseidon-enable-algebraic` is
+then an error, unless the `-poseidon-cache` directory holds Herbie's answers
+from another build.
 
-The CUDA runtimes are built when CMake finds a CUDA compiler
-(`-DPOSEIDON_ENABLE_CUDA=On` requires one, `Off` builds none), for the GPUs of
+The CUDA runtimes are built when CMake, 3.24 or newer, finds nvcc
+(`-DPOSEIDON_ENABLE_CUDA=On` requires it, `Off` builds none), for the GPUs of
 the machine, or on a machine without one for sm_75, sm_80 and sm_90 and as PTX
 for newer ones (`-DCMAKE_CUDA_ARCHITECTURES` chooses others). The HIP runtimes are
 built when `-DPOSEIDON_ROCM_PATH=<rocm>` names a ROCm installation, for the

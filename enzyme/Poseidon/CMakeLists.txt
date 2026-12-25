@@ -5,6 +5,9 @@
 # tools/CMakeLists.txt the programs a user runs. Each installs what it builds;
 # the CMake package of both trees is configured here.
 
+if(CMAKE_VERSION VERSION_LESS 3.18)
+  message(FATAL_ERROR "ENZYME_POSEIDON needs CMake 3.18 or newer")
+endif()
 if(NOT ENZYME_ENABLE_PLUGINS)
   message(FATAL_ERROR "ENZYME_POSEIDON needs ENZYME_ENABLE_PLUGINS")
 endif()
@@ -114,12 +117,21 @@ endif()
 set(POSEIDON_TEST_GPU_ARCH sm_120 CACHE INTERNAL "")
 if(POSEIDON_HAS_CUDA)
   if(CMAKE_VERSION VERSION_LESS 3.24)
-    message(FATAL_ERROR "Poseidon's CUDA runtimes need CMake 3.24 or newer")
+    message(
+      FATAL_ERROR
+        "Poseidon's CUDA runtimes need CMake 3.24 or newer; "
+        "POSEIDON_ENABLE_CUDA=Off builds without them")
   endif()
   if(NOT DEFINED CACHE{CMAKE_CUDA_ARCHITECTURES})
     set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
   endif()
   enable_language(CUDA)
+  if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+    message(
+      FATAL_ERROR
+        "Poseidon's CUDA runtimes are compiled by nvcc, and CMAKE_CUDA_COMPILER is "
+        "${CMAKE_CUDA_COMPILER}; set it to nvcc, or POSEIDON_ENABLE_CUDA to Off")
+  endif()
   # nvcc resolves `native` at every compile, to a JIT-only architecture where
   # it sees no GPU; the GPUs CMake found here are used instead. A failed
   # detection can leave its message in place of the list, so the list's form
