@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 #include "DeviceProfiler.h"
 #include "ProfileFormat.h"
@@ -33,18 +34,6 @@
 using namespace poseidon;
 
 static const char *profileDir;
-static GPUProfileSlot *g_devSlots = nullptr;
-static size_t g_slotCount = 0;
-// Host-side handles on the device-allocated registry, read back at exit.
-static int g_maxFuncs = 0;
-static const char **g_devFuncReg = nullptr;
-static char *g_devFuncNames = nullptr;
-static uint32_t *g_devGridByFunc = nullptr;
-static uint32_t *g_devBlockByFunc = nullptr;
-static unsigned long long *g_devLaunchByFunc = nullptr;
-static char *g_devStaticByFunc = nullptr;
-static GPUTrafficSlot *g_devTraffic = nullptr;
-static int *g_devTrafficFunc = nullptr;
 
 // What every profiled device module's table holds, and the host shadows of
 // those tables: one per translation unit, registered by that unit's module
@@ -124,7 +113,9 @@ struct ProfileTables {
   char *header(int fi) {
     return statics + (size_t)fi * POSEIDON_PROFILE_STATIC_MAXLEN;
   }
-  GPUProfileSlot *slotsOf(int fi) { return slots + (size_t)fi * g_slotCount; }
+  GPUProfileSlot *slotsOf(int fi) {
+    return slots + (size_t)fi * g_table.slotCount;
+  }
   ArrayTraffic *traffic(int fi) {
     return launchTraffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
   }
@@ -132,22 +123,22 @@ struct ProfileTables {
 } // namespace
 
 static ProfileTables readBackTables() {
-  const size_t n = (size_t)g_maxFuncs;
+  const size_t n = (size_t)g_table.maxFuncs;
   ProfileTables t;
-  t.names = poseidonReadBack(g_devFuncNames, n * POSEIDON_FUNCNAME_MAXLEN);
-  t.slots = poseidonReadBack(g_devSlots, n * g_slotCount);
-  t.statics =
-      poseidonReadBack(g_devStaticByFunc, n * POSEIDON_PROFILE_STATIC_MAXLEN);
-  t.grid = poseidonReadBack(g_devGridByFunc, n * 3);
-  t.block = poseidonReadBack(g_devBlockByFunc, n * 3);
-  t.launches = poseidonReadBack(g_devLaunchByFunc, n);
+  t.names = poseidonReadBack(g_table.funcNames, n * POSEIDON_FUNCNAME_MAXLEN);
+  t.slots = poseidonReadBack(g_table.slots, n * g_table.slotCount);
+  t.statics = poseidonReadBack(g_table.staticByFunc,
+                               n * POSEIDON_PROFILE_STATIC_MAXLEN);
+  t.grid = poseidonReadBack(g_table.gridDimByFunc, n * 3);
+  t.block = poseidonReadBack(g_table.blockDimByFunc, n * 3);
+  t.launches = poseidonReadBack(g_table.launchCountByFunc, n);
   return t;
 }
 
 // Folds row `from` into row `to`: every field is a commutative reduction of
 // what the probes record.
 static void mergeRow(ProfileTables &t, int to, int from) {
-  for (size_t i = 0; i < g_slotCount; i++) {
+  for (size_t i = 0; i < g_table.slotCount; i++) {
     GPUProfileSlot &a = t.slotsOf(to)[i];
     const GPUProfileSlot &b = t.slotsOf(from)[i];
     a.minRes = std::max(a.minRes, b.minRes);
@@ -181,7 +172,7 @@ static void mergeRow(ProfileTables &t, int to, int from) {
 // ran it; its record is all of them, as with one device copy. Merged rows lose
 // their name.
 static void mergeModuleCopies(ProfileTables &t) {
-  for (int fi = 0; fi < g_maxFuncs; ++fi) {
+  for (int fi = 0; fi < g_table.maxFuncs; ++fi) {
     char *name = t.name(fi);
     int to = 0;
     while (strcmp(t.name(to), name))
@@ -226,7 +217,7 @@ static void writeRow(ProfileTables &t, int fi) {
     fprintf(out, "%s = %d %u %llu %llu %llu %llu\n", kProfileKeyTraffic, r,
             width, a.loads, a.stores, a.loadBytes, a.storeBytes);
   }
-  for (size_t i = 0; i < g_slotCount; i++) {
+  for (size_t i = 0; i < g_table.slotCount; i++) {
     const GPUProfileSlot &slot = t.slotsOf(fi)[i];
     if (slot.exec == 0)
       continue;
@@ -263,12 +254,12 @@ static void writeRow(ProfileTables &t, int fi) {
 static void writeDeviceProfiles() {
   poseidonProfileExitCheck();
   // A kappa run, or a program that profiled no kernel, has no tables.
-  if (!g_devSlots)
+  if (!g_table.slots)
     return;
   ProfileTables t = readBackTables();
   mergeModuleCopies(t);
   profileMkdirP(profileDir);
-  for (int fi = 0; fi < g_maxFuncs; ++fi) {
+  for (int fi = 0; fi < g_table.maxFuncs; ++fi) {
     const char *funcName = t.name(fi);
     if (funcName[0] == '\0')
       continue;
@@ -286,65 +277,35 @@ static void poseidonBindModule(const void *table) {
   POSEIDON_GPU_CHECK(gpuMemcpyToSymbol(table, &g_table, sizeof(g_table)));
 }
 
-// The function registry (pointer keys, names, per-function launch geometry)
-// and the slots the probes record into. Allocated up front (device code cannot
-// allocate) and zeroed, which is also the "unclaimed" state for every field.
-static void allocateTables(size_t nfuncs, size_t count) {
-  const size_t regBytes = nfuncs * sizeof(const char *);
-  const size_t nameBytes = nfuncs * POSEIDON_FUNCNAME_MAXLEN;
-  const size_t dimBytes = nfuncs * 3 * sizeof(uint32_t);
-  const size_t lcBytes = nfuncs * sizeof(unsigned long long);
-  const size_t stBytes = nfuncs * POSEIDON_PROFILE_STATIC_MAXLEN;
-  const size_t slotBytes = nfuncs * count * sizeof(GPUProfileSlot);
-  const size_t trafficBytes =
-      nfuncs * POSEIDON_MAX_TRAFFIC_RECORDS * sizeof(GPUTrafficSlot);
-  gpuError_t err = gpuSuccess;
-  auto alloc = [&](void **p, size_t b) {
-    gpuError_t e = gpuMalloc(p, b);
-    if (e != gpuSuccess && err == gpuSuccess)
-      err = e;
+// Allocates the tables of `functions` profiled functions of up to `slots`
+// probes each up front, as device code cannot allocate. Zero is the initial
+// state of every field: a free registry entry, and no value of a record (see
+// doubleToOrderedUint64Min).
+static void allocateTables(size_t functions, size_t slots) {
+  const auto allocate = [&](auto *&field, size_t n) {
+    void *p = nullptr;
+    const size_t bytes = n * sizeof(*field);
+    const gpuError_t e = gpuMalloc(&p, bytes);
+    if (e != gpuSuccess)
+      fatal("allocating %zu bytes for the profile tables of %zu profiled "
+            "functions of up to %zu probes each failed (%s).",
+            bytes, functions, slots, gpuGetErrorString(e));
+    POSEIDON_GPU_CHECK(gpuMemset(p, 0, bytes));
+    field = (std::remove_reference_t<decltype(field)>)p;
   };
-  alloc((void **)&g_devFuncReg, regBytes);
-  alloc((void **)&g_devFuncNames, nameBytes);
-  alloc((void **)&g_devGridByFunc, dimBytes);
-  alloc((void **)&g_devBlockByFunc, dimBytes);
-  alloc((void **)&g_devLaunchByFunc, lcBytes);
-  alloc((void **)&g_devStaticByFunc, stBytes);
-  alloc((void **)&g_devSlots, slotBytes);
-  alloc((void **)&g_devTraffic, trafficBytes);
-  alloc((void **)&g_devTrafficFunc, sizeof(int));
-  if (err != gpuSuccess)
-    fatal(
-        "allocating the profile tables of %zu profiled functions of up to %zu "
-        "probes each (%zu bytes) failed (%s).",
-        nfuncs, count,
-        regBytes + nameBytes + 2 * dimBytes + lcBytes + stBytes + slotBytes +
-            trafficBytes + sizeof(int),
-        gpuGetErrorString(err));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devFuncReg, 0, regBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devFuncNames, 0, nameBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devGridByFunc, 0, dimBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devBlockByFunc, 0, dimBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devLaunchByFunc, 0, lcBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devStaticByFunc, 0, stBytes));
-  // Zero is the initial state of every field (see doubleToOrderedUint64Min).
-  POSEIDON_GPU_CHECK(gpuMemset(g_devSlots, 0, slotBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devTraffic, 0, trafficBytes));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devTrafficFunc, 0, sizeof(int)));
-  launchTraffic = zeroed<ArrayTraffic>(nfuncs * POSEIDON_MAX_TRAFFIC_RECORDS);
-  g_maxFuncs = (int)nfuncs;
-  g_slotCount = count;
-  g_table.maxFuncs = (int)nfuncs;
-  g_table.funcReg = g_devFuncReg;
-  g_table.funcNames = g_devFuncNames;
-  g_table.gridDimByFunc = g_devGridByFunc;
-  g_table.blockDimByFunc = g_devBlockByFunc;
-  g_table.launchCountByFunc = g_devLaunchByFunc;
-  g_table.staticByFunc = g_devStaticByFunc;
-  g_table.slots = g_devSlots;
-  g_table.slotCount = count;
-  g_table.traffic = g_devTraffic;
-  g_table.trafficFunc = g_devTrafficFunc;
+  g_table.maxFuncs = (int)functions;
+  g_table.slotCount = slots;
+  allocate(g_table.funcReg, functions);
+  allocate(g_table.funcNames, functions * POSEIDON_FUNCNAME_MAXLEN);
+  allocate(g_table.gridDimByFunc, functions * 3);
+  allocate(g_table.blockDimByFunc, functions * 3);
+  allocate(g_table.launchCountByFunc, functions);
+  allocate(g_table.staticByFunc, functions * POSEIDON_PROFILE_STATIC_MAXLEN);
+  allocate(g_table.slots, functions * slots);
+  allocate(g_table.traffic, functions * POSEIDON_MAX_TRAFFIC_RECORDS);
+  allocate(g_table.trafficFunc, 1);
+  launchTraffic =
+      zeroed<ArrayTraffic>(functions * POSEIDON_MAX_TRAFFIC_RECORDS);
 }
 
 // What the registered device modules profile: the tables hold the sum of
@@ -365,8 +326,9 @@ extern "C" void POSEIDON_PROFILE_REGISTER_MODULE(const void *table,
   g_registeredSlots = std::max<size_t>(g_registeredSlots, slots);
   if (!g_deviceInitDone)
     return;
-  if (!g_table.metricOnly && (g_registeredFunctions > (size_t)g_maxFuncs ||
-                              g_registeredSlots > g_slotCount))
+  if (!g_table.metricOnly &&
+      (g_registeredFunctions > (size_t)g_table.maxFuncs ||
+       g_registeredSlots > g_table.slotCount))
     profileFail("a device module loaded after main started profiles %u "
                 "function(s) of up to %u probes, which the profile tables "
                 "sized for the modules registered before main do not hold. "
@@ -505,21 +467,21 @@ static void poseidonAllocRange(void *p, void *&base, size_t &size) {
 // Adds the extents the launch that just finished touched to its function's
 // traffic records, and clears them for the next launch.
 static void foldLaunchTraffic() {
-  if (!g_devTrafficFunc)
+  if (!g_table.trafficFunc)
     return;
   int fi1 = 0;
   POSEIDON_GPU_CHECK(
-      gpuMemcpy(&fi1, g_devTrafficFunc, sizeof(int), gpuMemcpyDeviceToHost));
+      gpuMemcpy(&fi1, g_table.trafficFunc, sizeof(int), gpuMemcpyDeviceToHost));
   if (!fi1)
     return;
   const int fi = fi1 - 1;
   GPUTrafficSlot *dev =
-      g_devTraffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
+      g_table.traffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
   GPUTrafficSlot launch[POSEIDON_MAX_TRAFFIC_RECORDS];
   POSEIDON_GPU_CHECK(
       gpuMemcpy(launch, dev, sizeof(launch), gpuMemcpyDeviceToHost));
   POSEIDON_GPU_CHECK(gpuMemset(dev, 0, sizeof(launch)));
-  POSEIDON_GPU_CHECK(gpuMemset(g_devTrafficFunc, 0, sizeof(int)));
+  POSEIDON_GPU_CHECK(gpuMemset(g_table.trafficFunc, 0, sizeof(int)));
   ArrayTraffic *total =
       launchTraffic + (size_t)fi * POSEIDON_MAX_TRAFFIC_RECORDS;
   for (int r = 0; r < POSEIDON_MAX_TRAFFIC_RECORDS; ++r) {
