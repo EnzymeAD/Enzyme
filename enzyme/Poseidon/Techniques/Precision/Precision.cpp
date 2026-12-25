@@ -98,7 +98,10 @@ static Value *changedLibmCall(IRBuilder<> &B, CallInst *CI,
       callArgs.push_back(arg);
   }
 
-  SmallVector<Type *, 4> funcArgTypes(callArgs.size(), funcType);
+  // powi's exponent stays an integer.
+  SmallVector<Type *, 4> funcArgTypes;
+  for (Value *arg : callArgs)
+    funcArgTypes.push_back(arg->getType());
   FunctionCallee newFuncCallee = CI->getModule()->getOrInsertFunction(
       newFuncName, FunctionType::get(funcType, funcArgTypes, false));
   Value *callResult =

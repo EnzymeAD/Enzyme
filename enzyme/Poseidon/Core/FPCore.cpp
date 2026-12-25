@@ -615,17 +615,17 @@ std::string fpcoreName(const Instruction &I) {
   case Instruction::Call: {
     const Function *Callee = cast<CallInst>(I).getCalledFunction();
     assert(Callee && "fpcoreName: Call without a function");
-    StringRef Name = Callee->getName();
-    if (Callee->isIntrinsic())
-      return StringSwitch<StringRef>(intrinsicBaseName(*Callee))
-          .Case("fmuladd", "fma")
-          .Case("maxnum", "fmax")
-          .Case("minnum", "fmin")
-          .Case("powi", "pow")
-          .Default(intrinsicBaseName(*Callee))
-          .str();
-    StringRef Fn = mathFunctionOf(Name);
-    return (Fn.empty() ? Name : Fn).str();
+    StringRef Name = Callee->isIntrinsic() ? intrinsicBaseName(*Callee)
+                                           : mathFunctionOf(Callee->getName());
+    if (Name.empty())
+      Name = Callee->getName();
+    return StringSwitch<StringRef>(Name)
+        .Case("fmuladd", "fma")
+        .Case("maxnum", "fmax")
+        .Case("minnum", "fmin")
+        .Case("powi", "pow")
+        .Default(Name)
+        .str();
   }
   default:
     llvm_unreachable("only an optimizable instruction has an FPCore operator");
