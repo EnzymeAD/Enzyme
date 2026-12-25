@@ -117,12 +117,29 @@ std::vector<std::string> outputProfilePaths(StringRef profilePath,
   return paths;
 }
 
+// Whether two records of an instruction can come from runs on the same input,
+// whose threads may add up in another order. `matters` is whether the site's
+// error depends on the instruction: the values of one it does not depend on can
+// be rounding errors, which no two runs share.
+static bool sameRun(const ProfileInfo &a, const ProfileInfo &b, bool matters) {
+  const double magnitude = std::max(std::fabs(a.minRes), std::fabs(a.maxRes));
+  auto near = [](double x, double y, double scale) {
+    return x == y || std::fabs(x - y) <= 1e-3 * scale;
+  };
+  return near(a.exec, b.exec, a.exec) &&
+         (!matters || (near(a.minRes, b.minRes, magnitude) &&
+                       near(a.maxRes, b.maxRes, magnitude)));
+}
+
 Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
                           bool seeded, StringRef canonicalHash,
                           const Function &F, bool print) {
   const StringRef functionName = F.getName();
   auto refusal = [&](const Twine &why) { return userError(F, why); };
   const bool second = recordsSecondMoments(profileMap);
+  double mostSens = 0.0;
+  for (const auto &kv : profileMap)
+    mostSens = std::max(mostSens, kv.second.sumSens);
   // The largest share each instruction has of an output's total.
   ProfileMap largest;
   unsigned merged = 0;
@@ -131,19 +148,17 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
     SiteProfileHeader header;
     if (Error E = parseProfileFile(path, F, out, header))
       return E;
+    if (Error E = requireCanonicalHash(header, canonicalHash, F))
+      return E;
+    if (!header.executed)
+      return refusal(Twine("the run that wrote output profile ") + path +
+                     " never executed " + functionName +
+                     "; repeat it with the input of the site's profile");
     double total = 0.0, sqTotal = 0.0;
     for (const auto &kv : out) {
       total += kv.second.sumSens;
       sqTotal += kv.second.sumSqSens;
     }
-    if (total == 0.0 && seeded)
-      continue;
-    if (!(total > 0.0) || !std::isfinite(total))
-      return refusal(Twine("output profile ") + path + " of " + functionName +
-                     " carries no sensitivity; re-run profile "
-                     "generation with that output seeded.");
-    if (Error E = requireCanonicalHash(header, canonicalHash, F))
-      return E;
     if (out.size() != profileMap.size())
       return refusal(Twine("output profile ") + path + " records " +
                      Twine(out.size()) + " instructions, the site's profile " +
@@ -154,13 +169,28 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> paths,
                      squaredSumsClause(!second) + "the site's profile " +
                      (second ? "does" : "does not") +
                      "; both must come from the same profiling binary");
-    ++merged;
-    for (const auto &kv : out) {
-      if (!profileMap.count(kv.first))
+    for (const auto &[slot, p] : out) {
+      auto at = profileMap.find(slot);
+      if (at == profileMap.end())
         return refusal(Twine("output profile ") + path + " names instruction " +
-                       Twine(kv.first) +
+                       Twine(slot) +
                        " that the site's profile does not; both must come "
                        "from the same profiling binary.");
+      if (!sameRun(at->second, p, at->second.sumSens >= 1e-3 * mostSens))
+        return refusal(Twine("output profile ") + path +
+                       " comes from a run that computed other values in " +
+                       functionName +
+                       " than the one of the site's profile; repeat the runs "
+                       "with one input");
+    }
+    if (total == 0.0 && seeded)
+      continue;
+    if (!(total > 0.0) || !std::isfinite(total))
+      return refusal(Twine("output profile ") + path + " of " + functionName +
+                     " carries no sensitivity; re-run profile "
+                     "generation with that output seeded.");
+    ++merged;
+    for (const auto &kv : out) {
       const ProfileInfo &p = kv.second;
       ProfileInfo &l = largest[kv.first];
       l.sumAbsGrad = std::max(l.sumAbsGrad, p.sumAbsGrad / total);

@@ -410,10 +410,13 @@ inline long long profileEnvInteger(const char *name, long long dflt) {
 // One plus the number of the output of each site this run seeds alone; 0 for a
 // run that seeds them all.
 inline int profileSeededOutput() {
-  const long long output = profileEnvInteger("POSEIDON_PROFILE_OUTPUT", -1);
-  if (output < -1 || output >= INT_MAX)
-    profileBadEnv("POSEIDON_PROFILE_OUTPUT", getenv("POSEIDON_PROFILE_OUTPUT"),
-                  "the number of an output");
+  const char *name = "POSEIDON_PROFILE_OUTPUT";
+  const char *given = getenv(name);
+  if (!given || !*given)
+    return 0;
+  const long long output = profileEnvInteger(name, 0);
+  if (output < 0 || output >= INT_MAX)
+    profileBadEnv(name, given, "the number of an output");
   return (int)output + 1;
 }
 

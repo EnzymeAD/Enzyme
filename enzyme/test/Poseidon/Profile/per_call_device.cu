@@ -58,7 +58,8 @@
 // a run that seeds it (SEEDS); the address of an empty
 // functor, poison when lowered, is passed as a constant (FUNCTOR).
 // Each scalar an output holds gets a seed of its own type, and no two the same,
-// so that no sum of the outputs cancels a value (TYPES).
+// so that no sum of the outputs cancels a value; two outputs under one shadow
+// are announced as one (TYPES).
 
 #define DEVICE __attribute__((device))
 #define GLOBAL __attribute__((global))
@@ -98,6 +99,8 @@ DEVICE void fill(const double *u, mixed *m) {
 // TYPES-DAG: @[[LOCAL:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [8 x i8], double, double, float, [4 x i8] }> <{ [8 x i8] zeroinitializer, double {{[^,]+}}, double {{[^,]+}}, float {{[^,]+}}, [4 x i8] zeroinitializer }>, align 8
 // TYPES-DAG: @[[COPY:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [8 x i8], double, double, float, [4 x i8] }>
 // TYPES-DAG: @[[REGION:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [16 x i8], double, float }> <{ [16 x i8] zeroinitializer, double {{[^,]+}}, float {{[^,]+}} }>, align 8
+// TYPES-DAG: @poseidon.static.{{.*}}flux{{.*}}k_flux{{.*}}\0AOutputs = 2\0A
+// TYPES-DAG: @poseidon.static.{{.*}}flux{{.*}}k_shared{{.*}}\0ACanonicalHash = {{[0-9a-f]+}}\0A\00"
 
 // TYPES-LABEL: define {{.*}} @_Z6k_fluxPKdPd(
 // TYPES: store i64 [[#LEFT:]], ptr
@@ -108,6 +111,13 @@ GLOBAL void k_flux(const double *u, double *r) {
   __poseidon_optimize<void>((void *)flux, &a, &left, &right);
   r[0] = left;
   r[1] = right;
+}
+
+GLOBAL void k_shared(const double *u, double *r) {
+  double a = u[THREAD_X], sides[2];
+  __poseidon_optimize<void>((void *)flux, &a, &sides[0], &sides[1]);
+  r[0] = sides[0];
+  r[1] = sides[1];
 }
 
 // TYPES-LABEL: define {{.*}} @_Z7k_localPKdP5mixed(
@@ -1131,11 +1141,10 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 
 // SEED-DAG: [poseidon] both(double const*, double*, double*) at call 0 in k(double*, int): 3 shadow object(s), output(s) 2, not read after the call: 1
 // SEED-DAG: [poseidon] step(double*, double*) at call 1 in k(double*, int): 2 shadow object(s), output(s) 0 1
-// The seeds of t, s and y, and no other; those of step, which has two outputs,
-// only in a run that seeds the output.
+// The seeds of t, s and y, and no other, each in a run that seeds the output:
+// both functions write two.
 // SEED-IR-LABEL: define {{.*}} @_Z1kPdi(
-// SEED-IR: store i64 {{-?[1-9][0-9]*}}
-// SEED-IR-COUNT-2: select i1 %{{[0-9]+}}, i64 0, i64 {{-?[1-9][0-9]*}}
+// SEED-IR-COUNT-3: select i1 %{{[0-9]+}}, i64 0, i64 {{-?[1-9][0-9]*}}
 // SEED-IR-NOT: i64 {{-?[1-9][0-9]*}}, ptr
 // SEED-IR: {{^}}}
 // SEED-SHADOW-LABEL: define {{.*}} @_Z1kPdi(
@@ -1152,7 +1161,10 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // SEED-SHADOW: %[[DY:[0-9]+]] = alloca double, align {{[0-9]+}}
 // SEED-BOTH: call void @llvm.memset.p0.i64(ptr {{.*}}%[[DIN]], i8 0, i64 16, i1 false)
 // SEED-BOTH-NEXT: store i64 0, ptr %[[DP]],
-// SEED-BOTH-NEXT: store i64 {{-?[1-9][0-9]*}}, ptr %[[DT]],
+// SEED-BOTH-NEXT: %[[S:[0-9]+]] = tail call i32 @__poseidon_device_seeds_output(i32 1)
+// SEED-BOTH-NEXT: %[[U:[0-9]+]] = icmp eq i32 %[[S]], 0
+// SEED-BOTH-NEXT: %[[V:[0-9]+]] = select i1 %[[U]], i64 0, i64 {{-?[1-9][0-9]*}}
+// SEED-BOTH-NEXT: store i64 %[[V]], ptr %[[DT]],
 // SEED-BOTH-NEXT: call {{.*}} @diffe{{.*}}_Z4bothPKdPdS1_.poseidon._Z1kPdi.0(ptr %[[IN]], ptr %[[DIN]], ptr %[[P]], ptr %[[DP]], ptr %[[T]], ptr %[[DT]])
 // SEED-BOTH: %[[TV:[0-9]+]] = load double, ptr %[[T]],
 // SEED-BOTH: fmul {{.*}}double %[[TV]], 3.000000e+00
