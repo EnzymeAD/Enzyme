@@ -1,0 +1,53 @@
+//===- FormatMap.h - formats of the values between changed operations -----===//
+//
+// Part of the Enzyme Project, under the Apache License v2.0 with LLVM
+// Exceptions. See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef POSEIDON_TECHNIQUES_PRECISION_FORMAT_MAP_H
+#define POSEIDON_TECHNIQUES_PRECISION_FORMAT_MAP_H
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/Instructions.h"
+
+namespace llvm {
+class Function;
+class PassBuilder;
+} // namespace llvm
+
+namespace poseidon {
+
+/// The local arrays of a function, joined where a pointer can be into either,
+/// that hold only FP64 values in slots of eight bytes.
+struct LocalArrays {
+  struct Accessed {
+    llvm::SmallVector<llvm::LoadInst *, 4> Loads;
+    llvm::SmallVector<llvm::StoreInst *, 4> Stores;
+  };
+  /// By the first alloca of each array.
+  llvm::MapVector<llvm::Instruction *, Accessed> Accesses;
+  /// The array each load and store of `Accesses` accesses.
+  llvm::DenseMap<const llvm::Value *, llvm::Instruction *> ArrayOf;
+
+  explicit LocalArrays(llvm::Function &F);
+};
+
+/// Gives the FP64 PHIs, selects and comparisons of `F` the format of the
+/// operations around them, once precision changes have converted those:
+///   - a PHI or select is FP32 where every value it takes is an FP32 value, or
+///     where every reader converts it to FP32; neither changes a result;
+///   - a comparison is FP32 where every operand is an FP32 value or has no
+///     other reader than conversions to FP32, so that it compares the values
+///     the operations it guards compute with. For a comparison with zero one
+///     such reader is enough: a value FP64 tells from zero can round to zero in
+///     FP32, and a division it guards would then divide by zero.
+/// Then converts a value to FP32 once for the arms of a branch that each
+/// convert it. True when `F` changed.
+bool settleFormats(llvm::Function &F, llvm::PassBuilder &PB);
+
+} // namespace poseidon
+#endif // POSEIDON_TECHNIQUES_PRECISION_FORMAT_MAP_H

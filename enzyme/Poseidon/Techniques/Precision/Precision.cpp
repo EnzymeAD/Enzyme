@@ -19,6 +19,7 @@
 #include "Core/Session.h"
 #include "Expansion.h"
 #include "ExpansionModel.h"
+#include "FormatMap.h"
 #include "Model/CostModel.h"
 #include "Model/Evaluators.h"
 #include "Model/Sampling.h"
@@ -2032,7 +2033,7 @@ public:
     narrowSharedStaging(S, F, At.siteFunction());
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
-    demoteFPCastPHIs(F);
+    settleFormats(F, S.PB);
   }
 };
 
