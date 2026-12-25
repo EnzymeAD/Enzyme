@@ -427,6 +427,11 @@ static void splitSubgraphAtBottleneck(const Subgraph &currentSubgraph,
   if (currentSubgraph.outputs.contains(bottleneck)) {
     remainingSubgraph.outputs.remove(bottleneck);
   }
+  // The split-off part reads these, so the error of rewriting them counts.
+  for (Value *input : newSubgraph.inputs)
+    if (auto *I = dyn_cast<Instruction>(input);
+        I && remainingSubgraph.operations.contains(I))
+      remainingSubgraph.outputs.insert(I);
 
   remainingSubgraph.inputs = inputsOf(remainingSubgraph.operations);
   assert(remainingSubgraph.inputs.contains(bottleneck) &&

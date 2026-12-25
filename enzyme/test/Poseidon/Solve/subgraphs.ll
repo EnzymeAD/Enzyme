@@ -66,6 +66,17 @@
 ; SHARED-NEXT: [[R:%.+]] = fadd double [[Q]], 1.000000e+00
 ; SHARED-NEXT: ret double [[R]]
 
+; An FP32 %p feeds the split call as well, so its error counts there too: at
+; this target the site stays as it is. Profile: host profiler, 64 calls with x
+; and y in [8, 9).
+; RUN: %opt %t/shared_error.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/Inputs/shared_operation_error -poseidon-enable-algebraic=false -poseidon-tau=1e-8 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/shared_error -poseidon-print -poseidon-subgraph-split-calls=exp -S 2>&1 | FileCheck --check-prefix=SHAREDERR %s
+
+; SHAREDERR: [poseidon] After splitting, have 2 subgraphs in preprocess_tester
+; SHAREDERR: [poseidon] preprocess_tester: tau=1.000000e-08 {{.*}}selected cost=0.000000e+00
+; SHAREDERR-LABEL: define double @preprocess_tester(
+; SHAREDERR-NOT: float
+; SHAREDERR: ret double
+
 ; A subgraph of constants alone has no input to sample and is dropped, and a
 ; split call no operation of its subgraph reads stays where it is. Profile:
 ; host profiler, x and y as above.
@@ -194,6 +205,25 @@ entry:
 }
 
 declare double @llvm.sqrt.f64(double)
+declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- shared_error.ll
+define double @tester(double %x, double %y) #0 {
+entry:
+  %p = fmul double %x, %y
+  %e = call double @exp(double %p)
+  %r = fmul double %p, %e
+  ret double %r
+}
+
+define double @site(double %x, double %y) #0 {
+entry:
+  %0 = tail call double (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, double %x, double %y)
+  ret double %0
+}
+
+declare double @exp(double)
 declare double @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
 
