@@ -34,6 +34,7 @@
 
 #include "llvm/Support/ErrorHandling.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace poseidon {
@@ -80,7 +81,8 @@ inline double momentError(double goldVal, double result, ErrorMoment m) {
 /// The relative error the accuracy cost `accCost` stands for against the
 /// scale `accScale` it is read against, both in moment `m`.
 inline double relativeError(double accCost, double accScale, ErrorMoment m) {
-  const double r = accCost / accScale;
+  // Costs that cancel to zero can round to just below it.
+  const double r = std::max(accCost, 0.0) / accScale;
   return m == ErrorMoment::First ? r : std::sqrt(r);
 }
 
