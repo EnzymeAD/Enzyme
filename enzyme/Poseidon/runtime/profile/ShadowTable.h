@@ -28,24 +28,6 @@
 
 namespace poseidon {
 
-// The adjoint seed of element `i` of an output allocation: a sign and a
-// magnitude in [0.5, 1.5) hashed from `i`. A value's profiled gradient is that
-// of the seeded combination of the outputs, and a seed of ones asks for the
-// derivative of their sum, which is zero for a value whose outputs sum to a
-// constant: a flux added to one element and subtracted from another, or
-// anything a derivative of a partition-of-unity basis distributes. No fixed
-// combination cancels this seed, it is the same in every run, and its
-// magnitude averages to one. splitmix64's finalizer: the sign is the low bit,
-// the magnitude the top 53.
-inline double outputSeed(uint64_t i) {
-  uint64_t h = i + 0x9e3779b97f4a7c15ULL;
-  h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
-  h ^= h >> 31;
-  double mag = 0.5 + (double)(h >> 11) * 0x1.0p-53;
-  return (h & 1) ? -mag : mag;
-}
-
 // The adjoint is a property of the object, a heap allocation, global or stack
 // object: every site and call that passes a pointer into it must see the same
 // shadow at the same offset. A shadow lives as long as its object. It starts

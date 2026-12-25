@@ -38,9 +38,12 @@
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefixes=SEED-SHADOW,SEED-STEP %s < %t/seeds.ll %}
 // RUN: %if nvptx-device-profiler %{ %{nvptx} -O1 %{gen} -DFUNCTOR -mllvm -poseidon-print -mllvm -poseidon-cache=%t/functor %s -o %t/functor.ll 2>&1 | FileCheck --check-prefix=FUNCTOR %s %}
 // RUN: %if nvptx-device-profiler %{ FileCheck --check-prefix=FUNCTOR-IR %s < %t/functor.ll %}
+// RUN: %if nvptx-device-profiler %{ %{nvptx} %{gen} -DTYPES -mllvm -poseidon-cache=%t/types %s -o - | FileCheck --check-prefix=TYPES %s %}
+// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="&e" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
+// RUN: %if nvptx-device-profiler %{ not %{nvptx} %{gen} -DTYPES -DUNTYPED="r" -mllvm -poseidon-cache=%t/untyped %s -o /dev/null 2>&1 | FileCheck --check-prefix=UNTYPED %s %}
 
 // A pointer into an object of unknown extent gets a local shadow (private on
-// AMDGPU) over the constant range the call reaches, zero with 1.0 where it
+// AMDGPU) over the constant range the call reaches, zero and seeded where it
 // writes; pointers at a constant distance share one; the run stops where such
 // memory overlaps a written argument. A pointer indexed by a value or passed
 // where the pass cannot follow makes the call no site, an error naming it.
@@ -53,6 +56,8 @@
 // On NVPTX, an object the call writes is seeded only if something after the
 // call (or the call again) may read it (SEEDS); the address of an empty
 // functor, poison when lowered, is passed as a constant (FUNCTOR).
+// Each scalar an output holds gets a seed of its own type, and no two the same,
+// so that no sum of the outputs cancels a value (TYPES).
 
 #define DEVICE __attribute__((device))
 #define GLOBAL __attribute__((global))
@@ -69,7 +74,76 @@ template <typename R, typename... T> DEVICE R __poseidon_optimize(void *, T...);
 #define GRID_CONSTANT
 #endif
 
-#ifdef SEEDS
+#ifdef TYPES
+// What one output gains the other loses.
+DEVICE void flux(const double *u, double *left, double *right) {
+  double f = u[0] * u[0] + 0.3;
+  *left = -f;
+  *right = f;
+}
+
+struct mixed {
+  int n;
+  double d[2];
+  float f;
+};
+DEVICE void fill(const double *u, mixed *m) {
+  double f = u[0] * u[0] + 0.3;
+  m->n = 3;
+  m->d[1] = f;
+  m->f = f;
+}
+
+// TYPES-DAG: @[[LOCAL:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [8 x i8], double, double, float, [4 x i8] }> <{ [8 x i8] zeroinitializer, double {{[^,]+}}, double {{[^,]+}}, float {{[^,]+}}, [4 x i8] zeroinitializer }>, align 8
+// TYPES-DAG: @[[REGION:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [16 x i8], double, float }> <{ [16 x i8] zeroinitializer, double {{[^,]+}}, float {{[^,]+}} }>, align 8
+
+// TYPES-LABEL: define {{.*}} @_Z6k_fluxPKdPd(
+// TYPES: store i64 [[#LEFT:]], ptr
+// TYPES-NOT: store i64 [[#LEFT]], ptr
+// TYPES: call {{.*}} @diffe{{.*}}flux
+GLOBAL void k_flux(const double *u, double *r) {
+  double a = u[THREAD_X], left, right;
+  __poseidon_optimize<void>((void *)flux, &a, &left, &right);
+  r[0] = left;
+  r[1] = right;
+}
+
+// TYPES-LABEL: define {{.*}} @_Z7k_localPKdP5mixed(
+// TYPES: call void @llvm.memcpy{{.*}} @[[LOCAL]], i64 32,
+GLOBAL void k_local(const double *u, mixed *r) {
+  double a = u[THREAD_X];
+  mixed m;
+  __poseidon_optimize<void>((void *)fill, &a, &m);
+  r[THREAD_X] = m;
+}
+
+// TYPES-LABEL: define {{.*}} @_Z8k_regionPKdP5mixed(
+// TYPES: call void @llvm.memcpy{{.*}} @[[REGION]], i64 28,
+GLOBAL void k_region(const double *u, mixed *r) {
+  __poseidon_optimize<void>((void *)fill, u + THREAD_X, r + THREAD_X);
+}
+
+#ifdef UNTYPED
+union either {
+  double d;
+  float f;
+};
+DEVICE void choose(const double *u, either *e) {
+  double f = u[0] * u[0] + 0.3;
+  if (f > 1.0)
+    e->d = f;
+  else
+    e->f = f;
+}
+// UNTYPED: per_call_device.cu:[[@LINE+1]]:13: error: Poseidon: choose(double const*, either*) at call 0 in k_untyped(double const*, either*) cannot be a Poseidon site: it writes floating-point values of different types into the same memory through argument 2,
+GLOBAL void k_untyped(const double *u, either *r) {
+  double a = u[THREAD_X];
+  either e;
+  __poseidon_optimize<void>((void *)choose, &a, UNTYPED);
+  r[1] = e;
+}
+#endif
+#elif defined(SEEDS)
 __attribute__((device)) void both(const double *x, double *p, double *t) {
   p[0] = x[0] * x[0];
   t[0] = 2.0 * x[0] * x[1];
@@ -362,9 +436,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX-DAG: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}}, ptr [[YARG]], i64 %[[I2:[0-9]+]]
 // IR-NVPTX-DAG: %[[X:[0-9]+]] = getelementptr inbounds{{.*}}, ptr [[XARG]], i64 %[[I2]]
 // IR-NVPTX-DAG: call void @llvm.memset.p0.i64(ptr {{.*}}%[[XS]], i8 0, i64 16, i1 false)
-// IR-NVPTX-DAG: store double 1.000000e+00, ptr %[[YS]], align 8
-// IR-NVPTX-DAG: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[YS]], i64 8
-// IR-NVPTX-DAG: store double 1.000000e+00, ptr %[[YS1]], align 8
+// IR-NVPTX-DAG: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[YS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-NVPTX-NOT: store
 // IR-NVPTX: %[[XA:[0-9]+]] = ptrtoint ptr %[[X]] to i64
 // IR-NVPTX-NEXT: %[[XE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[XA]], 16
@@ -381,12 +453,10 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX-NEXT: call {{.*}} @diffe{{.*}}_Z2qfPKdPd.poseidon._Z7k_inoutPKdPdi.0(ptr %[[X]], ptr %[[XS]], ptr %[[Y]], ptr %[[YS]])
 // IR-NVPTX-NOT: store
 // IR-NVPTX: ret void
-// The only stores in the kernel are the two seeds.
+// The kernel stores nothing but its shadows.
 // BODY-NVPTX-LABEL: define {{.*}} @_Z7k_inoutPKdPdi(
 // BODY-NVPTX-NOT: store
-// BODY-NVPTX: store double 1.000000e+00, ptr %[[YS:[0-9]+]], align 8
-// BODY-NVPTX-NEXT: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[YS]], i64 8
-// BODY-NVPTX-NEXT: store double 1.000000e+00, ptr %[[YS1]], align 8
+// BODY-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}, ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // BODY-NVPTX-NOT: store
 // BODY-NVPTX: {{^}}}
 
@@ -400,9 +470,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX: store double %{{[0-9]+}}, ptr %[[A]],
 // IR-NVPTX: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}}, ptr [[YARG]], i64 %[[I2]]
 // IR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[AS]], i8 0, i64 16, i1 false)
-// IR-NVPTX: store double 1.000000e+00, ptr %[[YS]],
-// IR-NVPTX: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[YS]], i64 8
-// IR-NVPTX: store double 1.000000e+00, ptr %[[YS1]],
+// IR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[YS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-NVPTX: %[[AA:[0-9]+]] = ptrtoint ptr %[[A]] to i64
 // IR-NVPTX-NEXT: %[[AE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[AA]], 16
 // IR-NVPTX-NEXT: %[[YA:[0-9]+]] = ptrtoint ptr %[[Y]] to i64
@@ -425,11 +493,8 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX-NOT: __poseidon_device_overlapping_arguments
 // IR-NVPTX: %[[XI:[0-9]+]] = getelementptr inbounds{{.*}}, ptr [[XARG]], i64 %{{[0-9]+}}
 // IR-NVPTX: %[[XJ:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XI]], i64 8
-// IR-NVPTX: store i64 0, ptr %[[S]],
+// IR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[S]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 24, i1 false)
 // IR-NVPTX: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[S]], i64 8
-// IR-NVPTX: store double 1.000000e+00, ptr %[[Y]],
-// IR-NVPTX: %[[Y1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[S]], i64 16
-// IR-NVPTX: store double 1.000000e+00, ptr %[[Y1]],
 // IR-NVPTX-NOT: __poseidon_device_overlapping_arguments
 // IR-NVPTX: call {{.*}} @diffe{{.*}}_Z2qfPKdPd.poseidon._Z9k_inplacePdi.0(ptr %[[XI]], ptr %[[S]], ptr {{(nonnull )?}}%[[XJ]], ptr %[[Y]])
 // IR-NVPTX-NOT: __poseidon_device_overlapping_arguments
@@ -447,9 +512,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX: %[[B:[0-9]+]] = alloca [2 x double], align {{[0-9]+}}
 // IR-NVPTX: %[[C:[0-9]+]] = icmp {{(samesign )?}}sgt i32 [[N]], 0
 // IR-NVPTX-NEXT: %[[IN:[0-9]+]] = select i1 %[[C]], ptr %[[A]], ptr %[[B]]
-// IR-NVPTX: store double 1.000000e+00, ptr %[[AS]],
-// IR-NVPTX: %[[AS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[AS]], i64 8
-// IR-NVPTX: store double 1.000000e+00, ptr %[[AS1]],
+// IR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[AS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[INS]], i8 0, i64 16, i1 false)
 // IR-NVPTX: %[[AA:[0-9]+]] = ptrtoint ptr %[[A]] to i64
 // IR-NVPTX-NEXT: %[[AE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[AA]], 16
@@ -479,7 +542,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX: %[[AV:[0-9]+]] = load double, ptr %[[UI]],
 // IR-NVPTX: store double %[[AV]], ptr %[[A]],
 // IR-NVPTX: store i64 0, ptr %[[DA]],
-// IR-NVPTX: store double 1.000000e+00, ptr %[[DB]],
+// IR-NVPTX: store i64 {{-?[1-9][0-9]*}}, ptr %[[DB]],
 // IR-NVPTX: store i64 0, ptr %[[FS]],
 // IR-NVPTX-NOT: store {{.*}}, ptr [[REF]]
 // IR-NVPTX: %[[BA:[0-9]+]] = ptrtoint ptr %[[B]] to i64
@@ -515,7 +578,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-NVPTX: %[[PP:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[X4]], i64 16
 // IR-NVPTX: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}}, ptr [[YARG]], i64 %{{[0-9]+}}
 // IR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[PS]], i8 0, i64 32, i1 false)
-// IR-NVPTX: store double 1.000000e+00, ptr %[[YS]],
+// IR-NVPTX: store i64 {{-?[1-9][0-9]*}}, ptr %[[YS]],
 // IR-NVPTX: %[[PA:[0-9]+]] = ptrtoint ptr %[[PP]] to i64
 // IR-NVPTX-NEXT: %[[PLO:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[PA]], -8
 // IR-NVPTX-NEXT: %[[PHI:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[PA]], 16
@@ -548,9 +611,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU-DAG: %[[XG:[0-9]+]] = addrspacecast ptr addrspace(1) %[[XARG]] to ptr
 // IR-AMDGPU-DAG: %[[X:[0-9]+]] = getelementptr inbounds{{.*}}, ptr %[[XG]], i64 %[[I2]]
 // IR-AMDGPU-DAG: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[XS]], i8 0, i64 16, i1 false)
-// IR-AMDGPU-DAG: store double 1.000000e+00, ptr addrspace(5) %[[YS]], align 8
-// IR-AMDGPU-DAG: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[YS]], i32 8
-// IR-AMDGPU-DAG: store double 1.000000e+00, ptr addrspace(5) %[[YS1]], align 8
+// IR-AMDGPU-DAG: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[YS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-AMDGPU-NOT: store
 // IR-AMDGPU: %[[XA:[0-9]+]] = ptrtoint ptr %[[X]] to i64
 // IR-AMDGPU-NEXT: %[[XE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[XA]], 16
@@ -571,9 +632,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: ret void
 // BODY-AMDGPU-LABEL: define {{.*}}amdgpu_kernel void @_Z7k_inoutPKdPdi(
 // BODY-AMDGPU-NOT: store
-// BODY-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[YS:[0-9]+]], align 8
-// BODY-AMDGPU-NEXT: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[YS]], i32 8
-// BODY-AMDGPU-NEXT: store double 1.000000e+00, ptr addrspace(5) %[[YS1]], align 8
+// BODY-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}, ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // BODY-AMDGPU-NOT: store
 // BODY-AMDGPU: {{^}}}
 // IR-AMDGPU-LABEL: define {{.*}}amdgpu_kernel void @_Z5k_outPKdPdi(
@@ -587,9 +646,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: store double %{{[0-9]+}}, ptr addrspace(5) %[[A]],
 // IR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}}, ptr %[[YG]], i64 %[[I2]]
 // IR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[AS]], i8 0, i64 16, i1 false)
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[YS]],
-// IR-AMDGPU: %[[YS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[YS]], i32 8
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[YS1]],
+// IR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[YS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-AMDGPU: %[[AA:[0-9]+]] = ptrtoint ptr %[[AG]] to i64
 // IR-AMDGPU-NEXT: %[[AE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[AA]], 16
 // IR-AMDGPU-NEXT: %[[YA:[0-9]+]] = ptrtoint ptr %[[Y]] to i64
@@ -615,12 +672,9 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: %[[XJ:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XI1G]], i64 8
 // IR-AMDGPU: %[[XG:[0-9]+]] = addrspacecast ptr addrspace(1) %[[XARG]] to ptr
 // IR-AMDGPU: %[[XI:[0-9]+]] = getelementptr inbounds{{.*}}, ptr %[[XG]], i64 %[[I2]]
-// IR-AMDGPU: store i64 0, ptr addrspace(5) %[[S]],
-// IR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[S]], i32 8
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[Y]],
-// IR-AMDGPU: %[[Y1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[S]], i32 16
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[Y1]],
+// IR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[S]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 24, i1 false)
 // IR-AMDGPU: %[[SG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[S]] to ptr
+// IR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[S]], i32 8
 // IR-AMDGPU: %[[YG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[Y]] to ptr
 // IR-AMDGPU-NOT: __poseidon_device_overlapping_arguments
 // IR-AMDGPU: call {{.*}} @diffe{{.*}}_Z2qfPKdPd.poseidon._Z9k_inplacePdi.0(ptr %[[XI]], ptr %[[SG]], ptr {{(nonnull )?}}%[[XJ]], ptr %[[YG]])
@@ -639,9 +693,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: %[[BG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[B]] to ptr
 // IR-AMDGPU: %[[C:[0-9]+]] = icmp {{(samesign )?}}sgt i32 [[N]], 0
 // IR-AMDGPU-NEXT: %[[IN:[0-9]+]] = select i1 %[[C]], ptr %[[AG]], ptr %[[BG]]
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[AS]],
-// IR-AMDGPU: %[[AS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[AS]], i32 8
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[AS1]],
+// IR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[AS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // IR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[INS]], i8 0, i64 16, i1 false)
 // IR-AMDGPU: %[[AA:[0-9]+]] = ptrtoint ptr %[[AG]] to i64
 // IR-AMDGPU-NEXT: %[[AE:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[AA]], 16
@@ -672,7 +724,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: %[[AV:[0-9]+]] = load double, ptr %[[UI]],
 // IR-AMDGPU: store double %[[AV]], ptr addrspace(5) %[[A]],
 // IR-AMDGPU: store i64 0, ptr addrspace(5) %[[DA]],
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB]],
+// IR-AMDGPU: store i64 {{-?[1-9][0-9]*}}, ptr addrspace(5) %[[DB]],
 // IR-AMDGPU: store i64 0, ptr addrspace(5) %[[FS]],
 // IR-AMDGPU-NOT: store {{.*}}, ptr [[REF]]
 // IR-AMDGPU: %[[BA:[0-9]+]] = ptrtoint ptr %[[BG]] to i64
@@ -712,7 +764,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // IR-AMDGPU: %[[PP:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[X4G]], i64 16
 // IR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}}, ptr %[[YG]], i64
 // IR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[PS]], i8 0, i64 32, i1 false)
-// IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[YS]],
+// IR-AMDGPU: store i64 {{-?[1-9][0-9]*}}, ptr addrspace(5) %[[YS]],
 // IR-AMDGPU: %[[PA:[0-9]+]] = ptrtoint ptr %[[PP]] to i64
 // IR-AMDGPU-NEXT: %[[PLO:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[PA]], -8
 // IR-AMDGPU-NEXT: %[[PHI:[0-9]+]] = add {{(nuw )?(nsw )?}}i64 %[[PA]], 16
@@ -750,7 +802,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-NVPTX-NOT: store {{.*}}, ptr [[CLOSURE]],
 // VAL-IR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[CS]], i8 0, i64 16, i1 false)
 // VAL-IR-NVPTX: store i64 0, ptr %[[DA]],
-// VAL-IR-NVPTX: store double 1.000000e+00, ptr %[[DB]],
+// VAL-IR-NVPTX: store i64 {{-?[1-9][0-9]*}}, ptr %[[DB]],
 // VAL-IR-NVPTX-NOT: store {{.*}}, ptr [[CLOSURE]],
 // VAL-IR-NVPTX: call {{.*}} @diffe{{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z9call_siteI5qfuncEvRKT_PKdPd.0(ptr {{(nonnull )?}}[[CLOSURE]], ptr %[[CS]], ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
 // VAL-IR-NVPTX: %[[BV:[0-9]+]] = load double, ptr %[[B]],
@@ -778,7 +830,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-NVPTX: %[[QF:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr [[DATA]], i64 8
 // VAL-IR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[DS]], i8 0, i64 16, i1 false)
 // VAL-IR-NVPTX: store i64 0, ptr %[[DA]],
-// VAL-IR-NVPTX: store double 1.000000e+00, ptr %[[DB]],
+// VAL-IR-NVPTX: store i64 {{-?[1-9][0-9]*}}, ptr %[[DB]],
 // VAL-IR-NVPTX: %[[QFS:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[DS]], i64 8
 // VAL-IR-NVPTX-NOT: store {{.*}}, ptr [[DATA]],
 // VAL-IR-NVPTX: call {{.*}} @diffe{{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z6k_data6data_ti.0(ptr {{(nonnull )?}}%[[QF]], ptr %[[QFS]], ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
@@ -797,9 +849,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-NVPTX-SAME: ptr {{.*}}byval(%struct.state) {{.*}}[[STATE:%[0-9]+]])
 // VAL-IR-NVPTX: %[[SS:[0-9]+]] = alloca %struct.state
 // VAL-IR-NVPTX-NOT: store
-// VAL-IR-NVPTX: store double 1.000000e+00, ptr %[[SS]],
-// VAL-IR-NVPTX: %[[SS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[SS]], i64 8
-// VAL-IR-NVPTX: store double 1.000000e+00, ptr %[[SS1]],
+// VAL-IR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[SS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // VAL-IR-NVPTX-NOT: store
 // VAL-IR-NVPTX: call {{.*}} @diffe{{.*}}_Z7advanceP5state.poseidon._Z3run5state.0(ptr {{(nonnull )?}}[[STATE]], ptr %[[SS]])
 // VAL-IR-NVPTX-NOT: store
@@ -833,7 +883,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-AMDGPU-NOT: store {{.*}}, ptr addrspace(5) %[[COPY]],
 // VAL-IR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[CS]], i8 0, i64 16, i1 false)
 // VAL-IR-AMDGPU: store i64 0, ptr addrspace(5) %[[DA]],
-// VAL-IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB]],
+// VAL-IR-AMDGPU: store i64 {{-?[1-9][0-9]*}}, ptr addrspace(5) %[[DB]],
 // VAL-IR-AMDGPU: %[[CSG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[CS]] to ptr
 // VAL-IR-AMDGPU: %[[DAG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DA]] to ptr
 // VAL-IR-AMDGPU: %[[DBG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DB]] to ptr
@@ -872,7 +922,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-AMDGPU: %[[QF:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[COPYG]], i64 8
 // VAL-IR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[DS]], i8 0, i64 16, i1 false)
 // VAL-IR-AMDGPU: store i64 0, ptr addrspace(5) %[[DA]],
-// VAL-IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB]],
+// VAL-IR-AMDGPU: store i64 {{-?[1-9][0-9]*}}, ptr addrspace(5) %[[DB]],
 // VAL-IR-AMDGPU: %[[DSG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DS]] to ptr
 // VAL-IR-AMDGPU: %[[QFS:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[DSG]], i64 8
 // VAL-IR-AMDGPU: %[[DAG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DA]] to ptr
@@ -903,9 +953,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-IR-AMDGPU: %[[ST1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[ST]], i32 8
 // VAL-IR-AMDGPU: store double %[[V1]], ptr addrspace(5) %[[ST1]],
 // VAL-IR-AMDGPU: %[[STG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[ST]] to ptr
-// VAL-IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[SS]],
-// VAL-IR-AMDGPU: %[[SS1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[SS]], i32 8
-// VAL-IR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[SS1]],
+// VAL-IR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[SS]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // VAL-IR-AMDGPU-NOT: store
 // VAL-IR-AMDGPU: %[[SSG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[SS]] to ptr
 // VAL-IR-AMDGPU-NOT: store
@@ -925,16 +973,16 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-BODY-AMDGPU-NOT: call {{.*}}@llvm.mem{{.*}}(ptr addrspace(5) {{.*}}%[[ST]],
 // VAL-BODY-AMDGPU: {{^}}}
 // VAL-USE-NOT: cannot be a Poseidon site
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-759]]:35: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z9call_siteI5qfuncEvRKT_PKdPd.0.fpprofile:
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-746]]:13: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z6k_data6data_ti.0.fpprofile:
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-729]]:41: warning: Poseidon: no profile at {{.*}}_Z7advanceP5state.poseidon._Z3run5state.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-733]]:35: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z9call_siteI5qfuncEvRKT_PKdPd.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-720]]:13: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z6k_data6data_ti.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-703]]:41: warning: Poseidon: no profile at {{.*}}_Z7advanceP5state.poseidon._Z3run5state.0.fpprofile:
 // VAL-USE-NOT: cannot be a Poseidon site
 // VAL-USE: {{^}}3 warnings generated when compiling for {{.+}}.{{$}}
 
-// LOC-DAG: per_call_device.cu:[[@LINE-803]]:30: warning: Poseidon: no profile at {{.*}}_Z2sqd.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-804]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-805]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-806]]:30: warning: Poseidon: no profile at {{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-777]]:30: warning: Poseidon: no profile at {{.*}}_Z2sqd.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-778]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-779]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-780]]:30: warning: Poseidon: no profile at {{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2.fpprofile:
 // LOC-NOT: cannot be a Poseidon site
 // LOC: {{^}}4 warnings generated when compiling for {{.+}}.{{$}}
 // LOC-IR-NVPTX-LABEL: define {{.*}}ptx_kernel void @_Z1kPd(
@@ -974,9 +1022,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: %[[X3:[0-9]+]] = load double, ptr %[[X3P]],
 // LOC-GENIR-NVPTX: store double %[[X3]], ptr %[[A1]],
 // LOC-GENIR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[DA]], i8 0, i64 16, i1 false)
-// LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DB]],
-// LOC-GENIR-NVPTX: %[[DB1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[DB]], i64 8
-// LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DB1]],
+// LOC-GENIR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[DB]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0(ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
 // LOC-GENIR-NVPTX: load double, ptr %[[B]],
 // LOC-GENIR-NVPTX: %[[B1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[B]], i64 8
@@ -984,11 +1030,8 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // x + 5 and x + 7 share one 32-byte shadow, the second 16 bytes into it.
 // LOC-GENIR-NVPTX: %[[X5:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 40
 // LOC-GENIR-NVPTX: %[[X7:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 56
-// LOC-GENIR-NVPTX: call void @llvm.memset.p0.i64(ptr {{.*}}%[[X]], i8 0, i64 16, i1 false)
+// LOC-GENIR-NVPTX: call void @llvm.memcpy.p0.p1.i64(ptr {{.*}}%[[X]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 32, i1 false)
 // LOC-GENIR-NVPTX: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[X]], i64 16
-// LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[Y]],
-// LOC-GENIR-NVPTX: %[[Y1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[X]], i64 24
-// LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[Y1]],
 // LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr {{(nonnull )?}}%[[X5]], ptr %[[X]], ptr {{(nonnull )?}}%[[X7]], ptr %[[Y]])
 // The holder has no shadow; d's is zero, c's seeded.
 // LOC-GENIR-NVPTX: %[[X9:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 72
@@ -997,7 +1040,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: %[[X10:[0-9]+]] = load double, ptr %[[X10P]],
 // LOC-GENIR-NVPTX: store double %[[X10]], ptr %[[D]],
 // LOC-GENIR-NVPTX: store i64 0, ptr %[[DD]],
-// LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DC]],
+// LOC-GENIR-NVPTX: store i64 {{-?[1-9][0-9]*}}, ptr %[[DC]],
 // LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2(ptr %[[H]], ptr %[[D]], ptr %[[DD]], ptr %[[C]], ptr %[[DC]])
 // LOC-GENIR-NVPTX: %[[CV:[0-9]+]] = load double, ptr %[[C]],
 // LOC-GENIR-NVPTX: %[[X11P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 88
@@ -1037,9 +1080,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: %[[X3:[0-9]+]] = load double, ptr addrspace(1) %[[X3P]],
 // LOC-GENIR-AMDGPU: store double %[[X3]], ptr addrspace(5) %[[A1]],
 // LOC-GENIR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[DA]], i8 0, i64 16, i1 false)
-// LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB]],
-// LOC-GENIR-AMDGPU: %[[DB1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[DB]], i32 8
-// LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB1]],
+// LOC-GENIR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[DB]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 16, i1 false)
 // LOC-GENIR-AMDGPU: %[[DAG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DA]] to ptr
 // LOC-GENIR-AMDGPU: %[[DBG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DB]] to ptr
 // LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0(ptr %[[AG]], ptr %[[DAG]], ptr %[[BG]], ptr %[[DBG]])
@@ -1048,12 +1089,9 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: load double, ptr addrspace(5) %[[B1]],
 // LOC-GENIR-AMDGPU: %[[X5:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XG]], i64 40
 // LOC-GENIR-AMDGPU: %[[X7:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XG]], i64 56
-// LOC-GENIR-AMDGPU: call void @llvm.memset.p5.i64(ptr addrspace(5) {{.*}}%[[X]], i8 0, i64 16, i1 false)
-// LOC-GENIR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[X]], i32 16
-// LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[Y]],
-// LOC-GENIR-AMDGPU: %[[Y1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[X]], i32 24
-// LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[Y1]],
+// LOC-GENIR-AMDGPU: call void @llvm.memcpy.p5.p1.i64(ptr addrspace(5) {{.*}}%[[X]], ptr addrspace(1) {{.*}}@poseidon.seeds{{.*}}, i64 32, i1 false)
 // LOC-GENIR-AMDGPU: %[[SXG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[X]] to ptr
+// LOC-GENIR-AMDGPU: %[[Y:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[X]], i32 16
 // LOC-GENIR-AMDGPU: %[[SYG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[Y]] to ptr
 // LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr {{(nonnull )?}}%[[X5]], ptr %[[SXG]], ptr {{(nonnull )?}}%[[X7]], ptr %[[SYG]])
 // LOC-GENIR-AMDGPU: %[[X9:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XG]], i64 72
@@ -1062,7 +1100,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: %[[X10:[0-9]+]] = load double, ptr addrspace(1) %[[X10P]],
 // LOC-GENIR-AMDGPU: store double %[[X10]], ptr addrspace(5) %[[D]],
 // LOC-GENIR-AMDGPU: store i64 0, ptr addrspace(5) %[[DD]],
-// LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DC]],
+// LOC-GENIR-AMDGPU: store i64 {{-?[1-9][0-9]*}}, ptr addrspace(5) %[[DC]],
 // LOC-GENIR-AMDGPU: %[[DDG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DD]] to ptr
 // LOC-GENIR-AMDGPU: %[[DCG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DC]] to ptr
 // LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2(ptr %[[HG]], ptr %[[DG]], ptr %[[DDG]], ptr %[[CG]], ptr %[[DCG]])
@@ -1075,8 +1113,8 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // SEED-DAG: [poseidon] step(double*, double*) at call 1 in k(double*, int): 2 shadow object(s), output(s) 0 1
 // The seeds of t, s and y, and no other.
 // SEED-IR-LABEL: define {{.*}} @_Z1kPdi(
-// SEED-IR-COUNT-3: store double 1.000000e+00
-// SEED-IR-NOT: store double 1.000000e+00
+// SEED-IR-COUNT-3: store i64 {{-?[1-9][0-9]*}}
+// SEED-IR-NOT: store i64 {{-?[1-9][0-9]*}}
 // SEED-IR: {{^}}}
 // SEED-SHADOW-LABEL: define {{.*}} @_Z1kPdi(
 // SEED-SHADOW-SAME: ptr {{.*}}%[[X:[0-9]+]], i32
@@ -1092,15 +1130,15 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // SEED-SHADOW: %[[DY:[0-9]+]] = alloca double, align {{[0-9]+}}
 // SEED-BOTH: call void @llvm.memset.p0.i64(ptr {{.*}}%[[DIN]], i8 0, i64 16, i1 false)
 // SEED-BOTH-NEXT: store i64 0, ptr %[[DP]],
-// SEED-BOTH-NEXT: store double 1.000000e+00, ptr %[[DT]],
+// SEED-BOTH-NEXT: store i64 {{-?[1-9][0-9]*}}, ptr %[[DT]],
 // SEED-BOTH-NEXT: call {{.*}} @diffe{{.*}}_Z4bothPKdPdS1_.poseidon._Z1kPdi.0(ptr %[[IN]], ptr %[[DIN]], ptr %[[P]], ptr %[[DP]], ptr %[[T]], ptr %[[DT]])
 // SEED-BOTH: %[[TV:[0-9]+]] = load double, ptr %[[T]],
 // SEED-BOTH: fmul {{.*}}double %[[TV]], 3.000000e+00
 // SEED-BOTH: {{^}}}
 // SEED-STEP: %[[SV:[0-9]+]] = load double, ptr %[[X]],
 // SEED-STEP-NEXT: store double %[[SV]], ptr %[[S]],
-// SEED-STEP: store double 1.000000e+00, ptr %[[DS]],
-// SEED-STEP-NEXT: store double 1.000000e+00, ptr %[[DY]],
+// SEED-STEP: store i64 {{-?[1-9][0-9]*}}, ptr %[[DS]],
+// SEED-STEP-NEXT: store i64 {{-?[1-9][0-9]*}}, ptr %[[DY]],
 // SEED-STEP-NEXT: call {{.*}} @diffe{{.*}}_Z4stepPdS_.poseidon._Z1kPdi.1(ptr %[[S]], ptr %[[DS]], ptr %[[Y]], ptr %[[DY]])
 // SEED-STEP-NOT: load {{.*}}, ptr %[[S]],
 // SEED-STEP: %[[YV:[0-9]+]] = load double, ptr %[[Y]],
@@ -1122,7 +1160,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // FUNCTOR-IR: %[[AV:[0-9]+]] = load double, ptr %[[X]],
 // FUNCTOR-IR: store double %[[AV]], ptr %[[A]],
 // FUNCTOR-IR: store i64 0, ptr %[[DA]],
-// FUNCTOR-IR-NEXT: store double 1.000000e+00, ptr %[[DB]],
+// FUNCTOR-IR-NEXT: store i64 {{-?[1-9][0-9]*}}, ptr %[[DB]],
 // FUNCTOR-IR-NEXT: call {{.*}} @diffe{{.*}}_Z5applyI6squareEvPKT_PKdPd.poseidon._Z1kPd.0(ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
 // FUNCTOR-IR: %[[BV:[0-9]+]] = load double, ptr %[[B]],
 // FUNCTOR-IR: fmul {{.*}}double %[[BV]], 2.000000e+00

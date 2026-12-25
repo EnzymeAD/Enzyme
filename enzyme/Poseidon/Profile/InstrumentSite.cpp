@@ -334,26 +334,87 @@ static bool isFPLeaf(Type *T) { return T->isFPOrFPVectorTy(); }
 
 static bool isPointerLeaf(Type *T) { return T->isPointerTy(); }
 
-/// The width of the floating-point scalar a store writes, 0 if it writes none.
-static unsigned fpStoreWidth(Type *T) {
-  Type *L = findLeafType(T, isFPLeaf);
-  return L ? L->getScalarSizeInBits() / 8 : 0;
+namespace {
+
+/// `p` as a root pointer, the variable index terms of its address arithmetic
+/// (value and scale, in value order) and a constant byte offset, through every
+/// GEP and pointer cast. Two pointers with the same root and terms lie a
+/// constant distance apart, however the frontend ordered the casts and GEPs.
+struct Address {
+  const Value *root = nullptr;
+  SmallVector<std::pair<const Value *, int64_t>, 2> terms;
+  int64_t offset = 0;
+};
+
+} // namespace
+
+static Address addressOf(const Value *p, const DataLayout &DL) {
+  Address a;
+  MapVector<const Value *, int64_t> terms;
+  for (;;) {
+    if (auto *GEP = dyn_cast<GEPOperator>(p)) {
+      unsigned bits = DL.getIndexTypeSizeInBits(GEP->getType());
+      SmallMapVector<Value *, APInt, 4> variable;
+      APInt constant(bits, 0);
+      if (!GEP->collectOffset(DL, bits, variable, constant))
+        break;
+      a.offset += constant.getSExtValue();
+      for (auto &[v, scale] : variable)
+        terms[v] += scale.getSExtValue();
+      p = GEP->getPointerOperand();
+    } else if (auto *O = dyn_cast<Operator>(p);
+               O && (O->getOpcode() == Instruction::BitCast ||
+                     O->getOpcode() == Instruction::AddrSpaceCast)) {
+      p = O->getOperand(0);
+    } else {
+      break;
+    }
+  }
+  a.root = p;
+  for (auto &[v, scale] : terms)
+    if (scale)
+      a.terms.push_back({v, scale});
+  llvm::sort(a.terms);
+  return a;
 }
 
-/// Every store and atomicrmw of `clone`: each object the pointer it writes
-/// through may point into and the width of the floating-point scalar it writes
-/// (fpStoreWidth). The pointer may choose between objects, or between an object
-/// and null: a view that holds null when it is empty writes into the object it
-/// was made from.
-static void
-forEachWrite(Function &clone,
-             function_ref<void(const Value *obj, unsigned width)> mark) {
+/// Each floating-point scalar of a `T` at byte `at`, by its own byte.
+static void forEachFPScalar(Type *T, int64_t at, const DataLayout &DL,
+                            function_ref<void(int64_t at, Type *scalar)> mark) {
+  if (T->isFloatingPointTy()) {
+    mark(at, T);
+  } else if (auto *ST = dyn_cast<StructType>(T)) {
+    const StructLayout *SL = DL.getStructLayout(ST);
+    for (auto [i, E] : enumerate(ST->elements()))
+      forEachFPScalar(E, at + SL->getElementOffset(i), DL, mark);
+  } else if (isa<ArrayType, FixedVectorType>(T) && findLeafType(T, isFPLeaf)) {
+    auto *AT = dyn_cast<ArrayType>(T);
+    const uint64_t n =
+        AT ? AT->getNumElements() : cast<FixedVectorType>(T)->getNumElements();
+    Type *E = T->getContainedType(0);
+    for (uint64_t i = 0; i < n; ++i)
+      forEachFPScalar(E, at + i * DL.getTypeAllocSize(E), DL, mark);
+  }
+}
+
+/// Every floating-point scalar a store or atomicrmw of `clone` writes, with
+/// each object the pointer it writes through may point into and the constant
+/// part of its distance from there. The pointer may choose between objects, or
+/// between an object and null: a view that holds null when it is empty writes
+/// into the object it was made from.
+static void forEachWrite(
+    Function &clone,
+    function_ref<void(const Value *obj, int64_t at, Type *scalar)> mark) {
+  const DataLayout &DL = clone.getParent()->getDataLayout();
   auto write = [&](Value *ptr, Type *T) {
     SmallVector<const Value *, 4> objs;
     getUnderlyingObjects(ptr, objs, /*LI=*/nullptr, /*MaxLookup=*/0);
+    const int64_t start = addressOf(ptr, DL).offset;
     for (const Value *obj : objs)
       if (!isa<ConstantPointerNull>(obj))
-        mark(obj, fpStoreWidth(T));
+        forEachFPScalar(T, start, DL, [&](int64_t at, Type *scalar) {
+          mark(obj, at, scalar);
+        });
   };
   for (Instruction &I : instructions(clone)) {
     if (auto *SI = dyn_cast<StoreInst>(&I))
@@ -369,11 +430,11 @@ forEachWrite(Function &clone,
 static void collectOutputParams(Function &clone,
                                 SmallVectorImpl<unsigned> &seedWidth) {
   seedWidth.assign(clone.arg_size(), 0);
-  auto mark = [&](const Value *obj, unsigned w) {
-    if (const auto *A = dyn_cast<Argument>(obj); w && A)
-      seedWidth[A->getArgNo()] = std::max(seedWidth[A->getArgNo()], w);
-  };
-  forEachWrite(clone, mark);
+  forEachWrite(clone, [&](const Value *obj, int64_t, Type *scalar) {
+    if (const auto *A = dyn_cast<Argument>(obj))
+      seedWidth[A->getArgNo()] =
+          std::max(seedWidth[A->getArgNo()], scalar->getScalarSizeInBits() / 8);
+  });
 }
 
 static bool holdsPointer(Type *T) { return findLeafType(T, isPointerLeaf); }
@@ -422,12 +483,11 @@ static void pointerFields(const DataLayout &DL, Type *T, uint64_t offset,
 /// kernel's lambda captured.
 static void collectOutputFields(Function &clone,
                                 std::map<LaunchRef, unsigned> &seedWidth) {
-  auto mark = [&](const Value *obj, unsigned w) {
+  forEachWrite(clone, [&](const Value *obj, int64_t, Type *scalar) {
     LaunchRef r = tracePointerRoot(obj);
-    if (w && r.isField())
-      seedWidth[r] = std::max(seedWidth[r], w);
-  };
-  forEachWrite(clone, mark);
+    if (r.isField())
+      seedWidth[r] = std::max(seedWidth[r], scalar->getScalarSizeInBits() / 8);
+  });
 }
 
 namespace {
@@ -953,6 +1013,14 @@ static Value *intoShadow(Value *p, Value *obj, AllocaInst *shadow,
   return B.Insert(copy, p->getName() + ".shadow");
 }
 
+/// The type a local object (localObject) is declared with; an alloca may hold
+/// several of them.
+static Type *objectType(Value *obj) {
+  if (auto *AI = dyn_cast<AllocaInst>(obj))
+    return AI->getAllocatedType();
+  return cast<Argument>(obj)->getPointeeInMemoryValueType();
+}
+
 /// A local object like `obj` (localObject), for its shadow: next to an alloca,
 /// in the entry block for an aggregate the function takes by value, which is
 /// in the stack's address space as the parameter is.
@@ -965,7 +1033,7 @@ static AllocaInst *shadowObject(Value *obj) {
   auto *A = cast<Argument>(obj);
   Function &F = *A->getParent();
   const DataLayout &DL = F.getParent()->getDataLayout();
-  Type *T = A->getPointeeInMemoryValueType();
+  Type *T = objectType(A);
   Align align =
       std::max(A->getParamAlign().valueOrOne(), DL.getABITypeAlign(T));
   return new AllocaInst(T, DL.getAllocaAddrSpace(), nullptr, align,
@@ -976,8 +1044,7 @@ static AllocaInst *shadowObject(Value *obj) {
 static uint64_t objectBytes(Value *obj, const DataLayout &DL) {
   if (auto *AI = dyn_cast<AllocaInst>(obj))
     return AI->getAllocationSize(DL)->getFixedValue();
-  return DL.getTypeAllocSize(
-      cast<Argument>(obj)->getPointeeInMemoryValueType());
+  return DL.getTypeAllocSize(objectType(obj));
 }
 
 /// The parameters the site reads a pointer through. A shadow of such an object
@@ -1054,48 +1121,53 @@ static bool readAfterCall(Value *obj, CallInst *call) {
   return false;
 }
 
-namespace {
+/// Floating-point scalars that do not overlap, by the byte each starts at.
+using FPScalars = std::map<int64_t, Type *>;
 
-/// `p` as a root pointer, the variable index terms of its address arithmetic
-/// (value and scale, in value order) and a constant byte offset, through every
-/// GEP and pointer cast. Two pointers with the same root and terms lie a
-/// constant distance apart, however the frontend ordered the casts and GEPs.
-struct Address {
-  const Value *root = nullptr;
-  SmallVector<std::pair<const Value *, int64_t>, 2> terms;
-  int64_t offset = 0;
-};
-
-} // namespace
-
-static Address addressOf(const Value *p, const DataLayout &DL) {
-  Address a;
-  MapVector<const Value *, int64_t> terms;
-  for (;;) {
-    if (auto *GEP = dyn_cast<GEPOperator>(p)) {
-      unsigned bits = DL.getIndexTypeSizeInBits(GEP->getType());
-      SmallMapVector<Value *, APInt, 4> variable;
-      APInt constant(bits, 0);
-      if (!GEP->collectOffset(DL, bits, variable, constant))
-        break;
-      a.offset += constant.getSExtValue();
-      for (auto &[v, scale] : variable)
-        terms[v] += scale.getSExtValue();
-      p = GEP->getPointerOperand();
-    } else if (auto *O = dyn_cast<Operator>(p);
-               O && (O->getOpcode() == Instruction::BitCast ||
-                     O->getOpcode() == Instruction::AddrSpaceCast)) {
-      p = O->getOperand(0);
-    } else {
-      break;
-    }
+/// Adds the scalar `T` at byte `at` to `scalars`, unless it overlaps another
+/// one there; whether `scalars` holds it.
+static bool insertScalar(FPScalars &scalars, int64_t at, Type *T,
+                         const DataLayout &DL) {
+  auto end = [&](int64_t start, Type *type) {
+    return start + (int64_t)DL.getTypeStoreSize(type);
+  };
+  auto next = scalars.lower_bound(at);
+  if (next != scalars.end() && next->first < end(at, T))
+    return next->first == at && next->second == T;
+  if (next != scalars.begin()) {
+    auto [before, type] = *std::prev(next);
+    if (end(before, type) > at)
+      return false;
   }
-  a.root = p;
-  for (auto &[v, scale] : terms)
-    if (scale)
-      a.terms.push_back({v, scale});
-  llvm::sort(a.terms);
-  return a;
+  scalars.emplace_hint(next, at, T);
+  return true;
+}
+
+/// The floating-point scalars of the local object `obj`, into which a call
+/// writes scalars of the types `written`: those `obj` is declared with, or, if
+/// it is declared without them, an array of the one type written. None if
+/// neither tells what lies where.
+static std::optional<FPScalars>
+objectScalars(Value *obj, const SmallSetVector<Type *, 2> &written,
+              const DataLayout &DL) {
+  const uint64_t bytes = objectBytes(obj, DL);
+  auto arrayOf = [&](Type *T) {
+    FPScalars scalars;
+    const uint64_t size = DL.getTypeAllocSize(T);
+    for (uint64_t at = 0; size && at + size <= bytes; at += size)
+      forEachFPScalar(T, at, DL, [&](int64_t start, Type *scalar) {
+        scalars.emplace(start, scalar);
+      });
+    return scalars;
+  };
+  FPScalars declared = arrayOf(objectType(obj));
+  if (llvm::all_of(written, [&](Type *T) {
+        return is_contained(make_second_range(declared), T);
+      }))
+    return declared;
+  if (written.size() == 1)
+    return arrayOf(written.front());
+  return std::nullopt;
 }
 
 namespace {
@@ -1105,7 +1177,7 @@ namespace {
 /// (addressOf), in bytes from their common root and terms: one shadow covers
 /// it, so that their shadows lie as far apart as they do and overlap where they
 /// do. Its byte `start` mirrors the byte `lo`, chosen so that the shadow keeps
-/// the strictest alignment an access claims.
+/// the strictest alignment an access claims. `outputs` is what the call writes.
 struct Region {
   const Value *root = nullptr;
   SmallVector<std::pair<const Value *, int64_t>, 2> terms;
@@ -1113,20 +1185,27 @@ struct Region {
   unsigned param = 0;
   int64_t pointerAt = 0, lo = 0, hi = 0, alignedAt = 0, start = 0;
   uint64_t align = 1;
-  unsigned width = 0;
-  SmallVector<std::pair<int64_t, int64_t>, 2> writes;
+  FPScalars outputs;
   AllocaInst *shadow = nullptr;
 };
 
-/// What withShadows makes for the pointers marked poseidon_shadow: a local
-/// object's shadow and seed width, per object; a shadow over an extent, per
-/// region; which marker argument takes which; and the pointers that need
-/// none (constant) or whose object the program does not read afterwards
-/// (unread).
+/// A local object the call reaches first through `param`: the types of the
+/// floating-point scalars the call writes into it, and those of its scalars
+/// that are outputs.
+struct ShadowedObject {
+  unsigned param = 0;
+  SmallSetVector<Type *, 2> written;
+  FPScalars outputs;
+  AllocaInst *shadow = nullptr;
+};
+
+/// What withShadows makes for the pointers marked poseidon_shadow: a shadow
+/// per local object; a shadow over an extent, per region; which marker argument
+/// takes which; and the pointers that need none (constant) or whose object the
+/// program does not read afterwards (unread).
 struct ShadowPlan {
-  MapVector<Value *, std::pair<AllocaInst *, unsigned>> objects;
+  MapVector<Value *, ShadowedObject> objects;
   DenseMap<unsigned, Value *> objectOf;
-  DenseMap<Value *, unsigned> objectParam;
   SmallVector<Region, 4> regions;
   DenseMap<unsigned, std::pair<unsigned, int64_t>> regionOf;
   DenseSet<unsigned> constant;
@@ -1144,17 +1223,34 @@ struct Reach {
 };
 } // namespace
 
+/// The floating-point scalars a call writes through a pointer parameter, each
+/// with the constant part of its distance from the pointer.
+using ParameterWrites = SmallVector<std::pair<int64_t, Type *>, 4>;
+
 /// Sorts each pointer `marker` marks into `plan`: one the call needs no
 /// shadow for, one into a local object of the caller, or one into the
 /// constant range the call reaches through it. An error if a pointer is none
-/// of these.
+/// of these, or if the call writes scalars of several types through one and
+/// nothing tells which of them lies where. `writes` holds what the call writes
+/// through each parameter.
 static Error planShadows(CallInst *CI, Function &clone,
-                         const MarkerArgs &marker, ArrayRef<unsigned> seedWidth,
-                         StringRef site, ShadowPlan &plan) {
+                         const MarkerArgs &marker,
+                         ArrayRef<ParameterWrites> writes, StringRef site,
+                         ShadowPlan &plan) {
   SmallVector<bool, 8> holdsPointers;
   collectPointerHolders(clone, holdsPointers);
   Function &caller = *CI->getFunction();
   const DataLayout &DL = CI->getModule()->getDataLayout();
+  auto mixedTypes = [&](unsigned param) {
+    return userError(
+        *CI, site +
+                 " cannot be a Poseidon site: it writes floating-point values "
+                 "of different types into the same memory through argument " +
+                 Twine(param + 1) +
+                 ", so what it leaves there has no one type to seed the "
+                 "adjoint in; declare that memory as a struct of what the call "
+                 "writes");
+  };
   for (const MarkerArgs::MadeShadow &S : marker.madeShadows) {
     Value *p = CI->getArgOperand(S.arg);
     if (pointsNowhere(p) || holdsPointers[S.param]) {
@@ -1162,10 +1258,12 @@ static Error planShadows(CallInst *CI, Function &clone,
       continue;
     }
     if (Value *obj = localObject(p, &caller)) {
-      unsigned &width = plan.objects[obj].second;
-      width = std::max(width, seedWidth[S.param]);
+      auto [it, fresh] = plan.objects.try_emplace(obj);
+      if (fresh)
+        it->second.param = S.param;
+      for (Type *T : make_second_range(writes[S.param]))
+        it->second.written.insert(T);
       plan.objectOf[S.arg] = obj;
-      plan.objectParam.try_emplace(obj, S.param);
       continue;
     }
     Expected<PointerExtent> ext = accessedExtent(*clone.getArg(S.param));
@@ -1209,11 +1307,23 @@ static Error planShadows(CallInst *CI, Function &clone,
       R.align = ext->align;
       R.alignedAt = at + ext->alignedAt;
     }
-    if (ext->written()) {
-      R.writes.push_back({at + ext->writeLo, at + ext->writeHi});
-      R.width = std::max(R.width, seedWidth[S.param]);
-    }
+    for (auto [offset, T] : writes[S.param])
+      if (!insertScalar(R.outputs, at + offset, T, DL))
+        return mixedTypes(S.param);
     plan.regionOf[S.arg] = {k, at};
+  }
+  for (auto &[obj, O] : plan.objects) {
+    if (O.written.empty())
+      continue;
+    // An object the program does not read after the call is no output of it.
+    if (!readAfterCall(obj, CI)) {
+      plan.unread.insert(obj);
+      continue;
+    }
+    std::optional<FPScalars> outputs = objectScalars(obj, O.written, DL);
+    if (!outputs)
+      return mixedTypes(O.param);
+    O.outputs = std::move(*outputs);
   }
   return Error::success();
 }
@@ -1222,68 +1332,61 @@ static Error planShadows(CallInst *CI, Function &clone,
 static SmallVector<Reach, 8> reachesOf(const ShadowPlan &plan,
                                        const DataLayout &DL) {
   SmallVector<Reach, 8> reaches;
-  for (auto &[obj, entry] : plan.objects)
-    reaches.push_back({obj, 0, (int64_t)objectBytes(obj, DL),
-                       plan.objectParam.lookup(obj), entry.second != 0, false});
+  for (auto &[obj, O] : plan.objects)
+    reaches.push_back({obj, 0, (int64_t)objectBytes(obj, DL), O.param,
+                       !O.written.empty(), false});
   for (const Region &R : plan.regions)
     reaches.push_back({R.pointer, R.lo - R.pointerAt, R.hi - R.pointerAt,
-                       R.param, R.width != 0, true});
+                       R.param, !R.outputs.empty(), true});
   return reaches;
 }
 
-/// The type a shadow of `width`-byte output elements is seeded as: null for
-/// no output; an error at `CI` for a width without a rule.
-static Expected<Type *> seedTypeOf(CallInst *CI, unsigned width) {
-  LLVMContext &C = CI->getContext();
-  if (width == 8)
-    return Type::getDoubleTy(C);
-  if (width == 4)
-    return Type::getFloatTy(C);
-  if (width)
-    return userError(*CI, "no seed rule for a " + Twine(width) +
-                              "-byte output element");
-  return nullptr;
-}
-
-/// Sets `n` elements of type `T` from `at` to 1.0 before `CI`, at every
-/// execution.
-static void seedOnes(CallInst *CI, Value *at, Type *T, uint64_t n) {
-  if (!n)
-    return;
-  auto [in, idx] = SplitBlockAndInsertSimpleForLoop(
-      ConstantInt::get(Type::getInt64Ty(CI->getContext()), n),
-      CI->getIterator());
-  IRBuilder<> L(in);
-  L.CreateStore(ConstantFP::get(T, 1.0), L.CreateGEP(T, at, idx));
-}
-
-/// Makes the shadows of `plan` before `CI`, zero and seeded where the call
-/// writes; an error, before any change, for an output element without a seed
-/// rule.
-static Error emitShadows(CallInst *CI, ShadowPlan &plan) {
-  for (auto &[obj, entry] : plan.objects)
-    if (Error E = seedTypeOf(CI, entry.second).takeError())
-      return E;
-  for (const Region &R : plan.regions)
-    if (Error E = seedTypeOf(CI, R.width).takeError())
-      return E;
-
-  const DataLayout &DL = CI->getModule()->getDataLayout();
-  for (auto &[obj, entry] : plan.objects) {
-    auto &[shadow, width] = entry;
-    Type *T = cantFail(seedTypeOf(CI, width));
-    shadow = shadowObject(obj);
-    uint64_t bytes = objectBytes(obj, DL);
-    IRBuilder<> B(CI);
+/// Initializes the `bytes` bytes of `shadow` before `CI`, at every execution:
+/// `outputs`, each `start` bytes further on, to adjoint seeds numbered from
+/// `seed`, the rest to zero.
+static void initializeShadow(CallInst *CI, AllocaInst *shadow, uint64_t bytes,
+                             const FPScalars &outputs, int64_t start,
+                             uint64_t &seed) {
+  IRBuilder<> B(CI);
+  if (outputs.empty()) {
     B.CreateMemSet(shadow, B.getInt8(0), bytes, shadow->getAlign());
-    if (T)
-      seedOnes(CI, shadow, T, bytes / width);
+    return;
+  }
+  Module &M = *CI->getModule();
+  SmallVector<Constant *, 16> fields;
+  uint64_t end = 0;
+  auto zeroUpTo = [&](uint64_t at) {
+    if (at > end)
+      fields.push_back(
+          Constant::getNullValue(ArrayType::get(B.getInt8Ty(), at - end)));
+  };
+  for (auto [offset, T] : outputs) {
+    const uint64_t at = start + offset;
+    zeroUpTo(at);
+    fields.push_back(ConstantFP::get(T, outputSeed(seed++)));
+    end = at + M.getDataLayout().getTypeStoreSize(T);
+  }
+  zeroUpTo(bytes);
+  GlobalVariable *seeds = privateConstant(
+      M, ConstantStruct::getAnon(B.getContext(), fields, /*Packed=*/true),
+      "poseidon.seeds");
+  seeds->setAlignment(shadow->getAlign());
+  B.CreateMemCpy(shadow, shadow->getAlign(), seeds, seeds->getAlign(), bytes);
+}
+
+/// Makes the shadows of `plan` before `CI`. The seeds are numbered over the
+/// whole call, so that no two of its outputs are weighed alike.
+static void emitShadows(CallInst *CI, ShadowPlan &plan) {
+  const DataLayout &DL = CI->getModule()->getDataLayout();
+  uint64_t seed = 0;
+  for (auto &[obj, O] : plan.objects) {
+    O.shadow = shadowObject(obj);
+    initializeShadow(CI, O.shadow, objectBytes(obj, DL), O.outputs, 0, seed);
   }
 
   Function &caller = *CI->getFunction();
   IRBuilder<> entry(&*caller.getEntryBlock().getFirstInsertionPt());
   for (Region &R : plan.regions) {
-    Type *T = cantFail(seedTypeOf(CI, R.width));
     const int64_t align = R.align;
     R.start = ((R.lo - R.alignedAt) % align + align) % align;
     const uint64_t bytes = R.start + (R.hi - R.lo);
@@ -1291,16 +1394,8 @@ static Error emitShadows(CallInst *CI, ShadowPlan &plan) {
         entry.CreateAlloca(ArrayType::get(entry.getInt8Ty(), bytes),
                            DL.getAllocaAddrSpace(), nullptr, "poseidon.shadow");
     R.shadow->setAlignment(Align(align));
-    IRBuilder<> B(CI);
-    B.CreateMemSet(R.shadow, B.getInt8(0), bytes, Align(align));
-    if (T)
-      for (auto [lo, hi] : R.writes)
-        seedOnes(CI,
-                 B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), R.shadow,
-                                              R.start + (lo - R.lo)),
-                 T, (hi - lo) / R.width);
+    initializeShadow(CI, R.shadow, bytes, R.outputs, R.start - R.lo, seed);
   }
-  return Error::success();
 }
 
 /// A shadow made from an extent is an object of its own, which stands for the
@@ -1358,7 +1453,7 @@ static CallInst *emitShadowedCall(CallInst *CI, const MarkerArgs &marker,
                       plan.constant.count(i) ? "enzyme_const" : "enzyme_dup");
     args.push_back(a);
     if (Value *obj = plan.objectOf.lookup(i))
-      args.push_back(intoShadow(a, obj, plan.objects[obj].first, B));
+      args.push_back(intoShadow(a, obj, plan.objects[obj].shadow, B));
     if (auto it = plan.regionOf.find(i); it != plan.regionOf.end()) {
       auto [k, at] = it->second;
       const Region &R = plan.regions[k];
@@ -1382,12 +1477,13 @@ static CallInst *emitShadowedCall(CallInst *CI, const MarkerArgs &marker,
 
 /// Prints, under -poseidon-print, the shadows `plan` made for the site `site`.
 static void printShadows(StringRef site, const MarkerArgs &marker,
-                         const ShadowPlan &plan, ArrayRef<unsigned> seedWidth) {
+                         const ShadowPlan &plan,
+                         ArrayRef<ParameterWrites> writes) {
   errs() << "[poseidon] " << site << ": "
          << plan.objects.size() + plan.regions.size()
          << " shadow object(s), output(s)";
   for (const MarkerArgs::MadeShadow &S : marker.madeShadows)
-    if (!plan.constant.count(S.activity) && seedWidth[S.param] &&
+    if (!plan.constant.count(S.activity) && !writes[S.param].empty() &&
         !plan.unread.count(plan.objectOf.lookup(S.arg)))
       errs() << ' ' << S.param;
   if (!plan.unread.empty()) {
@@ -1401,36 +1497,31 @@ static void printShadows(StringRef site, const MarkerArgs &marker,
 
 /// The marker in the explicit form, with a shadow for every pointer marked
 /// poseidon_shadow: a local object like the one the pointer points into, zero,
-/// and seeded by the kernel path's rule when the site writes into it and the
-/// program reads it afterwards (readAfterCall). A pointer into no object the
-/// pass knows has a local object as its shadow that covers what the call
-/// reaches through it, zero and seeded wherever the call writes, since what it
-/// writes outlives the caller. Either is made at every execution of the call,
-/// because the object the call sees is a new one each time: its storage is
-/// reused, its value is not.
+/// and seeded (outputSeed) when the site writes into it and the program reads
+/// it afterwards (readAfterCall). A pointer into no object the pass knows has a
+/// local object as its shadow that covers what the call reaches through it,
+/// zero and seeded wherever the call writes, since what it writes outlives the
+/// caller. Either is made at every execution of the call, because the object
+/// the call sees is a new one each time: its storage is reused, its value is
+/// not.
 static Expected<CallInst *> withShadows(CallInst *CI, Function &clone,
                                         const MarkerArgs &marker, bool print) {
-  SmallVector<unsigned, 8> seedWidth;
-  collectOutputParams(clone, seedWidth);
+  SmallVector<ParameterWrites, 8> writes(clone.arg_size());
+  forEachWrite(clone, [&](const Value *obj, int64_t at, Type *scalar) {
+    if (const auto *A = dyn_cast<Argument>(obj))
+      writes[A->getArgNo()].push_back({at, scalar});
+  });
   const std::string site = perCallSiteName(markerTargetOrNull(CI)->getName());
 
   ShadowPlan plan;
-  if (Error E = planShadows(CI, clone, marker, seedWidth, site, plan))
+  if (Error E = planShadows(CI, clone, marker, writes, site, plan))
     return std::move(E);
-  SmallVector<Reach, 8> reaches =
-      reachesOf(plan, CI->getModule()->getDataLayout());
-  // An object the program does not read after the call is no output of it.
-  for (auto &[obj, entry] : plan.objects)
-    if (entry.second && !readAfterCall(obj, CI)) {
-      entry.second = 0;
-      plan.unread.insert(obj);
-    }
-  if (Error E = emitShadows(CI, plan))
-    return std::move(E);
-  emitOverlapChecks(CI, reaches, site);
+  emitShadows(CI, plan);
+  emitOverlapChecks(CI, reachesOf(plan, CI->getModule()->getDataLayout()),
+                    site);
   CallInst *NC = emitShadowedCall(CI, marker, plan);
   if (print)
-    printShadows(site, marker, plan, seedWidth);
+    printShadows(site, marker, plan, writes);
   return NC;
 }
 

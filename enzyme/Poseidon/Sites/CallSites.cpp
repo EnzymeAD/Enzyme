@@ -270,7 +270,7 @@ namespace {
 struct ExtentWalk {
   const DataLayout &DL;
   PointerExtent ext;
-  bool anyAccess = false, anyWrite = false;
+  bool anyAccess = false;
   std::string why;
   SmallSet<std::pair<const Argument *, int64_t>, 4> entered;
   /// The parameters the pointer is in on the way down.
@@ -288,25 +288,20 @@ struct ExtentWalk {
     }
   }
 
-  void access(int64_t off, uint64_t bytes, bool write) {
+  void access(int64_t off, uint64_t bytes) {
     if (!bytes)
       return;
     const int64_t end = off + (int64_t)bytes;
     ext.lo = anyAccess ? std::min(ext.lo, off) : off;
     ext.hi = anyAccess ? std::max(ext.hi, end) : end;
     anyAccess = true;
-    if (!write)
-      return;
-    ext.writeLo = anyWrite ? std::min(ext.writeLo, off) : off;
-    ext.writeHi = anyWrite ? std::max(ext.writeHi, end) : end;
-    anyWrite = true;
   }
 
-  bool memoryAccess(int64_t off, Type *T, Align align, bool write) {
+  bool memoryAccess(int64_t off, Type *T, Align align) {
     TypeSize bytes = DL.getTypeStoreSize(T);
     if (bytes.isScalable())
       return fail("accesses a scalable vector through");
-    access(off, bytes.getFixedValue(), write);
+    access(off, bytes.getFixedValue());
     claim(off, align);
     return true;
   }
@@ -321,10 +316,8 @@ struct ExtentWalk {
     if (!active.insert(&A).second)
       return fail("passes to " + displayName(*A.getParent()) +
                   ", which passes it on to itself at another offset");
-    access(off,
-           std::max(A.getDereferenceableBytes(),
-                    A.getDereferenceableOrNullBytes()),
-           false);
+    access(off, std::max(A.getDereferenceableBytes(),
+                         A.getDereferenceableOrNullBytes()));
     claim(off, A.getParamAlign());
     const bool ok = walk(&A, off);
     active.erase(&A);
@@ -346,25 +339,25 @@ struct ExtentWalk {
         if (!walk(I, off))
           return false;
       } else if (auto *LI = dyn_cast<LoadInst>(I)) {
-        if (!memoryAccess(off, LI->getType(), LI->getAlign(), false))
+        if (!memoryAccess(off, LI->getType(), LI->getAlign()))
           return false;
       } else if (auto *SI = dyn_cast<StoreInst>(I)) {
         if (U.getOperandNo() != SI->getPointerOperandIndex())
           return fail("stores to memory");
-        if (!memoryAccess(off, SI->getValueOperand()->getType(), SI->getAlign(),
-                          true))
+        if (!memoryAccess(off, SI->getValueOperand()->getType(),
+                          SI->getAlign()))
           return false;
       } else if (auto *RMW = dyn_cast<AtomicRMWInst>(I)) {
         if (U.getOperandNo() != RMW->getPointerOperandIndex())
           return fail("stores to memory");
-        if (!memoryAccess(off, RMW->getValOperand()->getType(), RMW->getAlign(),
-                          true))
+        if (!memoryAccess(off, RMW->getValOperand()->getType(),
+                          RMW->getAlign()))
           return false;
       } else if (auto *CX = dyn_cast<AtomicCmpXchgInst>(I)) {
         if (U.getOperandNo() != CX->getPointerOperandIndex())
           return fail("stores to memory");
         if (!memoryAccess(off, CX->getNewValOperand()->getType(),
-                          CX->getAlign(), true))
+                          CX->getAlign()))
           return false;
       } else if (isa<MemTransferInst, MemSetInst>(I)) {
         auto *MI = cast<MemIntrinsic>(I);
@@ -373,7 +366,7 @@ struct ExtentWalk {
           return fail("copies or sets through with a length that is not a "
                       "constant");
         const bool dest = U.getOperandNo() == 0;
-        access(off, len->getZExtValue(), dest);
+        access(off, len->getZExtValue());
         claim(off, dest ? MI->getDestAlign()
                         : cast<MemTransferInst>(MI)->getSourceAlign());
       } else if (auto *II = dyn_cast<IntrinsicInst>(I);
@@ -392,7 +385,7 @@ struct ExtentWalk {
         if (isReadNone(CB, no) && isNoCapture(CB, no))
           continue;
         if (Type *T = CB->getParamByValType(no)) {
-          if (!memoryAccess(off, T, CB->getParamAlign(no).valueOrOne(), false))
+          if (!memoryAccess(off, T, CB->getParamAlign(no).valueOrOne()))
             return false;
           continue;
         }
