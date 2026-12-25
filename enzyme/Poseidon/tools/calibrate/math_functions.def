@@ -1,0 +1,78 @@
+//===- math_functions.def - the timed math-library functions ----*- C++ -*-===//
+//
+//                             Enzyme Project
+//
+// Part of the Enzyme Project, under the Apache License v2.0 with LLVM
+// Exceptions. See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The math-library functions a calibration times on inputs of their own, each
+// with the interval its inputs are drawn from: UNARY(function, low, high) and
+// BINARY(function, low, high, low, high). ops_gpu.cu includes this file and
+// ops_cpu.py reads it, one entry a line.
+//
+// An interval lies inside the function's domain and on the ordinary path of
+// its routine, as the sources of glibc 2.39 branch and timing across
+// magnitudes shows: no overflow, underflow, saturation, domain error or
+// large-argument reduction.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef UNARY
+#define UNARY(function, low, high)
+#endif
+#ifndef BINARY
+#define BINARY(function, low, high, low2, high2)
+#endif
+
+UNARY(cbrt, -10, 10)
+// exp2f, expf and exp overflow from 128, 88.7 and 709.8 up, and underflow to
+// subnormals below their negatives, through a slower path.
+UNARY(exp, -20, 20)
+UNARY(exp2, -20, 20)
+// Below -17 (float) and -38 (double) expm1 is -1.
+UNARY(expm1, -5, 5)
+// Logarithms of a negative number are a domain error.
+UNARY(log, 0.1, 100)
+UNARY(log2, 0.1, 100)
+UNARY(log10, 0.1, 100)
+// Defined above -1; near -1 the result runs to minus infinity.
+UNARY(log1p, -0.5, 10)
+// Below 1e5 the argument reduction stays short; beyond 1e8 (sinf and cosf:
+// 120) it takes the slow path.
+UNARY(sin, -10, 10)
+UNARY(cos, -10, 10)
+UNARY(tan, -10, 10)
+// Defined on [-1, 1]; above 0.92 asin and acos take their slower paths near 1.
+UNARY(asin, -0.9, 0.9)
+UNARY(acos, -0.9, 0.9)
+UNARY(atan, -10, 10)
+// From 22 on (float: 9) the hyperbolic functions grow through exp to overflow,
+// and tanh is +-1.
+UNARY(sinh, -5, 5)
+UNARY(cosh, -5, 5)
+UNARY(tanh, -5, 5)
+UNARY(asinh, -10, 10)
+// Defined from 1 on.
+UNARY(acosh, 1.5, 10)
+// Defined on (-1, 1).
+UNARY(atanh, -0.9, 0.9)
+// From 6 on erf is +-1.
+UNARY(erf, -3, 3)
+// Poles at 0 and the negative integers, and below 0 the reflection through
+// sin; tgamma overflows from 171.6 (float: 35) on.
+UNARY(lgamma, 0.5, 10)
+UNARY(tgamma, 0.5, 10)
+
+BINARY(atan2, -10, 10, -10, 10)
+// A negative base needs an integer exponent; the result stays in range.
+BINARY(pow, 0.5, 10, -4, 4)
+BINARY(hypot, -10, 10, -10, 10)
+BINARY(fmod, -10, 10, -10, 10)
+BINARY(remainder, -10, 10, -10, 10)
+BINARY(fdim, -10, 10, -10, 10)
+
+#undef UNARY
+#undef BINARY

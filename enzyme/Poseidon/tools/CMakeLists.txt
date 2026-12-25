@@ -119,6 +119,7 @@ function(poseidon_add_hip_tool name src)
     DEPENDS
       ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${POSEIDON_RUNTIME_HEADERS}
       ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/gpu_timing.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/math_functions.def
       ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/operand_min.h ${ARGN}
     VERBATIM)
   add_custom_target(${name} ALL DEPENDS ${_exe})
@@ -157,8 +158,13 @@ install(
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT poseidon-calibrate)
 # The sources poseidon-calibrate runs.
 install(
-  FILES calibrate/inkernel.cu calibrate/gpu_timing.h calibrate/operand_min.h
-  calibrate/ops_cpu.py calibrate/herbie_platform.py
+  FILES
+  calibrate/inkernel.cu
+  calibrate/gpu_timing.h
+  calibrate/operand_min.h
+  calibrate/math_functions.def
+  calibrate/ops_cpu.py
+  calibrate/herbie_platform.py
   DESTINATION ${CMAKE_INSTALL_DATADIR}/poseidon/tools/calibrate
   COMPONENT poseidon-calibrate)
 install(

@@ -22,9 +22,14 @@
 // is that instruction in amdgcn inline assembly, so the compiler can neither
 // fold, contract nor reassociate the chain; an op the backend lowers to a
 // sequence (division, round, the math library, which is ROCm's ocml) is the
-// IEEE lowering a HIP device compile emits. A library call on either vendor
-// sits behind an empty asm the value passes through, so no identity of the op
+// IEEE lowering a HIP device compile emits. A rounding op on either vendor sits
+// behind an empty asm the value passes through, so no identity of the op
 // (round(round(x)) = round(x)) can shorten the chain.
+//
+// A math-library function fed its own result soon leaves its domain, and the
+// chain would time the early exit of a NaN or an infinity. It is called on
+// inputs from its interval in math_functions.def, each made to depend on the
+// result before it, and its row is the time less that of the steps that do so.
 //
 // On NVIDIA the tensor-core tile rows follow; in-kernel raises are NVPTX-only,
 // so no compile for an AMD GPU reads them.
@@ -57,63 +62,31 @@
 #define MATHD(fn) __nv_##fn
 #endif
 
-#define LIBM_UNARY(X)                                                          \
-  X(cbrt);                                                                     \
-  X(exp);                                                                      \
-  X(expm1);                                                                    \
-  X(exp2);                                                                     \
-  X(log);                                                                      \
-  X(log1p);                                                                    \
-  X(log2);                                                                     \
-  X(log10);                                                                    \
-  X(sin);                                                                      \
-  X(cos);                                                                      \
-  X(tan);                                                                      \
-  X(asin);                                                                     \
-  X(acos);                                                                     \
-  X(atan);                                                                     \
-  X(sinh);                                                                     \
-  X(cosh);                                                                     \
-  X(tanh);                                                                     \
-  X(asinh);                                                                    \
-  X(acosh);                                                                    \
-  X(atanh);                                                                    \
-  X(erf);                                                                      \
-  X(lgamma);                                                                   \
-  X(tgamma);
 // The rounding ops AMD has no single instruction for.
 #ifdef __HIP__
-#define VENDOR_LIBM_UNARY(X) X(round);
+#define ROUNDING_CALLS(X) X(round);
 #else
-#define VENDOR_LIBM_UNARY(X)                                                   \
+#define ROUNDING_CALLS(X)                                                      \
   X(ceil);                                                                     \
   X(floor);                                                                    \
   X(trunc);                                                                    \
   X(round);                                                                    \
   X(rint);
 #endif
-// (op, second operand).
-#define LIBM_BINARY(X)                                                         \
-  X(atan2, 1.0001);                                                            \
-  X(pow, 1.0001);                                                              \
-  X(hypot, 1.0001);                                                            \
-  X(fmod, 1.0001);                                                             \
-  X(remainder, 1.0001);                                                        \
-  X(fdim, 0.5);
-
 #define DECLARE_UNARY(fn)                                                      \
   __device__ float MATHF(fn)(float);                                           \
   __device__ double MATHD(fn)(double)
-#define DECLARE_BINARY(fn, other)                                              \
+#define DECLARE_BINARY(fn)                                                     \
   __device__ float MATHF(fn)(float, float);                                    \
   __device__ double MATHD(fn)(double, double)
 extern "C" {
-LIBM_UNARY(DECLARE_UNARY)
-VENDOR_LIBM_UNARY(DECLARE_UNARY)
+#define UNARY(fn, lo, hi) DECLARE_UNARY(fn);
+#define BINARY(fn, lo, hi, lo2, hi2) DECLARE_BINARY(fn);
+#include "math_functions.def"
+ROUNDING_CALLS(DECLARE_UNARY)
 DECLARE_UNARY(sqrt);
-LIBM_BINARY(DECLARE_BINARY)
 #ifndef __HIP__
-DECLARE_BINARY(copysign, 0);
+DECLARE_BINARY(copysign);
 __device__ float __nv_fmaf(float, float, float);
 __device__ double __nv_fma(double, double, double);
 #endif
@@ -149,12 +122,67 @@ static __device__ __forceinline__ void opaque(double &v) {
     out[threadIdx.x + blockIdx.x * blockDim.x] = a;                            \
   }
 
-#define K_LIBM_BIN(name, T, libfn, other)                                      \
-  template <int N> __global__ void name##_##T(T *out) {                        \
-    T a = (T)((threadIdx.x + blockIdx.x * blockDim.x) * 0.0001) + (T)1.5;      \
-    T b = (T)(other);                                                          \
+/// The input of this thread in [lo, hi]: over the threads of a launch, the
+/// inputs of an `operand` fill the interval evenly.
+template <typename T>
+static __device__ __forceinline__ T input(double lo, double hi, int operand) {
+  double v = (threadIdx.x + blockIdx.x * blockDim.x + 0.5) *
+             (operand ? 0.41421356237309503 : 0.61803398874989485);
+  return (T)(lo + (hi - lo) * (v - (long long)v));
+}
+
+/// `x`, as a function of `result`, whose bits are masked by `zero`. An empty
+/// asm would not do: it leaves nothing in the PTX, and ptxas then drops a call
+/// whose result nothing reads.
+static __device__ __forceinline__ float inputAfter(float result, float x,
+                                                   uint32_t zero) {
+  return __uint_as_float((__float_as_uint(result) & zero) | __float_as_uint(x));
+}
+static __device__ __forceinline__ double inputAfter(double result, double x,
+                                                    uint32_t zero) {
+  long long mask = (long long)((uint64_t)zero << 32 | zero);
+  return __longlong_as_double((__double_as_longlong(result) & mask) |
+                              __double_as_longlong(x));
+}
+
+// The launches have one row of blocks, so blockIdx.y is a zero no compiler can
+// see.
+#define K_MATH_UNARY(fn, T, libfn, lo, hi)                                     \
+  template <int N> __global__ void fn##_##T(T *out) {                          \
+    const uint32_t zero = blockIdx.y;                                          \
+    const T x = input<T>(lo, hi, 0);                                           \
+    T a = x;                                                                   \
     _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i) {                 \
-      CHAIN32(OPAQUE(a); OPAQUE(b); a = libfn(a, b);)                          \
+      CHAIN32(a = inputAfter(libfn(a), x, zero);)                              \
+    }                                                                          \
+    out[threadIdx.x + blockIdx.x * blockDim.x] = a;                            \
+  }
+
+#define K_MATH_BINARY(fn, T, libfn, lo, hi, lo2, hi2)                          \
+  template <int N> __global__ void fn##_##T(T *out) {                          \
+    const uint32_t zero = blockIdx.y;                                          \
+    const T x = input<T>(lo, hi, 0), y = input<T>(lo2, hi2, 1);                \
+    T a = x, b = y;                                                            \
+    _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i) {                 \
+      CHAIN32({                                                                \
+        T r = libfn(a, b);                                                     \
+        a = inputAfter(r, x, zero);                                            \
+        b = inputAfter(r, y, zero);                                            \
+      })                                                                       \
+    }                                                                          \
+    out[threadIdx.x + blockIdx.x * blockDim.x] = a + b;                        \
+  }
+
+// N steps inputAfter alone. Two steps on one input are one step, which ptxas
+// makes of them, so two inputs take turns.
+#define K_INPUT_AFTER(T)                                                       \
+  template <int N> __global__ void input_after_##T(T *out) {                   \
+    const uint32_t zero = blockIdx.y;                                          \
+    const T x = input<T>(1, 2, 0), y = input<T>(1, 2, 1);                      \
+    T a = x;                                                                   \
+    _Pragma("unroll 1") for (int i = 0; i < N / UNROLL / 2; ++i) {             \
+      CHAIN32(OPAQUE(a); a = inputAfter(a, y, zero); OPAQUE(a);                \
+              a = inputAfter(a, x, zero);)                                     \
     }                                                                          \
     out[threadIdx.x + blockIdx.x * blockDim.x] = a;                            \
   }
@@ -179,14 +207,18 @@ static __device__ __forceinline__ void opaque(double &v) {
     out[threadIdx.x + blockIdx.x * blockDim.x] = s;                            \
   }
 
-#define DEFINE_UNARY(fn)                                                       \
+#define UNARY(fn, lo, hi)                                                      \
+  K_MATH_UNARY(fn, float, MATHF(fn), lo, hi)                                   \
+  K_MATH_UNARY(fn, double, MATHD(fn), lo, hi)
+#define BINARY(fn, lo, hi, lo2, hi2)                                           \
+  K_MATH_BINARY(fn, float, MATHF(fn), lo, hi, lo2, hi2)                        \
+  K_MATH_BINARY(fn, double, MATHD(fn), lo, hi, lo2, hi2)
+#include "math_functions.def"
+K_INPUT_AFTER(float)
+K_INPUT_AFTER(double)
+#define DEFINE_ROUNDING(fn)                                                    \
   K_LIBM_UN(fn, float, MATHF(fn)) K_LIBM_UN(fn, double, MATHD(fn))
-#define DEFINE_BINARY(fn, other)                                               \
-  K_LIBM_BIN(fn, float, MATHF(fn), other)                                      \
-  K_LIBM_BIN(fn, double, MATHD(fn), other)
-LIBM_UNARY(DEFINE_UNARY)
-VENDOR_LIBM_UNARY(DEFINE_UNARY)
-LIBM_BINARY(DEFINE_BINARY)
+ROUNDING_CALLS(DEFINE_ROUNDING)
 K_LIBM_UN_ILP(ilp_sqrt, float, MATHF(sqrt))
 K_LIBM_UN_ILP(ilp_sqrt, double, MATHD(sqrt))
 
@@ -349,6 +381,17 @@ K_CVT(cvt_f64_f32, double, float, "v_cvt_f32_f64", "v_cvt_f64_f32")
     out[threadIdx.x + blockIdx.x * blockDim.x] = a;                            \
   }
 
+// copysign(a, -1.0).
+#define K_COPYSIGN(T, libfn)                                                   \
+  template <int N> __global__ void copysign_##T(T *out) {                      \
+    T a = (T)((threadIdx.x + blockIdx.x * blockDim.x) * 0.0001) + (T)1.5;      \
+    T b = (T)-1.0;                                                             \
+    _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i) {                 \
+      CHAIN32(OPAQUE(a); OPAQUE(b); a = libfn(a, b);)                          \
+    }                                                                          \
+    out[threadIdx.x + blockIdx.x * blockDim.x] = a;                            \
+  }
+
 #define K_CVT(name, srcT, dstT, src_constraint, dst_constraint, cvt_fwd,       \
               cvt_bwd)                                                         \
   template <int N> __global__ void name(srcT *out) {                           \
@@ -374,7 +417,7 @@ K_FCMP(fcmp, float, "f", "f32", "0f3F800000")
 K_FMA(fma, float, __nv_fmaf, 1.0001f, 0.0f)
 K_PTX_BIN(maxnum, float, "f", "max.f32", "0f3F800000")
 K_PTX_BIN(minnum, float, "f", "min.f32", "0f3F800000")
-K_LIBM_BIN(copysign, float, __nv_copysignf, -1.0f)
+K_COPYSIGN(float, __nv_copysignf)
 
 K_PTX_BIN(fadd, double, "d", "add.f64", "0d3FF0000000000000")
 K_PTX_BIN(fsub, double, "d", "sub.f64", "0d3FE0000000000000")
@@ -384,7 +427,7 @@ K_FCMP(fcmp, double, "d", "f64", "0d3FF0000000000000")
 K_FMA(fma, double, __nv_fma, 1.0001, 0.0)
 K_PTX_BIN(maxnum, double, "d", "max.f64", "0d3FF0000000000000")
 K_PTX_BIN(minnum, double, "d", "min.f64", "0d3FF0000000000000")
-K_LIBM_BIN(copysign, double, __nv_copysign, -1.0)
+K_COPYSIGN(double, __nv_copysign)
 
 K_CVT(cvt_f32_f64, float, double, "f", "d", "cvt.f64.f32", "cvt.rn.f32.f64")
 K_CVT(cvt_f64_f32, double, float, "d", "f", "cvt.rn.f32.f64", "cvt.f64.f32")
@@ -397,43 +440,29 @@ struct Config {
 };
 static Config gCfg = {0, 1024, 50};
 
-// Prints the row `op`,`prec`. A chain twice as long that ran no slower measured
-// nothing, and no price is written in its place.
+// Prints the row `op`,`prec`. An operation that added no time to its chain was
+// not measured, and no price is written in its place.
 static void printRow(const char *op, const char *prec, double cycles) {
   if (!(cycles > 0))
-    poseidon::fatal("%s,%s: the chain of 1024 ran no slower than the chain of "
-                    "512, so the row has no price",
+    poseidon::fatal("%s,%s: the operation added no time to its chain, so the "
+                    "row has no price",
                     op, prec);
   printf("%s,%s,%.9g\n", op, prec, cycles);
 }
 
-#define BENCH_SCALAR(stem, T, op_name, prec_name, sink)                        \
-  {                                                                            \
-    double t1 = gpu_timing::timeNs(                                            \
-        [&]() { stem##_##T<512><<<gCfg.blocks, gCfg.threads>>>(sink); },       \
-        gCfg.reps);                                                            \
-    double t2 = gpu_timing::timeNs(                                            \
-        [&]() { stem##_##T<1024><<<gCfg.blocks, gCfg.threads>>>(sink); },      \
-        gCfg.reps);                                                            \
-    /* reciprocal throughput per op: divide the saturated per-step wall */     \
-    /* by the number of independent chains running in parallel (one per */     \
-    /* thread). */                                                             \
-    double c = gpu_timing::cyclesPerUnit(t1, t2, 512) /                        \
-               ((double)gCfg.blocks * gCfg.threads);                           \
-    printRow(op_name, prec_name, c);                                           \
-  }
-
-#define BENCH_CVT(name, sink, op_label, prec_label)                            \
-  {                                                                            \
-    double t1 = gpu_timing::timeNs(                                            \
-        [&]() { name<512><<<gCfg.blocks, gCfg.threads>>>(sink); }, gCfg.reps); \
-    double t2 = gpu_timing::timeNs(                                            \
-        [&]() { name<1024><<<gCfg.blocks, gCfg.threads>>>(sink); },            \
-        gCfg.reps);                                                            \
-    double c = gpu_timing::cyclesPerUnit(t1, t2, 512) * 0.5 /                  \
-               ((double)gCfg.blocks * gCfg.threads);                           \
-    printRow(op_label, prec_label, c);                                         \
-  }
+/// The reciprocal throughput of one op of the chain that `launch512` and
+/// `launch1024` run 512 and 1024 ops long: the saturated time of an op over the
+/// chains running at once, one per thread.
+template <typename F512, typename F1024>
+static double cyclesPerOp(F512 launch512, F1024 launch1024) {
+  double t1 = gpu_timing::timeNs(launch512, gCfg.reps);
+  double t2 = gpu_timing::timeNs(launch1024, gCfg.reps);
+  return gpu_timing::cyclesPerUnit(t1, t2, 512) /
+         ((double)gCfg.blocks * gCfg.threads);
+}
+#define CYCLES_PER_OP(kernel, sink)                                            \
+  cyclesPerOp([&]() { kernel<512><<<gCfg.blocks, gCfg.threads>>>(sink); },     \
+              [&]() { kernel<1024><<<gCfg.blocks, gCfg.threads>>>(sink); })
 
 // An NVIDIA GPU has no instruction that negates or takes an absolute value:
 // either is a modifier on an operand of the instruction that reads the value,
@@ -449,8 +478,8 @@ static void printRow(const char *op, const char *prec, double cycles) {
   X(fadd, fabs);
 #endif
 
-// (kernel stem, row) of each per-op row, in the order they print; fmuladd is
-// priced as fma and powi as pow.
+// (kernel stem, row) of each per-op row but the math library's, in the order
+// they print; fmuladd is priced as fma.
 #define PER_OP_ROWS(X)                                                         \
   X(fadd, fadd);                                                               \
   X(fsub, fsub);                                                               \
@@ -461,41 +490,11 @@ static void printRow(const char *op, const char *prec, double cycles) {
   X(fma, fma);                                                                 \
   X(fma, fmuladd);                                                             \
   X(ilp_sqrt, sqrt);                                                           \
-  X(cbrt, cbrt);                                                               \
-  X(exp, exp);                                                                 \
-  X(expm1, expm1);                                                             \
-  X(exp2, exp2);                                                               \
-  X(log, log);                                                                 \
-  X(log1p, log1p);                                                             \
-  X(log2, log2);                                                               \
-  X(log10, log10);                                                             \
-  X(sin, sin);                                                                 \
-  X(cos, cos);                                                                 \
-  X(tan, tan);                                                                 \
-  X(asin, asin);                                                               \
-  X(acos, acos);                                                               \
-  X(atan, atan);                                                               \
-  X(sinh, sinh);                                                               \
-  X(cosh, cosh);                                                               \
-  X(tanh, tanh);                                                               \
-  X(asinh, asinh);                                                             \
-  X(acosh, acosh);                                                             \
-  X(atanh, atanh);                                                             \
-  X(erf, erf);                                                                 \
-  X(lgamma, lgamma);                                                           \
-  X(tgamma, tgamma);                                                           \
   X(ceil, ceil);                                                               \
   X(floor, floor);                                                             \
   X(trunc, trunc);                                                             \
   X(round, round);                                                             \
   X(rint, rint);                                                               \
-  X(atan2, atan2);                                                             \
-  X(pow, pow);                                                                 \
-  X(pow, powi);                                                                \
-  X(hypot, hypot);                                                             \
-  X(fmod, fmod);                                                               \
-  X(remainder, remainder);                                                     \
-  X(fdim, fdim);                                                               \
   X(maxnum, maxnum);                                                           \
   X(minnum, minnum);                                                           \
   X(copysign, copysign);
@@ -865,12 +864,32 @@ int main(int argc, char **argv) {
   POSEIDON_GPU_CHECK(hipGetLastError());
 #endif
 
-#define BENCH_FLOAT(stem, row) BENCH_SCALAR(stem, float, #row, "float", fout)
-#define BENCH_DOUBLE(stem, row) BENCH_SCALAR(stem, double, #row, "double", dout)
-  PER_OP_ROWS(BENCH_FLOAT)
-  PER_OP_ROWS(BENCH_DOUBLE)
-  BENCH_CVT(cvt_f32_f64, fout, "fpext_float_to_double", "float");
-  BENCH_CVT(cvt_f64_f32, dout, "fptrunc_double_to_float", "double");
+#define FLOAT_ROW(stem, row)                                                   \
+  printRow(#row, "float", CYCLES_PER_OP(stem##_float, fout))
+#define DOUBLE_ROW(stem, row)                                                  \
+  printRow(#row, "double", CYCLES_PER_OP(stem##_double, dout))
+  PER_OP_ROWS(FLOAT_ROW)
+  PER_OP_ROWS(DOUBLE_ROW)
+
+  // The steps between the calls of a math function, one an operand; powi is
+  // priced as pow.
+  const double stepFloat = CYCLES_PER_OP(input_after_float, fout);
+  const double stepDouble = CYCLES_PER_OP(input_after_double, dout);
+#define MATH_ROWS(fn, row, operands)                                           \
+  printRow(#row, "float",                                                      \
+           CYCLES_PER_OP(fn##_float, fout) - operands * stepFloat);            \
+  printRow(#row, "double",                                                     \
+           CYCLES_PER_OP(fn##_double, dout) - operands * stepDouble);
+#define UNARY(fn, lo, hi) MATH_ROWS(fn, fn, 1)
+#define BINARY(fn, lo, hi, lo2, hi2) MATH_ROWS(fn, fn, 2)
+#include "math_functions.def"
+  MATH_ROWS(pow, powi, 2)
+
+  // Each step converts there and back.
+  printRow("fpext_float_to_double", "float",
+           CYCLES_PER_OP(cvt_f32_f64, fout) * 0.5);
+  printRow("fptrunc_double_to_float", "double",
+           CYCLES_PER_OP(cvt_f64_f32, dout) * 0.5);
 
   POSEIDON_GPU_CHECK(gpuFree(fout));
   POSEIDON_GPU_CHECK(gpuFree(dout));

@@ -79,72 +79,66 @@ OPS = ["fneg", "fadd", "fsub", "fmul", "fdiv", "fcmp"]
 
 CASTS = [("fpext", "float", "double"), ("fptrunc", "double", "float")]
 
+
+def math_inputs():
+    """The input intervals of the functions in math_functions.def."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "math_functions.def")
+    inputs = {}
+    with open(path) as f:
+        for name, bounds in re.findall(r"^(?:UNARY|BINARY)\((\w+), (.*)\)$", f.read(), re.M):
+            v = [float(b) for b in bounds.split(",")]
+            inputs[name] = list(zip(v[::2], v[1::2]))
+    return inputs
+
+
 # The inputs of a math-library row: an interval per floating-point argument,
-# inside the function's domain and on the ordinary path of its routine in
-# glibc 2.39, as its sources branch and timing across magnitudes shows: no
-# overflow, underflow, saturation, domain error or large-argument reduction.
-# An input is never an integer or a power of two, which some routines take
-# shortcuts on. D is for a function whose path depends on nothing more.
+# from MATH_INPUTS where the entry gives none. An input is never an integer or
+# a power of two, which some routines take shortcuts on. D is for a function
+# whose path depends on nothing more.
+MATH_INPUTS = math_inputs()
 D = (-10.0, 10.0)
 FUNC_INFO = {
     "fmuladd": {"intrinsic": "llvm.fmuladd", "num_operands": 3, "inputs": [D, D, D]},
-    # Below 1e5 the argument reduction stays short; beyond 1e8 (sinf and cosf:
-    # 120) it takes the slow path.
-    "sin": {"intrinsic": "llvm.sin", "num_operands": 1, "inputs": [D]},
-    "cos": {"intrinsic": "llvm.cos", "num_operands": 1, "inputs": [D]},
-    "tan": {"intrinsic": None, "num_operands": 1, "inputs": [D]},
-    # exp2f, expf and exp overflow from 128, 88.7 and 709.8 up, and underflow
-    # to subnormals below their negatives, through a slower path.
-    "exp": {"intrinsic": "llvm.exp", "num_operands": 1, "inputs": [(-20.0, 20.0)]},
-    # Logarithms of a negative number are a domain error.
-    "log": {"intrinsic": "llvm.log", "num_operands": 1, "inputs": [(0.1, 100.0)]},
+    "sin": {"intrinsic": "llvm.sin", "num_operands": 1},
+    "cos": {"intrinsic": "llvm.cos", "num_operands": 1},
+    "tan": {"intrinsic": None, "num_operands": 1},
+    "exp": {"intrinsic": "llvm.exp", "num_operands": 1},
+    "log": {"intrinsic": "llvm.log", "num_operands": 1},
     "sqrt": {"intrinsic": "llvm.sqrt", "num_operands": 1, "inputs": [(0.1, 100.0)]},
-    # Below -17 (float) and -38 (double) expm1 is -1.
-    "expm1": {"intrinsic": None, "num_operands": 1, "inputs": [(-5.0, 5.0)]},
-    # Defined above -1; near -1 the result runs to minus infinity.
-    "log1p": {"intrinsic": None, "num_operands": 1, "inputs": [(-0.5, 10.0)]},
-    "cbrt": {"intrinsic": None, "num_operands": 1, "inputs": [D]},
-    # A negative base needs an integer exponent; the result stays in range.
-    "pow": {"intrinsic": "llvm.pow", "num_operands": 2, "inputs": [(0.5, 10.0), (-4.0, 4.0)]},
+    "expm1": {"intrinsic": None, "num_operands": 1},
+    "log1p": {"intrinsic": None, "num_operands": 1},
+    "cbrt": {"intrinsic": None, "num_operands": 1},
+    "pow": {"intrinsic": "llvm.pow", "num_operands": 2},
     "fabs": {"intrinsic": "llvm.fabs", "num_operands": 1, "inputs": [D]},
     "fma": {"intrinsic": "llvm.fma", "num_operands": 3, "inputs": [D, D, D]},
     "maxnum": {"intrinsic": "llvm.maxnum", "num_operands": 2, "inputs": [D, D]},
     "minnum": {"intrinsic": "llvm.minnum", "num_operands": 2, "inputs": [D, D]},
     "ceil": {"intrinsic": "llvm.ceil", "num_operands": 1, "inputs": [D]},
     "floor": {"intrinsic": "llvm.floor", "num_operands": 1, "inputs": [D]},
-    "exp2": {"intrinsic": "llvm.exp2", "num_operands": 1, "inputs": [(-20.0, 20.0)]},
-    "log10": {"intrinsic": "llvm.log10", "num_operands": 1, "inputs": [(0.1, 100.0)]},
-    "log2": {"intrinsic": "llvm.log2", "num_operands": 1, "inputs": [(0.1, 100.0)]},
+    "exp2": {"intrinsic": "llvm.exp2", "num_operands": 1},
+    "log10": {"intrinsic": "llvm.log10", "num_operands": 1},
+    "log2": {"intrinsic": "llvm.log2", "num_operands": 1},
     "rint": {"intrinsic": "llvm.rint", "num_operands": 1, "inputs": [D]},
     "round": {"intrinsic": "llvm.round", "num_operands": 1, "inputs": [D]},
     "trunc": {"intrinsic": "llvm.trunc", "num_operands": 1, "inputs": [D]},
     "copysign": {"intrinsic": "llvm.copysign", "num_operands": 2, "inputs": [D, D]},
-    "fdim": {"intrinsic": None, "num_operands": 2, "inputs": [D, D]},
-    "fmod": {"intrinsic": None, "num_operands": 2, "inputs": [D, D]},
-    # Defined on [-1, 1]; above 0.92 asin and acos take their slower paths near
-    # 1.
-    "asin": {"intrinsic": None, "num_operands": 1, "inputs": [(-0.9, 0.9)]},
-    "acos": {"intrinsic": None, "num_operands": 1, "inputs": [(-0.9, 0.9)]},
-    "atan": {"intrinsic": None, "num_operands": 1, "inputs": [D]},
-    "atan2": {"intrinsic": None, "num_operands": 2, "inputs": [D, D]},
-    # From 22 on (float: 9) the hyperbolic functions grow through exp to
-    # overflow, and tanh is +-1.
-    "sinh": {"intrinsic": None, "num_operands": 1, "inputs": [(-5.0, 5.0)]},
-    "cosh": {"intrinsic": None, "num_operands": 1, "inputs": [(-5.0, 5.0)]},
-    "tanh": {"intrinsic": None, "num_operands": 1, "inputs": [(-5.0, 5.0)]},
-    "asinh": {"intrinsic": None, "num_operands": 1, "inputs": [D]},
-    # Defined from 1 on.
-    "acosh": {"intrinsic": None, "num_operands": 1, "inputs": [(1.5, 10.0)]},
-    # Defined on (-1, 1).
-    "atanh": {"intrinsic": None, "num_operands": 1, "inputs": [(-0.9, 0.9)]},
-    "hypot": {"intrinsic": None, "num_operands": 2, "inputs": [D, D]},
-    # From 6 on erf is +-1.
-    "erf": {"intrinsic": None, "num_operands": 1, "inputs": [(-3.0, 3.0)]},
-    # Poles at 0 and the negative integers, and below 0 the reflection through
-    # sin; tgamma overflows from 171.6 (float: 35) on.
-    "lgamma": {"intrinsic": None, "num_operands": 1, "inputs": [(0.5, 10.0)]},
-    "tgamma": {"intrinsic": None, "num_operands": 1, "inputs": [(0.5, 10.0)]},
-    "remainder": {"intrinsic": None, "num_operands": 2, "inputs": [D, D]},
+    "fdim": {"intrinsic": None, "num_operands": 2},
+    "fmod": {"intrinsic": None, "num_operands": 2},
+    "asin": {"intrinsic": None, "num_operands": 1},
+    "acos": {"intrinsic": None, "num_operands": 1},
+    "atan": {"intrinsic": None, "num_operands": 1},
+    "atan2": {"intrinsic": None, "num_operands": 2},
+    "sinh": {"intrinsic": None, "num_operands": 1},
+    "cosh": {"intrinsic": None, "num_operands": 1},
+    "tanh": {"intrinsic": None, "num_operands": 1},
+    "asinh": {"intrinsic": None, "num_operands": 1},
+    "acosh": {"intrinsic": None, "num_operands": 1},
+    "atanh": {"intrinsic": None, "num_operands": 1},
+    "hypot": {"intrinsic": None, "num_operands": 2},
+    "erf": {"intrinsic": None, "num_operands": 1},
+    "lgamma": {"intrinsic": None, "num_operands": 1},
+    "tgamma": {"intrinsic": None, "num_operands": 1},
+    "remainder": {"intrinsic": None, "num_operands": 2},
     # The exponent is drawn from POWI_EXPONENTS; a base within a factor 2 of 1
     # keeps every power normal.
     "powi": {"intrinsic": "llvm.powi", "num_operands": 2, "inputs": [(0.5, 2.0)]},
@@ -159,9 +153,9 @@ def inputs_of(name):
     table gives one to each."""
     info = FUNC_INFO[name]
     want = info["num_operands"] - (1 if name == "powi" else 0)
-    got = info.get("inputs") or []
+    got = info.get("inputs") or MATH_INPUTS.get(name, [])
     if len(got) != want or any(not lo < hi for lo, hi in got):
-        sys.exit(f"ops_cpu.py: {name} needs {want} input interval(s) with lo < hi in FUNC_INFO, has {got}")
+        sys.exit(f"ops_cpu.py: {name} needs {want} input interval(s) with lo < hi, has {got}")
     return got
 
 
@@ -232,7 +226,7 @@ def chain_step(name, precision):
 # The operation on an input of its own, (row, type) -> (input type, result
 # type, the operation on %y as the i-th step, the interval of a library
 # function's first argument or None). A library function's other arguments
-# come from its FUNC_INFO inputs, an arithmetic operation's and a conversion's
+# come from its input intervals, an arithmetic operation's and a conversion's
 # from generate_random_fp.
 def fixed_input_step(name, precision):
     T = precision
