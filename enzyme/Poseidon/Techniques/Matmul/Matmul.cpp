@@ -817,16 +817,16 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
     return Error::success();
   }
   const LibraryShape shape = libraryShape(m, L);
-  const bool square = shape.square();
+  const bool ownRow = shape.squareRowEstimates();
   const std::string shapeKey = shape.key();
   const std::string family =
-      square ? "library_ozaki_rel" : "library_ozaki_rect_rel";
+      ownRow ? "library_ozaki_rect_rel" : "library_ozaki_rel";
   const double padding = squarePaddingRatio(m);
   std::string missing, estimated;
   for (unsigned nm : kOzakiIIModuliCounts) {
     const std::string squareKey = "nm" + std::to_string(nm);
     LibraryRows rows{family, squareKey};
-    if (!square)
+    if (ownRow)
       rows = {family, squareKey + "_" + shapeKey,
               std::make_pair("library_ozaki_rel", squareKey), padding};
     const LibraryPrice how =
@@ -839,18 +839,17 @@ static Error proposeLibraryModular(const Product &P, const LibrarySite &L,
   }
   // One row name for all the moduli of the shape.
   const std::string rows =
-      family + ",nm<nm>" + (square ? std::string() : "_" + shapeKey);
-  const std::string measure =
-      square ? std::string(kCalibrate) : shape.measure();
+      family + ",nm<nm>" + (ownRow ? "_" + shapeKey : std::string());
   if (!estimated.empty())
     if (Error E = reportEstimatedRow(
-            P.S, m, "ozaki-ii library call at nm=" + estimated, rows, measure,
+            P.S, m, "ozaki-ii library call at nm=" + estimated, rows,
+            shape.measure(),
             "as the square product it embeds in (the square row times " +
                 formatv("{0:F2}", padding) + ")"))
       return E;
   if (!missing.empty())
     return reportMissingRow(P.S, m, "ozaki-ii library call at nm=" + missing,
-                            rows, measure);
+                            rows, shape.measure());
   return Error::success();
 }
 
