@@ -65,8 +65,6 @@ ExprResult parseAccuracyTarget(Sema &S, const ParsedAttr &Attr) {
 struct PoseidonOptimizeAttrInfo : public ParsedAttrInfo {
   PoseidonOptimizeAttrInfo() {
     OptArgs = 1;
-    // GNU-style __attribute__((example)) and C++/C23-style [[example]] and
-    // [[plugin::example]] supported.
     static constexpr Spelling S[] = {
       {ParsedAttr::AS_GNU, "poseidon_optimize"},
 #if LLVM_VERSION_MAJOR > 17

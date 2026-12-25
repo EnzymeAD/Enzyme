@@ -8,12 +8,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// How every Poseidon pass that runs on a module reaches the module's session:
-// SessionAnalysis, a module analysis that is never invalidated (Pipeline.cpp).
-// The site actions of the Poseidon passes (Actions.cpp), and the module as
-// written beside the rewritten one (AsWritten.cpp): the copy is compiled as a
-// build without a profile would compile it, and takes from the rewritten
-// module only the functions a rewrite reached.
+// The session of a module, as an analysis, and what the passes do at a site and
+// with the module as written.
 //
 //===----------------------------------------------------------------------===//
 

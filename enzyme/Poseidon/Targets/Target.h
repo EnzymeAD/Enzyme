@@ -50,7 +50,7 @@ struct LaunchGeometry {
 };
 
 /// The profiler runtime entry points the probes of a target call
-/// (runtime/fpprofiler). Both GPU targets call the device profiler; a name the
+/// (runtime/profile). Both GPU targets call the device profiler; a name the
 /// target's runtime does not have is empty.
 struct ProbeABI {
   /// (site name, slot, value, operand count, operands)

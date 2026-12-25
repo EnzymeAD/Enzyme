@@ -136,7 +136,7 @@ struct HerbieOptions {
 #include "Options.def"
 };
 
-/// Matrix raising and library call.
+/// Raising of matrix products, in the kernel and as library calls.
 struct MatmulOptions {
 #define POSEIDON_MATMUL_OPTION POSEIDON_FIELD
 #include "Options.def"

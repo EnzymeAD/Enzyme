@@ -600,10 +600,10 @@ public:
 AnalysisKey SiteGateNewPM::Key;
 
 // Rewrites, on the host module and before inlining, each __device_stub__
-// launch stub that a descriptor in the module's manifest matches: for profile
-// generation into a launch that supplies the profiling kernel's shadows, and
-// for host library call. Nothing in a device module or a compile that hands no
-// launch over.
+// launch stub that a descriptor in the launch manifest matches: under profile
+// generation into a launch that supplies the shadows of the profiling kernel,
+// under profile use into a library call. Does nothing in a device module or in
+// a compile that hands no launch over.
 class HostStubNewPM final : public PassParent<HostStubNewPM> {
   friend PassParent<HostStubNewPM>;
 
@@ -619,8 +619,8 @@ public:
     const Options &O = S.Opts;
     if (S.Stopped || Target::of(M).isDevice() || !handsOverLaunches(O))
       return PreservedAnalyses::all();
-    // Library call materializes only in the optimize phase: profile-gen builds
-    // instrument the original kernel and do not link the runtime.
+    // A library call replaces a launch only under profile use: profile
+    // generation instruments the kernel itself.
     bool changed = false;
     if (O.Profiling.generatesProfile()) {
       Expected<bool> rewritten = rewriteProfileStubBodies(O, M);
@@ -677,7 +677,7 @@ static void registerPasses(PassBuilder &PB, bool augment) {
 
   auto loadHostStub = [](ModulePassManager &MPM, OptimizationLevel) {
     MPM.addPass(LowerSitesNewPM());
-    // Host-side library call rewrites the launch stub before inlining.
+    // Before inlining, while the launch stubs are still functions.
     MPM.addPass(HostStubNewPM());
   };
   PB.registerPipelineStartEPCallback(
