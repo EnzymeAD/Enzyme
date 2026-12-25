@@ -48,6 +48,12 @@ else()
   set(ENZYME_TEST_PLUGIN_ENABLED 0)
 endif()
 
+if(ENZYME_POSEIDON)
+  set(ENZYME_POSEIDON_ENABLED 1)
+else()
+  set(ENZYME_POSEIDON_ENABLED 0)
+endif()
+
 configure_lit_site_cfg(
   ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
   ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py MAIN_CONFIG
