@@ -452,9 +452,9 @@ static bool isOptimizableOperation(const Instruction *I) {
     const Function *Callee = cast<CallInst>(I)->getCalledFunction();
     if (!Callee)
       return false;
-    // The libdevice and ocml entry points Poseidon handles.
+    // Of the libdevice and ocml entry points, those with an operator.
     if (deviceMathName(Callee->getName()))
-      return true;
+      return fpcoreOperator(fpcoreName(*I)) != nullptr;
     if (!I->getType()->isFloatTy() && !I->getType()->isDoubleTy())
       return false;
     if (Callee->getIntrinsicID() == Intrinsic::not_intrinsic)
