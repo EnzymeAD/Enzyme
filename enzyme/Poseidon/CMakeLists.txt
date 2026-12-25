@@ -87,6 +87,8 @@ if(_poseidon_missing)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
+set(POSEIDON_PYTHON "${Python3_EXECUTABLE}"
+    CACHE INTERNAL "The Python poseidon-calibrate runs")
 
 string(TOUPPER "${POSEIDON_ENABLE_CUDA}" _poseidon_enable_cuda)
 if(NOT _poseidon_enable_cuda MATCHES "^(ON|OFF|AUTO)$")
@@ -107,9 +109,9 @@ if(NOT _poseidon_enable_cuda STREQUAL "OFF")
         "CMAKE_CUDA_COMPILER to nvcc")
   endif()
 endif()
-# The architecture the integration tests compile for; none takes the tests'
-# default.
-set(POSEIDON_CUDA_ARCH "" CACHE INTERNAL "")
+# The CUDA architecture the tests compile for: the CUDA runtimes' first, else
+# sm_120.
+set(POSEIDON_TEST_GPU_ARCH sm_120 CACHE INTERNAL "")
 if(POSEIDON_HAS_CUDA)
   if(CMAKE_VERSION VERSION_LESS 3.24)
     message(FATAL_ERROR "Poseidon's CUDA runtimes need CMake 3.24 or newer")
@@ -139,7 +141,7 @@ if(POSEIDON_HAS_CUDA)
       "Poseidon: CUDA runtimes for ${CMAKE_CUDA_ARCHITECTURES}${_poseidon_cuda_arch_source}")
   if(NOT _poseidon_cuda_arch_source
      AND CMAKE_CUDA_ARCHITECTURES MATCHES "^([0-9]+)")
-    set(POSEIDON_CUDA_ARCH sm_${CMAKE_MATCH_1} CACHE INTERNAL "")
+    set(POSEIDON_TEST_GPU_ARCH sm_${CMAKE_MATCH_1} CACHE INTERNAL "")
   endif()
 elseif(_poseidon_enable_cuda STREQUAL "OFF")
   message(STATUS "Poseidon: no CUDA runtimes (POSEIDON_ENABLE_CUDA=Off)")
@@ -150,6 +152,8 @@ endif()
 # compile against (its root, the directory above nvcc's).
 find_package(CUDAToolkit QUIET)
 get_filename_component(POSEIDON_CUDA_ROOT "${CUDAToolkit_BIN_DIR}" DIRECTORY)
+set(POSEIDON_CUDA_LIB_DIR "${CUDAToolkit_LIBRARY_DIR}"
+    CACHE INTERNAL "The CUDA toolkit's library directory")
 
 if(POSEIDON_ROCM_PATH AND NOT "AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
   message(

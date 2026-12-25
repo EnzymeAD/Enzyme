@@ -1,7 +1,7 @@
 ; REQUIRES: x86_64-linux
-; DEFINE: %{bad} = %clang -O0 -x ir -mllvm -poseidon-cache=%t/bad -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o /dev/null %loadClangEnzymeIR
+; DEFINE: %{bad} = %clang -O0 -x ir -mllvm -poseidon-cache=%t/bad -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o /dev/null %loadClangEnzyme
 ; RUN: rm -rf %t && split-file %s %t && mkdir %t/c %t/bad && cp %S/Inputs/launch_stub_cache/launches_*.json %t/c/
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/hoststub.ll %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/hoststub.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 
 ; Host launches replaced by library calls reading their operands from the
 ; launch's argument array, from the descriptors of Inputs/launch_stub_cache (a

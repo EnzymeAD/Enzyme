@@ -8,7 +8,7 @@
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-tau=1e-12 \
 ; DEFINE:   -poseidon-compilation-id=tcec -S
 ; DEFINE: %{host} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/host.ll \
-; DEFINE:   %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/../../Inputs/matmul_site_profile \
+; DEFINE:   %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../../Inputs/matmul_site_profile \
 ; DEFINE:   -mllvm -poseidon-early-prune -mllvm -poseidon-compilation-id=tcec -mllvm -poseidon-print -S -emit-llvm -o -
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: sed 's/ozaki_stub\.cu/tcec_matmul.cu/g' %S/../../Inputs/library_call/ozaki_stub_host.ll > %t/host.ll

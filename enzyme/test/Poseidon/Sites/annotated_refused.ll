@@ -1,4 +1,4 @@
-; DEFINE: %{clang} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -Wno-override-module %t/host.ll %loadClangEnzymeIR -S -emit-llvm
+; DEFINE: %{clang} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -Wno-override-module %t/host.ll %loadClangEnzyme -S -emit-llvm
 ; DEFINE: %{use} = -poseidon-profile-use=%S/../Inputs/unrelated_site_profile
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: not %{clang} -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/gen -o /dev/null 2>&1 | FileCheck --check-prefix=ERR --implicit-check-not=error: %s

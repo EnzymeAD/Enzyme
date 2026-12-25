@@ -14,7 +14,7 @@
 // RUN: not %cmake %cmake_generator -S %S/../Inputs/package -B %t/newer -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DPOSEIDON_MIN_VERSION=99 2>&1 | FileCheck --check-prefix=NEWER %s
 //
 // The same from an installation of this build tree.
-// RUN: %cmake --install %enzyme_binary_dir/Enzyme --prefix %t/inst > /dev/null
+// RUN: %cmake --install %plugin_dir --prefix %t/inst > /dev/null
 // RUN: %cmake --install %poseidon_package_dir --prefix %t/inst > /dev/null
 // RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/igen -DCMAKE_CXX_COMPILER=%clang++ -DCMAKE_PREFIX_PATH=%t/inst -DPOSEIDON_MODE=instrument > %t/igen.log
 // RUN: FileCheck --check-prefix=INST -DLIBDIR=%install_libdir -DPREFIX=%t/inst %s < %t/igen.log

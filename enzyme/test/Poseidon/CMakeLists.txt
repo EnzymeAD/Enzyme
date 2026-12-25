@@ -1,9 +1,3 @@
-# The CUDA architecture the tests compile for: the CUDA runtimes' first, else
-# sm_120.
-set(POSEIDON_TEST_GPU_ARCH sm_120)
-if(POSEIDON_HAS_CUDA AND POSEIDON_CUDA_ARCH)
-  set(POSEIDON_TEST_GPU_ARCH ${POSEIDON_CUDA_ARCH})
-endif()
 message(STATUS "Poseidon: integration tests target ${POSEIDON_TEST_GPU_ARCH}")
 
 # The tests price from made-up cost models written into the build tree. A GPU
@@ -134,21 +128,6 @@ set(POSEIDON_TEST_PROGRAMS
     poseidon-test-round-to-prec poseidon-test-matmul-scheme
     poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
-
-# The CUDA libraries the integration tests link, from the toolkit the build
-# found.
-find_package(CUDAToolkit QUIET)
-# What the build has, for the features of the lit configuration.
-set(POSEIDON_TEST_HAS_CUDA ${POSEIDON_HAS_CUDA})
-set(POSEIDON_TEST_HAS_HIP ${POSEIDON_HAS_HIP})
-set(POSEIDON_TEST_HAS_TCEC ${POSEIDON_HAS_TCEC})
-llvm_canonicalize_cmake_booleans(POSEIDON_TEST_HAS_CUDA POSEIDON_TEST_HAS_HIP
-                                 POSEIDON_TEST_HAS_TCEC)
-
-configure_lit_site_cfg(
-  ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
-  ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py MAIN_CONFIG
-  ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py)
 
 set(POSEIDON_TEST_DEPS
     poseidon-clang

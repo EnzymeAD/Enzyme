@@ -1,5 +1,5 @@
 // RUN: rm -rf %t && mkdir -p %t/plugin %t/path
-// RUN: cp %enzyme_binary_dir/Enzyme/ClangEnzyme-*%shlibext %t/plugin/plugin%shlibext
+// RUN: cp %plugin_dir/ClangEnzyme-*%shlibext %t/plugin/plugin%shlibext
 // RUN: %clang -O1 -fplugin=%t/plugin/plugin%shlibext %s -o %t/run
 // RUN: %clang -c -DLIBRARY='"program"' %s -o %t/own.o
 // RUN: %clang -O1 -fplugin=%t/plugin/plugin%shlibext %s %t/own.o -o %t/own

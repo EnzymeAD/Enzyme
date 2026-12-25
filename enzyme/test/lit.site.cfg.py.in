@@ -233,6 +233,23 @@ if (int(config.llvm_ver) >= 24 and os.path.exists(flang)
         and os.path.exists(flang_enzyme_plugin)):
     config.available_features.add('flang_enzyme_mlir')
 
+# What the build has for the Poseidon tests, set in enzyme/Poseidon and read in
+# Poseidon/lit.local.cfg. They are unsupported without ENZYME_POSEIDON.
+config.poseidon_enabled = "@ENZYME_POSEIDON@"
+config.poseidon_has_cuda = "@POSEIDON_HAS_CUDA@"
+config.poseidon_has_hip = "@POSEIDON_HAS_HIP@"
+config.poseidon_has_tcec = "@POSEIDON_HAS_TCEC@"
+config.poseidon_gpu_arch = "@POSEIDON_TEST_GPU_ARCH@"
+config.poseidon_amdgpu_arch = "@POSEIDON_AMDGPU_ARCH@"
+config.poseidon_cuda_lib_dir = "@POSEIDON_CUDA_LIB_DIR@"
+config.poseidon_rocm_path = "@POSEIDON_ROCM_PATH@"
+config.poseidon_herbie_binary = "@POSEIDON_HERBIE_BINARY_PATH@"
+config.poseidon_python = "@POSEIDON_PYTHON@"
+config.poseidon_cmake = "@CMAKE_COMMAND@"
+config.poseidon_cmake_generator = "@CMAKE_GENERATOR@"
+config.poseidon_cmake_make_program = "@CMAKE_MAKE_PROGRAM@"
+config.poseidon_install_libdir = "@CMAKE_INSTALL_LIBDIR@"
+
 # Let the main config do the real work.
 cfgfile = "@ENZYME_SOURCE_DIR@/test/lit.cfg.py"
 if len("@ENZYME_SOURCE_DIR@") == 0:

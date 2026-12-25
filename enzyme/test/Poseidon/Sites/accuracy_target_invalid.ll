@@ -1,4 +1,4 @@
-; DEFINE: %{clang} = %clang -x ir -Wno-override-module -O1 -S -emit-llvm %loadClangEnzymeIR -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o /dev/null
+; DEFINE: %{clang} = %clang -x ir -Wno-override-module -O1 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -o /dev/null
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: sed 's/@TAU@/0.000000e+00/g' %s > %t/zero.ll
 ; RUN: sed 's/@TAU@/-1.000000e-06/g' %s > %t/neg.ll

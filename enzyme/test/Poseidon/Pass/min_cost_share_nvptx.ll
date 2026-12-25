@@ -14,7 +14,7 @@
 ; RUN: sed -i 's/^CanonicalHash = .*/CanonicalHash = 0123456789abcdef/' %t/stale/cold_kernel.fpprofile
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{use} -poseidon-profile-use=%t/stale -poseidon-early-prune -poseidon-cache=%t/stale -S -o /dev/null 2>&1 | FileCheck --check-prefix=STALE %s
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon" "-poseidon-kernels=(" -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache= -S -o /dev/null 2>&1 | FileCheck --check-prefix=BADREGEX %s
-; RUN: not env TMPDIR=%t/tmp %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -c -x ir %s %loadClangEnzymeIR -mllvm "-poseidon-kernels=(" -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -mllvm -poseidon-cache= -o %t/tmp/k.o 2>&1 | FileCheck --check-prefix=BADREGEX --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
+; RUN: not env TMPDIR=%t/tmp %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -c -x ir %s %loadClangEnzyme -mllvm "-poseidon-kernels=(" -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -mllvm -poseidon-cache= -o %t/tmp/k.o 2>&1 | FileCheck --check-prefix=BADREGEX --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
 ; RUN: ls %t/tmp | count 0
 
 ; Two kernels reached by -poseidon-kernels: cold_kernel (0.026% of the

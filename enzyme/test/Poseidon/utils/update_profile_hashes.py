@@ -55,7 +55,7 @@ def run_lit(lit, build_root, tests):
                FILECHECK_OPTS="-dump-input=always")
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, env=env).stdout
-    failing = re.findall(r"^FAIL: Poseidon :: (\S+)", out, re.M)
+    failing = re.findall(r"^FAIL: Enzyme :: Poseidon/(\S+)", out, re.M)
     # A test that sends a compile's errors to a file of its own leaves them in
     # its temporary files, which lit keeps after a failure.
     for test in failing:
