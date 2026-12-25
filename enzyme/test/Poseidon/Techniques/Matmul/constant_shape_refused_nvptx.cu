@@ -4,7 +4,7 @@
 // DEFINE:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%t/prof %s -o /dev/null
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
-// RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile \
+// RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile %{p}/skipped.fpprofile \
 // RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/product.fpprofile \
 // RUN:   < %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > /dev/null
 // RUN: %{cc} -DTAU=1e-12 -DLIBRARY -mllvm -poseidon-cache=%t/lib 2>&1 | FileCheck --check-prefixes=CHECK,LIB --implicit-check-not='wrote descriptor' %s
@@ -69,6 +69,18 @@ KERNEL diagonal(const double *A, const double *B, double *C) {
 KERNEL two_columns(const double *A, const double *B, double *C) {
   const int row = TID(y), col = TID(x);
   PRODUCT(row * 16 + k, k * 32 + 2 * col);
+  C[row * 16 + col] = s;
+}
+
+// Some threads leave out elements.
+// CHECK: [poseidon] preprocess_skipped_poseidon_body: not every thread of the block reaches the reduction loop once, so it has no in-kernel raise
+// LIB: [poseidon] preprocess_skipped_poseidon_body: a condition gating the GEMM store is not a thread-index bound
+KERNEL skipped(const double *A, const double *B, double *C, const double *X) {
+  const int row = TID(y), col = TID(x);
+  if (row > 5)
+    if (X[col] > 0)
+      return;
+  PRODUCT(row * 16 + k, k * 16 + col);
   C[row * 16 + col] = s;
 }
 

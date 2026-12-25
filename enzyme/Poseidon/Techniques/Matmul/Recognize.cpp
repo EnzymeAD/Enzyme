@@ -20,15 +20,18 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Value.h"
 #include "llvm/Support/Error.h"
 
@@ -36,6 +39,7 @@
 #include <string>
 
 using namespace llvm;
+using namespace llvm::PatternMatch;
 
 namespace poseidon {
 
@@ -206,6 +210,57 @@ std::optional<LaunchRef> AtomTable::basePointer(const Polynomial &p) const {
   if (ref.param < 0)
     return std::nullopt;
   return ref;
+}
+
+bool reachedThroughGates(const BasicBlock *target, const DominatorTree &DT,
+                         const PostDominatorTree &PDT,
+                         function_ref<bool(Value *cond, bool holds)> accept) {
+  const BasicBlock *BB = &target->getParent()->getEntryBlock();
+  while (!PDT.dominates(target, BB)) {
+    // What happens before the paths from BB meet again decides nothing.
+    const DomTreeNode *join = PDT.getNode(BB)->getIDom();
+    if (join && join->getBlock() &&
+        DT.properlyDominates(BB, join->getBlock()) &&
+        DT.dominates(join->getBlock(), target)) {
+      BB = join->getBlock();
+      continue;
+    }
+    Value *cond = nullptr;
+    BasicBlock *onTrue = nullptr, *onFalse = nullptr;
+    if (!match(BB->getTerminator(), m_Br(m_Value(cond), m_BasicBlock(onTrue),
+                                         m_BasicBlock(onFalse))))
+      return false;
+    const bool holds = DT.dominates(BasicBlockEdge(BB, onTrue), target);
+    if (holds == DT.dominates(BasicBlockEdge(BB, onFalse), target) ||
+        !accept(cond, holds))
+      return false;
+    BB = holds ? onTrue : onFalse;
+  }
+  return true;
+}
+
+bool holdsValue(const Value *V, const Instruction *I, const DominatorTree &DT,
+                function_ref<bool(const PHINode &, unsigned)> skipped) {
+  bool reached = false;
+  SmallVector<const Value *, 4> work{V};
+  SmallPtrSet<const Value *, 8> seen;
+  while (!work.empty()) {
+    const Value *cur = work.pop_back_val();
+    if (cur == I) {
+      reached = true;
+      continue;
+    }
+    if (!seen.insert(cur).second)
+      continue;
+    // A phi above `I` holds what an earlier iteration computed.
+    const auto *P = dyn_cast<PHINode>(cur);
+    if (!P || DT.dominates(P, I))
+      return false;
+    for (unsigned i = 0, e = P->getNumIncomingValues(); i < e; ++i)
+      if (!skipped(*P, i))
+        work.push_back(P->getIncomingValue(i));
+  }
+  return reached;
 }
 
 namespace {

@@ -3,7 +3,10 @@
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/product.fpprofile %{p}/masked_a.fpprofile %{p}/masked_c.fpprofile \
+// RUN:   %{p}/skipped.fpprofile %{p}/left_early.fpprofile %{p}/repeated.fpprofile \
 // RUN:   < %S/../../Inputs/runtime_shape_product/product.fpprofile > /dev/null
+// RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %{p}/conditional.fpprofile
+// RUN: sed s/bc5a8b2e59f94ed2/ed65631f1c96e888/ %{p}/product.fpprofile > %{p}/conditional_half.fpprofile
 // RUN: %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print \
 // RUN:   -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul -mllvm -poseidon-profile-use=%{p} -mllvm -poseidon-cache=%t/c %s -o /dev/null 2>&1 \
 // RUN:   | FileCheck --implicit-check-not='wrote descriptor' %s
@@ -43,6 +46,71 @@ KERNEL masked_c(const double *A, const double *B, double *C, int m, int n,
     double s = 0;
     REDUCE(i * p + k, j * p + k)
     C[(i & 7) + j * m] += s;
+  }
+}
+
+// Some threads leave out elements.
+// CHECK: [poseidon] preprocess_skipped_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the output store is gated by a condition that is not a bound of the product's indices
+KERNEL skipped(const double *A, const double *B, double *C, int m, int n, int p,
+               const double *X) {
+  COLUMNS ROWS {
+    if (i > 5)
+      if (X[j] > 0)
+        continue;
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    C[i + j * m] += s;
+  }
+}
+
+// A thread may stop after any of its rows.
+// CHECK: [poseidon] preprocess_left_early_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the contraction repeats in a loop that is not a block-strided thread loop
+KERNEL left_early(const double *A, const double *B, double *C, int m, int n,
+                  int p, const double *X) {
+  COLUMNS ROWS {
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    C[i + j * m] += s;
+    if (X[3 * i] < X[j])
+      break;
+  }
+}
+
+// CHECK: [poseidon] preprocess_repeated_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the contraction repeats in a loop that is not a block-strided thread loop
+KERNEL repeated(const double *A, const double *B, double *C, int m, int n,
+                int p) {
+  COLUMNS
+  _Pragma("clang loop unroll(disable)") for (int it = 0; it < 5; ++it) ROWS {
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    C[i + j * m] += s;
+  }
+}
+
+// C is 7 where the flag is not set.
+// CHECK: [poseidon] preprocess_conditional_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the output store writes another value where the contraction does not run
+KERNEL conditional(const double *A, const double *B, double *C, int m, int n,
+                   int p, int flag) {
+  COLUMNS ROWS {
+    double s = 7;
+    if (flag) {
+      s = 0;
+      REDUCE(i * p + k, j * p + k)
+    }
+    C[i + j * m] = s;
+  }
+}
+
+// The second half of the reduction runs where the flag is set.
+// CHECK: [poseidon] preprocess_conditional_half_poseidon_body: reduction chain of 2 loop(s) is not a library-call runtime-shape product: the accumulating fadd adds another value where the contraction does not run
+KERNEL conditional_half(const double *A, const double *B, double *C, int m,
+                        int n, int p, int flag) {
+  COLUMNS ROWS {
+    double s = 0;
+    REDUCE(i * 2 * p + k, j * 2 * p + k)
+    if (flag)
+      REDUCE((i * 2 + 1) * p + k, (j * 2 + 1) * p + k)
+    C[i + j * m] += s;
   }
 }
 

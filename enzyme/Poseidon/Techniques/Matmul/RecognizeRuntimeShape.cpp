@@ -39,6 +39,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/BasicBlock.h"
@@ -187,6 +188,8 @@ struct IndexSource {
   SmallVector<unsigned, 2> sigMono;
   SmallVector<unsigned, 4> ownAtoms; // atoms that must not survive extraction
   Polynomial extent; // number of distinct values the index takes
+  // Whether only a thread whose first index is below the extent gets here.
+  bool entered = true;
   std::string name;
 };
 
@@ -243,23 +246,6 @@ struct ChainMember {
 
 } // namespace
 
-// Can `target` reach `v` through phis and casts only?
-static bool reachesThroughPhis(Value *v, Value *target, unsigned depth = 0) {
-  if (!v || depth > 12)
-    return false;
-  if (v == target)
-    return true;
-  if (auto *P = dyn_cast<PHINode>(v)) {
-    for (Value *in : P->incoming_values())
-      if (in != P && reachesThroughPhis(in, target, depth + 1))
-        return true;
-    return false;
-  }
-  if (auto *C = dyn_cast<CastInst>(v))
-    return reachesThroughPhis(C->getOperand(0), target, depth + 1);
-  return false;
-}
-
 static const SCEV *stripCasts(const SCEV *S) {
   while (auto *C = dyn_cast<SCEVCastExpr>(S))
     S = C->getOperand();
@@ -276,11 +262,12 @@ struct StridedThreadLoop {
 };
 } // namespace
 
-/// `L` as a block-strided thread loop; none when it is not one.
+/// `L` as a block-strided thread loop, which runs until its index reaches the
+/// bound; none when it is not one.
 static std::optional<StridedThreadLoop>
 matchStridedThreadLoop(Loop *L, ScalarEvolution &SE) {
   BasicBlock *latch = L->getLoopLatch();
-  if (!latch)
+  if (!latch || L->getExitingBlock() != latch)
     return std::nullopt;
   Instruction *br = latch->getTerminator();
   Value *cond;
@@ -579,12 +566,12 @@ static Expected<bool> addGuardIndex(ChainAnalysis &C, ICmpInst &cmp,
   // The guard a rotated strided loop is entered through, on the loop's own
   // bound. A guard of the same index with another bound is a second source
   // of that index, which the signature check below refuses.
-  if (llvm::any_of(C.indices, [&](const IndexSource &prev) {
-        return (prev.form == idx.form ||
-                idx.form == Polynomial::atom(prev.sigAtom)) &&
-               prev.extent == idx.extent;
-      }))
-    return true;
+  for (IndexSource &prev : C.indices)
+    if ((prev.form == idx.form || idx.form == Polynomial::atom(prev.sigAtom)) &&
+        prev.extent == idx.extent) {
+      prev.entered = true;
+      return true;
+    }
   if (!finishIndex(idx, C.atoms))
     return false;
   idx.name = "guarded";
@@ -592,16 +579,23 @@ static Expected<bool> addGuardIndex(ChainAnalysis &C, ICmpInst &cmp,
   return true;
 }
 
-/// Finds the index sources dominating the contraction: block-strided thread
-/// loops around it and guards of a launch index against a bound. Returns the
-/// guard branches the sources come from.
-static Expected<SmallPtrSet<const Instruction *, 8>>
-collectIndexSources(ChainAnalysis &C, Function &F, DominatorTree &DT) {
+/// Finds the index sources of the contraction: the block-strided thread loops
+/// around it and the guards of a launch index against a bound that `store`,
+/// where the product goes, is reached through. The library call writes every
+/// element of the product, so nothing else may decide whether `store` runs.
+static Error collectIndexSources(ChainAnalysis &C, StoreInst *store,
+                                 const DominatorTree &DT, const LoopInfo &LI) {
   ScalarEvolution &SE = C.SE;
-  for (Loop *L = C.chain[0].L->getParentLoop(); L; L = L->getParentLoop()) {
+  Loop *around = LI.getLoopFor(store->getParent());
+  if (llvm::any_of(C.chain, [&](const ChainMember &m) {
+        return m.L->getParentLoop() != around;
+      }))
+    return refuse("the contraction and its store run in different loops");
+  for (Loop *L = around; L; L = L->getParentLoop()) {
     std::optional<StridedThreadLoop> S = matchStridedThreadLoop(L, SE);
     if (!S)
-      continue;
+      return refuse("the contraction repeats in a loop that is not a "
+                    "block-strided thread loop");
     IndexSource idx;
     Expected<Polynomial> form = C.expand(SE.getSCEV(S->index));
     if (!form)
@@ -616,42 +610,47 @@ collectIndexSources(ChainAnalysis &C, Function &F, DominatorTree &DT) {
     if (!finishIndex(idx, C.atoms))
       return refuse("strided-thread-loop index has no usable signature term");
     idx.name = ("tid." + Twine("xyz"[S->axis]) + "-strided").str();
+    // A thread index the compile bounds below the extent needs no guard.
+    int64_t bound = 0;
+    idx.entered =
+        idx.extent.isConstant(&bound) && bound > 0 &&
+        SE.getUnsignedRangeMax(C.atoms.byId[idx.sigAtom]).ult((uint64_t)bound);
     C.indices.push_back(idx);
   }
-  BasicBlock *anchorBB = C.chain.back().fma->getParent();
-  SmallPtrSet<const Instruction *, 8> indexBranches;
-  for (BasicBlock &BB : F) {
-    Instruction *br = BB.getTerminator();
-    Value *cond;
-    if (!match(br, m_Br(m_Value(cond), m_BasicBlock(), m_BasicBlock())))
-      continue;
-    for (unsigned s = 0; s < 2; ++s) {
-      BasicBlock *succ = br->getSuccessor(s);
-      if (succ == &BB || !DT.dominates(BasicBlockEdge(&BB, succ), anchorBB))
-        continue;
-      SmallVector<std::pair<ICmpInst *, bool>, 2> compares;
-      // The branch is an index bound when every compare it holds on the edge
-      // to the contraction is one.
-      bool isBound = holdingCompares(cond, /*holds=*/s == 0, compares);
-      for (auto [cmp, holds] : compares) {
-        Expected<bool> bound = addGuardIndex(C, *cmp, holds);
-        if (!bound)
-          return bound.takeError();
-        isBound &= *bound;
-      }
-      if (isBound)
-        indexBranches.insert(br);
-    }
-  }
+  // A gate is an index bound when every compare it holds is one.
+  Error plane = Error::success();
+  const bool reached = reachedThroughGates(
+      store->getParent(), DT, PostDominatorTree(*store->getFunction()),
+      [&](Value *cond, bool holds) {
+        SmallVector<std::pair<ICmpInst *, bool>, 2> compares;
+        bool isBound = holdingCompares(cond, holds, compares);
+        for (auto [cmp, cmpHolds] : compares) {
+          Expected<bool> bound = addGuardIndex(C, *cmp, cmpHolds);
+          if (!bound) {
+            plane = joinErrors(std::move(plane), bound.takeError());
+            return false;
+          }
+          isBound &= *bound;
+        }
+        return isBound;
+      });
+  if (plane)
+    return plane;
+  if (!reached)
+    return refuse("the output store is gated by a condition that is not a "
+                  "bound of the product's indices");
   if (C.indices.empty())
     return refuse("no thread/CTA index source dominates the contraction");
+  if (llvm::any_of(C.indices, [](const IndexSource &i) { return !i.entered; }))
+    return refuse("a thread whose index is past the bound of its loop enters "
+                  "the loop");
   // Signature atoms must be distinct, or peeling one index out of an address
   // would consume another's contribution.
   for (unsigned i = 0; i < C.indices.size(); ++i)
     for (unsigned j = i + 1; j < C.indices.size(); ++j)
       if (C.indices[i].sigAtom == C.indices[j].sigAtom)
         return refuse("two index sources share a signature term");
-  return indexBranches;
+  return Error::success();
 }
 
 /// Each member's operand addresses at reduction index 0 and their byte steps
@@ -814,9 +813,78 @@ static std::optional<AddressSplit> splitAll(const Polynomial &p,
   return out;
 }
 
-/// The store the final accumulator reaches, through phis and at most one
-/// accumulating fadd.
-static Expected<OutputStore> findOutputStore(ArrayRef<ChainMember> chain) {
+/// Whether the edge from `from` to `to` is taken only where `trip`, a loop's
+/// trip count, is not positive: the edge of the branch that skips the loop.
+static bool takenWithoutIterations(ScalarEvolution &SE, AtomTable &atoms,
+                                   const Polynomial &trip,
+                                   const DominatorTree &DT,
+                                   const BasicBlock *from,
+                                   const BasicBlock *to) {
+  // Whether `cmp` implies trip <= 0: x <= y does for trip = x - y.
+  auto implied = [&](const ICmpInst &cmp, bool holds) {
+    Expected<Polynomial> x = atoms.expand(SE, SE.getSCEV(cmp.getOperand(0)));
+    Expected<Polynomial> y = atoms.expand(SE, SE.getSCEV(cmp.getOperand(1)));
+    if (!x || !y) {
+      consumeError(joinErrors(x.takeError(), y.takeError()));
+      return false;
+    }
+    const ICmpInst::Predicate pred =
+        holds ? cmp.getPredicate() : cmp.getInversePredicate();
+    if (pred == ICmpInst::ICMP_NE)
+      return false;
+    const Polynomial less = *x - *y, one = Polynomial::constant(1);
+    if (pred == ICmpInst::ICMP_EQ)
+      return trip == less || trip == *y - *x;
+    const Polynomial bound =
+        ICmpInst::isLT(pred) || ICmpInst::isLE(pred) ? less : *y - *x;
+    return trip == (ICmpInst::isStrictPredicate(pred) ? bound + one : bound);
+  };
+  for (const DomTreeNode *N = DT.getNode(from); N; N = N->getIDom()) {
+    const BasicBlock *BB = N->getBlock();
+    Value *cond;
+    const Instruction *br = BB->getTerminator();
+    if (!match(br, m_Br(m_Value(cond), m_BasicBlock(), m_BasicBlock())) ||
+        br->getSuccessor(0) == br->getSuccessor(1))
+      continue;
+    for (unsigned s = 0; s < 2; ++s) {
+      const BasicBlock *succ = br->getSuccessor(s);
+      if (!(BB == from && succ == to) &&
+          !DT.dominates(BasicBlockEdge(BB, succ), from))
+        continue;
+      SmallVector<std::pair<ICmpInst *, bool>, 2> compares;
+      holdingCompares(cond, /*holds=*/s == 0, compares);
+      if (llvm::any_of(compares, [&](const auto &c) {
+            return implied(*c.first, c.second);
+          }))
+        return true;
+    }
+  }
+  return false;
+}
+
+/// Whether `V` is what the accumulator of `m` holds after its loop, the value
+/// it starts from where the loop has no iteration.
+static bool holdsAccumulator(const Value *V, const ChainMember &m,
+                             ScalarEvolution &SE, const DominatorTree &DT) {
+  AtomTable atoms;
+  Expected<Polynomial> trip = atoms.expand(SE, m.trip);
+  if (!trip) {
+    consumeError(trip.takeError());
+    return holdsValue(V, m.fma, DT);
+  }
+  return holdsValue(V, m.fma, DT, [&](const PHINode &P, unsigned i) {
+    const Value *in = P.getIncomingValue(i);
+    return (in == m.init || isPositiveZeroSeed(in)) &&
+           takenWithoutIterations(SE, atoms, *trip, DT, P.getIncomingBlock(i),
+                                  P.getParent());
+  });
+}
+
+/// The store of the final accumulator, or of one fadd that adds it to the
+/// element stored to.
+static Expected<OutputStore> findOutputStore(ArrayRef<ChainMember> chain,
+                                             ScalarEvolution &SE,
+                                             const DominatorTree &DT) {
   // The chain's own phis/fmas are internal recurrences, not consumers.
   SmallPtrSet<const Value *, 24> internal;
   for (const ChainMember &m : chain) {
@@ -865,49 +933,30 @@ static Expected<OutputStore> findOutputStore(ArrayRef<ChainMember> chain) {
   }
   if (!out.store)
     return refuse("no store consumes the accumulator");
-  return out;
-}
-
-/// The library call writes every element of the product, so the output store
-/// may be gated only by the bounds of the index sources (`indexBranches`) and
-/// by the exits of the contraction's own loops.
-static Error
-checkOutputGuards(Function &F, DominatorTree &DT, ArrayRef<ChainMember> chain,
-                  const SmallPtrSetImpl<const Instruction *> &indexBranches,
-                  const StoreInst *store) {
-  SmallPtrSet<const Instruction *, 8> loopExits;
-  for (const ChainMember &m : chain)
-    loopExits.insert(m.L->getLoopLatch()->getTerminator());
-  const BasicBlock *storeBB = store->getParent();
-  for (BasicBlock &BB : F) {
-    const Instruction *T = BB.getTerminator();
-    if (T->getNumSuccessors() < 2 || indexBranches.contains(T) ||
-        loopExits.contains(T))
-      continue;
-    if (llvm::any_of(successors(&BB), [&](const BasicBlock *S) {
-          return DT.dominates(BasicBlockEdge(&BB, S), storeBB);
-        }))
-      return refuse("the output store is gated by a condition that is not a "
-                    "bound of the product's indices");
+  const Value *stored = out.store->getValueOperand();
+  const ChainMember &last = chain.back();
+  if (!out.epilogue) {
+    if (!holdsAccumulator(stored, last, SE, DT))
+      return refuse("the output store writes another value where the "
+                    "contraction does not run");
+    return out;
   }
-  return Error::success();
-}
-
-/// beta of C = A*B + beta*C: 1 when the epilogue adds the output element
-/// itself, 0 without an epilogue.
-static Expected<double> betaOf(ArrayRef<ChainMember> chain,
-                               const OutputStore &out) {
-  if (!out.epilogue)
-    return 0.0;
-  Value *other = out.epilogue->getOperand(0);
-  if (reachesThroughPhis(other, chain.back().fma))
-    other = out.epilogue->getOperand(1);
-  auto *ld = dyn_cast<LoadInst>(other);
+  if (!holdsValue(stored, out.epilogue, DT))
+    return refuse("the output store writes another value where the "
+                  "accumulating fadd does not run");
+  const Value *x = out.epilogue->getOperand(0),
+              *y = out.epilogue->getOperand(1);
+  if (!holdsAccumulator(x, last, SE, DT))
+    std::swap(x, y);
+  if (!holdsAccumulator(x, last, SE, DT))
+    return refuse("the accumulating fadd adds another value where the "
+                  "contraction does not run");
+  auto *ld = dyn_cast<LoadInst>(y);
   if (!ld || ld->getPointerOperand() != out.store->getPointerOperand())
     return refuse("the epilogue fadd does not add the output element itself "
                   "(C = alpha*A*B + beta*C with beta != 1 is not "
                   "representable)");
-  return 1.0;
+  return out;
 }
 
 /// The output address split over the index sources.
@@ -1225,9 +1274,10 @@ profileShape(const ChainAnalysis &C, const SiteProfileHeader &hdr,
 /// profile-scale shape. Nothing is defaulted: every field is either derived or
 /// the chain is refused, with the reason as the error.
 static Expected<RecognizedChain>
-analyzeChain(Function &F, ScalarEvolution &SE, DominatorTree &DT,
-             const SiteProfileHeader &hdr, const ProfileMap &prof,
-             ArrayRef<ChainMember> chain, bool fuseAssumed) {
+analyzeChain(Function &F, ScalarEvolution &SE, const DominatorTree &DT,
+             const LoopInfo &LI, const SiteProfileHeader &hdr,
+             const ProfileMap &prof, ArrayRef<ChainMember> chain,
+             bool fuseAssumed) {
   const DataLayout &DL = F.getParent()->getDataLayout();
   Type *eltTy = chain[0].aLoad->getType();
   const int64_t elemSize = (int64_t)DL.getTypeAllocSize(eltTy).getFixedValue();
@@ -1243,10 +1293,13 @@ analyzeChain(Function &F, ScalarEvolution &SE, DominatorTree &DT,
   RecognizedChain out;
   RuntimeGemmHandle &H = out.H;
   GemmBodyNote &note = H.library;
-  Expected<SmallPtrSet<const Instruction *, 8>> indexBranches =
-      collectIndexSources(C, F, DT);
-  if (!indexBranches)
-    return indexBranches.takeError();
+  Expected<OutputStore> store = findOutputStore(chain, SE, DT);
+  if (!store)
+    return store.takeError();
+  // C = A*B + beta*C.
+  note.beta = store->epilogue ? 1.0 : 0.0;
+  if (Error E = collectIndexSources(C, store->store, DT, LI))
+    return std::move(E);
   Expected<OperandAddresses> ops = operandAddresses(C);
   if (!ops)
     return ops.takeError();
@@ -1262,15 +1315,6 @@ analyzeChain(Function &F, ScalarEvolution &SE, DominatorTree &DT,
     return refuse("an operand address is not affine in the recognized index "
                   "sources");
 
-  Expected<OutputStore> store = findOutputStore(chain);
-  if (!store)
-    return store.takeError();
-  if (Error E = checkOutputGuards(F, DT, chain, *indexBranches, store->store))
-    return std::move(E);
-  Expected<double> beta = betaOf(chain, *store);
-  if (!beta)
-    return beta.takeError();
-  note.beta = *beta;
   Expected<AddressSplit> cSplit = outputAddress(C, store->store);
   if (!cSplit)
     return cSplit.takeError();
@@ -1347,56 +1391,28 @@ static Expected<ChainMember> matchChainMember(Loop *L, PHINode &phi,
   return out;
 }
 
+// The members that continue another one, by index: `next` of the member each
+// continues, -1 for none, and whether a member continues one. A member
+// continues the one whose accumulator it starts from.
 namespace {
-// How the members of a function's reduction loops link into chains, by index:
-// each member's successor and predecessor, -1 for none, and whether a link of
-// it is ambiguous.
 struct ChainLinks {
-  SmallVector<int, 8> next, prevOf;
-  SmallVector<bool, 8> ambiguous;
+  SmallVector<int, 8> next;
+  SmallVector<bool, 8> continues;
 };
 } // namespace
 
-// The chains of `members`. Member j's initial accumulator reaches the fma of
-// every earlier member (the guard phis the unroller leaves make the whole
-// prefix reachable), so the immediate predecessor is the reachable member with
-// the longest prefix of its own; requiring that prefix to be exactly one
-// shorter is what makes the order a total chain rather than a guess.
-static ChainLinks linkChains(ArrayRef<ChainMember> members) {
+static ChainLinks linkChains(ArrayRef<ChainMember> members, ScalarEvolution &SE,
+                             const DominatorTree &DT) {
   const unsigned n = members.size();
-  SmallVector<SmallVector<unsigned, 4>, 8> reach(n);
-  for (unsigned j = 0; j < n; ++j)
-    for (unsigned i = 0; i < n; ++i)
-      if (i != j && reachesThroughPhis(members[j].init, members[i].fma))
-        reach[j].push_back(i);
   ChainLinks links;
   links.next.assign(n, -1);
-  links.prevOf.assign(n, -1);
-  links.ambiguous.assign(n, false);
-  for (unsigned j = 0; j < n; ++j) {
-    if (reach[j].empty())
-      continue;
-    int best = -1;
-    size_t bestSz = 0;
-    unsigned ties = 0;
-    for (unsigned i : reach[j]) {
-      size_t sz = reach[i].size();
-      if (best < 0 || sz > bestSz) {
-        best = (int)i;
-        bestSz = sz;
-        ties = 1;
-      } else if (sz == bestSz)
-        ++ties;
-    }
-    if (ties != 1 || bestSz + 1 != reach[j].size() || links.next[best] >= 0) {
-      links.ambiguous[j] = true;
-      if (best >= 0)
-        links.ambiguous[best] = true;
-      continue;
-    }
-    links.next[best] = (int)j;
-    links.prevOf[j] = best;
-  }
+  links.continues.assign(n, false);
+  for (unsigned j = 0; j < n; ++j)
+    for (unsigned i = 0; i < n; ++i)
+      if (i != j && holdsAccumulator(members[j].init, members[i], SE, DT)) {
+        links.next[i] = (int)j;
+        links.continues[j] = true;
+      }
   return links;
 }
 
@@ -1511,17 +1527,12 @@ void findRuntimeShapeMatmuls(const Options &O, Function &F, ScalarEvolution &SE,
   if (members.empty())
     return;
 
-  const ChainLinks links = linkChains(members);
+  const ChainLinks links = linkChains(members, SE, DT);
 
   unsigned nextId = static_cast<unsigned>(out.size());
   for (unsigned h = 0; h < members.size(); ++h) {
-    if (links.prevOf[h] >= 0 || links.ambiguous[h]) {
-      if (O.Diagnostics.Print && links.prevOf[h] < 0)
-        llvm::errs() << "[poseidon]   loop " << h
-                     << " is not a chain head: ambiguous accumulator "
-                        "dataflow\n";
+    if (links.continues[h])
       continue;
-    }
     if (!isPositiveZeroSeed(members[h].init)) {
       if (O.Diagnostics.Print)
         llvm::errs() << "[poseidon]   loop " << h
@@ -1530,27 +1541,15 @@ void findRuntimeShapeMatmuls(const Options &O, Function &F, ScalarEvolution &SE,
       continue;
     }
     SmallVector<ChainMember, 8> chain;
-    bool bad = false;
-    for (int c = (int)h; c >= 0; c = links.next[c]) {
-      if (links.ambiguous[c]) {
-        bad = true;
-        break;
-      }
+    for (int c = (int)h; c >= 0; c = links.next[c])
       chain.push_back(members[c]);
-      if (chain.size() > 64) {
-        bad = true;
-        break;
-      }
-    }
-    if (bad)
-      continue;
     if (llvm::any_of(chain, [&](const ChainMember &m) {
           return claimed.contains(m.fma);
         }))
       continue;
 
-    Expected<RecognizedChain> R = analyzeChain(F, SE, DT, profileHeader, prof,
-                                               chain, O.Matmul.FuseAssumed);
+    Expected<RecognizedChain> R = analyzeChain(
+        F, SE, DT, LI, profileHeader, prof, chain, O.Matmul.FuseAssumed);
     // A library call replaces the whole launch.
     if (R && llvm::any_of(instructions(F), [&](const Instruction &I) {
           return &I != R->H.cStore && hasEffect(I);

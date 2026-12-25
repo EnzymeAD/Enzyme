@@ -467,66 +467,20 @@ void writeReductionTrips(const Options &O, Function &F, raw_ostream &OS) {
                  << F.getName() << '\n';
 }
 
-// Strip LCSSA / single-value phis and casts from a stored value, testing
-// whether it is `target`.
-static bool valueReaches(const Value *v, const Value *target) {
-  for (int guard = 0; v && guard < 16; ++guard) {
-    if (v == target)
-      return true;
-    if (auto *P = dyn_cast<PHINode>(v)) {
-      const Value *same = nullptr;
-      bool ok = true;
-      for (const Value *in : P->incoming_values()) {
-        if (in == P)
-          continue;
-        if (!same)
-          same = in;
-        else if (same != in) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok && same) {
-        v = same;
-        continue;
-      }
-      return false;
-    }
-    if (auto *C = dyn_cast<CastInst>(v)) {
-      v = C->getOperand(0);
-      continue;
-    }
-    return false;
-  }
-  return false;
-}
-
-// The exclusive upper bound that the conditions gating the C store (outside the
-// reduction loop) put on the global thread index of each axis, 0 for an axis
-// they leave unbounded; none when one of them is not such a bound.
-static std::optional<ThreadIndexBounds>
-storeGuardBounds(Function &F, ScalarEvolution &SE, const RecognizedMatmul &m,
-                 const StoreInst *cStore) {
-  DominatorTree DT(F);
-  const BasicBlock *SB = cStore->getParent();
+// The bounds that decide whether a thread runs `target`, 0 for an axis they
+// leave unbounded; none when a thread may skip it for another reason or run it
+// more than once.
+static std::optional<ThreadIndexBounds> gateBounds(ScalarEvolution &SE,
+                                                   const BasicBlock *target,
+                                                   const DominatorTree &DT,
+                                                   const PostDominatorTree &PDT,
+                                                   const LoopInfo &LI) {
   ThreadIndexBounds bound;
-  for (BasicBlock &BB : F) {
-    if (m.scalarLoop().blocks.count(&BB))
-      continue;
-    Instruction *T = BB.getTerminator();
-    if (T->getNumSuccessors() < 2)
-      continue;
-    for (unsigned i = 0, e = T->getNumSuccessors(); i < e; ++i) {
-      // The edge query rejects a duplicated edge on its own, so a two-way
-      // branch to one block dominates nothing and contributes no fact.
-      if (!DT.dominates(BasicBlockEdge(&BB, T->getSuccessor(i)), SB))
-        continue;
-      Value *Cond = nullptr;
-      if (!match(T, m_Br(m_Value(Cond), m_BasicBlock(), m_BasicBlock())) ||
-          !collectThreadIndexBounds(SE, Cond, /*holds=*/i == 0, bound))
-        return std::nullopt;
-    }
-  }
+  if (LI.getLoopFor(target) ||
+      !reachedThroughGates(target, DT, PDT, [&](Value *cond, bool holds) {
+        return collectThreadIndexBounds(SE, cond, holds, bound);
+      }))
+    return std::nullopt;
   return bound;
 }
 
@@ -554,10 +508,11 @@ launchIndicesOf(const AtomTable &atoms, const ThreadAddress &at) {
 }
 
 StoreInst *productStore(Function &F, const RecognizedMatmul &m) {
+  DominatorTree DT(F);
   for (Instruction &I : instructions(F))
     if (auto *S = dyn_cast<StoreInst>(&I);
         S && tracePointerRoot(S->getPointerOperand()).param >= 0 &&
-        valueReaches(S->getValueOperand(), m.outputValue))
+        holdsValue(S->getValueOperand(), m.scalarLoop().fma, DT))
       return S;
   return nullptr;
 }
@@ -666,8 +621,11 @@ constantShapeLibraryNote(const Options &O, Function &F,
                     "expression of it computed after the loop");
   }
 
+  DominatorTree DT(F);
+  PostDominatorTree PDT(F);
+  LoopInfo LI(DT);
   std::optional<ThreadIndexBounds> guard =
-      storeGuardBounds(F, *h.SE, m, cStore);
+      gateBounds(*h.SE, cStore->getParent(), DT, PDT, LI);
   if (!guard)
     return refuse("a condition gating the GEMM store is not a thread-index "
                   "bound");
@@ -800,39 +758,6 @@ constantShapeLibraryNote(const Options &O, Function &F,
   return note;
 }
 
-// The guards a thread passes on its way to `preheader`, which it reaches at
-// most once: each block from the entry that `preheader` does not post-dominate
-// branches on a thread-index bound, and only the edge where the bound holds
-// leads there. Every thread that passes them reaches `preheader`. None when
-// some thread skips it for another reason.
-static std::optional<ThreadIndexBounds>
-guardsBefore(Function &F, ScalarEvolution &SE, BasicBlock *preheader,
-             const DominatorTree &DT, const PostDominatorTree &PDT,
-             const LoopInfo &LI) {
-  if (LI.getLoopFor(preheader))
-    return std::nullopt;
-  ThreadIndexBounds bound;
-  BasicBlock *X = &F.getEntryBlock();
-  while (!PDT.dominates(preheader, X)) {
-    Value *cond = nullptr;
-    BasicBlock *onTrue = nullptr, *onFalse = nullptr;
-    if (LI.getLoopFor(X) ||
-        !PatternMatch::match(
-            X->getTerminator(),
-            PatternMatch::m_Br(PatternMatch::m_Value(cond),
-                               PatternMatch::m_BasicBlock(onTrue),
-                               PatternMatch::m_BasicBlock(onFalse))))
-      return std::nullopt;
-    const bool viaTrue = DT.dominates(BasicBlockEdge(X, onTrue), preheader);
-    const bool viaFalse = DT.dominates(BasicBlockEdge(X, onFalse), preheader);
-    if (viaTrue == viaFalse ||
-        !collectThreadIndexBounds(SE, cond, /*holds=*/viaTrue, bound))
-      return std::nullopt;
-    X = viaTrue ? onTrue : onFalse;
-  }
-  return bound;
-}
-
 // What the loop `L` does besides accumulating the product `fma`: an effect, or
 // a value other than the product that is used after the loop. None when it
 // does nothing else.
@@ -902,7 +827,7 @@ Error findConstantShapeMatmuls(const Options &O, Function &F,
         // to execute it exactly once. A thread that passes the loop's guards
         // does, and a block raises only when all of its threads pass them.
         std::optional<ThreadIndexBounds> guard =
-            guardsBefore(F, SE, h.preheader, DT, PDT, LI);
+            gateBounds(SE, h.preheader, DT, PDT, LI);
         const bool wholeBlock = guard.has_value();
         if (wholeBlock)
           h.loopGuard = *guard;

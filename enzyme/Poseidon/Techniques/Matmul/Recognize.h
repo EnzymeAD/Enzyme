@@ -17,6 +17,7 @@
 #include "Targets/Target.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
@@ -26,7 +27,12 @@
 #include <utility>
 
 namespace llvm {
+class BasicBlock;
+class DominatorTree;
+class Instruction;
 class Loop;
+class PHINode;
+class PostDominatorTree;
 class SCEV;
 class ScalarEvolution;
 class Value;
@@ -76,6 +82,23 @@ struct AtomTable {
   /// The launch value `p` is, when it is one pointer that roots in a parameter.
   std::optional<LaunchRef> basePointer(const Polynomial &p) const;
 };
+
+/// Whether every thread that passes the gates before `target` runs it, once per
+/// iteration of the loops around it. A gate is a branch that decides whether
+/// `target` runs; `accept` gets its condition and whether that holds where
+/// `target` runs, and says whether it is a gate the caller allows.
+bool reachedThroughGates(
+    const llvm::BasicBlock *target, const llvm::DominatorTree &DT,
+    const llvm::PostDominatorTree &PDT,
+    llvm::function_ref<bool(llvm::Value *cond, bool holds)> accept);
+
+/// Whether `V` is the value `I` computed last, through phis, on every edge into
+/// each phi but the ones `skipped` allows to bring another value.
+bool holdsValue(
+    const llvm::Value *V, const llvm::Instruction *I,
+    const llvm::DominatorTree &DT,
+    llvm::function_ref<bool(const llvm::PHINode &, unsigned)> skipped =
+        [](const llvm::PHINode &, unsigned) { return false; });
 
 } // namespace poseidon
 #endif // POSEIDON_TECHNIQUES_MATMUL_RECOGNIZE_H
