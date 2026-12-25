@@ -181,6 +181,9 @@ public:
   /// Completes `At`, the site or a copy of it, once the steps applied to it are
   /// materialized, before it is cleaned up.
   virtual void siteApplied(Session &S, SiteImage &At) const {}
+  /// Completes `F`, the site or a copy of it with steps applied, once it is
+  /// cleaned up.
+  virtual void siteCleanedUp(Session &S, llvm::Function &F) const {}
   /// Records that the host launches the solved site `Body` through `Kernel`
   /// with `Args`, the values its parameters take there.
   virtual void siteLaunched(Session &S, const llvm::Function &Body,

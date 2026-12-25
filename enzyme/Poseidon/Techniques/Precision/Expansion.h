@@ -121,6 +121,11 @@ bool comparesToZero(const llvm::Use &U);
 bool matchDekkerSplits(llvm::Value *V, bool allowZeroCompare,
                        llvm::SmallVectorImpl<DekkerSplit> &splits);
 
+/// Whether `I` joins the components `Hi` and `Lo` of a pair, as
+/// emitExpansionToFP emits it.
+bool isExpansionJoin(const llvm::Instruction &I, llvm::Value *&Hi,
+                     llvm::Value *&Lo);
+
 /// Cancels the join/split roundtrip a df64 conversion leaves on an expansion
 /// restore of F; whether one was cancelled. `foldedComponents`, if given,
 /// collects the components the fold exposed.

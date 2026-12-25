@@ -28,6 +28,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instruction.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Value.h"
 #include "llvm/Support/Error.h"
 
@@ -67,6 +68,27 @@ llvm::Expected<double> instructionCost(CostModelState &CM,
 llvm::Expected<double> instructionCostIn(CostModelState &CM,
                                          const llvm::Instruction *I,
                                          llvm::StringRef Type);
+
+/// A conversion between FP64 and FP32, or a two-component expansion of FP32,
+/// computed in integer and FP32 arithmetic.
+enum class ConversionRow { Narrow, Widen, Split, Join };
+
+/// The price of `Row`; none if the model has no row for it, as one measured
+/// where the FP64 unit is no bottleneck need not.
+std::optional<double> conversionCost(CostModelState &CM, ConversionRow Row);
+/// The name of the function that computes `Row`, which a call of it is priced
+/// by.
+std::string conversionFunctionName(ConversionRow Row);
+/// The conversion `Call` computes, if it calls one of these functions.
+std::optional<ConversionRow> conversionRowOf(const llvm::CallInst &Call);
+/// The prices of rounding an FP64 value to FP32 and of widening it back, each
+/// the cheaper of the two ways; a model without the row of the FP64
+/// instruction is an error at `F`.
+struct CastPrices {
+  double Trunc, Ext;
+};
+llvm::Expected<CastPrices> castPrices(CostModelState &CM,
+                                      const llvm::Function &F);
 
 /// The scalar formats the device of `F` has hardware for, from the CSV header;
 /// a model without the "# scalar_types=" header is an error at `F`. The set

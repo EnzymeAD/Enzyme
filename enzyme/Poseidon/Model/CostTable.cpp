@@ -166,6 +166,11 @@ static bool isCostModelRow(StringRef Opcode, StringRef Type) {
     return Type == "pnorm" || Type == "band";
   if (Opcode == "stream_load" || Opcode == "stream_store")
     return isScalarTypeName(Type);
+  if (Opcode.consume_back("_integer"))
+    return Type == "double"
+               ? Opcode == "fptrunc_double_to_float" || Opcode == "pair_split"
+               : Type == "float" && (Opcode == "fpext_float_to_double" ||
+                                     Opcode == "pair_join");
   for (StringRef Cast : {"fpext_", "fptrunc_"})
     if (Opcode.consume_front(Cast)) {
       auto [From, To] = Opcode.split("_to_");

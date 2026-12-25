@@ -1,16 +1,21 @@
-// An opt pass plugin for Techniques/Precision/expansion_identity.cpp and
-// expansion_fast_flags.cpp, calling the Enzyme plugin it is loaded after.
+// An opt pass plugin for Techniques/Precision/expansion_identity.cpp,
+// expansion_fast_flags.cpp and integer_conversions.cpp, calling the Enzyme
+// plugin it is loaded after.
 // expansion-match-raw writes raw-component functions p<n>_<op> for n = 2, 3, 4
 // through the emitters and boundary converters; expansion-match-model also
 // writes FP64/FP32 functions of single operations and random chains, evaluates
 // the accuracy model on them and materializes them as PrecisionCandidate::apply
 // does, writing raw.bin, app.bin and fns.inc into $EXPANSION_MATCH_OUT;
-// apply-expansion materializes every FP64 instruction of each ex<n>_* function.
+// apply-expansion materializes every FP64 instruction of each ex<n>_* function;
+// lower-conversions lowers the conversions of each int_* function with the
+// model $POSEIDON_COST_MODEL names.
 #include "Core/FPCore.h"
 #include "Core/FPNode.h"
+#include "Model/CostTable.h"
 #include "Model/Evaluators.h"
 #include "PassUtils.h"
 #include "Support/Utils.h"
+#include "Techniques/Precision/ConversionLowering.h"
 #include "Techniques/Precision/Expansion.h"
 #include "Techniques/Precision/ExpansionModel.h"
 #include "Techniques/Precision/Precision.h"
@@ -488,6 +493,29 @@ public:
 
 AnalysisKey ApplyExpansionNewPM::Key;
 
+class LowerConversionsNewPM final : public PassParent<LowerConversionsNewPM> {
+  friend PassParent<LowerConversionsNewPM>;
+
+private:
+  static AnalysisKey Key;
+
+public:
+  using Result = PreservedAnalyses;
+  LowerConversionsNewPM() {}
+
+  Result run(Module &M, ModuleAnalysisManager &) {
+    CostModelState CM;
+    if (Error E = loadCostModel(CM, ""))
+      report_fatal_error(std::move(E));
+    for (Function &F : make_early_inc_range(M))
+      if (F.getName().starts_with("int_"))
+        lowerConversions(F, CM);
+    return PreservedAnalyses::none();
+  }
+};
+
+AnalysisKey LowerConversionsNewPM::Key;
+
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
   return {LLVM_PLUGIN_API_VERSION, "ExpansionMatch", "0", [](PassBuilder &PB) {
             PB.registerPipelineParsingCallback(
@@ -503,6 +531,10 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                   }
                   if (name == "apply-expansion") {
                     MPM.addPass(ApplyExpansionNewPM());
+                    return true;
+                  }
+                  if (name == "lower-conversions") {
+                    MPM.addPass(LowerConversionsNewPM());
                     return true;
                   }
                   return false;

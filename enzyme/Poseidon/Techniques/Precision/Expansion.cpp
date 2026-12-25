@@ -257,6 +257,18 @@ bool matchDekkerSplits(Value *V, bool allowZeroCompare,
   return true;
 }
 
+bool isExpansionJoin(const Instruction &I, Value *&Hi, Value *&Lo) {
+  if (!I.getMetadata(kPairJoin))
+    return false;
+  auto *WideHi = dyn_cast<FPExtInst>(I.getOperand(0));
+  auto *WideLo = dyn_cast<FPExtInst>(I.getOperand(1));
+  if (!WideHi || !WideLo || WideHi == WideLo)
+    return false;
+  Hi = WideHi->getOperand(0);
+  Lo = WideLo->getOperand(0);
+  return Hi->getType()->isFloatTy() && Lo->getType()->isFloatTy();
+}
+
 // The fold hands on the components themselves; the roundtrip would first round
 // hi + lo to FP64. Only joins tagged by emitExpansionToFP are folded.
 bool foldExpansionRoundtrip(Function &F,
@@ -269,14 +281,11 @@ bool foldExpansionRoundtrip(Function &F,
 
   bool changed = false;
   for (Instruction *J : joins) {
-    auto *ehi = dyn_cast<FPExtInst>(J->getOperand(0));
-    auto *elo = dyn_cast<FPExtInst>(J->getOperand(1));
-    if (!ehi || !elo || ehi == elo)
+    Value *hiComponent = nullptr, *loComponent = nullptr;
+    if (!isExpansionJoin(*J, hiComponent, loComponent))
       continue;
-    Value *hiComponent = ehi->getOperand(0), *loComponent = elo->getOperand(0);
-    if (!hiComponent->getType()->isFloatTy() ||
-        !loComponent->getType()->isFloatTy())
-      continue;
+    auto *ehi = cast<FPExtInst>(J->getOperand(0));
+    auto *elo = cast<FPExtInst>(J->getOperand(1));
     SmallVector<DekkerSplit, 1> splits;
     if (!matchDekkerSplits(J, /*allowZeroCompare=*/false, splits) ||
         splits.size() != 1)

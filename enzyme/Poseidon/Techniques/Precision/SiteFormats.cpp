@@ -113,14 +113,9 @@ SiteFormats::of(Session &S, SiteState &Site,
   constexpr double Inf = std::numeric_limits<double>::infinity();
   CostModelState &CM = S.get<CostModelState>();
   Function &F = *Site.F;
-  Expected<double> Trunc =
-      rowCost(CM, F, F.getSubprogram(), "fptrunc_double_to_float", "double");
-  if (!Trunc)
-    return Trunc.takeError();
-  Expected<double> Ext =
-      rowCost(CM, F, F.getSubprogram(), "fpext_float_to_double", "float");
-  if (!Ext)
-    return Ext.takeError();
+  Expected<CastPrices> Casts = castPrices(CM, F);
+  if (!Casts)
+    return Casts.takeError();
 
   RelativeCostParts Parts;
   ReadErrors Reads(Site, Parts);
@@ -292,8 +287,8 @@ SiteFormats::of(Session &S, SiteState &Site,
     if (L.To.empty() ||
         (L.From == kFP64 && all_equal(L.To) && L.To.front() == kFP64))
       return;
-    L.Trunc = *Trunc * std::min(Runs, Most);
-    L.Ext = *Ext * std::min(Runs, Most);
+    L.Trunc = Casts->Trunc * std::min(Runs, Most);
+    L.Ext = Casts->Ext * std::min(Runs, Most);
     if (Profiled)
       L.Error = resultError(cast<FPLLValue>(Src));
     G.Flows.push_back(std::move(L));

@@ -39,6 +39,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Techniques/Precision/IntegerConversions.h"
 #include "gpu_timing.h"
 #include "runtime/DeviceApi.h"
 #include "runtime/profile/ProfileFormat.h"
@@ -429,6 +430,72 @@ K_COPYSIGN(double, __nv_copysign)
 K_CVT(cvt_f32_f64, float, double, "f", "d", "cvt.f64.f32", "cvt.rn.f32.f64")
 K_CVT(cvt_f64_f32, double, float, "d", "f", "cvt.rn.f32.f64", "cvt.f64.f32")
 #endif
+
+// The arithmetic the conversions of IntegerConversions.h are measured with.
+struct DeviceArith {
+  using Word = uint32_t;
+  using Float = float;
+  using Bool = bool;
+  __host__ __device__ static Word word(uint32_t v) { return v; }
+  __host__ __device__ static Float asFloat(Word v) {
+    return __builtin_bit_cast(float, v);
+  }
+  __host__ __device__ static Word asWord(Float v) {
+    return __builtin_bit_cast(uint32_t, v);
+  }
+  __host__ __device__ static Word wordOf(Bool v) { return v; }
+  template <typename T> __host__ __device__ static T select(Bool c, T a, T b) {
+    return c ? a : b;
+  }
+  __host__ __device__ static Float fromSigned(Word v) {
+    return (float)(int32_t)v;
+  }
+  __host__ __device__ static Word nearestSigned(Float v) {
+    return (Word)(int32_t)__builtin_rintf(v);
+  }
+  __host__ __device__ static Word max(Word a, Word b) { return a > b ? a : b; }
+  __host__ __device__ static Float fma(Float a, Float b, Float c) {
+    return __builtin_fmaf(a, b, c);
+  }
+  template <typename Double>
+  __host__ __device__ static Double addSigned(Double a, Word b) {
+    const uint64_t sum =
+        ((uint64_t)a.High << 32 | a.Low) + (uint64_t)(int64_t)(int32_t)b;
+    return {(Word)(sum >> 32), (Word)sum};
+  }
+};
+using Conversions = poseidon::IntegerConversions<DeviceArith>;
+
+static __device__ __forceinline__ Conversions::Double wordsOf(double v) {
+  const uint64_t bits = __builtin_bit_cast(uint64_t, v);
+  return {(uint32_t)(bits >> 32), (uint32_t)bits};
+}
+static __device__ __forceinline__ double fromWords(Conversions::Double v) {
+  return __builtin_bit_cast(double, (uint64_t)v.High << 32 | v.Low);
+}
+
+// Each step converts there and back.
+template <int N> __global__ void integer_cast(float *out) {
+  const Conversions convert{DeviceArith{}};
+  float a = (threadIdx.x + blockIdx.x * blockDim.x) * 0.0001f + 1.5f;
+  _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i){CHAIN32({
+    double b = fromWords(convert.widen(a));
+    OPAQUE(b);
+    a = convert.narrow(wordsOf(b));
+    OPAQUE(a);
+  })} out[threadIdx.x + blockIdx.x * blockDim.x] = a;
+}
+template <int N> __global__ void integer_pair(double *out) {
+  const Conversions convert{DeviceArith{}};
+  double a = (threadIdx.x + blockIdx.x * blockDim.x) * 0.0001 + 1.5;
+  _Pragma("unroll 1") for (int i = 0; i < N / UNROLL; ++i){CHAIN32({
+    Conversions::Pair b = convert.split(wordsOf(a));
+    OPAQUE(b.High);
+    OPAQUE(b.Low);
+    a = fromWords(convert.join(b));
+    OPAQUE(a);
+  })} out[threadIdx.x + blockIdx.x * blockDim.x] = a;
+}
 
 struct Config {
   int blocks;
@@ -887,6 +954,12 @@ int main(int argc, char **argv) {
            CYCLES_PER_OP(cvt_f32_f64, fout) * 0.5);
   printRow("fptrunc_double_to_float", "double",
            CYCLES_PER_OP(cvt_f64_f32, dout) * 0.5);
+  const double integerCast = CYCLES_PER_OP(integer_cast, fout) * 0.5;
+  printRow("fpext_float_to_double_integer", "float", integerCast);
+  printRow("fptrunc_double_to_float_integer", "double", integerCast);
+  const double integerPair = CYCLES_PER_OP(integer_pair, dout) * 0.5;
+  printRow("pair_split_integer", "double", integerPair);
+  printRow("pair_join_integer", "float", integerPair);
 
   POSEIDON_GPU_CHECK(gpuFree(fout));
   POSEIDON_GPU_CHECK(gpuFree(dout));

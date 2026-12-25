@@ -102,6 +102,54 @@ StringRef mathRowName(StringRef Name) {
       .Default(Name);
 }
 
+// A conversion in integer and FP32 arithmetic: its row, and what stands for it
+// in the IR.
+static constexpr struct {
+  ConversionRow Row;
+  StringLiteral Opcode, Type;
+} kConversions[] = {
+    {ConversionRow::Narrow, "fptrunc_double_to_float_integer", "double"},
+    {ConversionRow::Widen, "fpext_float_to_double_integer", "float"},
+    {ConversionRow::Split, "pair_split_integer", "double"},
+    {ConversionRow::Join, "pair_join_integer", "float"},
+};
+static constexpr StringLiteral kConversionPrefix = "__poseidon_";
+
+std::optional<double> conversionCost(CostModelState &CM, ConversionRow Row) {
+  const auto &C = kConversions[(size_t)Row];
+  return lookupCost(CM, C.Opcode, C.Type);
+}
+
+std::string conversionFunctionName(ConversionRow Row) {
+  return (kConversionPrefix + kConversions[(size_t)Row].Opcode).str();
+}
+
+std::optional<ConversionRow> conversionRowOf(const CallInst &Call) {
+  const Function *Callee = Call.getCalledFunction();
+  StringRef Name = Callee ? Callee->getName() : "";
+  if (Name.consume_front(kConversionPrefix))
+    for (const auto &C : kConversions)
+      if (C.Opcode == Name)
+        return C.Row;
+  return std::nullopt;
+}
+
+Expected<CastPrices> castPrices(CostModelState &CM, const Function &F) {
+  Expected<double> Trunc =
+      rowCost(CM, F, F.getSubprogram(), "fptrunc_double_to_float", "double");
+  if (!Trunc)
+    return Trunc.takeError();
+  Expected<double> Ext =
+      rowCost(CM, F, F.getSubprogram(), "fpext_float_to_double", "float");
+  if (!Ext)
+    return Ext.takeError();
+  auto cheaper = [&](double FP64, ConversionRow Row) {
+    return std::min(FP64, conversionCost(CM, Row).value_or(FP64));
+  };
+  return CastPrices{cheaper(*Trunc, ConversionRow::Narrow),
+                    cheaper(*Ext, ConversionRow::Widen)};
+}
+
 // The row family pricing `Call`, by the math function it computes.
 static Expected<std::string> callRowName(const CallInst &Call) {
   const Function *Callee = Call.getCalledFunction();
@@ -162,6 +210,9 @@ static Expected<std::optional<std::string>> rowName(const Instruction &I) {
 Expected<double> instructionCost(CostModelState &CM, const Instruction *I,
                                  const Instruction *At) {
   const Instruction &RowAt = At ? *At : *I;
+  if (auto *Call = dyn_cast<CallInst>(I))
+    if (std::optional<ConversionRow> Row = conversionRowOf(*Call))
+      return *conversionCost(CM, *Row);
   // O3 fuses sin(x) and cos(x) into llvm.sincos, whose struct result would
   // otherwise be priced as free.
   if (auto *II = dyn_cast<IntrinsicInst>(I))

@@ -192,6 +192,9 @@ Expected<double> SitePricer::price(ArrayRef<SolutionStep> Steps) {
   }
   probeBlocks(Blocks);
   simplifyFunction(F, S.PB, OptimizationLevel::O3);
+  if (!Steps.empty())
+    for (const Technique *T : techniques())
+      T->siteCleanedUp(S, F);
 
   const BlockRuns Runs = runsOfCopy(F, S.PB, Marked);
   double Cost = 0.0;

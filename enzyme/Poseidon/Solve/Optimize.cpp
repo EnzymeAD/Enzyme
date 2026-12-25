@@ -505,6 +505,9 @@ static Expected<bool> materializeSolution(Session &S, Function &F,
   // iteration. Pricing keeps one copy of each loop; a thread runs one version.
   versionLoops(F);
   simplifyFunction(F, S.PB, OptimizationLevel::O3);
+  if (changed)
+    for (const Technique *T : techniques())
+      T->siteCleanedUp(S, F);
 
   // The rewritten site is inlined back into its caller: on a GPU a call passes
   // pointer arguments in per-thread registers, which defeats uniformity

@@ -117,10 +117,13 @@ function(poseidon_add_hip_tool name src)
       -o
       ${_exe}
     DEPENDS
-      ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${POSEIDON_RUNTIME_HEADERS}
+      ${CMAKE_CURRENT_SOURCE_DIR}/${src}
+      ${POSEIDON_RUNTIME_HEADERS}
       ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/gpu_timing.h
       ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/math_functions.def
-      ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/operand_min.h ${ARGN}
+      ${CMAKE_CURRENT_SOURCE_DIR}/calibrate/operand_min.h
+      ${POSEIDON_SOURCE_DIR}/Techniques/Precision/IntegerConversions.h
+      ${ARGN}
     VERBATIM)
   add_custom_target(${name} ALL DEPENDS ${_exe})
   install(

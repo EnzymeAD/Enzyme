@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Precision.h"
+#include "ConversionLowering.h"
 #include "Core/FPCore.h"
 #include "Core/FPNode.h"
 #include "Core/Session.h"
@@ -819,6 +820,7 @@ void CandidateClone::simplify(Session &S) {
     L->setLoopAlreadyUnrolled();
   simplifyFunction(*FClone, S.PB, OptimizationLevel::O3,
                    [&] { retrackHandles(); });
+  lowerConversions(*FClone, S.get<CostModelState>());
 }
 
 void CandidateClone::retrackHandles() {
@@ -950,7 +952,7 @@ Expected<double> CandidateClone::cost(Session &S,
   // per iteration of it and counts as the walk's other instructions do.
   unsigned bodyDepth = 0;
   for (Instruction *I : coneInsts)
-    if (!isa<FPExtInst, FPTruncInst>(I))
+    if (!isConversion(*I))
       bodyDepth = std::max(bodyDepth, cloneLI->getLoopDepth(I->getParent()));
 
   const bool freqWeighted = !freq.depthExec.empty();
@@ -973,7 +975,7 @@ Expected<double> CandidateClone::cost(Session &S,
       // and also reaches the arithmetic emitted outside the body loop, where a
       // df64 boundary conversion lives.
       c *= freq.freqWeightAtDepth(d);
-    } else if (isa<FPExtInst, FPTruncInst>(I) && bodyDepth > 0 && d == 0) {
+    } else if (isConversion(*I) && bodyDepth > 0 && d == 0) {
       c *= freq.outBoundaryFreqScale;
     }
     cost += c;
@@ -1309,28 +1311,22 @@ narrowableFuncs(Session &S, const Function &F) {
       S.get<PrecisionState>().NarrowableFuncs;
   if (!cached) {
     std::unordered_set<std::string> funcs;
+    CostModelState &CM = S.get<CostModelState>();
+    Expected<CastPrices> Casts = castPrices(CM, F);
+    if (!Casts)
+      return Casts.takeError();
     for (const MathFunction &libm : mathFunctions()) {
       if (!libm.Libm)
         continue;
-      StringRef func = libm.Name;
-      const std::pair<StringRef, StringRef> rows[] = {
-          {mathRowName(func), "float"},
-          {mathRowName(func), "double"},
-          {"fptrunc_double_to_float", "double"},
-          {"fpext_float_to_double", "float"}};
-      double costs[4];
-      for (auto [cost, row] : zip(costs, rows)) {
-        Expected<double> price =
-            rowCost(S.get<CostModelState>(), F, F.getSubprogram(), row.first,
-                    row.second);
-        if (!price)
-          return price.takeError();
-        cost = *price;
-      }
-      auto [costFP32, costFP64, costFPTrunc, costFPExt] = costs;
-      double costFPCast = costFPTrunc + costFPExt;
-      if (costFP32 + costFPCast < costFP64)
-        funcs.insert(func.str());
+      const StringRef Row = mathRowName(libm.Name);
+      Expected<double> FP32 = rowCost(CM, F, F.getSubprogram(), Row, "float");
+      if (!FP32)
+        return FP32.takeError();
+      Expected<double> FP64 = rowCost(CM, F, F.getSubprogram(), Row, "double");
+      if (!FP64)
+        return FP64.takeError();
+      if (*FP32 + Casts->Trunc + Casts->Ext < *FP64)
+        funcs.insert(libm.Name.str());
     }
     cached = std::move(funcs);
   }
@@ -2262,6 +2258,11 @@ public:
     foldExpansionRoundtrip(F, /*foldedComponents=*/nullptr,
                            S.Opts.Diagnostics.Print);
     settleFormats(F, S.PB);
+  }
+
+  /// Takes the conversions of F off the FP64 unit where that is cheaper.
+  void siteCleanedUp(Session &S, Function &F) const override {
+    lowerConversions(F, S.get<CostModelState>());
   }
 };
 
