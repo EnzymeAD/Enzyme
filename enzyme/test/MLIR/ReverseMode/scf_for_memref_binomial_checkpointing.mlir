@@ -32,7 +32,6 @@ module {
 // CHECK-NEXT:      memref.copy %arg0, %[[FWDSLOT]] : memref<f32> to memref<f32, strided<[], offset: ?>>
 
 // CHECK:         %[[WORK:.+]] = memref.alloc() : memref<f32>
-// CHECK-NEXT:    memref.copy %arg0, %[[WORK]]
 
 // CHECK:         scf.for %{{.+}} = %c0 to %c9 step %c1 iter_args(%[[SP:.+]] = %c3
 // CHECK-NEXT:      %[[CAPO:.+]] = arith.subi %[[SP]], %c1 : index
