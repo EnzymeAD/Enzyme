@@ -23,6 +23,7 @@
 #include "clang/Driver/Compilation.h"
 #include "clang/Driver/Driver.h"
 #include "clang/Driver/Job.h"
+#include "clang/Driver/ToolChain.h"
 #include "clang/Driver/Types.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -210,9 +211,11 @@ struct Invocation {
   /// Whether it offloads to CUDA or HIP, and whether it compiles only the
   /// device or only the host half of the units it offloads.
   bool CUDA = false, HIP = false, OneHalf = false;
-  /// Whether an input is C++ (CUDA and HIP among them), and whether one is not
-  /// an object.
-  bool CXX = false, Source = false;
+  /// Whether an input is not an object.
+  bool Source = false;
+  /// What clang++ would add to the link of this line, which has a C++ input
+  /// (CUDA and HIP among them) and goes to clang.
+  SmallVector<std::string, 2> CXXLibs;
   /// The values of --cuda-path, --rocm-path and --hip-path.
   std::string CudaPath, RocmPath, HipPath;
   /// The first compile-job argument that lets the code generator fuse or
@@ -282,13 +285,23 @@ static Invocation analyze(StringRef Clang, ArrayRef<const char *> Argv) {
                           clang_options::OPT_offload_host_only);
   SmallVector<const Action *, 16> Work(C->getActions().begin(),
                                        C->getActions().end());
+  bool CXX = false;
   while (!Work.empty()) {
     const Action *A = Work.pop_back_val();
     if (isa<InputAction>(A)) {
-      I.CXX |= types::isCXX(A->getType());
+      CXX |= types::isCXX(A->getType());
       I.Source |= A->getType() != types::TY_Object;
     }
     Work.append(A->input_begin(), A->input_end());
+  }
+  if (I.Links && CXX && !D.CCCIsCXX() &&
+      !Args.hasArg(clang_options::OPT_nostdlib,
+                   clang_options::OPT_nodefaultlibs, clang_options::OPT_r)) {
+    opt::ArgStringList Libs;
+    if (!Args.hasArg(clang_options::OPT_nostdlibxx))
+      C->getDefaultToolChain().AddCXXStdlibLibArgs(Args, Libs);
+    Libs.push_back("-lm");
+    I.CXXLibs.assign(Libs.begin(), Libs.end());
   }
   I.CudaPath = Args.getLastArgValue(clang_options::OPT_cuda_path_EQ).str();
   I.RocmPath = Args.getLastArgValue(clang_options::OPT_rocm_path_EQ).str();
@@ -377,7 +390,7 @@ static std::string unitName(ArrayRef<const char *> Args) {
                                                  /*Width=*/16);
 }
 
-/// The arguments that link the runtime of the GPU toolkit.
+/// The arguments that link the runtimes of the GPU toolkit and of C++.
 static Expected<SmallVector<std::string, 0>>
 linkArguments(const Invocation &Inv) {
   SmallVector<std::string, 0> Link;
@@ -438,6 +451,7 @@ linkArguments(const Invocation &Inv) {
     else
       Link.push_back("-lamdhip64");
   }
+  Link.append(Inv.CXXLibs.begin(), Inv.CXXLibs.end());
   return Link;
 }
 
@@ -536,13 +550,14 @@ int main(int argc, char **argv) {
                            "-poseidon-profile-use are the two halves of the "
                            "workflow; pass one");
 
-  // What clang will do with the rest.
-  std::string ClangFor =
+  // The clang the plugin is built against, wherever the driver runs, and what
+  // it will do with the rest.
+  std::string Clang =
       Prog.contains("++") ? POSEIDON_DRIVER_CLANGXX : POSEIDON_DRIVER_CLANG;
-  SmallVector<const char *, 64> Probe = {ClangFor.c_str()};
+  SmallVector<const char *, 64> Probe = {Clang.c_str()};
   for (const std::string &A : R.User)
     Probe.push_back(A.c_str());
-  Invocation Inv = analyze(ClangFor, Probe);
+  Invocation Inv = analyze(Clang, Probe);
 
   // Error-free transformations survive only if nothing is fused or reordered
   // across statements. Before LLVM 24 the code generator applies
@@ -570,10 +585,6 @@ int main(int argc, char **argv) {
     R.User.insert(R.User.begin(),
                   {"-Xclang", "-mllvm", "-Xclang", unitName(Args)});
 
-  // The clang the plugin is built against, wherever the driver runs. A C++
-  // input is linked by the C++ driver.
-  bool WantCXX = Prog.contains("++") || Inv.CXX;
-  std::string Clang = WantCXX ? POSEIDON_DRIVER_CLANGXX : POSEIDON_DRIVER_CLANG;
   Expected<Installation> Found = locate(Exe);
   if (!Found)
     return userError(Prog, toString(Found.takeError()));
