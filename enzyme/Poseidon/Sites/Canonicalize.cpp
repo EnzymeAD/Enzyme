@@ -24,6 +24,7 @@
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/ScopedNoAliasAA.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/UnreachableBlockElim.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -31,6 +32,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -230,6 +232,32 @@ static void fuseMulAdds(Function &F) {
   }
 }
 
+/// An fcmp and select of the larger or the smaller operand becomes maxnum or
+/// minnum where the two agree on a NaN and on zeros. InstCombine asks for
+/// fast-math flags, which a constant bound does not need.
+static void formMinMax(Function &F) {
+  using namespace PatternMatch;
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    if (!isa<SelectInst>(I) || !I.getType()->isFloatingPointTy())
+      continue;
+    Value *X, *Y;
+    SelectPatternResult Pattern = matchSelectPattern(&I, X, Y);
+    if ((Pattern.Flavor != SPF_FMAXNUM && Pattern.Flavor != SPF_FMINNUM) ||
+        Pattern.NaNBehavior == SPNB_RETURNS_NAN)
+      continue;
+    // Up to LLVM 22 the match overlooks two zeros under a strict comparison.
+    if (!I.hasNoSignedZeros() && !match(X, m_NonZeroFP()) &&
+        !match(Y, m_NonZeroFP()))
+      continue;
+    IRBuilder<> B(&I);
+    B.setFastMathFlags(I.getFastMathFlags());
+    I.replaceAllUsesWith(B.CreateBinaryIntrinsic(
+        Pattern.Flavor == SPF_FMAXNUM ? Intrinsic::maxnum : Intrinsic::minnum,
+        X, Y));
+    I.eraseFromParent();
+  }
+}
+
 Function *canonicalize(Function &F) {
   Function *NewF =
       Function::Create(F.getFunctionType(), F.getLinkage(),
@@ -272,6 +300,7 @@ Function *canonicalize(Function &F) {
   FAM.invalidate(*NewF, PreservedAnalyses::none());
 
   fuseMulAdds(*NewF);
+  formMinMax(*NewF);
   run(InstCombinePass());
   run(EarlyCSEPass());
   run(GVNPass());

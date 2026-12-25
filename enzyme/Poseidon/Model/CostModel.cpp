@@ -143,6 +143,10 @@ static Expected<std::optional<std::string>> rowName(const Instruction &I) {
   case Instruction::Select:
   case Instruction::Load:
   case Instruction::ExtractValue:
+  // The cast of a candidate's input folds into the conversion of an integer,
+  // which the program already makes.
+  case Instruction::SIToFP:
+  case Instruction::UIToFP:
     return std::nullopt;
   case Instruction::Call: {
     Expected<std::string> Name = callRowName(cast<CallInst>(I));

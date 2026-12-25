@@ -6,19 +6,17 @@
 // An instruction the cost model has no row for, met while a candidate is
 // priced on a copy of the site, is an error at the site.
 
-#include <math.h>
 #include <stdio.h>
 
-__attribute__((poseidon_optimize)) void poly(const double *x, double *y,
-                                             short k) {
-  // CHECK: unpriced_instruction.c:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: no cost-model row family prices the instruction{{.*}}sitofp i16
-  y[0] = x[0] * x[0] + k * sin(x[1]);
+__attribute__((poseidon_optimize)) void poly(const double *x, double *y) {
+  double z = x[0] * x[0] + 1.0;
+  // CHECK: unpriced_instruction.c:[[@LINE+1]]:{{[0-9]+}}: error: Poseidon: no cost-model row family prices the instruction{{.*}}@llvm.roundeven.f32
+  y[0] = __builtin_roundeven(z) * x[1] + z;
 }
 
 int main(void) {
   double x[2] = {0.3, 0.7}, y[1];
-  volatile short k = -3;
-  poly(x, y, k);
+  poly(x, y);
   printf("%g\n", y[0]);
   return 0;
 }
