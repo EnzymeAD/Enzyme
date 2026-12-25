@@ -103,12 +103,11 @@ enum class KappaMark { None, Ok, BelowNoise, Nonlinear, Diverged, Unmeasured };
 
 /// The header of a site's profile.
 struct SiteProfileHeader {
-  /// Launch geometry over the launches of a kernel (largest block and grid,
-  /// number of launches), 0 where unknown; a device profile records it.
+  /// The largest block of a launch, per dimension; 0 where unknown.
   uint32_t maxBlockDim[3] = {0, 0, 0};
-  /// The largest grid a launch had, per dimension; 0 where unknown.
+  /// The largest grid of a launch, per dimension; 0 where unknown.
   uint32_t maxGridDim[3] = {0, 0, 0};
-  /// Number of launches profiled; 0 where unknown.
+  /// Number of blocks run, over all launches; 0 where unknown.
   uint64_t launchCount = 0;
   /// Slot -> reduction trip count at profile scale, which the profile-use
   /// compile cannot recompute.
