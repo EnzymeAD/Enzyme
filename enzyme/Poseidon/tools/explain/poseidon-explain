@@ -10,6 +10,7 @@ import difflib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -139,6 +140,8 @@ def target_words(doc):
 def select_flag(doc, point):
     """The flags that select the frontier point `point` again."""
     t = doc.get("target", {})
+    if "pin" in point:
+        return "-poseidon-pin=%s" % shlex.quote(point["pin"])
     ids = ",".join(point.get("applied", []))
     # A point without a budget is one no budget selects.
     if t.get("tau_from") == "site" or "budget" not in point:

@@ -8,6 +8,13 @@
 ; RUN: %{opt} -poseidon-cache=%t/c 2>&1 | FileCheck --check-prefixes=SOLVED,WHOLE %s
 ; RUN: %{opt} -poseidon-cache=%t/c 2>&1 | FileCheck --check-prefixes=CACHED,WHOLE %s
 ; RUN: %{opt} -poseidon-cache=%t/c -poseidon-whole-site-prices=0 2>&1 | FileCheck --check-prefix=SUM %s
+; RUN: %{opt} -poseidon-cache=%t/c -poseidon-explain=%t/ex -o %t/whole.ll
+; RUN: %poseidon_explain %t/ex | FileCheck --check-prefix=REPORT %s
+; RUN: %{opt} -poseidon-cache=%t/c "-poseidon-pin=k:P0=All FP64(0%) + FP32(100%),k:P1=All FP64(0%) + FP32(100%)" -o %t/pinned.ll
+; RUN: cmp %t/whole.ll %t/pinned.ll
+; RUN: grep "^stream" %cost_models/cm_sm_120_synthetic_stream.csv >> %t/cm.csv
+; RUN: sed -i 's/^LaunchCount.*/&\nTraffic = 0 8 2048 0 16384 0/' %t/prof/k.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/t 2>&1 | FileCheck --check-prefix=TRAFFIC %s
 
 ; A conversion costs what an FP64 operation does. The solver's sum leaves %w,
 ; one operation that would convert its two inputs and its output, in FP64. In
@@ -26,6 +33,15 @@
 ; WHOLE-COUNT-2: fptrunc double
 ; WHOLE-NOT: {{fptrunc|fmul|fmuladd.f64\(}} double
 ; WHOLE: ret void
+
+; The report counts the site and the changes on one scale, and names a pin where
+; no budget selects the point. The arithmetic beside the memory traffic falls by
+; the same share.
+
+; REPORT: with Poseidon: {{.*}} cost 0.430525 (-57%); applied P0_0, P1_0
+; REPORT: * 0.430525 {{.*}} -poseidon-pin='k:P0=All FP64(0%) + FP32(100%),k:P1=All FP64(0%) + FP32(100%)'
+; REPORT: 1 {{.*}} (as written) {{.*}} -poseidon-cost-budget=0
+; TRAFFIC: arithmetic 2.621440e+06 -> 1.128594e+06, memory
 
 ; SUM-NOT: whole site
 ; SUM: selected cost=-3.988281e-01

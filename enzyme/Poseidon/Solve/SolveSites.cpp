@@ -592,12 +592,13 @@ static bool sameStep(const SolutionStep &a, const SolutionStep &b) {
 // errors. Moves those that no other beats to their whole prices in `accuracy`
 // and `solutions` and returns them, with the code as written if it is admitted;
 // none when one of them has no whole price, and the solver's sums then stand.
+// Records the prices by site in `record`.
 static Expected<std::optional<CostMap>>
 priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
                 Admits withinTarget, const CostMap &uniform,
                 const SolutionMap &uniformSolutions,
                 ArrayRef<SmallVector<SolutionStep>> proposed, CostMap &accuracy,
-                SolutionMap &solutions) {
+                SolutionMap &solutions, SolveRecord *record) {
   const bool print = S.Opts.Diagnostics.Print;
   struct Contender {
     std::optional<DPCost> onFrontier;
@@ -605,6 +606,7 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
     DPCost sum;
     double acc;
     SmallVector<SolutionStep> steps;
+    SmallVector<double, 1> bySite;
     double whole = 0.0;
   };
   SmallVector<Contender, 0> contenders;
@@ -663,6 +665,7 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
     return std::optional<CostMap>();
   };
   double profiled = 0.0, whole = 0.0;
+  SmallVector<double, 1> costs;
   for (auto [k, st] : enumerate(sites)) {
     if (contenders.empty())
       break;
@@ -671,6 +674,7 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
       return sumsDecide(*st, toString(cost.takeError()));
     profiled += st->profiledCost;
     whole += *cost;
+    costs.push_back(*cost);
   }
   // The frontier counts in shares of the profiled operations' cost, which
   // leaves out conversions and what the clean-up removes or duplicates.
@@ -681,9 +685,11 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
           pricers[k].costDelta(stepsOf(C.steps, *st));
       if (!delta)
         return sumsDecide(*st, toString(delta.takeError()));
-      if (!*delta || !scale.toDPCost(C.whole + unit * **delta))
+      if (!*delta || !scale.toDPCost(unit * **delta) ||
+          !scale.toDPCost(C.whole + unit * **delta))
         return sumsDecide(*st, "a step of a strategy is priced against others");
-      C.whole += unit * **delta;
+      C.bySite.push_back(unit * **delta);
+      C.whole += C.bySite.back();
     }
 
   for (const Contender &C : contenders)
@@ -712,8 +718,16 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
                    << C.kind << ": the units' prices sum to "
                    << scale.share(C.sum) << ", the whole site costs "
                    << scale.share(whole) << '\n';
-    if (!beaten(C))
-      priced[addStrategy(accuracy, solutions, whole, C.acc, C.steps)] = C.acc;
+    if (beaten(C))
+      continue;
+    const DPCost at = addStrategy(accuracy, solutions, whole, C.acc, C.steps);
+    priced[at] = C.acc;
+    if (record)
+      for (auto [k, st] : enumerate(sites)) {
+        SolveRecord::WholePrice &price = record->wholePrices[st];
+        price.asWritten = *scale.toDPCost(unit * costs[k]);
+        price.changes[at] = *scale.toDPCost(C.bySite[k]);
+      }
   }
   return std::optional<CostMap>(std::move(priced));
 }
@@ -918,7 +932,7 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
     }
     Expected<std::optional<CostMap>> priced =
         priceWholeSites(S, sites, scale, admits, uniform, uniformSolutions,
-                        proposed, costToAccuracyMap, costToSolutionMap);
+                        proposed, costToAccuracyMap, costToSolutionMap, record);
     if (!priced)
       return priced.takeError();
     whole = std::move(*priced);

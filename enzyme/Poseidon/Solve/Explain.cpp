@@ -529,6 +529,25 @@ class Explainer final : public Explanation {
   // A candidate on the frontier point `point` the selection passed over.
   void markPareto(Alternative &A, DPCost point) const;
   std::string leftReason(const UnitExplanation &U);
+  // The site's whole-site prices, null where the units' sums decided.
+  const SolveRecord::WholePrice *wholePrice() const {
+    auto it = rec.wholePrices.find(&st);
+    return it == rec.wholePrices.end() ? nullptr : &it->second;
+  }
+  // Whether the frontier point `cost` is a whole-site price, which no budget
+  // selects: a solve within a budget goes by the units' sums.
+  bool isWholePrice(DPCost cost) const {
+    const SolveRecord::WholePrice *whole = wholePrice();
+    return whole && whole->changes.count(cost);
+  }
+  // The -poseidon-pin value that applies the frontier point `cost` to the site.
+  std::string pinOf(DPCost cost) const {
+    SmallVector<SolutionStep> own;
+    for (const SolutionStep &step : rec.solutions.at(cost))
+      if (&unitOf(step).site() == &st)
+        own.push_back(step);
+    return pinValue(Sess, st, stepsToApply(own));
+  }
   std::optional<int64_t> appliedDelta() const;
   std::optional<int64_t> costBefore() const;
   std::optional<double> selectedAcc() const;
@@ -726,8 +745,11 @@ void Explainer::judge(UnitExplanation &U) {
 
 void Explainer::markPareto(Alternative &A, DPCost point) const {
   std::string ids;
-  for (const SolutionStep &step : rec.solutions.at(point))
-    ids += (ids.empty() ? "" : ",") + stepId(step);
+  if (isWholePrice(point))
+    ids = "'" + pinOf(point) + "'";
+  else
+    for (const SolutionStep &step : rec.solutions.at(point))
+      ids += (ids.empty() ? "" : ",") + stepId(step);
   A.standing = Standing::Pareto;
   A.reason = "on the Pareto frontier; -poseidon-pin=" + ids + " applies it";
 }
@@ -928,23 +950,25 @@ Error Explainer::buildSubgraph(size_t s) {
 }
 
 std::optional<int64_t> Explainer::appliedDelta() const {
-  // The selected point may be priced over the whole site, which the units'
-  // changes do not sum to.
-  if (rec.selector == SolveSelector::DP && rec.selected && !selectedNotTaken())
-    return *rec.selected;
+  if (rec.selected && isWholePrice(*rec.selected) && !selectedNotTaken())
+    return wholePrice()->changes.at(*rec.selected);
   int64_t total = 0;
   for (const UnitExplanation &U : units)
     for (const Alternative &A : U.alts)
       if (A.standing == Standing::Applied) {
+        // Those of a solve read from the cache are not priced.
         if (!A.costDelta)
-          return std::nullopt;
+          return rec.selector == SolveSelector::DP ? rec.selected
+                                                   : std::nullopt;
         total += *A.costDelta;
       }
   return total;
 }
 
-// What the units cost as written, when every unit's cost is known.
+// What the site or, when every unit's cost is known, its units cost as written.
 std::optional<int64_t> Explainer::costBefore() const {
+  if (const SolveRecord::WholePrice *whole = wholePrice())
+    return whole->asWritten;
   int64_t sum = 0;
   for (const UnitExplanation &U : units) {
     if (!U.baseCost)
@@ -1178,10 +1202,14 @@ json::Object Explainer::toJSON() {
       json::Object p;
       int64_t b = cost;
       const PointVerdict verdict = rec.verdicts.at(cost);
-      if (verdict != PointVerdict::Unselectable)
+      const bool whole = isWholePrice(cost);
+      if (whole)
+        p["pin"] = pinOf(cost);
+      else if (verdict != PointVerdict::Unselectable)
         p["budget"] = scale.share(b);
       if (before)
-        p["cost"] = scale.share(*before + b);
+        p["cost"] =
+            scale.share(*before + (whole ? wholePrice()->changes.at(cost) : b));
       putNum(p, "modelled_rel_error", relErr(acc));
       json::Array ids;
       auto it = rec.solutions.find(cost);

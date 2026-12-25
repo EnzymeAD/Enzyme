@@ -27,9 +27,9 @@
 ; PJSON-NEXT: "applied": [
 ; PJSON-NEXT: "P0_0"
 ; PJSON-NEXT: ],
-; PJSON-NEXT: "budget": -0.6875,
 ; PJSON-NEXT: "cost": 0.3125,
 ; PJSON-NEXT: "modelled_rel_error": 1.24440{{[0-9]*}}e-08,
+; PJSON-NEXT: "pin": "tester:P0=All FP64(0%) + FP32(100%)",
 ; PJSON-NEXT: "selected": true
 ; PJSON: "result": {
 ; PJSON-NEXT: "applied": [
