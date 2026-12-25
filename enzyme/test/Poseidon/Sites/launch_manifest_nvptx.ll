@@ -42,7 +42,7 @@
 ; WRITE-FULL-NEXT: },
 ; WRITE-FULL-NEXT: "value": {
 ; WRITE-FULL-NEXT: "library calls": [
-; WRITE-FULL-NEXT: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
+; WRITE-FULL-NEXT: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 ; WRITE-FULL-NEXT: ],
 ; WRITE-FULL-NEXT: "profile generation": []
 
@@ -120,9 +120,11 @@
 ; UNIT-LIBRARY-CALL-NEXT: %[[BS:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
 ; UNIT-LIBRARY-CALL-NEXT: %[[BL:[0-9]+]] = load ptr, ptr %[[BS]], align 8
 ; UNIT-LIBRARY-CALL-NEXT: %[[B:[0-9]+]] = load ptr, ptr %[[BL]], align 8
-; UNIT-LIBRARY-CALL-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
-; UNIT-LIBRARY-CALL-NEXT: br label
-; UNIT-LIBRARY-CALL-NOT: call {{.*}}@cudaLaunchKernel(
+; UNIT-LIBRARY-CALL: br i1 %{{[0-9]+}}, label %[[THEN:[0-9]+]], label %[[ELSE:[0-9]+]]
+; UNIT-LIBRARY-CALL: {{^}}[[THEN]]:
+; UNIT-LIBRARY-CALL-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
+; UNIT-LIBRARY-CALL: {{^}}[[ELSE]]:
+; UNIT-LIBRARY-CALL-NEXT: call {{.*}}@cudaLaunchKernel(
 
 ; Two kernels dispatch the product of matmul_body (alpha_kernel with A and B
 ; swapped): descriptors and messages come in kernel-name order, per site and
@@ -157,8 +159,8 @@
 ; ORDER-JOINT-NEXT: [poseidon] wrote descriptor for _Z13matmul_kernelPKdS0_PdS1_: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 
 ; ORDER-MANIFEST:      "library calls": [
-; ORDER-MANIFEST-NEXT:   "_Z12alpha_kernelPKdS0_PdS1_ 2 1 0 1 [[NMA]] 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00",
-; ORDER-MANIFEST-NEXT:   "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 [[NMM]] 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
+; ORDER-MANIFEST-NEXT:   "_Z12alpha_kernelPKdS0_PdS1_ 2 1 0 1 [[NMA]] 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0",
+; ORDER-MANIFEST-NEXT:   "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 [[NMM]] 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 ; ORDER-MANIFEST-NEXT: ],
 ; ORDER-MANIFEST-NEXT: "profile generation": []
 

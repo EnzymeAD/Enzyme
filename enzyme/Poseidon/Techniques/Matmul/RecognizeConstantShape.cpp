@@ -658,18 +658,12 @@ constantShapeLibraryNote(const Options &O, Function &F,
   }
   const unsigned gM = extents->M, gNcols = extents->Ncols;
   if (extents->fromGuard) {
-    // The host stub intersects the guard with the launch geometry,
-    // min(crop, gridDim * blockDim).
-    note.launchCrop = true;
-    note.cropMAxis = (int)*axM;
-    note.cropNAxis = (int)*axN;
     if (O.Diagnostics.Print)
       llvm::errs() << "[poseidon] recovered the deploy geometry of "
                    << F.getName() << ": M=" << gM << " Ncols=" << gNcols
                    << " K=" << K << " from the index guard on thread axes "
                    << *axM << '/' << *axN << '\n';
-  }
-  if (!note.launchCrop) {
+  } else {
     if (guard->ub[*axM] && guard->ub[*axM] < gM)
       return refuse("the GEMM store is gated by row < " +
                     Twine(guard->ub[*axM]) + ", which drops rows of the " +
@@ -708,6 +702,13 @@ constantShapeLibraryNote(const Options &O, Function &F,
       !(along[0][*axN] == along[2][*axN]))
     return refuse("the blocks of the launch do not continue the rows and "
                   "columns of A, B and C alike");
+  auto launched = [&](unsigned axis) {
+    const uint64_t bound = guard->ub[axis];
+    return LaunchedExtent{
+        along[0][axis],
+        RuntimeDim::constant(bound <= kMaxDimConstant ? bound : 0)};
+  };
+  note.launched = {launched(*axM), launched(*axN)};
 
   // C's layout and leading dimension from the byte step of its store address
   // along the row and column thread axes: one element along the column axis is
@@ -733,20 +734,33 @@ constantShapeLibraryNote(const Options &O, Function &F,
   note.dims[DimM] = RuntimeDim::constant(gM);
   note.dims[DimNcols] = RuntimeDim::constant(gNcols);
   note.dims[DimK] = RuntimeDim::constant(K);
-  note.dims[DimLda] =
-      RuntimeDim::constant(h.aLeadingDimByte ? h.aLeadingDimByte / 8 : K);
-  note.dims[DimLdb] =
-      RuntimeDim::constant(h.bLeadingDimByte ? h.bLeadingDimByte / 8 : K);
+  if (h.aLeadingDimByte % elemBytes || h.bLeadingDimByte % elemBytes)
+    return refuse("a leading dimension is not a whole number of elements");
+  note.dims[DimLda] = RuntimeDim::constant(h.aLeadingDimByte / elemBytes);
+  note.dims[DimLdb] = RuntimeDim::constant(h.bLeadingDimByte / elemBytes);
   note.dims[DimLdc] = RuntimeDim::constant(ldc);
   if (llvm::any_of(note.dims,
                    [](const RuntimeDim &d) { return d.add > kMaxDimConstant; }))
     return refuse("a dimension of the product is out of the range of the "
                   "library call's int dimensions");
+  if (std::optional<std::string> why = leadingDimRefusal(note, gM, gNcols, K))
+    return refuse(*why);
   // A library call takes the place of the launch of a body whose one effect
   // is the product's store; any other body's kernel is launched after it.
   note.standalone = llvm::all_of(instructions(F), [&](const Instruction &I) {
     return &I == cStore || !hasEffect(I);
   });
+  // A fused kernel cannot run in place of the call, so each of its launches has
+  // to keep the columns within B's rows. Where C is row-major they are within
+  // C's, or two threads would store to one element.
+  const int64_t columnBound = (*note.launched)[DimNcols].bound.add;
+  if (!note.standalone && !bColMajor &&
+      note.dims[DimLdb].add < (columnBound      ? columnBound
+                               : note.cColMajor ? INT64_MAX
+                                                : ldc))
+    return refuse("a launch may have more columns than a row of B has "
+                  "elements, and the kernel that does the body's other work "
+                  "cannot run in place of the library call");
   // The kept launch runs after the call has written C, so it may not read C.
   if (!note.standalone && llvm::any_of(instructions(F), [&](Instruction &I) {
         auto *L = dyn_cast<LoadInst>(&I);

@@ -150,46 +150,29 @@ singleLaunchValue(const Polynomial &p, const AtomTable &A) {
   return r;
 }
 
-static int threadIndexAxis(const Value *v) {
-  LaunchGeometry g = launchGeometryOf(v);
-  return g.Kind == LaunchValue::ThreadIndex ? g.Axis : -1;
-}
-// A block dimension, zero-extended where the index arithmetic uses it.
+// The axis of a block dimension, zero-extended where the index arithmetic uses
+// it; -1 for any other value.
 static int blockDimAxis(const Value *v) {
   if (auto *Z = dyn_cast<ZExtInst>(v))
     v = Z->getOperand(0);
   LaunchGeometry g = launchGeometryOf(v);
   return g.Kind == LaunchValue::BlockDim ? g.Axis : -1;
 }
-static int blockIndexAxis(const Value *v) {
-  LaunchGeometry g = launchGeometryOf(v);
-  return g.Kind == LaunchValue::BlockIndex ? g.Axis : -1;
-}
-static bool mentionsLaunchIndex(const SCEV *S) {
-  return SCEVExprContains(S, [](const SCEV *X) {
-    auto *U = dyn_cast<SCEVUnknown>(X);
-    if (!U)
-      return false;
-    Value *v = U->getValue();
-    return threadIndexAxis(v) >= 0 || blockIndexAxis(v) >= 0;
-  });
-}
 
 namespace {
 
-// One recognized index source: a thread axis (optionally behind a
-// block-strided thread loop) or a CTA linearization.
+// An index the rows or columns run along: the launch index `launch`, or, in a
+// block-strided thread loop, launch + blockDim.thread * iteration. Either
+// numbers its extent densely from 0.
 struct IndexSource {
-  Polynomial form;        // the index's symbolic value
-  unsigned sigAtom = ~0u; // atom appearing in `form` and in no other index
-  // The rest of the monomial the signature atom sits in (coefficient 1). For a
-  // thread index this is empty; for a CTA linearization
-  // ctaid.a*ntid.b + tid.b it is {ntid.b}.
-  SmallVector<unsigned, 2> sigMono;
-  SmallVector<unsigned, 4> ownAtoms; // atoms that must not survive extraction
-  Polynomial extent; // number of distinct values the index takes
+  LaunchIndex launch;
+  bool strided = false;
   // Whether only a thread whose first index is below the extent gets here.
   bool entered = true;
+  Polynomial form;                   // the index's symbolic value
+  Polynomial extent;                 // the exclusive bound of its values
+  unsigned unitAtom = ~0u;           // the atom whose multiple is form's alone
+  SmallVector<unsigned, 4> ownAtoms; // atoms that must not survive extraction
   std::string name;
 };
 
@@ -204,20 +187,10 @@ struct IndexSplit {
 /// coef * idx.form + rest: the address is not a matrix subscript in `idx`.
 static std::optional<IndexSplit> splitIndex(const Polynomial &p,
                                             const IndexSource &idx) {
-  std::optional<AtomSplit> s = divideByAtom(p, idx.sigAtom);
+  std::optional<AtomSplit> s = divideByAtom(p, idx.unitAtom);
   if (!s)
     return std::nullopt;
-  Polynomial q = s->quotient;
-  // Peel off the rest of the signature monomial (the ntid factor of a CTA
-  // linearization); anything left over means the address does not carry the
-  // index in the shape the index actually has.
-  for (unsigned a : idx.sigMono) {
-    std::optional<AtomSplit> s2 = divideByAtom(q, a);
-    if (!s2 || !s2->rest.isZero())
-      return std::nullopt;
-    q = s2->quotient;
-  }
-  IndexSplit out{q, p - q * idx.form};
+  IndexSplit out{s->quotient, p - s->quotient * idx.form};
   for (unsigned a : idx.ownAtoms)
     if (out.rest.contains(a))
       return std::nullopt;
@@ -246,15 +219,8 @@ struct ChainMember {
 
 } // namespace
 
-static const SCEV *stripCasts(const SCEV *S) {
-  while (auto *C = dyn_cast<SCEVCastExpr>(S))
-    S = C->getOperand();
-  return S;
-}
-
 namespace {
-/// A block-strided thread loop, for (i = threadIdx.k; i < bound; i +=
-/// blockDim.k).
+/// A loop for (index = ...; index < bound; index += blockDim.axis).
 struct StridedThreadLoop {
   Value *index;
   Value *bound;
@@ -262,10 +228,9 @@ struct StridedThreadLoop {
 };
 } // namespace
 
-/// `L` as a block-strided thread loop, which runs until its index reaches the
-/// bound; none when it is not one.
-static std::optional<StridedThreadLoop>
-matchStridedThreadLoop(Loop *L, ScalarEvolution &SE) {
+/// The loop `L` as one that adds blockDim.k to its index until that reaches the
+/// bound, and leaves nowhere else; none when it is not one.
+static std::optional<StridedThreadLoop> matchStridedLoop(const Loop *L) {
   BasicBlock *latch = L->getLoopLatch();
   if (!latch || L->getExitingBlock() != latch)
     return std::nullopt;
@@ -287,125 +252,36 @@ matchStridedThreadLoop(Loop *L, ScalarEvolution &SE) {
   int a1 = blockDimAxis(nextIdx->getOperand(1));
   if ((a0 < 0) == (a1 < 0))
     return std::nullopt; // need exactly one blockDim operand
-  StridedThreadLoop S{a0 >= 0 ? nextIdx->getOperand(1) : nextIdx->getOperand(0),
-                      cmp->getOperand(1), a0 >= 0 ? a0 : a1};
-
-  auto *Rec = dyn_cast<SCEVAddRecExpr>(stripCasts(SE.getSCEV(S.index)));
-  if (!Rec || Rec->getLoop() != L || !Rec->isAffine())
-    return std::nullopt;
-  auto *st = dyn_cast<SCEVUnknown>(stripCasts(Rec->getStart()));
-  auto *sp = dyn_cast<SCEVUnknown>(stripCasts(Rec->getStepRecurrence(SE)));
-  if (!st || !sp || threadIndexAxis(st->getValue()) != S.axis ||
-      blockDimAxis(sp->getValue()) != S.axis)
-    return std::nullopt;
-  return S;
+  return StridedThreadLoop{a0 >= 0 ? nextIdx->getOperand(1)
+                                   : nextIdx->getOperand(0),
+                           cmp->getOperand(1), a0 >= 0 ? a0 : a1};
 }
 
-// Fill in an IndexSource from its symbolic form: pick the signature atom (a CTA
-// id if present, else a thread id), record the monomial it is multiplied by,
-// and list the atoms that must not survive its extraction from an address.
-static bool finishIndex(IndexSource &idx, const AtomTable &A) {
-  int best = -1;
-  bool bestIsCta = false;
-  for (auto &kv : idx.form.t)
-    for (unsigned a : kv.first) {
-      const SCEV *S = A.byId[a];
-      auto *U = S ? dyn_cast<SCEVUnknown>(S) : nullptr;
-      if (!U)
-        continue;
-      bool isCta = blockIndexAxis(U->getValue()) >= 0;
-      bool isTid = threadIndexAxis(U->getValue()) >= 0;
-      if (!isCta && !isTid)
-        continue;
-      if (best < 0 || (isCta && !bestIsCta)) {
-        best = (int)a;
-        bestIsCta = isCta;
-      }
-    }
-  if (best < 0)
-    return false;
-  idx.sigAtom = (unsigned)best;
-  // The signature atom must appear in exactly one monomial, with coefficient 1.
-  const Monomial *sigMonoFull = nullptr;
-  for (auto &kv : idx.form.t) {
-    if (!llvm::is_contained(kv.first, idx.sigAtom))
-      continue;
-    if (sigMonoFull || kv.second != 1)
-      return false;
-    sigMonoFull = &kv.first;
-  }
-  if (!sigMonoFull)
-    return false;
-  idx.sigMono.clear();
-  bool dropped = false;
-  for (unsigned a : *sigMonoFull) {
-    if (a == idx.sigAtom && !dropped) {
-      dropped = true;
-      continue;
-    }
-    idx.sigMono.push_back(a);
-  }
-  idx.ownAtoms.clear();
-  for (auto &kv : idx.form.t)
-    for (unsigned a : kv.first) {
-      const SCEV *S = A.byId[a];
-      if (!S) { // synthetic loop counter
+// Completes `idx`, whose form is set, with the atoms it is made of.
+static void finishIndex(IndexSource &idx, const AtomTable &A) {
+  const Polynomial unit =
+      idx.launch.thread >= 0
+          ? A.geometry(LaunchValue::ThreadIndex, idx.launch.thread)
+          : A.geometry(LaunchValue::BlockIndex, idx.launch.block);
+  idx.unitAtom = unit.t.begin()->first[0];
+  for (const auto &term : idx.form.t)
+    for (unsigned a : term.first)
+      if (!A.byId[a] || A.geometryOf(a).Kind != LaunchValue::BlockDim)
         idx.ownAtoms.push_back(a);
-        continue;
-      }
-      auto *U = dyn_cast<SCEVUnknown>(S);
-      if (U && (threadIndexAxis(U->getValue()) >= 0 ||
-                blockIndexAxis(U->getValue()) >= 0))
-        idx.ownAtoms.push_back(a);
-    }
-  llvm::sort(idx.ownAtoms);
-  idx.ownAtoms.erase(std::unique(idx.ownAtoms.begin(), idx.ownAtoms.end()),
-                     idx.ownAtoms.end());
-  return true;
 }
 
-// Largest value the index can take at profile scale, from the launch geometry
-// in the profile header. None when the form involves a quantity the header
-// does not fix (a loop counter, a runtime bound).
+// The number of values the index takes in the profiled launch; none when the
+// header does not fix it.
 static std::optional<unsigned> profileExtent(const IndexSource &idx,
-                                             const AtomTable &A,
                                              const SiteProfileHeader &hdr) {
   int64_t c = 0;
-  if (idx.extent.isConstant(&c) && c > 0)
-    return (unsigned)c; // compile-time bound: exact at every scale
-  int64_t maxVal = 0;
-  for (auto &kv : idx.form.t) {
-    int64_t term = kv.second;
-    if (term < 0)
-      return std::nullopt;
-    for (unsigned a : kv.first) {
-      const SCEV *S = A.byId[a];
-      auto *U = S ? dyn_cast<SCEVUnknown>(S) : nullptr;
-      if (!U)
-        return std::nullopt; // loop counter or opaque runtime term
-      Value *v = U->getValue();
-      int ax;
-      if ((ax = blockIndexAxis(v)) >= 0) {
-        if (!hdr.maxGridDim[ax])
-          return std::nullopt;
-        term *= (int64_t)hdr.maxGridDim[ax] - 1;
-      } else if ((ax = threadIndexAxis(v)) >= 0) {
-        if (!hdr.maxBlockDim[ax])
-          return std::nullopt;
-        term *= (int64_t)hdr.maxBlockDim[ax] - 1;
-      } else if ((ax = blockDimAxis(v)) >= 0) {
-        if (!hdr.maxBlockDim[ax])
-          return std::nullopt;
-        term *= (int64_t)hdr.maxBlockDim[ax];
-      } else {
-        return std::nullopt;
-      }
-    }
-    maxVal += term;
-  }
-  if (maxVal < 0)
+  if (idx.extent.isConstant(&c))
+    return (unsigned)c;
+  if (idx.strided)
     return std::nullopt;
-  return (unsigned)(maxVal + 1);
+  const LaunchIndex &at = idx.launch;
+  return (at.block < 0 ? 1 : hdr.maxGridDim[at.block]) *
+         (at.thread < 0 ? 1 : hdr.maxBlockDim[at.thread]);
 }
 
 namespace {
@@ -498,83 +374,67 @@ static bool holdingCompares(Value *cond, bool holds,
   return true;
 }
 
-/// Whether `p` is a sum of products of launch indices and block dimensions
-/// with positive coefficients, which no launch makes negative.
-static bool nonNegativeLaunchForm(const Polynomial &p, const AtomTable &A) {
-  return llvm::all_of(p.t, [&](const auto &kv) {
-    return kv.second > 0 && !kv.first.empty() &&
-           llvm::all_of(kv.first, [&](unsigned a) {
-             const SCEV *S = A.byId[a];
-             auto *U = S ? dyn_cast<SCEVUnknown>(S) : nullptr;
-             return U && (threadIndexAxis(U->getValue()) >= 0 ||
-                          blockIndexAxis(U->getValue()) >= 0 ||
-                          blockDimAxis(U->getValue()) >= 0);
-           });
-  });
-}
-
-/// Records the bound `cmp`, true where it is `holds`, puts on a launch index:
-/// index < extent from a less-than, index < C + 1 from index <= C, and
-/// index < 1 from index == 0 on a non-negative index, the forms LLVM gives a
-/// bound by a constant. Whether it is such a bound: a new index source, or the
-/// entry guard of one. An error for a launch index held to a nonzero constant,
-/// one plane of the index that the library call cannot place.
-static Expected<bool> addGuardIndex(ChainAnalysis &C, ICmpInst &cmp,
-                                    bool holds) {
-  ScalarEvolution &SE = C.SE;
+/// The exclusive bound `cmp`, true where it is `holds`, puts on the value of
+/// its first operand: from a less-than, C + 1 from value <= C, and 1 from value
+/// == 0 on a value that is not negative, the forms LLVM gives a bound by a
+/// constant. None when it is no bound; an error for a value held to a nonzero
+/// constant, one plane of the index, which the library call cannot place.
+static Expected<std::optional<Polynomial>>
+guardBound(ChainAnalysis &C, const ICmpInst &cmp, bool holds) {
   const ICmpInst::Predicate pred =
       holds ? cmp.getPredicate() : cmp.getInversePredicate();
-  const bool less = pred == ICmpInst::ICMP_SLT || pred == ICmpInst::ICMP_ULT;
-  const bool atMost = pred == ICmpInst::ICMP_SLE || pred == ICmpInst::ICMP_ULE;
-  const bool equal = pred == ICmpInst::ICMP_EQ;
+  if (ICmpInst::isLT(pred)) {
+    Expected<Polynomial> bound = C.expand(C.SE.getSCEV(cmp.getOperand(1)));
+    if (bound)
+      return std::move(*bound);
+    consumeError(bound.takeError());
+    return std::nullopt;
+  }
   auto *constant = dyn_cast<ConstantInt>(cmp.getOperand(1));
-  if (!less && !((atMost || equal) && constant))
-    return false;
-  const SCEV *SX = SE.getSCEV(cmp.getOperand(0));
-  if (!mentionsLaunchIndex(SX))
-    return false;
-  // An unexpandable guard is simply not an index source.
-  IndexSource idx;
-  Expected<Polynomial> form = C.expand(SX);
+  if (!constant || !(ICmpInst::isLE(pred) || pred == ICmpInst::ICMP_EQ))
+    return std::nullopt;
+  if (pred == ICmpInst::ICMP_EQ && !constant->isZero())
+    return refuse("the contraction runs only where a launch index equals " +
+                  Twine(constant->getSExtValue()) +
+                  ", one plane of the index, which the library call does not "
+                  "place");
+  if (constant->getValue().uge(kMaxDimConstant))
+    return std::nullopt;
+  return Polynomial::constant((int64_t)constant->getZExtValue() + 1);
+}
+
+/// Records the bound `cmp`, true where it is `holds`, puts on a launch index.
+/// Whether it is such a bound: a new index source, or the entry guard of a
+/// strided loop.
+static Expected<bool> addGuardIndex(ChainAnalysis &C, const ICmpInst &cmp,
+                                    bool holds) {
+  Expected<Polynomial> form = C.expand(C.SE.getSCEV(cmp.getOperand(0)));
   if (!form) {
     consumeError(form.takeError());
     return false;
   }
-  idx.form = std::move(*form);
-  if (equal) {
-    if (!nonNegativeLaunchForm(idx.form, C.atoms))
-      return false;
-    if (!constant->isZero())
-      return refuse("the contraction runs only where a launch index equals " +
-                    Twine(constant->getSExtValue()) +
-                    ", one plane of the index, which the library call does "
-                    "not place");
-    idx.extent = Polynomial::constant(1);
-  } else if (atMost) {
-    const APInt &c = constant->getValue();
-    if (c.isNegative() || c.getActiveBits() > 62)
-      return false;
-    idx.extent = Polynomial::constant((int64_t)c.getZExtValue() + 1);
-  } else {
-    Expected<Polynomial> extent = C.expand(SE.getSCEV(cmp.getOperand(1)));
-    if (!extent) {
-      consumeError(extent.takeError());
-      return false;
-    }
-    idx.extent = std::move(*extent);
-  }
-  // The guard a rotated strided loop is entered through, on the loop's own
-  // bound. A guard of the same index with another bound is a second source
-  // of that index, which the signature check below refuses.
+  std::optional<LaunchIndex> launch = C.atoms.launchIndexOf(*form);
+  if (!launch)
+    return false;
+  Expected<std::optional<Polynomial>> bound = guardBound(C, cmp, holds);
+  if (!bound)
+    return bound.takeError();
+  int64_t c = 1;
+  if (!*bound || ((*bound)->isConstant(&c) && (c <= 0 || c > kMaxDimConstant)))
+    return false;
+  // A guard of an index with another bound than the one it has makes a second
+  // source of that index, which collectIndexSources refuses.
   for (IndexSource &prev : C.indices)
-    if ((prev.form == idx.form || idx.form == Polynomial::atom(prev.sigAtom)) &&
-        prev.extent == idx.extent) {
+    if (prev.launch == *launch && prev.extent == **bound) {
       prev.entered = true;
       return true;
     }
-  if (!finishIndex(idx, C.atoms))
-    return false;
+  IndexSource idx;
+  idx.launch = *launch;
+  idx.form = std::move(*form);
+  idx.extent = std::move(**bound);
   idx.name = "guarded";
+  finishIndex(idx, C.atoms);
   C.indices.push_back(idx);
   return true;
 }
@@ -592,7 +452,7 @@ static Error collectIndexSources(ChainAnalysis &C, StoreInst *store,
       }))
     return refuse("the contraction and its store run in different loops");
   for (Loop *L = around; L; L = L->getParentLoop()) {
-    std::optional<StridedThreadLoop> S = matchStridedThreadLoop(L, SE);
+    std::optional<StridedThreadLoop> S = matchStridedLoop(L);
     if (!S)
       return refuse("the contraction repeats in a loop that is not a "
                     "block-strided thread loop");
@@ -605,16 +465,25 @@ static Error collectIndexSources(ChainAnalysis &C, StoreInst *store,
     if (!extent)
       return refuse("cannot expand a strided-thread-loop index or its bound (" +
                     toString(extent.takeError()) + ")");
+    idx.launch.thread = S->axis;
+    idx.strided = true;
     idx.form = std::move(*form);
     idx.extent = std::move(*extent);
-    if (!finishIndex(idx, C.atoms))
-      return refuse("strided-thread-loop index has no usable signature term");
-    idx.name = ("tid." + Twine("xyz"[S->axis]) + "-strided").str();
-    // A thread index the compile bounds below the extent needs no guard.
+    const Polynomial first = C.atoms.formOf(idx.launch);
     int64_t bound = 0;
+    if (first.isZero() ||
+        !(idx.form == first + C.atoms.geometry(LaunchValue::BlockDim, S->axis) *
+                                  Polynomial::atom(C.atoms.counter(L))) ||
+        (idx.extent.isConstant(&bound) &&
+         (bound <= 0 || bound > kMaxDimConstant)))
+      return refuse("the contraction repeats in a loop that is not a "
+                    "block-strided thread loop");
+    idx.name = ("tid." + Twine("xyz"[S->axis]) + "-strided").str();
+    finishIndex(idx, C.atoms);
+    // A thread index the compile bounds below the extent needs no guard.
     idx.entered =
-        idx.extent.isConstant(&bound) && bound > 0 &&
-        SE.getUnsignedRangeMax(C.atoms.byId[idx.sigAtom]).ult((uint64_t)bound);
+        bound &&
+        SE.getUnsignedRangeMax(C.atoms.byId[idx.unitAtom]).ult((uint64_t)bound);
     C.indices.push_back(idx);
   }
   // A gate is an index bound when every compare it holds is one.
@@ -644,12 +513,15 @@ static Error collectIndexSources(ChainAnalysis &C, StoreInst *store,
   if (llvm::any_of(C.indices, [](const IndexSource &i) { return !i.entered; }))
     return refuse("a thread whose index is past the bound of its loop enters "
                   "the loop");
-  // Signature atoms must be distinct, or peeling one index out of an address
-  // would consume another's contribution.
+  // Two indices on one axis of the threads or blocks do not run through every
+  // pair of their values.
   for (unsigned i = 0; i < C.indices.size(); ++i)
-    for (unsigned j = i + 1; j < C.indices.size(); ++j)
-      if (C.indices[i].sigAtom == C.indices[j].sigAtom)
-        return refuse("two index sources share a signature term");
+    for (unsigned j = i + 1; j < C.indices.size(); ++j) {
+      const LaunchIndex &x = C.indices[i].launch, &y = C.indices[j].launch;
+      if ((x.block >= 0 && x.block == y.block) ||
+          (x.thread >= 0 && x.thread == y.thread))
+        return refuse("two index sources share a launch axis");
+    }
   return Error::success();
 }
 
@@ -1044,8 +916,15 @@ orient(ArrayRef<IndexSource> indices, const AddressSplit &op0,
   for (unsigned i = 0; i < indices.size(); ++i) {
     bool in0 = !op0.coef[i].isZero(), in1 = !op1.coef[i].isZero(),
          inC = !out.coef[i].isZero();
-    if (!in0 && !in1 && !inC)
+    if (!in0 && !in1 && !inC) {
+      // The threads at 0 pass a guard by a constant whatever the launch is.
+      int64_t extent = 0;
+      if (!indices[i].extent.isConstant(&extent) ||
+          (extent > 1 && note.beta != 0))
+        return refuse("an index that moves nothing decides how often the "
+                      "product runs");
       continue;
+    }
     if (in0 && in1)
       return refuse("an index moves BOTH operands: this is not a matrix "
                     "product");
@@ -1125,7 +1004,8 @@ orient(ArrayRef<IndexSource> indices, const AddressSplit &op0,
   return O;
 }
 
-/// Fills the extents and leading dimensions of `note`, in elements.
+/// Fills the extents and leading dimensions of `note`, in elements, and the
+/// indices the launch has to have a thread for every value of.
 static Error runtimeDims(const ChainAnalysis &C, const Orientation &O,
                          const Polynomial &kPoly, int64_t elemSize,
                          GemmBodyNote &note) {
@@ -1148,6 +1028,17 @@ static Error runtimeDims(const ChainAnalysis &C, const Orientation &O,
     if (!d)
       return d.takeError();
     note.dims[i] = std::move(*d);
+  }
+  // A strided loop reaches its bound from any launch, and every launch has a
+  // thread at 0.
+  for (unsigned i : concat<const unsigned>(O.rowOrder, O.colOrder)) {
+    const IndexSource &idx = C.indices[i];
+    if (idx.strided || idx.extent == Polynomial::constant(1))
+      continue;
+    Expected<RuntimeDim> bound = runtimeDimOf(idx.extent, C.atoms);
+    if (!bound)
+      return bound.takeError();
+    note.covered.push_back({idx.launch, std::move(*bound)});
   }
   return Error::success();
 }
@@ -1172,7 +1063,7 @@ profileShape(const ChainAnalysis &C, const SiteProfileHeader &hdr,
 
   uint64_t profNcols = 1;
   for (unsigned i : O.colOrder) {
-    std::optional<unsigned> e = profileExtent(C.indices[i], C.atoms, hdr);
+    std::optional<unsigned> e = profileExtent(C.indices[i], hdr);
     if (!e || *e == 0)
       return refuse("the profile does not fix the extent of a column index "
                     "(launch geometry gives no bound for " +
@@ -1230,27 +1121,17 @@ profileShape(const ChainAnalysis &C, const SiteProfileHeader &hdr,
     return refuse("a reconstructed profile-scale extent is zero");
 
   // Per-CTA tile: drop the index factors that are spread across blocks.
-  auto hasCta = [&](const IndexSource &ix) {
-    for (auto &kv : ix.form.t)
-      for (unsigned a : kv.first) {
-        const SCEV *S = C.atoms.byId[a];
-        auto *U = S ? dyn_cast<SCEVUnknown>(S) : nullptr;
-        if (U && blockIndexAxis(U->getValue()) >= 0)
-          return true;
-      }
-    return false;
-  };
   uint64_t colSpread = 1, rowSpread = 1;
   for (unsigned i : O.colOrder)
-    if (hasCta(C.indices[i])) {
-      std::optional<unsigned> e = profileExtent(C.indices[i], C.atoms, hdr);
+    if (C.indices[i].launch.block >= 0) {
+      std::optional<unsigned> e = profileExtent(C.indices[i], hdr);
       if (!e || !*e)
         return refuse("cannot size the per-CTA column tile");
       colSpread *= *e;
     }
   for (unsigned i : O.rowOrder)
-    if (hasCta(C.indices[i])) {
-      std::optional<unsigned> e = profileExtent(C.indices[i], C.atoms, hdr);
+    if (C.indices[i].launch.block >= 0) {
+      std::optional<unsigned> e = profileExtent(C.indices[i], hdr);
       if (!e || !*e)
         return refuse("cannot size the per-CTA row tile");
       rowSpread *= *e;
@@ -1359,6 +1240,9 @@ analyzeChain(Function &F, ScalarEvolution &SE, const DominatorTree &DT,
       profileShape(C, hdr, prof, *O, store->epilogue, *trip, kPoly);
   if (!P)
     return P.takeError();
+  if (std::optional<std::string> why =
+          leadingDimRefusal(note, P->M, P->N, P->K))
+    return refuse(*why);
   out.profile = *P;
   return std::move(out);
 }

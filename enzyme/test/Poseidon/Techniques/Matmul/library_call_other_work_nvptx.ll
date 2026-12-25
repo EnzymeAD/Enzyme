@@ -40,8 +40,8 @@
 ; replaced. A fused body that reads C would read what the call wrote before
 ; the launch, so a body whose other work reads C gets no library call.
 
-; FUSED: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 0 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; STANDALONE: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
+; FUSED: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 0 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
+; STANDALONE: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 
 ; DEVICE-LABEL: define dso_local void @preprocess_matmul_body(
 ; DEVICE-NEXT: {{^  }}

@@ -171,17 +171,17 @@ Expected<Polynomial> AtomTable::expand(ScalarEvolution &SE, const SCEV *S) {
   return Polynomial::atom(id(S));
 }
 
+Polynomial AtomTable::geometry(LaunchValue kind, int axis) const {
+  auto it = idOfGeometry.find({kind, axis});
+  return it == idOfGeometry.end() ? Polynomial() : Polynomial::atom(it->second);
+}
+
 Polynomial AtomTable::formOf(const LaunchIndex &idx) const {
-  auto atom = [&](LaunchValue kind, int axis) {
-    auto it = idOfGeometry.find({kind, axis});
-    return it == idOfGeometry.end() ? Polynomial()
-                                    : Polynomial::atom(it->second);
-  };
+  const Polynomial block = geometry(LaunchValue::BlockIndex, idx.block);
   if (idx.thread < 0)
-    return atom(LaunchValue::BlockIndex, idx.block);
-  return atom(LaunchValue::BlockIndex, idx.block) *
-             atom(LaunchValue::BlockDim, idx.thread) +
-         atom(LaunchValue::ThreadIndex, idx.thread);
+    return block;
+  return block * geometry(LaunchValue::BlockDim, idx.thread) +
+         geometry(LaunchValue::ThreadIndex, idx.thread);
 }
 
 std::optional<LaunchIndex> AtomTable::launchIndexOf(const Polynomial &p) const {
@@ -383,6 +383,23 @@ bool hasEffect(const Instruction &I) {
       II && II->isAssumeLikeIntrinsic())
     return false;
   return I.mayHaveSideEffects();
+}
+
+std::optional<std::string> leadingDimRefusal(const GemmBodyNote &note,
+                                             int64_t M, int64_t Ncols,
+                                             int64_t K) {
+  const std::pair<int64_t, const char *> extents[] = {
+      {M, "rows"}, {Ncols, "columns"}, {K, "elements of the reduction"}};
+  for (GemmDim ld : {DimLda, DimLdb, DimLdc}) {
+    const RuntimeDim &l = note.dims[ld];
+    const auto &[extent, what] = extents[note.spannedBy(ld)];
+    if (l.isConst() && l.add < extent)
+      return (Twine("the leading dimension ") + Twine(l.add) + " of " +
+              Twine("ABC"[ld - DimLda]) + " is below the " + Twine(extent) +
+              " " + what + " it spans")
+          .str();
+  }
+  return std::nullopt;
 }
 
 std::optional<std::string> libraryElementRefusal(NumberFormat elem) {

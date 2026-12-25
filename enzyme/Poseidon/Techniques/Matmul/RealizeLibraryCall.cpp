@@ -244,20 +244,30 @@ static void emitDescriptor(Session &S, StringRef wrapperName, int cArg,
            << (n.standalone ? 1 : 0) << ' ' << modulusField << ' '
            << (n.aColMajor ? 1 : 0) << ' ' << (n.bColMajor ? 1 : 0) << ' '
            << (n.cColMajor ? 1 : 0) << ' ' << (unsigned)v.scheme;
-        // Per dimension the factor count, each factor's argument and offset,
-        // mul and add.
-        os << " rd";
-        for (const RuntimeDim &x : n.dims) {
+        // A dimension is its factor count, each factor's argument and offset,
+        // mul and add; an extent of the launch the axes of its block and its
+        // thread index and the bound.
+        auto dim = [&](const RuntimeDim &x) {
           os << ' ' << x.factors.size();
           for (const LaunchRef &f : x.factors)
             os << ' ' << f.param << ' ' << f.offset;
           os << ' ' << x.mul << ' ' << x.add;
-        }
+        };
+        auto launchedExtent = [&](const LaunchedExtent &e) {
+          os << ' ' << e.index.block << ' ' << e.index.thread;
+          dim(e.bound);
+        };
+        os << " rd";
+        llvm::for_each(n.dims, dim);
         os << ' ' << n.beta;
-        // The extents the kernel's index guard gates its store with,
-        // intersected at the dispatch with the launch geometry.
-        if (n.launchCrop)
-          os << " lc " << n.cropMAxis << ' ' << n.cropNAxis;
+        if (n.launched) {
+          os << " lc";
+          llvm::for_each(*n.launched, launchedExtent);
+        }
+        if (!n.covered.empty()) {
+          os << " cv " << n.covered.size();
+          llvm::for_each(n.covered, launchedExtent);
+        }
         if (n.cOffset >= 0 || n.aOffset >= 0 || n.bOffset >= 0)
           os << " pf " << n.cOffset << ' ' << n.aOffset << ' ' << n.bOffset;
         if (!n.assumedEqual.empty()) {
@@ -295,9 +305,13 @@ static void emitMappedDescriptor(Session &S, Function &wrapper,
   // Runtime dimensions name body parameters too, and the host side only sees
   // the wrapper's launch arguments, so they go through the same mapping.
   GemmBodyNote mapped = n;
-  for (RuntimeDim &x : mapped.dims)
+  auto mapDim = [&](RuntimeDim &x) {
     for (LaunchRef &f : x.factors)
       f.param = mapParam(f.param);
+  };
+  llvm::for_each(mapped.dims, mapDim);
+  for (LaunchedExtent &e : mapped.covered)
+    mapDim(e.bound);
   for (auto &[x, y] : mapped.assumedEqual) {
     x.param = mapParam(x.param);
     y.param = mapParam(y.param);
@@ -433,30 +447,44 @@ readLibraryCallDescriptors(const Options &O, Module &M,
           Cursor.fail("its scheme " + Twine(scheme) + " is above " +
                       Twine((unsigned)Scheme::Native));
         d.scheme = (Scheme)scheme;
+        auto readDim = [&](RuntimeDim &x) {
+          unsigned nf = Cursor.integer<unsigned>("factor count");
+          if (nf > kMaxDimFactors)
+            Cursor.fail("its factor count " + Twine(nf) + " is above " +
+                        Twine(kMaxDimFactors));
+          for (unsigned f = 0; f < nf && Cursor.ok(); ++f) {
+            LaunchRef r;
+            r.param = Cursor.integer<int>("factor argument");
+            r.offset = Cursor.integer<int64_t>("factor offset");
+            x.factors.push_back(r);
+          }
+          x.mul = Cursor.integer<int64_t>("dimension factor");
+          x.add = Cursor.integer<int64_t>("dimension term");
+          for (int64_t c : {x.mul, x.add})
+            if (c < -kMaxDimConstant || c > kMaxDimConstant)
+              Cursor.fail("its dimension constant " + Twine(c) +
+                          " is out of the int range");
+          if (!x.isConst() && !d.standalone)
+            Cursor.fail("it is fused and has a runtime dimension");
+        };
+        auto readLaunched = [&] {
+          LaunchedExtent e;
+          e.index.block = Cursor.integer<int>("block axis");
+          e.index.thread = Cursor.integer<int>("thread axis");
+          for (int axis : {e.index.block, e.index.thread})
+            if (axis < -1 || axis > 2)
+              Cursor.fail("its launch axis " + Twine(axis) +
+                          " is not one of x, y, z");
+          if (e.index == LaunchIndex())
+            Cursor.fail("an extent of its launch has no axis");
+          readDim(e.bound);
+          return e;
+        };
         // Keyword blocks (see emitDescriptor), of which rd is required.
         bool haveDims = false;
         while (!Cursor.atEnd()) {
           if (Cursor.consume("rd")) {
-            for (RuntimeDim &x : d.dims) {
-              unsigned nf = Cursor.integer<unsigned>("factor count");
-              if (nf > kMaxDimFactors)
-                Cursor.fail("its factor count " + Twine(nf) + " is above " +
-                            Twine(kMaxDimFactors));
-              for (unsigned f = 0; f < nf && Cursor.ok(); ++f) {
-                LaunchRef r;
-                r.param = Cursor.integer<int>("factor argument");
-                r.offset = Cursor.integer<int64_t>("factor offset");
-                x.factors.push_back(r);
-              }
-              x.mul = Cursor.integer<int64_t>("dimension factor");
-              x.add = Cursor.integer<int64_t>("dimension term");
-              for (int64_t c : {x.mul, x.add})
-                if (c < -kMaxDimConstant || c > kMaxDimConstant)
-                  Cursor.fail("its dimension constant " + Twine(c) +
-                              " is out of the int range");
-              if (!x.isConst() && !d.standalone)
-                Cursor.fail("it is fused and has a runtime dimension");
-            }
+            llvm::for_each(d.dims, readDim);
             d.beta = Cursor.real("beta");
             haveDims = true;
           } else if (Cursor.consume("pf")) {
@@ -492,13 +520,17 @@ readLibraryCallDescriptors(const Options &O, Module &M,
               d.assumedConstant.push_back({x, c});
             }
           } else if (Cursor.consume("lc")) {
-            d.cropMAxis = Cursor.integer<int>("M axis");
-            d.cropNAxis = Cursor.integer<int>("column axis");
-            if (d.cropMAxis < 0 || d.cropMAxis > 2 || d.cropNAxis < 0 ||
-                d.cropNAxis > 2 || d.cropMAxis == d.cropNAxis)
-              Cursor.fail(
-                  "its launch axes are not two distinct axes of x, y, z");
-            d.launchCrop = true;
+            LaunchedExtent rows = readLaunched(), columns = readLaunched();
+            if (!rows.bound.isConst() || !columns.bound.isConst())
+              Cursor.fail("a guard of its rows or columns is not a constant");
+            d.launched = {rows, columns};
+          } else if (Cursor.consume("cv")) {
+            unsigned n = Cursor.integer<unsigned>("guarded index count");
+            if (n > kMaxLaunchIndices)
+              Cursor.fail("its guarded index count " + Twine(n) + " is above " +
+                          Twine(kMaxLaunchIndices));
+            for (unsigned i = 0; i < n && Cursor.ok(); ++i)
+              d.covered.push_back(readLaunched());
           } else {
             break;
           }
@@ -515,10 +547,8 @@ readLibraryCallDescriptors(const Options &O, Module &M,
 // Kernel argument `r.param` lives where entry r.param of the launch's argument
 // array points, as the CUDA runtime reads it; a field of an aggregate argument
 // is at its offset from there in every host ABI, which the stub's own
-// parameters are not (a small aggregate arrives split into registers). An
-// integer is read as `T` at its address: recognition admits no integer
-// narrower than 32 bits, and on the little-endian hosts the runtimes support
-// the first 32 bits of a wider one are its low 32 bits.
+// parameters are not (a small aggregate arrives split into registers).
+// Recognition admits no integer but an i32.
 static Value *loadLaunchValue(IRBuilder<> &B, Value *argArray,
                               const LaunchRef &r, Type *T) {
   Type *ptr = B.getPtrTy();
@@ -530,22 +560,24 @@ static Value *loadLaunchValue(IRBuilder<> &B, Value *argArray,
 }
 
 // Builds the dispatch in front of the stub's launch, from the launch's own
-// argument array. The launch is removed (standalone) or kept (fused); with
-// assumed equalities it runs instead of the dispatch whenever one of them does
-// not hold. A fused body's stub without that launch is an error: the device
-// compile already fissioned its kernel, which computes nothing without the
-// dispatch.
+// argument array and grid and block. The launch is removed (standalone) or kept
+// (fused); a standalone one runs instead of the dispatch when an assumed
+// equality does not hold, a guarded index does not reach its bound or the
+// library takes no such dimensions. A fused body's stub without that launch is
+// an error: the device compile already fissioned its kernel, which computes
+// nothing without the dispatch.
 static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
                                   const LaunchDesc &d) {
   CallInst *launch = findLaunchCall(F);
   CallInst *pop = findPopConfig(F);
-  if (!d.standalone && (!launch || (d.launchCrop && !pop) ||
-                        !d.assumedEqual.empty() || !d.assumedConstant.empty()))
+  const bool hasLaunch = launch && (pop || !(d.launched || !d.covered.empty()));
+  if (!d.standalone && (!hasLaunch || !d.assumedEqual.empty() ||
+                        !d.assumedConstant.empty() || !d.covered.empty()))
     return userError(F, Twine("the stub ") + F.getName() +
                             " of a fused library-call GEMM has no launch to "
                             "read the operands from, or a condition to check "
                             "first, and its kernel was fissioned device-side");
-  if (!launch || (d.launchCrop && !pop)) {
+  if (!hasLaunch) {
     diagnose(F,
              "the library call of stub " + F.getName() +
                  " has no launch to read the kernel's arguments from; the "
@@ -568,14 +600,17 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
   auto value = [&](const LaunchRef &r, Type *T) {
     return loadLaunchValue(B, argArray, r, T);
   };
-  // Whether every runtime dimension fits the int the dispatch takes it as.
-  // The dimensions are evaluated in i64 and every intermediate value is
-  // checked: while all checks pass, each operand is below 2^31 and nothing
-  // wraps.
+  // Whether every runtime dimension fits the int the dispatch takes it as, no
+  // leading dimension is below the extent it spans, and the launch has a thread
+  // for every value of the guarded indices. The dimensions are evaluated in i64
+  // and every intermediate value is checked: while all checks pass, each
+  // operand is below 2^31 and nothing wraps.
   Value *inRange = nullptr;
+  auto require = [&](Value *cond) {
+    inRange = inRange ? B.CreateAnd(inRange, cond) : cond;
+  };
   auto checked = [&](Value *v) {
-    Value *fits = B.CreateICmpULE(v, I64(kMaxDimConstant));
-    inRange = inRange ? B.CreateAnd(inRange, fits) : fits;
+    require(B.CreateICmpULE(v, I64(kMaxDimConstant)));
     return v;
   };
   auto dim = [&](const RuntimeDim &r) -> Value * {
@@ -592,16 +627,20 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
       v = checked(B.CreateAdd(v, I64(r.add)));
     return B.CreateTrunc(v, i32);
   };
-  auto cropDim = [&](int axis, const RuntimeDim &crop) -> Value * {
-    Value *g = B.CreateLoad(
-        i32, B.CreateConstInBoundsGEP1_32(i32, poppedGrid(*pop), axis));
-    Value *b = B.CreateLoad(
-        i32, B.CreateConstInBoundsGEP1_32(i32, poppedBlock(*pop), axis));
-    Value *g64 = B.CreateZExt(g, i64);
-    Value *b64 = B.CreateZExt(b, i64);
-    Value *ext = B.CreateMul(g64, b64);
-    Value *below = B.CreateICmpULT(ext, I64(crop.add));
-    return B.CreateTrunc(B.CreateSelect(below, ext, I64(crop.add)), i32);
+  // How many values `idx` takes in the launch.
+  auto launched = [&](const LaunchIndex &idx) {
+    Value *n = nullptr;
+    auto times = [&](Value *dim3, int axis) {
+      if (axis < 0)
+        return;
+      Value *x = B.CreateZExt(
+          B.CreateLoad(i32, B.CreateConstInBoundsGEP1_32(i32, dim3, axis)),
+          i64);
+      n = n ? B.CreateMul(n, x) : x;
+    };
+    times(poppedGrid(*pop), idx.block);
+    times(poppedBlock(*pop), idx.thread);
+    return n;
   };
 
   Value *Cp = value({d.cParam, d.cOffset}, ptr);
@@ -611,13 +650,48 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
   a.C = Cp;
   a.A = Ap;
   a.B = Bp;
-  a.M = d.launchCrop ? cropDim(d.cropMAxis, d.dims[DimM]) : dim(d.dims[DimM]);
-  a.Ncols = d.launchCrop ? cropDim(d.cropNAxis, d.dims[DimNcols])
-                         : dim(d.dims[DimNcols]);
-  a.K = dim(d.dims[DimK]);
-  a.lda = dim(d.dims[DimLda]);
-  a.ldb = dim(d.dims[DimLdb]);
-  a.ldc = dim(d.dims[DimLdc]);
+  // Each dimension and the largest value it can have.
+  Value *dims[kNumGemmDims];
+  int64_t atMost[kNumGemmDims];
+  for (unsigned i = 0; i < kNumGemmDims; ++i) {
+    if (!d.launched || (i != DimM && i != DimNcols)) {
+      dims[i] = dim(d.dims[i]);
+      atMost[i] = d.dims[i].isConst() ? d.dims[i].add : kMaxDimConstant;
+      continue;
+    }
+    const LaunchedExtent &e = (*d.launched)[i];
+    Value *n = launched(e.index);
+    if (const int64_t bound = e.bound.add) {
+      n = B.CreateSelect(B.CreateICmpULT(n, I64(bound)), n, I64(bound));
+      atMost[i] = bound;
+    } else {
+      if (d.standalone)
+        checked(n);
+      atMost[i] = kMaxDimConstant;
+    }
+    dims[i] = B.CreateTrunc(n, i32);
+  }
+  // The library stops the program at a leading dimension below the extent it
+  // spans, which the kernel takes. A fused kernel cannot run in place of the
+  // call, so recognition admits only one whose launches have none.
+  if (d.standalone)
+    for (GemmDim ld : {DimLda, DimLdb, DimLdc}) {
+      const GemmDim extent = d.spannedBy(ld);
+      const RuntimeDim &l = d.dims[ld];
+      if ((l.isConst() && atMost[extent] <= l.add) ||
+          (!d.launched && l == d.dims[extent]))
+        continue;
+      require(B.CreateICmpSGE(dims[ld], dims[extent]));
+    }
+  for (const LaunchedExtent &e : d.covered)
+    require(
+        B.CreateICmpUGE(launched(e.index), B.CreateZExt(dim(e.bound), i64)));
+  a.M = dims[DimM];
+  a.Ncols = dims[DimNcols];
+  a.K = dims[DimK];
+  a.lda = dims[DimLda];
+  a.ldb = dims[DimLdb];
+  a.ldc = dims[DimLdc];
   a.aColMajor = I32(d.aColMajor ? 1 : 0);
   a.bColMajor = I32(d.bColMajor ? 1 : 0);
   a.cColMajor = I32(d.cColMajor ? 1 : 0);
@@ -639,7 +713,7 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
     holds = holds ? B.CreateAnd(holds, eq) : eq;
   }
   assert((d.standalone || !inRange) &&
-         "the reader admits no runtime dimension in a fused descriptor");
+         "a fused launch has no condition to fall back on");
   if (inRange)
     holds = holds ? B.CreateAnd(holds, inRange) : inRange;
 

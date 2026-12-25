@@ -3,7 +3,8 @@
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/product.fpprofile %{p}/masked_a.fpprofile %{p}/masked_c.fpprofile \
-// RUN:   %{p}/skipped.fpprofile %{p}/left_early.fpprofile %{p}/repeated.fpprofile \
+// RUN:   %{p}/skipped.fpprofile %{p}/left_early.fpprofile %{p}/repeated.fpprofile %{p}/unguarded.fpprofile \
+// RUN:   %{p}/shifted.fpprofile %{p}/enabled.fpprofile %{p}/window.fpprofile \
 // RUN:   < %S/../../Inputs/runtime_shape_product/product.fpprofile > /dev/null
 // RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %{p}/conditional.fpprofile
 // RUN: sed s/bc5a8b2e59f94ed2/ed65631f1c96e888/ %{p}/product.fpprofile > %{p}/conditional_half.fpprofile
@@ -110,6 +111,58 @@ KERNEL conditional_half(const double *A, const double *B, double *C, int m,
     REDUCE(i * 2 * p + k, j * 2 * p + k)
     if (flag)
       REDUCE((i * 2 + 1) * p + k, (j * 2 + 1) * p + k)
+    C[i + j * m] += s;
+  }
+}
+
+// A thread at or above m computes a row past the last.
+// CHECK: [poseidon] preprocess_unguarded_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: a thread whose index is past the bound of its loop enters the loop
+KERNEL unguarded(const double *A, const double *B, double *C, int m, int n,
+                 int p) {
+  COLUMNS
+  int i = TID(y);
+  do {
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    C[i + j * m] += s;
+    i += NTID(y);
+  } while (i < m);
+}
+
+// Row 0 is not computed.
+// CHECK: [poseidon] preprocess_shifted_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the output store is gated by a condition that is not a bound of the product's indices
+KERNEL shifted(const double *A, const double *B, double *C, int m, int n,
+               int p) {
+  COLUMNS
+  const int i = TID(y) + 1;
+  if (i >= m)
+    return;
+  double s = 0;
+  REDUCE(i * p + k, j * p + k)
+  C[i + j * m] += s;
+}
+
+// No thread computes anything where the argument is 0.
+// CHECK: [poseidon] preprocess_enabled_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: an index that moves nothing decides how often the product runs
+KERNEL enabled(const double *A, const double *B, double *C, int m, int n, int p,
+               int enable) {
+  COLUMNS
+  if (TID(z) >= enable)
+    return;
+  ROWS {
+    double s = 0;
+    REDUCE(i * p + k, j * p + k)
+    C[i + j * m] += s;
+  }
+}
+
+// A leading dimension the library stops the program at.
+// CHECK: [poseidon] preprocess_window_poseidon_body: reduction chain of 1 loop(s) is not a library-call runtime-shape product: the leading dimension 1 of A is below the 16 elements of the reduction it spans
+KERNEL window(const double *A, const double *B, double *C, int m, int n,
+              int p) {
+  COLUMNS ROWS {
+    double s = 0;
+    REDUCE(i + k, j * p + k)
     C[i + j * m] += s;
   }
 }

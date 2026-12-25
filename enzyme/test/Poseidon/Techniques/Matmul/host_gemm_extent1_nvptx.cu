@@ -92,5 +92,5 @@ void reduce(int np, int ldq, int ne, int nd, double *Q, double *Gp, double *y,
 // ONE: [poseidon]   profile shape M=192 Ncols=192 K=192 (per-CTA tile 192x1, launches=1 CTAs/launch=192 MACs=7077888)
 // ONE: [poseidon] wrote descriptor for _ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_: C=arg1[+80] A=arg1[+48] B=arg1[+16] arg1[+0]xarg0x3*arg1[+4] nm=12 (standalone), if arg1[+4] == arg1[+24], if arg1[+4] == arg1[+56]{{$}}
 // PLANE: [poseidon] [[BODY:preprocess__ZL10CuKernel2D[^ ]+_poseidon_body]]: reduction chain of 3 loop(s) is not a library-call runtime-shape product: the contraction runs only where a launch index equals 1, one plane of the index, which the library call does not place{{$}}
-// SECOND: [poseidon] [[BODY:preprocess__ZL10CuKernel2D[^ ]+_poseidon_body]]: reduction chain of 3 loop(s) is not a library-call runtime-shape product: two index sources share a signature term{{$}}
+// SECOND: [poseidon] [[BODY:preprocess__ZL10CuKernel2D[^ ]+_poseidon_body]]: reduction chain of 3 loop(s) is not a library-call runtime-shape product: two index sources share a launch axis{{$}}
 // GATED: [poseidon] [[BODY:preprocess__ZL10CuKernel2D[^ ]+_poseidon_body]]: reduction chain of 3 loop(s) is not a library-call runtime-shape product: the output store is gated by a condition that is not a bound of the product's indices{{$}}

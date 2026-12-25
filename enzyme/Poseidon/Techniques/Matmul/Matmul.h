@@ -213,6 +213,9 @@ struct RuntimeDim {
   }
   /// Whether the dimension depends on no launch value.
   bool isConst() const { return factors.empty(); }
+  bool operator==(const RuntimeDim &o) const {
+    return factors == o.factors && mul == o.mul && add == o.add;
+  }
 };
 
 /// `d` as diagnostics and printed descriptors show it, a factor named `arg<i>`
@@ -233,6 +236,17 @@ constexpr unsigned kMaxAssumedEqual = 16;
 /// library-call entry takes.
 constexpr int64_t kMaxDimConstant = INT32_MAX;
 
+/// An extent that a launch and a guard of the kernel give: min(gridDim.block *
+/// blockDim.thread, bound) values of `index`.
+struct LaunchedExtent {
+  LaunchIndex index;
+  /// The exclusive bound of the guard; the constant 0 when there is none.
+  RuntimeDim bound;
+};
+/// The most launch indices of a product: no two share an axis of the blocks or
+/// of the threads.
+constexpr unsigned kMaxLaunchIndices = 6;
+
 /// The library-call descriptor of a GEMM in an optimized body. Operand roles
 /// and runtime-dimension factors name parameters of the body until the
 /// descriptor is written, and launch arguments of the wrapper kernel after.
@@ -252,19 +266,32 @@ struct GemmBodyNote {
   /// the launch arguments, so a build profiled at one problem size runs at
   /// another.
   RuntimeDim dims[kNumGemmDims];
-  /// Storage orders as the library-call entries take them: A or B column-major
-  /// has its reduction index contiguous, C column-major its row index.
+  /// Storage orders as the library-call entries take them, of A as M x K, B as
+  /// K x Ncols and C as M x Ncols.
   bool aColMajor = false, bColMajor = false, cColMajor = false;
   /// 1 accumulates into C.
   double beta = 0.0;
 
-  /// Deploy extents recovered from the launch geometry: a dimension that does
-  /// not track matrix order has no sound rescale from a surrogate profile. With
-  /// `launchCrop` set, dims[DimM] and dims[DimNcols] are the constants gating
-  /// the C store, and cropMAxis/cropNAxis name the thread axis each index runs
-  /// along so the host stub takes extent = min(crop, gridDim * blockDim).
-  bool launchCrop = false;
-  int cropMAxis = -1, cropNAxis = -1; // 0/1/2 = thread axis x/y/z
+  /// The extent the leading dimension `ld` spans, which the entries take no
+  /// smaller one for.
+  GemmDim spannedBy(GemmDim ld) const {
+    switch (ld) {
+    case DimLda:
+      return aColMajor ? DimM : DimK;
+    case DimLdb:
+      return bColMajor ? DimK : DimNcols;
+    default:
+      assert(ld == DimLdc && "a leading dimension");
+      return cColMajor ? DimM : DimNcols;
+    }
+  }
+
+  /// The rows and columns of a constant-shape product, which the launch sets;
+  /// dims[DimM] and dims[DimNcols] are then those of the profile, for pricing.
+  std::optional<std::array<LaunchedExtent, 2>> launched;
+  /// The guarded indices of a runtime-shape product: the stub launches the
+  /// kernel unless the launch has a thread for every value below their bounds.
+  llvm::SmallVector<LaunchedExtent, 2> covered;
 
   /// Launch values the runtime-shape recognition assumed equal; the stub
   /// dispatches only when every pair agrees and launches the kernel otherwise.

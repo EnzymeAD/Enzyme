@@ -57,12 +57,12 @@
 ; UNMAPPED: [poseidon] preprocess_unmapped_body: an operand or dimension of the product is not an argument of the kernel _Z8unmappedPKdS0_PdS1_, from which the host reads it
 ; UNMAPPED: [poseidon] preprocess_unmapped_body: tau={{[^ ]+}} S={{[^ ]+}} A0=0.000000e+00 selected cost=0.000000e+00 accCost=0.000000e+00 rel=0.000000e+00
 
-; DESC-DAG: "_Z12bound_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; DESC-DAG: "_Z11wrap_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; DESC-DAG: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 1 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; DESC-DAG: "_Z13matmul_kernccPKdS0_PdS1_ 2 0 1 1 12 0 0 1 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; DESC-DAG: "_Z13matmul_kernrsPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
-; DESC-DAG: "_Z9two_storePKdS0_PdS1_ 2 0 1 0 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00"
+; DESC-DAG: "_Z12bound_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc 1 1 0 1 16 0 0 0 1 16"
+; DESC-DAG: "_Z11wrap_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc 1 1 0 1 16 0 0 0 1 16"
+; DESC-DAG: "_Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 1 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
+; DESC-DAG: "_Z13matmul_kernccPKdS0_PdS1_ 2 0 1 1 12 0 0 1 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
+; DESC-DAG: "_Z13matmul_kernrsPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
+; DESC-DAG: "_Z9two_storePKdS0_PdS1_ 2 0 1 0 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0"
 
 ; FISSION-LABEL: define {{.*}} @preprocess_two_store_body(
 ; FISSION-SAME: ptr {{.*}}, ptr {{.*}}, ptr {{.*}}[[C:%.+]], ptr {{.*}}[[D:%.+]])
@@ -74,8 +74,8 @@
 
 ; HOST: call i32 @__cudaPopCallConfiguration(ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %[[STREAMP:[0-9]+]])
 ; HOST: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]], align 8
-; HOST-NT: call void @__poseidon_ozakiii_dgemm(ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}}, i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 1, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
-; HOST-NN: call void @__poseidon_ozakiii_dgemm(ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}}, i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 1, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
+; HOST-NT: call void @__poseidon_ozakiii_dgemm(ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, i32 %{{.+}}, i32 16, i32 16, i32 16, i32 16, i32 0, i32 1, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
+; HOST-NN: call void @__poseidon_ozakiii_dgemm(ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, i32 %{{.+}}, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 1, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
 
 source_filename = "layout.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

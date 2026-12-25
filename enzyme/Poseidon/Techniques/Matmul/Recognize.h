@@ -24,6 +24,7 @@
 
 #include <map>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace llvm {
@@ -73,6 +74,8 @@ struct AtomTable {
   llvm::Expected<Polynomial> expand(llvm::ScalarEvolution &SE,
                                     const llvm::SCEV *S);
 
+  /// The atom of a launch geometry value; 0 when none has been met.
+  Polynomial geometry(LaunchValue kind, int axis) const;
   /// The value of `idx` in the atoms met so far; without the term of its block
   /// index when none of them is blockIdx.block * blockDim.thread.
   Polynomial formOf(const LaunchIndex &idx) const;
@@ -99,6 +102,13 @@ bool holdsValue(
     const llvm::DominatorTree &DT,
     llvm::function_ref<bool(const llvm::PHINode &, unsigned)> skipped =
         [](const llvm::PHINode &, unsigned) { return false; });
+
+/// Why no library call takes `note` where the product is M x Ncols x K: a
+/// constant leading dimension is below the extent it spans, as that of a
+/// sliding window A[i + k] is. None when it can.
+std::optional<std::string> leadingDimRefusal(const GemmBodyNote &note,
+                                             int64_t M, int64_t Ncols,
+                                             int64_t K);
 
 } // namespace poseidon
 #endif // POSEIDON_TECHNIQUES_MATMUL_RECOGNIZE_H

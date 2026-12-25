@@ -17,7 +17,9 @@
 
 ; The cheapest candidate clearing tau wins, so the Ozaki-II moduli count rises as
 ; tau tightens; the host stub (Inputs/library_call/ozaki_stub_host.ll) calls
-; __poseidon_ozakiii_dgemm with that nm, or __poseidon_native_dgemm.
+; __poseidon_ozakiii_dgemm with that nm, or __poseidon_native_dgemm, with the
+; rows and columns of the launch, and launches the kernel when the columns do
+; not fit in the leading dimensions.
 
 ; With a row for every candidate, the device and host halves of a dispatch and
 ; an in-kernel raise compile silently; the explanation names each cost row class.
@@ -59,13 +61,13 @@
 ; TAU12: Applying solution for matmul[0] -> ozaki-ii nm=12 wmma m16n16k16 s8/s32 (#7)
 ; TAU12: [poseidon] wrote descriptor for _Z13matmul_kernelPKdS0_PdS1_: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 
-; DESC12: _Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00
+; DESC12: _Z13matmul_kernelPKdS0_PdS1_ 2 0 1 1 12 0 0 0 2 rd 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0 1 16 0.000000e+00 lc -1 1 0 1 0 -1 0 0 1 0
 
 ; HOST12: [poseidon] replaced the launch in stub _Z28__device_stub__matmul_kernelPKdS0_PdS1_ with __poseidon_ozakiii_dgemm (C=arg2 A=arg0 B=arg1){{$}}
 ; HOST16: [poseidon] replaced the launch in stub _Z28__device_stub__matmul_kernelPKdS0_PdS1_ with __poseidon_native_dgemm (C=arg2 A=arg0 B=arg1){{$}}
 ; HOST-LABEL: define {{.*}} @_Z28__device_stub__matmul_kernelPKdS0_PdS1_(
 ; HOST: %[[ARGS:[0-9]+]] = alloca ptr, i64 4
-; HOST: call i32 @__cudaPopCallConfiguration(ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %[[STREAMP:[0-9]+]])
+; HOST: call i32 @__cudaPopCallConfiguration(ptr %{{[0-9]+}}, ptr %[[BLOCK:[0-9]+]], ptr %{{[0-9]+}}, ptr %[[STREAMP:[0-9]+]])
 ; HOST: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]], align 8
 ; HOST: %[[CS:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 2|i64 16}}{{$}}
 ; HOST-NEXT: %[[CL:[0-9]+]] = load ptr, ptr %[[CS]], align 8
@@ -76,10 +78,22 @@
 ; HOST-NEXT: %[[BS:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
 ; HOST-NEXT: %[[BL:[0-9]+]] = load ptr, ptr %[[BS]], align 8
 ; HOST-NEXT: %[[B:[0-9]+]] = load ptr, ptr %[[BL]], align 8
-; HOST12-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
-; HOST16-NEXT: call void @__poseidon_native_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]])
+; HOST-NEXT: %[[MP:[0-9]+]] = getelementptr inbounds {{i32|i8}}, ptr %[[BLOCK]], {{i32 1|i64 4}}{{$}}
+; HOST-NEXT: %[[M32:[0-9]+]] = load i32, ptr %[[MP]], align 4
+; HOST-NEXT: %[[M64:[0-9]+]] = zext i32 %[[M32]] to i64
+; HOST: %[[M:[0-9]+]] = trunc i64 %[[M64]] to i32
+; HOST-NEXT: %[[NP:[0-9]+]] = getelementptr inbounds {{i32|i8}}, ptr %[[BLOCK]], {{i32 0|i64 0}}{{$}}
+; HOST-NEXT: %[[N32:[0-9]+]] = load i32, ptr %[[NP]], align 4
+; HOST-NEXT: %[[N64:[0-9]+]] = zext i32 %[[N32]] to i64
+; HOST: %[[N:[0-9]+]] = trunc i64 %[[N64]] to i32
+; HOST-NEXT: icmp sge i32 16, %[[N]]
+; HOST: br i1 %{{[0-9]+}}, label %[[CALL:[0-9]+]], label %[[LAUNCH:[0-9]+]]
+; HOST: {{^}}[[CALL]]:
+; HOST12-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 %[[M]], i32 %[[N]], i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 12)
+; HOST16-NEXT: call void @__poseidon_native_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 %[[M]], i32 %[[N]], i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]])
 ; HOST-NEXT: br label
-; HOST-NOT: cudaLaunchKernel(ptr {{.*}}@_Z28__device_stub__matmul_kernel
+; HOST: {{^}}[[LAUNCH]]:
+; HOST-NEXT: call {{.*}} @cudaLaunchKernel(ptr {{.*}}@_Z28__device_stub__matmul_kernel
 ; HOST: define weak {{.*}}void @__poseidon_native_dgemm({{.*}} comdat
 
 ; A per-thread-stream launch's null stream is (cudaStream_t)2 to the library.
@@ -89,9 +103,9 @@
 ; PTSZ: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]], align 8
 ; PTSZ: %[[ISNULL:[0-9]+]] = icmp eq ptr %[[STREAM]], null
 ; PTSZ-NEXT: %[[HANDLE:[0-9]+]] = select i1 %[[ISNULL]], ptr inttoptr (i64 2 to ptr), ptr %[[STREAM]]
-; PTSZ-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[HANDLE]], i32 12)
+; PTSZ: call void @__poseidon_ozakiii_dgemm(ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 16, i32 16, i32 16, i32 16, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[HANDLE]], i32 12)
 ; PTSZ-NEXT: br label
-; PTSZ-NOT: cudaLaunchKernel_ptsz(ptr {{.*}}@_Z28__device_stub__matmul_kernel
+; PTSZ: call {{.*}} @cudaLaunchKernel_ptsz(ptr {{.*}}@_Z28__device_stub__matmul_kernel
 
 ; TAU7: tau=1.000000e-07 {{.*}} rel=7.986923e-09{{$}}
 ; TAU7: Applying solution for matmul[0] -> ozaki-ii nm=8 wmma m16n16k16 s8/s32 (#3)

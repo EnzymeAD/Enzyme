@@ -83,8 +83,13 @@ enum class LaunchKind {
   ///     <A col-major 0/1> <B col-major 0/1> <C col-major 0/1> <scheme>
   ///     rd, then per dimension M, N, K, lda, ldb, ldc: <factor count>,
   ///       <factor arg> <factor offset> per factor, <mul> <add>; then <beta>
-  ///     [lc <M axis> <N axis>] [pf <C offset> <A offset> <B offset>]
+  ///     [lc <launched M> <launched N>] [cv <count> <launched extent>...]
+  ///     [pf <C offset> <A offset> <B offset>]
   ///     [eq <count> (<arg> <offset> <arg> <offset>)...]
+  ///     [ec <count> (<arg> <offset> <constant>)...]
+  /// A launched extent is <block axis> <thread axis>, -1 for none, and the
+  /// bound of its guard, written as a dimension is and 0 for none. lc takes M
+  /// and N from the launch; the launch has to reach the bounds of cv.
   /// The keyword blocks after the scheme come in any order; rd is required.
   LibraryCall,
   /// An annotated kernel the host stub launches through the profiling helper:

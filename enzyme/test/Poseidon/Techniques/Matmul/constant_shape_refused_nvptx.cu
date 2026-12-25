@@ -5,7 +5,7 @@
 // DEFINE: %{p} = %t/prof
 // RUN: rm -rf %t && mkdir -p %{p}
 // RUN: tee %{p}/masked.fpprofile %{p}/negated.fpprofile %{p}/both_axes.fpprofile %{p}/own_matrix.fpprofile %{p}/diagonal.fpprofile %{p}/two_columns.fpprofile %{p}/skipped.fpprofile \
-// RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/product.fpprofile \
+// RUN:   %{p}/every_block.fpprofile %{p}/other_block.fpprofile %{p}/window.fpprofile %{p}/wide_fused.fpprofile %{p}/product.fpprofile \
 // RUN:   < %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile > /dev/null
 // RUN: %{cc} -DTAU=1e-12 -DLIBRARY -mllvm -poseidon-cache=%t/lib 2>&1 | FileCheck --check-prefixes=CHECK,LIB --implicit-check-not='wrote descriptor' %s
 // RUN: %{cc} -DTAU=1e-6 -mllvm -poseidon-matmul-library-calls=false -mllvm -poseidon-cache=%t/raise 2>&1 | FileCheck --implicit-check-not='Applying solution for matmul' %s
@@ -102,6 +102,24 @@ KERNEL other_block(const double *A, const double *B, double *C) {
   const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
   PRODUCT((2 * BLOCK(y) + TID(y)) * 16 + k, k * 16 + col);
   C[row * 16 + col] = s;
+}
+
+// A leading dimension the library stops the program at.
+// LIB: [poseidon] preprocess_window_poseidon_body: the leading dimension 1 of A is below the 16 elements of the reduction it spans
+KERNEL window(const double *A, const double *B, double *C) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT(row + k, k * 16 + col);
+  C[row * 16 + col] = s;
+}
+
+// A grid of more than 16 columns reads the next row of B, and its kernel is
+// needed for D.
+// LIB: [poseidon] preprocess_wide_fused_poseidon_body: a launch may have more columns than a row of B has elements, and the kernel that does the body's other work cannot run in place of the library call
+KERNEL wide_fused(const double *A, const double *B, double *C, double *D) {
+  const int row = BLOCK(y) + TID(y), col = BLOCK(x) + TID(x);
+  PRODUCT(row * 16 + k, k * 16 + col);
+  C[row + col * 16] = s;
+  D[row + col * 16] = s;
 }
 
 // The product itself is one.

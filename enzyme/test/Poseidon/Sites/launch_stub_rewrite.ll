@@ -38,7 +38,7 @@
 ; CHECK-NEXT: %[[BS:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
 ; CHECK-NEXT: %[[BL:[0-9]+]] = load ptr, ptr %[[BS]], align 8
 ; CHECK-NEXT: %[[B:[0-9]+]] = load ptr, ptr %[[BL]], align 8
-; CHECK-NEXT: call void @__poseidon_tcec_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 128, i32 512, i32 256, i32 256, i32 256, i32 512, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 3)
+; CHECK-NEXT: call void @__poseidon_tcec_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 128, i32 512, i32 256, i32 256, i32 512, i32 512, i32 0, i32 0, i32 0, double 1.000000e+00, double 0.000000e+00, ptr %[[STREAM]], i32 3)
 ; CHECK-NEXT: br label
 
 ; A kernel whose name ends in the site's is another kernel.
@@ -63,7 +63,7 @@
 ; RUN: not %{bad} %t/empty.ll -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=NOTSTRING -DCACHE=%t/bad %s
 
 ; SHORT: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds the library calls descriptor '_Z11gemm_kernelPKdS0_Pd 2 0 1 1 1 0 0 0', which does not parse (it ends before its scheme); remove the -poseidon-cache directory and compile the unit again{{$}}
-; MODULI: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds the library calls descriptor '_Z16gemm_tall_kernelPKdS0_Pdi 2 0 1 1 99 0 0 0 1 rd 0 1 128 0 1 512 0 1 256 0 1 256 0 1 256 0 1 512 0.000000e+00', which does not parse (its modulus field 99 is above 14); remove the -poseidon-cache directory and compile the unit again{{$}}
+; MODULI: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds the library calls descriptor '_Z16gemm_tall_kernelPKdS0_Pdi 2 0 1 1 99 0 0 0 1 rd 0 1 128 0 1 512 0 1 256 0 1 256 0 1 512 0 1 512 0.000000e+00', which does not parse (its modulus field 99 is above 14); remove the -poseidon-cache directory and compile the unit again{{$}}
 ; OFFSETS: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_lambda_stub.cu_{{[0-9A-F]+}}.json holds the profile generation descriptor '_ZL10CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT___intern__0123abcd 0 2 3 1 1 1 0 0 8 off 16 40', which does not parse (it ends before its pointer offset); remove the -poseidon-cache directory and compile the unit again{{$}}
 ; NOTSTRING: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds a library calls entry that is not a string; remove the -poseidon-cache directory and compile the unit again{{$}}
 

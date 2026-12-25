@@ -136,7 +136,7 @@ int main(void) {
 // CHECK: [poseidon] replaced the launch in stub _Z29__device_stub__rt_gemm_kerneliiiPdS_S_S_S_S_ with __poseidon_native_dgemm (C=arg7 A=arg5 B=arg3){{$}}
 
 // C, A, B are launch arguments 7, 5, 3; the rd block gives M, Ncols, K, lda,
-// ldb, ldc as factor lists; beta is 1.
+// ldb, ldc as factor lists; beta is 1; grid.x * block.z has to reach numEls.
 // DESC: "library calls": [
-// DESC-NEXT: "_Z14rt_gemm_kerneliiiPdS_S_S_S_S_ 7 5 3 1 0 0 1 1 3 rd 1 2 -1 1 0 1 1 -1 3 0 1 0 -1 3 0 1 0 -1 3 0 1 0 -1 3 0 1 2 -1 1 0 1.000000e+00"{{$}}
+// DESC-NEXT: "_Z14rt_gemm_kerneliiiPdS_S_S_S_S_ 7 5 3 1 0 0 1 1 3 rd 1 2 -1 1 0 1 1 -1 3 0 1 0 -1 3 0 1 0 -1 3 0 1 0 -1 3 0 1 2 -1 1 0 1.000000e+00 cv 1 0 2 1 1 -1 1 0"{{$}}
 // DESC-NEXT: ],

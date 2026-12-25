@@ -37,7 +37,7 @@
 ; USE: [poseidon] replaced the launch in stub _ZL25__device_stub__CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ with __poseidon_ozakiii_dgemm (C=arg1[+64] A=arg1[+40] B=arg1[+16]), if arg1[+4] == arg1[+24], if arg1[+4] == arg1[+48]
 ; USE-LABEL: define void @_ZL25__device_stub__CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_(
 ; USE: %[[ARGS:[0-9]+]] = alloca ptr, i64 2
-; USE: call i32 @[[POP]](ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %[[SHMEMP:[0-9]+]], ptr %[[STREAMP:[0-9]+]])
+; USE: call i32 @[[POP]](ptr %[[GRID:[0-9]+]], ptr %[[BLOCK:[0-9]+]], ptr %[[SHMEMP:[0-9]+]], ptr %[[STREAMP:[0-9]+]])
 ; USE-NEXT: %[[SHMEM:[0-9]+]] = load i64, ptr %[[SHMEMP]], align 8
 ; USE-NEXT: %[[STREAM:[0-9]+]] = load ptr, ptr %[[STREAMP]], align 8
 ; USE: %[[S:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
@@ -100,6 +100,23 @@
 ; USE-NEXT: %[[LDCOK:[0-9]+]] = icmp ule i64 %[[LDC64]], 2147483647
 ; USE-NEXT: %[[R6:[0-9]+]] = and i1 %[[R5]], %[[LDCOK]]
 ; USE-NEXT: %[[LDC:[0-9]+]] = trunc i64 %[[LDC64]] to i32
+; A leading dimension below the extent it spans is left to the kernel.
+; USE-NEXT: %[[LDAK:[0-9]+]] = icmp sge i32 %[[LDA]], %[[K]]
+; USE-NEXT: %[[R7:[0-9]+]] = and i1 %[[R6]], %[[LDAK]]
+; USE-NEXT: %[[LDBK:[0-9]+]] = icmp sge i32 %[[LDB]], %[[K]]
+; USE-NEXT: %[[R8:[0-9]+]] = and i1 %[[R7]], %[[LDBK]]
+; USE-NEXT: %[[LDCM:[0-9]+]] = icmp sge i32 %[[LDC]], %[[M]]
+; USE-NEXT: %[[R9:[0-9]+]] = and i1 %[[R8]], %[[LDCM]]
+; So is a launch whose grid.x * block.z does not reach the N columns.
+; USE-NEXT: %[[GXP:[0-9]+]] = getelementptr inbounds {{i32|i8}}, ptr %[[GRID]], {{i32 0|i64 0}}{{$}}
+; USE-NEXT: %[[GX32:[0-9]+]] = load i32, ptr %[[GXP]], align 4
+; USE-NEXT: %[[GX:[0-9]+]] = zext i32 %[[GX32]] to i64
+; USE-NEXT: %[[BZP:[0-9]+]] = getelementptr inbounds {{i32|i8}}, ptr %[[BLOCK]], {{i32 2|i64 8}}{{$}}
+; USE-NEXT: %[[BZ32:[0-9]+]] = load i32, ptr %[[BZP]], align 4
+; USE-NEXT: %[[BZ:[0-9]+]] = zext i32 %[[BZ32]] to i64
+; USE-NEXT: %[[GXBZ:[0-9]+]] = mul i64 %[[GX]], %[[BZ]]
+; USE: %[[COV:[0-9]+]] = icmp uge i64 %[[GXBZ]], %{{[0-9]+}}
+; USE-NEXT: %[[R10:[0-9]+]] = and i1 %{{[0-9]+}}, %[[COV]]
 ; Each equality loads its two operands in the order the descriptor names
 ; them, whichever compiler built the plugin.
 ; USE-NEXT: %[[X0S:[0-9]+]] = getelementptr inbounds {{ptr|i8}}, ptr %[[ARGS]], {{i32 1|i64 8}}{{$}}
@@ -121,7 +138,7 @@
 ; USE-NEXT: %[[Y1:[0-9]+]] = load i32, ptr %[[Y1F]], align 4
 ; USE-NEXT: %[[EQ1:[0-9]+]] = icmp eq i32 %[[X1]], %[[Y1]]
 ; USE-NEXT: %[[EQ:[0-9]+]] = and i1 %[[EQ0]], %[[EQ1]]
-; USE-NEXT: %[[OK:[0-9]+]] = and i1 %[[EQ]], %[[R6]]
+; USE-NEXT: %[[OK:[0-9]+]] = and i1 %[[EQ]], %[[R10]]
 ; USE-NEXT: br i1 %[[OK]], label %[[LIBCALL:[0-9]+]], label %[[LAUNCH:[0-9]+]]
 ; USE: [[LIBCALL]]:
 ; USE-NEXT: call void @__poseidon_ozakiii_dgemm(ptr %[[C]], ptr %[[A]], ptr %[[B]], i32 %[[M]], i32 %[[N]], i32 %[[K]], i32 %[[LDA]], i32 %[[LDB]], i32 %[[LDC]], i32 0, i32 1, i32 1, double 1.000000e+00, double 1.000000e+00, ptr %[[STREAM]], i32 13)
