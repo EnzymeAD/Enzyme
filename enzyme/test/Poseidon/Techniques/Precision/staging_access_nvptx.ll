@@ -10,7 +10,8 @@
 ; RUN: cp %t/two_ops %t/prof/backwards.fpprofile
 ; RUN: cp %t/two_ops %t/prof/packed.fpprofile
 ; RUN: cp %t/two_ops %t/prof/ordered.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: cp %t/two_ops %t/prof/twice_body.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
@@ -84,6 +85,12 @@
 ; F32-LABEL: define void @preprocess_part_body(
 ; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
 ; F32: load double, ptr %upper, align 8
+
+; twice: the body is solved for the first call and serves the second, which
+; passes another buffer, and that one the kernel reads itself.
+; F32-LABEL: define void @preprocess_twice_body(
+; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
+; F32: load double, ptr %sm, align 8
 
 ;--- prof/tiles.fpprofile
 MaxBlockDims = 4 1 1
@@ -314,6 +321,33 @@ define ptx_kernel void @ordered(ptr %in, ptr %out) #0 {
   %s = fadd double %p, 1.0
   %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
   store double %s, ptr %res, align 8
+  ret void
+}
+
+@first.sm = internal addrspace(3) global [4 x double] undef, align 8
+@second.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define void @twice_body(ptr %sm, ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %slot = getelementptr inbounds nuw [8 x i8], ptr %sm, i64 %i
+  store double %x, ptr %slot, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %v = load double, ptr %sm, align 8
+  %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
+  ret void
+}
+
+define ptx_kernel void @twice(ptr %in, ptr %out) #0 {
+  call void (ptr, ...) @__poseidon_optimize(ptr @twice_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @first.sm to ptr), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
+  call void (ptr, ...) @__poseidon_optimize(ptr @twice_body, metadata !"enzyme_const", ptr addrspacecast (ptr addrspace(3) @second.sm to ptr), metadata !"enzyme_const", ptr %in, metadata !"enzyme_const", ptr %out)
+  %y = load double, ptr addrspacecast (ptr addrspace(3) @second.sm to ptr), align 8
+  store double %y, ptr %out, align 8
   ret void
 }
 

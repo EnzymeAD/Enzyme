@@ -58,6 +58,11 @@ public:
   // site.
   bool onlySiteAccesses(const GlobalVariable &G) const;
 
+  // Whether all calls of the site pass the same buffers and target. The
+  // arguments are recorded for one call; another buffer would be narrowed
+  // unchecked, and another target can choose another layout.
+  bool callsAgree() const;
+
 private:
   // Whether I hands what it is given to the site: a call of a site function,
   // or the marker call naming one.
@@ -66,6 +71,7 @@ private:
   const Function &F;
   SmallPtrSet<const Function *, 4> site;
   SmallPtrSet<const Function *, 16> mates;
+  SmallVector<const CallBase *, 2> calls;
 };
 
 } // namespace
@@ -111,6 +117,8 @@ SiteLaunch::SiteLaunch(const Session &S, const Function &F,
   auto addCallersOf = [&](const Function &Callee) {
     allInstructionUsers(Callee, [&](const Instruction &I, bool) {
       const Function *Caller = I.getFunction();
+      if (callsSite(I))
+        calls.push_back(cast<CallBase>(&I));
       if (!site.contains(Caller) && mates.insert(Caller).second)
         callers.push_back(Caller);
       return true;
@@ -145,6 +153,18 @@ bool SiteLaunch::callsSite(const Instruction &I) const {
          any_of(CB->args(), [&](const Use &A) {
            return site.contains(dyn_cast<Function>(A->stripPointerCasts()));
          });
+}
+
+bool SiteLaunch::callsAgree() const {
+  auto plain = [](const Value *V) {
+    return !isa<Constant>(V) || isa<ConstantInt>(V);
+  };
+  return all_of(calls, [&](const CallBase *CB) {
+    return equal(CB->args(), calls.front()->args(),
+                 [&](const Value *A, const Value *B) {
+                   return A == B || (plain(A) && plain(B));
+                 });
+  });
 }
 
 bool SiteLaunch::onlySiteAccesses(const GlobalVariable &G) const {
@@ -487,8 +507,13 @@ void narrowSharedStaging(Session &S, Function &F, Function &Proxy,
   for (GlobalVariable &G : F.getParent()->globals()) {
     if (!target.isShared(G))
       continue;
-    if (!launch)
+    if (!launch) {
       launch.emplace(S, F, Proxy);
+      if (!launch->callsAgree()) {
+        leftAlone(O, "calls of the site differ in buffer or target", G);
+        return;
+      }
+    }
     if (!launch->onlySiteAccesses(G)) {
       leftAlone(O, "the launch reads or writes it beside the site", G);
       continue;
