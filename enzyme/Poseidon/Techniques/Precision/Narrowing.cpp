@@ -373,8 +373,8 @@ static bool loadFits(const Options &O, LoadInst *L, bool ds) {
 // struct of doubles does.
 static bool tileCopyFits(const MemCpyInst &MC, const Value *P) {
   auto *length = dyn_cast<ConstantInt>(MC.getLength());
-  return length && length->getZExtValue() % 8 == 0 && MC.getRawDest() == P &&
-         MC.getRawSource() != P;
+  return !MC.isVolatile() && length && length->getZExtValue() % 8 == 0 &&
+         MC.getRawDest() == P && MC.getRawSource() != P;
 }
 
 // Collects in `out` the accesses through `roots`; false if one is outside the
@@ -392,14 +392,15 @@ static bool walkStaged(const Options &O, const DataLayout &DL,
         worklist.push_back(GEP);
         continue;
       }
-      if (auto *L = dyn_cast<LoadInst>(U); L && L->getType()->isDoubleTy()) {
+      if (auto *L = dyn_cast<LoadInst>(U);
+          L && L->isSimple() && L->getType()->isDoubleTy()) {
         if (!loadFits(O, L, ds))
           return false;
         out.loads.push_back(L);
         continue;
       }
       if (auto *S = dyn_cast<StoreInst>(U);
-          S && S->getValueOperand()->getType()->isDoubleTy()) {
+          S && S->isSimple() && S->getValueOperand()->getType()->isDoubleTy()) {
         out.stores.push_back(S);
         continue;
       }

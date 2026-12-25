@@ -9,7 +9,8 @@
 ; RUN: cp %t/two_ops %t/prof/part_body.fpprofile
 ; RUN: cp %t/two_ops %t/prof/backwards.fpprofile
 ; RUN: cp %t/two_ops %t/prof/packed.fpprofile
-; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0 -o %t/f32.ll 2> %t/f32.log
+; RUN: cp %t/two_ops %t/prof/ordered.fpprofile
+; RUN: %{opt} -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2 -o %t/ds.ll 2> %t/ds.log
 ; RUN: FileCheck --check-prefix=DS %s < %t/ds.ll
@@ -60,6 +61,13 @@
 ; F32-LABEL: define internal void @preprocess_packed_poseidon_body(
 ; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 2
 ; F32: load double, ptr addrspacecast (ptr addrspace(3) @packed.sm to ptr), align 2
+
+; ordered: one buffer has a volatile load, the other an atomic store.
+; F32-LABEL: define internal void @preprocess_ordered_poseidon_body(
+; F32: store double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}}, align 8
+; F32: store atomic double {{%[a-z0-9]+}}, ptr {{%[a-z0-9]+}} release, align 8
+; F32: load volatile double, ptr addrspacecast (ptr addrspace(3) @volatile.sm to ptr), align 8
+; F32: load double, ptr addrspacecast (ptr addrspace(3) @atomic.sm to ptr), align 8
 
 ; both: the buffer is written through a parameter and read through its address.
 ; F32-LABEL: define void @preprocess_both_body(
@@ -278,6 +286,28 @@ define ptx_kernel void @packed(ptr %in, ptr %out) #0 {
   call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
   %v = load double, ptr addrspacecast (ptr addrspace(3) @packed.sm to ptr), align 2
   %p = call double @llvm.fmuladd.f64(double %v, double 3.0, double 1.0)
+  %s = fadd double %p, 1.0
+  %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
+  store double %s, ptr %res, align 8
+  ret void
+}
+
+@volatile.sm = internal addrspace(3) global [4 x double] undef, align 8
+@atomic.sm = internal addrspace(3) global [4 x double] undef, align 8
+
+define ptx_kernel void @ordered(ptr %in, ptr %out) #0 {
+  %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %i = zext nneg i32 %tid to i64
+  %src = getelementptr inbounds nuw [8 x i8], ptr %in, i64 %i
+  %x = load double, ptr %src, align 8
+  %vslot = getelementptr inbounds nuw [8 x i8], ptr addrspacecast (ptr addrspace(3) @volatile.sm to ptr), i64 %i
+  store double %x, ptr %vslot, align 8
+  %aslot = getelementptr inbounds nuw [8 x i8], ptr addrspacecast (ptr addrspace(3) @atomic.sm to ptr), i64 %i
+  store atomic double %x, ptr %aslot release, align 8
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %u = load volatile double, ptr addrspacecast (ptr addrspace(3) @volatile.sm to ptr), align 8
+  %v = load double, ptr addrspacecast (ptr addrspace(3) @atomic.sm to ptr), align 8
+  %p = call double @llvm.fmuladd.f64(double %u, double %v, double 1.0)
   %s = fadd double %p, 1.0
   %res = getelementptr inbounds nuw [8 x i8], ptr %out, i64 %i
   store double %s, ptr %res, align 8
