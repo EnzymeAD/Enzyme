@@ -731,12 +731,9 @@ Expected<bool> linkDeviceProfiler(Module &M, bool profileGenerate) {
   return true;
 }
 
-/// The generated logging code declares the probes on first use without
-/// enzyme_inactive, and with only a declaration in the TU Enzyme demands a
-/// derivative ("No augmented forward pass found"); so they are declared first,
-/// with the signatures the generated ones take. The runtime's own
-/// definitions cannot carry the attribute: __has_attribute(enzyme_inactive) is
-/// false unless the clang plugin is loaded, so under -fpass-plugin it is lost.
+/// Declares the probes with enzyme_inactive before Enzyme sees a call of one:
+/// it demands a derivative of a declaration without it, and the runtime's
+/// definitions are compiled without the attribute.
 void predeclareInactiveProfilerProbes(Module &M) {
   const Target &T = Target::of(M);
   if (!T.isDevice())
