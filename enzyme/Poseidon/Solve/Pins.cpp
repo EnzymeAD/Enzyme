@@ -268,6 +268,11 @@ Expected<SmallVector<SolutionStep>> parsePins(Session &S, SiteState &st) {
                                 Twine(other.indexInKind()) +
                                 " change the same instructions, and one of "
                                 "them replaces them; give one of the two");
+      if (unit->rewritesSameOutputAs(other))
+        return userError(
+            F, "-poseidon-pin item '" + Twine(id) + "': " + name + " and " +
+                   other.info().letter + Twine(other.indexInKind()) +
+                   " rewrite the same output; give one of the two");
     }
     if (S.Opts.Diagnostics.Print)
       llvm::errs() << "[poseidon] Selecting " << id << ": "
