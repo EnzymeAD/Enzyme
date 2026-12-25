@@ -1,6 +1,6 @@
 // RUN: rm -rf %t && mkdir %t
-// RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/plain -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DPOSEIDON_MODE=plain > %t/plain.log
-// RUN: FileCheck --check-prefix=TREE -DDIR=%poseidon_package_dir %s < %t/plain.log
+// RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/plain -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DPOSEIDON_MODE=plain > %t/plain.log 2>&1
+// RUN: FileCheck --check-prefix=TREE --implicit-check-not=Warning -DDIR=%poseidon_package_dir %s < %t/plain.log
 // RUN: %cmake --build %t/plain -v > %t/plain.build.log
 // RUN: FileCheck --check-prefix=PLAINCMD %s < %t/plain.build.log
 // RUN: %t/plain/host | FileCheck --check-prefix=OUT %s
@@ -12,6 +12,10 @@
 // RUN: %cmake --build %t/use -v 2>&1 | FileCheck --check-prefix=USE %s
 // RUN: %t/use/host | FileCheck --check-prefix=OUT %s
 // RUN: not %cmake %cmake_generator -S %S/../Inputs/package -B %t/newer -DCMAKE_CXX_COMPILER=%clang++ -DPoseidon_DIR=%poseidon_package_dir -DPOSEIDON_MIN_VERSION=99 2>&1 | FileCheck --check-prefix=NEWER %s
+// RUN: echo 'set(CMAKE_CXX_COMPILER_ID GNU)' > %t/gcc.cmake
+// RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/gcc -DCMAKE_CXX_COMPILER=%clang++ -DCMAKE_PROJECT_INCLUDE=%t/gcc.cmake -DPoseidon_DIR=%poseidon_package_dir 2>&1 | FileCheck --check-prefix=COMPILER -DCOMPILER=GNU %s
+// RUN: echo 'set(CMAKE_CXX_COMPILER_VERSION 9.0.1)' > %t/clang9.cmake
+// RUN: %cmake %cmake_generator -S %S/../Inputs/package -B %t/clang9 -DCMAKE_CXX_COMPILER=%clang++ -DCMAKE_PROJECT_INCLUDE=%t/clang9.cmake -DPoseidon_DIR=%poseidon_package_dir 2>&1 | FileCheck --check-prefix=COMPILER -DCOMPILER="Clang 9.0.1" %s
 //
 // The same from an installation of this build tree.
 // RUN: %cmake --install %plugin_dir --prefix %t/inst > /dev/null
@@ -46,6 +50,9 @@
 // USE: clang++ {{.*}}CMakeFiles/host.dir/host.cpp.o -o host && :{{$}}
 // NEWER: Could not find a configuration file for package "Poseidon" that is
 // NEWER: compatible with requested version "99"
+// COMPILER: CMake Warning
+// COMPILER: CXX compiler: [[COMPILER]]
+// COMPILER: Poseidon's plugin loads into clang {{[0-9]+}} only
 // INSTALL: -- Installing: [[PREFIX]]/bin/poseidon-clang++
 // INST: -- Poseidon {{[0-9.]+}} from [[PREFIX]]/[[LIBDIR]]/cmake/Poseidon
 // INST-NEXT: -- Poseidon plugin [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so

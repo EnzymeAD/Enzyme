@@ -174,7 +174,9 @@ poseidon-clang++ -O2 -poseidon-profile-use -poseidon-tau=1e-8 app.cu -o app_opt
 
 ### CMake
 
-A project links an interface target after `find_package(Poseidon CONFIG)`:
+A project configured with the clang Poseidon was built with
+(`-DCMAKE_CXX_COMPILER=<clang++>`, for CUDA `-DCMAKE_CUDA_COMPILER=<clang++>`)
+links an interface target after `find_package(Poseidon CONFIG)`:
 `Poseidon::ProfileGenerate`, or `Poseidon::Plain`, which adds the plugin alone.
 Neither links a library. A profile-use build names its profile and target
 through `POSEIDON_MLLVM`:

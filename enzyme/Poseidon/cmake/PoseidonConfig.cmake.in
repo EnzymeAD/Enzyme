@@ -4,17 +4,31 @@
 # and Poseidon::ProfileGenerate, and the POSEIDON_* variables below. Usage: the
 # CMake section of README.md.
 
-# The GPUs a program can be profiled on and, of AMD's, the one processor.
-set(POSEIDON_HAS_CUDA @POSEIDON_HAS_CUDA@)
+# Whether a HIP program can be profiled, and for which processor.
 set(POSEIDON_HAS_HIP @POSEIDON_HAS_HIP@)
 if(POSEIDON_HAS_HIP)
   set(POSEIDON_AMDGPU_ARCH @POSEIDON_AMDGPU_ARCH@)
 endif()
 set(POSEIDON_MLLVM "-Xclang -mllvm -Xclang")
 
+# The plugin loads into a clang of its LLVM version only.
 set(POSEIDON_LLVM_VERSION_MAJOR @LLVM_VERSION_MAJOR@)
-set(POSEIDON_CLANG "@LLVM_TOOLS_BINARY_DIR@/clang")
 set(POSEIDON_CLANGXX "@LLVM_TOOLS_BINARY_DIR@/clang++")
+foreach(_lang C CXX CUDA HIP)
+  set(_compiler
+      "${CMAKE_${_lang}_COMPILER_ID} ${CMAKE_${_lang}_COMPILER_VERSION}")
+  if(CMAKE_${_lang}_COMPILER_ID
+     AND NOT _compiler MATCHES "^Clang ${POSEIDON_LLVM_VERSION_MAJOR}[.]")
+    message(
+      WARNING
+        "${_lang} compiler: ${_compiler}, ${CMAKE_${_lang}_COMPILER}\n"
+        "Poseidon's plugin loads into clang ${POSEIDON_LLVM_VERSION_MAJOR} only, "
+        "such as ${POSEIDON_CLANGXX}.")
+  endif()
+endforeach()
+unset(_lang)
+unset(_compiler)
+
 set_and_check(POSEIDON_PLUGIN "@PACKAGE_POSEIDON_CONFIG_PLUGIN@")
 set_and_check(POSEIDON_INCLUDE_DIR "@PACKAGE_POSEIDON_CONFIG_INCLUDE_DIR@")
 
