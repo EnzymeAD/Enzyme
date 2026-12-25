@@ -25,26 +25,7 @@
 #define STORED REAL
 #endif
 
-template <typename T, int D> struct DeviceTensor {
-  int capacity;
-  T *data;
-  int sizes[D];
-  template <typename... I> HD T &operator()(I... i) const {
-    const int idx[D] = {i...};
-    int r = idx[D - 1];
-    for (int k = D - 2; k >= 0; --k)
-      r = idx[k] + sizes[k] * r;
-    return data[r];
-  }
-};
-
-template <typename T, typename... I>
-DeviceTensor<T, sizeof...(I)> Reshape(T *p, I... n) {
-  DeviceTensor<T, sizeof...(I)> t{1, p, {n...}};
-  for (int k = 0; k < (int)sizeof...(I); ++k)
-    t.capacity *= t.sizes[k];
-  return t;
-}
+#include "../../Inputs/device_tensor.h"
 
 template <typename BODY>
 __attribute__((global)) static void CuKernel2D(const int N, BODY body) {

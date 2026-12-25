@@ -43,25 +43,7 @@
 #define XSTART __nvvm_read_ptx_sreg_tid_x()
 #endif
 
-template <int D> struct DeviceTensor {
-  int capacity;
-  double *data;
-  int sizes[D];
-  template <typename... I> HD double &operator()(I... i) const {
-    const int idx[D] = {i...};
-    int r = idx[D - 1];
-    for (int k = D - 2; k >= 0; --k)
-      r = idx[k] + sizes[k] * r;
-    return data[r];
-  }
-};
-
-template <typename... I> DeviceTensor<sizeof...(I)> Reshape(double *p, I... n) {
-  DeviceTensor<sizeof...(I)> t{1, p, {n...}};
-  for (int k = 0; k < (int)sizeof...(I); ++k)
-    t.capacity *= t.sizes[k];
-  return t;
-}
+#include "../../Inputs/device_tensor.h"
 
 template <typename BODY>
 __attribute__((global)) static void CuKernel2D(const int N, BODY body) {
