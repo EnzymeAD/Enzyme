@@ -13,36 +13,35 @@ endif()
 set(POSEIDON_HERBIE_BINARY_PATH "${POSEIDON_HERBIE_BINARY}")
 if(POSEIDON_BUILD_HERBIE)
   include(ExternalProject)
-  externalproject_add(
-    herbie
-    GIT_REPOSITORY https://github.com/herbie-fp/herbie
-    GIT_TAG 884621aac3aa8a0b8f0801b67330d885ada158b0
-    PREFIX
-      ${POSEIDON_BINARY_DIR}/herbie-prefix
-      # A pinned commit has nothing to update, and an update would rerun the
-      # build step, whose raco pkg install refuses the package it installed.
-    UPDATE_COMMAND ""
-    CONFIGURE_COMMAND ""
-    BUILD_IN_SOURCE
-      1
-      # Built from the source tree, not installed as a Racket package: the
-      # module names raco exe embeds are then `syntax/platform-language`, the
-      # language herbie_platform.py names in the platforms it writes.
-    BUILD_COMMAND cargo build --release --manifest-path=egg-herbie/Cargo.toml
-    COMMAND
-      raco
+  # Racket packages of this checkout alone, not the user's.
+  set(_raco ${CMAKE_COMMAND} -E env PLTADDONDIR=<SOURCE_DIR>/racket-packages
+      raco)
+  set(_raco_install
+      ${_raco}
       pkg
       install
       --auto
       --no-docs
       --batch
-      ./egg-herbie
-    COMMAND
-      sh -c
-      "raco pkg update --auto --no-docs --batch fpbench rival rival3 || raco pkg install --auto --no-docs --batch fpbench rival rival3"
+      --skip-installed)
+  # Built from the source tree, not installed as a Racket package: the module
+  # names raco exe embeds are then `syntax/platform-language`, the language
+  # herbie_platform.py names in the platforms it writes. A pinned commit has
+  # nothing to update.
+  externalproject_add(
+    herbie
+    GIT_REPOSITORY https://github.com/herbie-fp/herbie
+    GIT_TAG 884621aac3aa8a0b8f0801b67330d885ada158b0
+    PREFIX ${POSEIDON_BINARY_DIR}/herbie-prefix
+    UPDATE_COMMAND ""
+    CONFIGURE_COMMAND ""
+    BUILD_IN_SOURCE 1
+    BUILD_COMMAND cargo build --release --manifest-path=egg-herbie/Cargo.toml
+    COMMAND ${_raco_install} ./egg-herbie
+    COMMAND ${_raco_install} fpbench rival rival3
     COMMAND mkdir -p herbie-compiled/
     COMMAND
-      raco
+      ${_raco}
       exe
       -o
       herbie
@@ -50,7 +49,7 @@ if(POSEIDON_BUILD_HERBIE)
       --embed-dlls
       --vv
       src/main.rkt
-    COMMAND raco distribute herbie-compiled herbie
+    COMMAND ${_raco} distribute herbie-compiled herbie
     INSTALL_COMMAND
       ${CMAKE_COMMAND} -E make_directory ${POSEIDON_BINARY_DIR}/herbie/install
     COMMAND
