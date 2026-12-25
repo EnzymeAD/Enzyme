@@ -130,7 +130,7 @@ namespace {
 enum class Calibrator {
   /// Per-op throughputs and the --device query.
   Ops,
-  /// The library-call (library call) rows.
+  /// The library-call rows.
   Library,
   /// Streamed memory traffic and its combination with arithmetic.
   Stream
@@ -726,7 +726,7 @@ static bool alreadyMeasured(StringRef Csv, StringRef Arm, StringRef Family) {
   return true;
 }
 
-/// Measures the dispatch family of `Arm`, which names it to the dispatch
+/// Measures the library rows of `Arm`, which names them to the library
 /// calibrator.
 static void armLibrary(StringRef Csv, const Device &D, StringRef Arm,
                        StringRef Family) {
