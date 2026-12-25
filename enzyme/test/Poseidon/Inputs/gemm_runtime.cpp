@@ -303,25 +303,17 @@ double inputUnderflow(int mode, double floor) {
 }
 
 #ifndef __HIP__
-enum Tf32Rounding { kNoTf32, kTf32Nearest, kTf32NearestEven, kTf32Truncate };
-
-// FP64 -> FP32, then to TF32 by `tf32`: to nearest with ties away from zero
-// (cvt.rna.tf32.f32), to nearest with ties to even, or by dropping the low 13
-// significand bits.
-__global__ void narrow(float *dst, const double *src, size_t n, int tf32) {
+// FP64 -> FP32 and, with `tf32`, on to TF32: to nearest with ties away from
+// zero.
+__global__ void narrow(float *dst, const double *src, size_t n, bool tf32) {
   size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
   if (i >= n)
     return;
   float f = (float)src[i];
-  if (tf32 == kTf32Nearest) {
+  if (tf32) {
     unsigned b;
     asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(b) : "f"(f));
     f = __uint_as_float(b);
-  } else if (tf32 == kTf32NearestEven && isfinite(f)) {
-    const unsigned b = __float_as_uint(f);
-    f = __uint_as_float((b + 0xfffu + ((b >> 13) & 1u)) & 0xffffe000u);
-  } else if (tf32 == kTf32Truncate) {
-    f = __uint_as_float(__float_as_uint(f) & 0xffffe000u);
   }
   dst[i] = f;
 }
@@ -335,11 +327,11 @@ __global__ void widen(double *C, const float *src, size_t n, double alpha,
 
 // cublasSgemm of row-major operands narrowed to FP32, in the operand order a
 // row-major C needs ((A@B)^T = B^T@A^T), then the FP64 alpha and beta. With
-// `fastTf32`, cublasGemmEx with CUBLAS_COMPUTE_32F_FAST_TF32 of the operands
-// narrowed with `tf32`.
+// `tf32`, cublasGemmEx with CUBLAS_COMPUTE_32F_FAST_TF32 of the operands
+// narrowed to TF32.
 void sgemmReference(double *C, const double *A, const double *B, int M,
                     int Ncols, int K, double alpha, double beta,
-                    bool fastTf32 = false, int tf32 = kNoTf32) {
+                    bool tf32 = false) {
   static cublasHandle_t h = nullptr;
   if (!h)
     CB(cublasCreate(&h));
@@ -351,7 +343,7 @@ void sgemmReference(double *C, const double *A, const double *B, int M,
   narrow<<<((size_t)K * Ncols + 255) / 256, 256>>>(Bf, B, (size_t)K * Ncols,
                                                    tf32);
   const float one = 1.0f, zero = 0.0f;
-  if (fastTf32)
+  if (tf32)
     CB(cublasGemmEx(h, CUBLAS_OP_N, CUBLAS_OP_N, Ncols, M, K, &one, Bf,
                     CUDA_R_32F, Ncols, Af, CUDA_R_32F, K, &zero, Cf, CUDA_R_32F,
                     Ncols, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT));
@@ -426,39 +418,14 @@ int sgemm() {
              same ? "SAME" : "DIFFERENT");
       failed |= same;
       // Mode 3 against the library's TF32 product of operands rounded as the
-      // raise rounds them, and the library's own rounding of FP32 operands.
-      std::vector<double> rna(C0.size()), rne(C0.size()), raw(C0.size()),
-          cut(C0.size()), simt(C0.size());
-      auto tf32Product = [&](std::vector<double> &host, bool tf32Core,
-                             int rounding) {
-        CK(cudaMemcpy(dR, C0.data(), C0.size() * 8, cudaMemcpyHostToDevice));
-        sgemmReference(dR, dA, dB, c.M, c.M, c.M, c.alpha, c.beta, tf32Core,
-                       rounding);
-        CK(cudaMemcpy(host.data(), dR, host.size() * 8,
-                      cudaMemcpyDeviceToHost));
-      };
-      tf32Product(rna, true, kTf32Nearest);
-      tf32Product(raw, true, kNoTf32);
-      tf32Product(rne, true, kTf32NearestEven);
-      tf32Product(cut, true, kTf32Truncate);
-      tf32Product(simt, false, kTf32Nearest);
-      auto equal = [](const std::vector<double> &x,
-                      const std::vector<double> &y) {
-        return !std::memcmp(x.data(), y.data(), x.size() * 8);
-      };
-      const bool exact3 = equal(ref, rna);
+      // raise rounds them.
+      CK(cudaMemcpy(dR, C0.data(), C0.size() * 8, cudaMemcpyHostToDevice));
+      sgemmReference(dR, dA, dB, c.M, c.M, c.M, c.alpha, c.beta, true);
+      std::vector<double> tf32(C0.size());
+      CK(cudaMemcpy(tf32.data(), dR, tf32.size() * 8, cudaMemcpyDeviceToHost));
+      const bool exact3 = !std::memcmp(ref.data(), tf32.data(), ref.size() * 8);
       printf("sgemm %s mode=3 %s\n", c.name, exact3 ? "BITEXACT" : "MISMATCH");
       failed |= !exact3;
-      const bool away = equal(raw, rna), even = equal(raw, rne);
-      printf("cublas %s FAST_TF32 on FP32 operands: %s\n", c.name,
-             away && even      ? "rounds to nearest (no tie decided)"
-             : away            ? "rounds to nearest, ties away"
-             : even            ? "rounds to nearest, ties to even"
-             : equal(raw, cut) ? "truncates"
-                               : "neither");
-      printf("cublas %s FAST_TF32 vs FP32 product of the same TF32 operands: "
-             "%s\n",
-             c.name, equal(rna, simt) ? "SAME" : "DIFFERENT");
     }
     CK(cudaFree(dA));
     CK(cudaFree(dB));
@@ -679,13 +646,9 @@ int main(int argc, char **argv) {
 // SGEMM-NEXT: sgemm square128 mode=4 BITEXACT
 // SGEMM-NEXT: sgemm square128 mode=4 vs mode=3 DIFFERENT
 // SGEMM-NEXT: sgemm square128 mode=3 BITEXACT
-// SGEMM-NEXT: cublas square128 FAST_TF32 on FP32 operands: {{.*}}
-// SGEMM-NEXT: cublas square128 FAST_TF32 vs FP32 product of the same TF32 operands: {{SAME|DIFFERENT}}
 // SGEMM-NEXT: sgemm square1100 mode=4 BITEXACT
 // SGEMM-NEXT: sgemm square1100 mode=4 vs mode=3 DIFFERENT
 // SGEMM-NEXT: sgemm square1100 mode=3 BITEXACT
-// SGEMM-NEXT: cublas square1100 FAST_TF32 on FP32 operands: {{.*}}
-// SGEMM-NEXT: cublas square1100 FAST_TF32 vs FP32 product of the same TF32 operands: {{SAME|DIFFERENT}}
 
 // DIRECT-COUNT-12: direct {{.*}} ok
 // DIRECT-NEXT: PASS
