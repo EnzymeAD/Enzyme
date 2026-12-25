@@ -143,6 +143,7 @@ declare double @__poseidon_fp_optimize(...)
 attributes #0 = { "target-cpu"="x86-64" }
 
 ;--- prof/prod.fpprofile
+Entries = 100
 CanonicalHash = 0ef8adfab95bcec0
 0
 	MinRes = 1.0
@@ -169,6 +170,7 @@ CanonicalHash = 0ef8adfab95bcec0
 	Operand[0] = [1.0, 10.0, 1.0]
 	Operand[1] = [2.0, 4.0, 2.0]
 ;--- prof/cancel.fpprofile
+Entries = 100
 CanonicalHash = f623d3d085ae29d4
 0
 	MinRes = -1.0
@@ -195,6 +197,7 @@ CanonicalHash = f623d3d085ae29d4
 	Operand[0] = [-1.0, 1.0, 0.5]
 	Operand[1] = [1.0, 2.0, 1.0]
 ;--- prof/fmac.fpprofile
+Entries = 100
 CanonicalHash = 86401332d20b7024
 0
 	MinRes = -1.0
@@ -222,6 +225,7 @@ CanonicalHash = 86401332d20b7024
 	Operand[0] = [-1.0, 1.0, 0.5]
 	Operand[1] = [1.0, 1.0, 1.0]
 ;--- prof/fmaown.fpprofile
+Entries = 100
 CanonicalHash = b9e1d7ee7bc35f53
 0
 	MinRes = -1.0
@@ -249,6 +253,7 @@ CanonicalHash = b9e1d7ee7bc35f53
 	Operand[1] = [-1.0e3, 1.0e3, 1.0e-3]
 	Operand[2] = [-1.0, 1.0, 1.0e-3]
 ;--- prof/zread.fpprofile
+Entries = 100
 CanonicalHash = 518bca21835d49ff
 0
 	MinRes = 1.0
@@ -288,6 +293,7 @@ CanonicalHash = 518bca21835d49ff
 	Operand[1] = [1.0, 2.0, 1.0]
 	Operand[2] = [0.0, 0.0, 0.0]
 ;--- prof/fprod.fpprofile
+Entries = 100
 CanonicalHash = 13533c333887fe04
 0
 	MinRes = 1.0

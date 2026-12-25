@@ -174,6 +174,7 @@ CanonicalHash = 3aff46d9c586c006
 	Operand[0] = [1.0, 1.0, 1.0]
 	Operand[1] = [1.0, 1.0, 1.0]
 ;--- prof/producer.fpprofile
+Entries = 1
 CanonicalHash = d7aead26fe61f4a3
 0
 	MinRes = 1.0
@@ -224,6 +225,7 @@ CanonicalHash = d7aead26fe61f4a3
 	Operand[0] = [1.0, 1.0, 1.0]
 	Operand[1] = [1.0, 1.0, 1.0]
 ;--- prof/arm.fpprofile
+Entries = 1
 CanonicalHash = 9d39752959896b24
 0
 	MinRes = 1.0
@@ -263,6 +265,7 @@ CanonicalHash = 9d39752959896b24
 	Operand[0] = [1.0, 1.0, 1.0]
 	Operand[1] = [1.0, 1.0, 1.0]
 ;--- prof/dead.fpprofile
+Entries = 1
 CanonicalHash = 820149d0d59e92b3
 0
 	MinRes = 1.0

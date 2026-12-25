@@ -171,6 +171,7 @@
 ; ENDS: fmul double %x, 3.000000e+00
 
 ;--- prof/ending.fpprofile
+Entries = 64
 CanonicalHash = 8ef7a656db4b1066
 0
 	MinRes = 1.0

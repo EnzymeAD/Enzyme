@@ -14,6 +14,7 @@
 ; CHECK: fmul float
 
 ;--- prof/k.fpprofile
+Entries = 1024
 CanonicalHash = e9dc940359f50bb2
 0
 	MinRes = 1.0

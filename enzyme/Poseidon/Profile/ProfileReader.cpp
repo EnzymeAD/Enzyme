@@ -533,6 +533,13 @@ Error ProfileParser::parse(ProfileMap &Records, SiteProfileHeader &Header) {
   if (RecordCount && *RecordCount != Records.size())
     return refusal("the profile holds " + Twine(Records.size()) + " of the " +
                    Twine(*RecordCount) + " records it was written with");
+  if (Header.executed && !Header.entries &&
+      !(Header.launchCount && Header.maxBlockDim[0]))
+    return refusal(Twine("the profile does not say how often its site was "
+                         "entered: it has neither ") +
+                   kProfileKeyEntries + ", of a host site, nor " +
+                   kProfileKeyLaunchCount + " and " + kProfileKeyMaxBlockDims +
+                   ", of a device site");
   for (auto &[Record, R] : Traffic) {
     auto It = TrafficArrays.find(Record);
     if (It != TrafficArrays.end())

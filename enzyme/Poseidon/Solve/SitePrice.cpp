@@ -42,7 +42,6 @@ namespace poseidon {
 
 BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
   BlockRuns Runs;
-  double Most = 0.0;
   for (BasicBlock &BB : F)
     for (Instruction &I : BB)
       if (std::optional<size_t> Slot = slotOf(&I)) {
@@ -50,7 +49,6 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
         double &Count = Runs[&BB];
         if (auto It = P.map.find(*Slot); It != P.map.end())
           Count = std::max(Count, (double)It->second.exec);
-        Most = std::max(Most, Count);
       }
 
   DominatorTree DT(F);
@@ -93,12 +91,9 @@ BlockRuns blockRuns(Function &F, const SiteProfileData &P) {
         Count = Runs.lookup(Outer->getBlock());
       } else {
         const SiteProfileHeader &H = P.header;
-        Count = (double)H.launchCount * H.maxBlockDim[0] * H.maxBlockDim[1] *
-                H.maxBlockDim[2];
-        if (H.entries)
-          Count = (double)H.entries;
-        if (Count == 0.0)
-          Count = Most;
+        Count = H.entries ? (double)H.entries
+                          : (double)H.launchCount * H.maxBlockDim[0] *
+                                H.maxBlockDim[1] * H.maxBlockDim[2];
       }
     }
     Runs[BB] = bounded(BB, Count);
