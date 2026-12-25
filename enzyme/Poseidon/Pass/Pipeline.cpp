@@ -639,6 +639,8 @@ public:
     }
     return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
+
+  static bool isRequired() { return true; }
 };
 
 AnalysisKey HostStubNewPM::Key;
