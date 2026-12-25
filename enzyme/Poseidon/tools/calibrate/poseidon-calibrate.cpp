@@ -598,10 +598,10 @@ static std::optional<std::string> measureHost(const Device &D) {
   std::string Iterations = utostr(CpuIterations);
   SmallVector<StringRef, 12> Argv = {Py,     Script,     "--cpu",
                                      D.Arch, "--device", D.Model};
-  if (!D.Features.empty()) {
-    Argv.push_back("--features");
-    Argv.push_back(D.Features);
-  }
+  // One argument, as a list of features may start with a dash.
+  std::string Features = "--features=" + D.Features;
+  if (!D.Features.empty())
+    Argv.push_back(Features);
   if (CpuIterations.getNumOccurrences()) {
     Argv.push_back("--iterations");
     Argv.push_back(Iterations);
