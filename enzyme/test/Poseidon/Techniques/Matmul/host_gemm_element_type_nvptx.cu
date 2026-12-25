@@ -2,8 +2,8 @@
 // From LLVM 22 an sm_120 compile needs the PTX version of a CUDA installation.
 // RUN: rm -rf %t && mkdir -p %t/prof
 // RUN: cp %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~f33fa5d595998a55.fpprofile
-// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = a225a267b58a203f/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPfS0_S0_iEUliE_EviT_~a3cb65c01991466d.fpprofile
-// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = ec8a91ad004ef65f/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_PfiEUliE_EviT_~ed62f5c54f9e31d4.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 1c72c85792cab98d/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPfS0_S0_iEUliE_EviT_~a3cb65c01991466d.fpprofile
+// RUN: sed 's/^CanonicalHash = .*/CanonicalHash = f616de0d8d6be423/' %S/../../Inputs/host_gemm_hip/_ZL11HipKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EviT_~7202e5615af3fda3.fpprofile > %t/prof/_ZL10CuKernel2DIZ6reduceiiiiPdS0_PfiEUliE_EviT_~ed62f5c54f9e31d4.fpprofile
 // DEFINE: %{cc} = %clang -x cuda --cuda-device-only --cuda-gpu-arch=sm_120 -nocudainc -nocudalib -O2 -S -emit-llvm %loadClangEnzyme -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-print -mllvm -poseidon-enable-algebraic=0 -mllvm -poseidon-enable-precision=0 -mllvm -poseidon-enable-matmul %s -o /dev/null
 // RUN: %{cc} -mllvm -poseidon-cache=%t/double 2>&1 | FileCheck --check-prefix=DOUBLE %s
 // RUN: %{cc} -mllvm -poseidon-cache=%t/float -DREAL=float 2>&1 | FileCheck --check-prefix=FLOAT --implicit-check-not='wrote descriptor' %s

@@ -95,7 +95,7 @@ attributes #4 = { mustprogress nocallback nofree nosync nounwind speculatable wi
 ; NOFILTER: [poseidon] Optimizing preprocess_cold_kernel_poseidon_body with relative error tolerance: 0.000000e+00{{$}}
 
 ; The share is read from a profile of the canonical form compiled.
-; STALE: {{^}}error: <unknown>:0:0: in function preprocess_cold_kernel_poseidon_body void (ptr, ptr, ptr): Poseidon: the profile of preprocess_cold_kernel_poseidon_body was recorded against a different canonical form (profile CanonicalHash 0123456789abcdef, this compile fea337c617ef94c9); re-run profile generation{{$}}
+; STALE: {{^}}error: <unknown>:0:0: in function preprocess_cold_kernel_poseidon_body void (ptr, ptr, ptr): Poseidon: the profile of preprocess_cold_kernel_poseidon_body was recorded against a different canonical form (profile CanonicalHash 0123456789abcdef, this compile a51e975574a6c043); re-run profile generation{{$}}
 
 ; A -poseidon-kernels value that is no regular expression is an error, under
 ; opt and clang, without clang's crash reporting.

@@ -3,7 +3,7 @@
 import sys
 
 LENGTH = 102
-CANONICAL_HASH = "c38c6fa90a84343a"
+CANONICAL_HASH = "ee756ca57510e6f6"
 
 module_path, profile_path = sys.argv[1:]
 with open(module_path, "w") as module:

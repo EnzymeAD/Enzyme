@@ -4,14 +4,14 @@
 ; DEFINE:   -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-print -S
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: cp %t/two_ops %t/prof/offset.fpprofile
-; RUN: cp %t/two_ops %t/prof/both_body.fpprofile
-; RUN: cp %t/two_ops %t/prof/part_body.fpprofile
-; RUN: cp %t/two_ops %t/prof/backwards.fpprofile
-; RUN: cp %t/two_ops %t/prof/packed.fpprofile
-; RUN: cp %t/two_ops %t/prof/ordered.fpprofile
-; RUN: cp %t/two_ops %t/prof/compared.fpprofile
-; RUN: cp %t/two_ops %t/prof/twice_body.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 0eba23351b421d14/' %t/two_ops > %t/prof/offset.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 7d943ea27b7f923c/' %t/two_ops > %t/prof/both_body.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 7d7e020d24f06c4e/' %t/two_ops > %t/prof/part_body.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 7d943ea27b7f923c/' %t/two_ops > %t/prof/backwards.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 7d943ea27b7f923c/' %t/two_ops > %t/prof/packed.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 359e9a7a51ba2b9e/' %t/two_ops > %t/prof/ordered.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 7d943ea27b7f923c/' %t/two_ops > %t/prof/compared.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = d2bdb325e01401b6/' %t/two_ops > %t/prof/twice_body.fpprofile
 ; RUN: %{opt} -poseidon-precision-tier-step=100 -poseidon-cache=%t/f32 -poseidon-pin=tiles:P0_0,tiles:P1_0,offset:P0_0,both_body:P0_0,part_body:P0_0,backwards:P0_0,packed:P0_0,ordered:P0_0,compared:P0_0,twice_body:P0_0 -o %t/f32.ll 2> %t/f32.log
 ; RUN: FileCheck --check-prefix=F32 %s < %t/f32.ll
 ; RUN: %{opt} -poseidon-precision-tier-step=100 -poseidon-cache=%t/ds -poseidon-pin=tiles:P0_2,tiles:P1_2,compared:P0_2 -o %t/ds.ll 2> %t/ds.log
@@ -118,7 +118,7 @@
 MaxBlockDims = 4 1 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = 11aa4803b2361bcd
+CanonicalHash = 223e01e7103daf9c
 0
 	MinRes = 2.0
 	MaxRes = 5.0
@@ -166,7 +166,7 @@ CanonicalHash = 11aa4803b2361bcd
 MaxBlockDims = 4 1 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = 3dbda39071c979e6
+CanonicalHash = 0eba23351b421d14
 0
 	MinRes = 2.0
 	MaxRes = 7.0

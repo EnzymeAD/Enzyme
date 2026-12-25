@@ -3,7 +3,7 @@ MaxGridDims = 1 1 1
 LaunchCount = 2
 SiteId = 0
 ReductionTrip = 0 16
-CanonicalHash = fea337c617ef94c9
+CanonicalHash = f679de5508e5da07
 0
 	MinRes = 5.00000000000000031e-10
 	MaxRes = 1.29820910000000026e-08

@@ -17,7 +17,7 @@
 ; RUN: sed 's/1.000000e-20/2.000000e-20/' %t/tester.ll > %t/const.ll
 ; RUN: sed 's/@scale_a(double %y)/@scale_b(double %y)/' %t/tester.ll > %t/callee.ll
 ; RUN: mkdir %t/scaled
-; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = f8950abba09a5c95/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/scaled/tester.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = d6303adf59dc7e90/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/scaled/tester.fpprofile
 
 ; The DP table cache of the site below (noscale.ll: without the call of
 ; scale_a). An entry is filed under the key of everything it is solved from:
@@ -73,7 +73,7 @@
 ; Changing one input of the table (profile byte, cost-model row, solve flag,
 ; constant, callee) solves into an entry of its own; no change reads it back.
 ; RUN: mkdir %t/parts %t/parts/p %t/parts/q
-; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = f8950abba09a5c95/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/parts/q/tester.fpprofile
+; RUN: sed 's/^CanonicalHash = .*/CanonicalHash = 1a575438dc8fcf5e/' %S/../Inputs/pow_term/profiles/tester.fpprofile > %t/parts/q/tester.fpprofile
 ; RUN: sed '0,/Exec = 64/s//Exec = 65/' %t/scaled/tester.fpprofile > %t/parts/p/tester.fpprofile
 ; RUN: sed 's/^fadd,float,1$/fadd,float,2/' %cost_models/cm_cpu_native.csv > %t/parts/cm.csv
 ; RUN: not cmp -s %t/scaled/tester.fpprofile %t/parts/p/tester.fpprofile

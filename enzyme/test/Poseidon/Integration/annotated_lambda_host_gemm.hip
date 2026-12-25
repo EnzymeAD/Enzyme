@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
 // PROF: MaxBlockDims = 1 64 1
 // PROF-NEXT: MaxGridDims = 192 1 1
 // PROF-NEXT: LaunchCount = 192
-// PROF: CanonicalHash = ec8a91ad004ef65f
+// PROF: CanonicalHash = 7ff4b19bd801bb53
 // PROF: SumGrad = -5.372476751{{[0-9]+}}e+02
 // PROF: Exec = 2359296
 // PROF: SumGrad = -5.372476751{{[0-9]+}}e+02

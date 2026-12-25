@@ -9,7 +9,7 @@
 // RUN: %if cuda-toolkit %{ %{compile} -mllvm -poseidon-profile-use=%t/cols -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/c -mllvm -poseidon-cost-model=%t/cm.csv 2>&1 | FileCheck --check-prefix=COLS --implicit-check-not='the native DGEMM runs at' %s %}
 // RUN: %if cuda-toolkit %{ cp %t/cm.csv %t/mk.csv && echo 'library_ozaki_rect_rel,dgemm_m24k192,0.25' >> %t/mk.csv && echo 'library_direct_rect_rel,f16_f32_m24k192,0.5' >> %t/mk.csv %}
 // RUN: %if cuda-toolkit %{ %{compile} -mllvm -poseidon-profile-use=%t/cols -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/cmk -mllvm -poseidon-cost-model=%t/mk.csv 2>&1 | FileCheck --check-prefix=MK --implicit-check-not='native-dgemm library call' %s %}
-// RUN: %if cuda-toolkit %{ sed "s/^CanonicalHash = .*/CanonicalHash = 35f30366bcfd6f97/" %{prof} > %t/guard/%{kernel} %}
+// RUN: %if cuda-toolkit %{ sed "s/^CanonicalHash = .*/CanonicalHash = a50e224382c8e679/" %{prof} > %t/guard/%{kernel} %}
 // RUN: %if cuda-toolkit %{ %{compile} -DGUARD -mllvm -poseidon-profile-use=%t/guard -mllvm -poseidon-cache=%t/cguard -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv 2>&1 | FileCheck --check-prefix=GUARD --implicit-check-not='wrote descriptor' --implicit-check-not='recognized GEMM' %s %}
 // RUN: %if cuda-toolkit %{ cp %{prof} %t/param/_ZL10CuKernel2DIZ6reduceiiiiPdS0_S0_iEUliE_EvsT_~2beb9b9ed00c38f0.fpprofile %}
 // RUN: %if cuda-toolkit %{ %{compile} -DNT=short -mllvm -poseidon-profile-use=%t/param -mllvm -poseidon-cache=%t/cparam -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv 2>&1 | FileCheck --check-prefix=PARAM --implicit-check-not='wrote descriptor' --implicit-check-not='library-call' %s %}
@@ -20,7 +20,7 @@
 // RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP -DARCH=gfx90a %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx942 %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx90a --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hip -Xclang -mllvm -Xclang -poseidon-cache=%t/c90a -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx90a-foreign -Xclang -mllvm -Xclang -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 %s -o %t/k90a.co 2>&1 | FileCheck --check-prefix=HIP-FOREIGN -DARCH=gfx90a %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ sed "s/^CanonicalHash = .*/CanonicalHash = 35f30366bcfd6f97/" %{prof} > %t/hipguard/%{hipkernel} %}
+// RUN: %if amdgpu-registered-target && rocm %{ sed "s/^CanonicalHash = .*/CanonicalHash = a50e224382c8e679/" %{prof} > %t/hipguard/%{hipkernel} %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hipguard -Xclang -mllvm -Xclang -poseidon-cache=%t/cguard -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -DGUARD %s -o %t/kguard.co 2>&1 | FileCheck --check-prefix=HIP-GUARD --implicit-check-not='recognized GEMM' %s %}
 
 // The reduce of Integration/annotated_lambda_host_gemm.hip, a product of
@@ -111,7 +111,7 @@ void reduce(int np, int ldq, int ne, DT nd, double *Q, double *Gp, double *y,
 // HIP: [poseidon] site void HipKernel2D<reduce(int, int, int, int, double*, double*, double*, int)::'lambda'(int)>(int, reduce(int, int, int, int, double*, double*, double*, int)::'lambda'(int)): accuracy target 1e-12
 // HIP-NEXT: [poseidon] Optimizing [[BODY:preprocess__ZL11HipKernel2D[^ ]+_poseidon_body]] with relative error tolerance: 1.000000e-12
 // HIP-NEXT: [poseidon] GPU mode active for [[BODY]]
-// HIP-NEXT: [poseidon] canonical form hash of [[BODY]] is ec8a91ad004ef65f
+// HIP-NEXT: [poseidon] canonical form hash of [[BODY]] is 7ff4b19bd801bb53
 // HIP-NEXT: [poseidon] profile header for [[BODY]]: MaxBlockDims=(1,64,1) LaunchCount=192
 // HIP-NEXT: [poseidon] [[BODY]]: 3 candidate reduction loop(s)
 // HIP-NEXT: [poseidon] [[BODY]]: recognized GEMM from 3 reduction loop(s)

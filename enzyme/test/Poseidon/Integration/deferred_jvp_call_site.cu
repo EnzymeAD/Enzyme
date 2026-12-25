@@ -152,7 +152,7 @@ int main() {
 // PROFILE-NEXT: MaxGridDims = 64 1 1
 // PROFILE-NEXT: LaunchCount = 64
 // PROFILE-NEXT: SiteId = {{[0-9]+}}
-// PROFILE-NEXT: CanonicalHash = 40a829f17ecbcd5a
+// PROFILE-NEXT: CanonicalHash = 200870c1edad8bad
 // PROFILE: Exec = 4096
 
 // SUMS: SUMS SAME

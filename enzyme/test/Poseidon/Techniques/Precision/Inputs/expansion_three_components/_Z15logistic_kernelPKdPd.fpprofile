@@ -2,7 +2,7 @@ MaxBlockDims = 64 1 1
 MaxGridDims = 4 1 1
 LaunchCount = 4
 SiteId = 0
-CanonicalHash = f568e29268d4ecbb
+CanonicalHash = 41b4471a04fb32df
 0
 	MinRes = 7.80000000000000027e-01
 	MaxRes = 3.11085937499999954e+00

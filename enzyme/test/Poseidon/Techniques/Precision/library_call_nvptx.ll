@@ -23,7 +23,7 @@
 MaxBlockDims = 16 1 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = d5ef3ddb2de6c775
+CanonicalHash = e2ec71936fba5e8c
 0
 	MinRes = 0.5
 	MaxRes = 8.0
@@ -49,7 +49,7 @@ CanonicalHash = d5ef3ddb2de6c775
 MaxBlockDims = 16 1 1
 MaxGridDims = 1 1 1
 LaunchCount = 1
-CanonicalHash = 6730fbabfd85ff4f
+CanonicalHash = abcf69ce66ea2100
 0
 	MinRes = 0.4
 	MaxRes = 1.0
