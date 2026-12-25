@@ -8,7 +8,7 @@
 ; The table print and the explanation of a site with algebraic, precision and
 ; product units (the module of Inputs/no_early_prune/reprice.ll, solved exactly; the
 ; budget selects a precision change and a raise). Under a target the product
-; enters the DP with its domain error, 1.576106e-07, and a point's relative
+; enters the DP with its domain error, 5.631890e-08, and a point's relative
 ; error is the sum over its units. Both solves select the raise with the
 ; precision change P0. The pruned one keeps the raise without the rewrite of
 ; P0's subgraph, which is cheaper and more accurate but reprices P0. The
@@ -24,7 +24,7 @@
 ; TABLE: Applying solution for precision change All FP64(0%) + FP32(100%) (#0)
 ; TABLE-NEXT: Applying solution for matmul[0] -> tcec n=3 wmma m16n16k16 f16/f32 (#2)
 
-; SUMMARY: 21 points; S0:54 S1:7 M0:3
+; SUMMARY: 22 points; S0:56 S1:9 M0:3
 ; SUMMARY-NEXT: -0.9537642045454545 P0_0,M0_0
 ; SUMMARY-NEXT: -0.94921875 P0_0,M0_1
 
@@ -41,6 +41,6 @@
 ; EXPLAIN-NEXT: },
 ; EXPLAIN-NEXT: "id": "A0_1",
 
-; TAU: [poseidon] preprocess_matmul_body: tau=1.000000e-06 {{.*}} selected cost=-9.492188e-01 accCost=4.438846e+09 rel=1.576295e-07{{$}}
-; TAU-PRUNE: [poseidon] pin: matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; TAU-EXACT: [poseidon] pin: matmul_body:P0=All FP64(0%) + FP32(100%),matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32{{$}}
+; TAU: [poseidon] preprocess_matmul_body: tau=1.000000e-06 {{.*}} selected cost=-9.446733e-01 accCost=1.586472e+09 rel=5.633788e-08{{$}}
+; TAU-PRUNE: [poseidon] pin: matmul_body:M0=tcec n=3 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
+; TAU-EXACT: [poseidon] pin: matmul_body:P0=All FP64(0%) + FP32(100%),matmul_body:M0=tcec n=3 wmma m16n16k16 f16/f32{{$}}

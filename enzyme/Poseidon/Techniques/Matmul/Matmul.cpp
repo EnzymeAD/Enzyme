@@ -440,10 +440,9 @@ static MatmulAccuracyQuery accuracyQuery(const RecognizedMatmul &m,
       q.model = MatmulAccuracyQuery::Model::TcecLibrary;
       return q;
     }
-    q.inputPrec = NumberFormat::FP32;
-    q.accPrec = NumberFormat::FP32;
-    q.exponentPrec = v.operand;
-    q.inputMantBits = splitCapturedBits(v);
+    q.inputPrec = v.operand;
+    q.accPrec = v.accumulator;
+    q.slices = sliceCount(v);
     return q;
   case Scheme::OzakiII:
     q.model = MatmulAccuracyQuery::Model::OzakiII;

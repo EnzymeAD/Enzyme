@@ -1,7 +1,7 @@
 // RUN: %poseidon_test_programs/poseidon-test-matmul-scheme | FileCheck %s
 
 // What a matrix-product scheme alone decides: each library call's descriptor
-// scheme and num_moduli fields, a split's modelled bits, and the labels.
+// scheme and num_moduli fields, and the labels.
 
 #include "Techniques/Matmul/Scheme.h"
 #include "runtime/gemm/SchemeConstants.h"
@@ -31,11 +31,6 @@ static void library(const SchemeVariant &v) {
          << descriptorModulusField(v) << "\n";
 }
 
-static void split(const SchemeVariant &v) {
-  outs() << "split " << schemeParameter(v) << " " << schemeFormats(v, '_')
-         << ": " << splitCapturedBits(v) << " bits\n";
-}
-
 int main() {
   for (unsigned nm : kOzakiIIModuliCounts)
     library(SchemeVariant::ozakiII(nm));
@@ -43,12 +38,6 @@ int main() {
   library(SchemeVariant::tcec(NumberFormat::FP16, NumberFormat::FP32, 2));
   for (NumberFormat k : {NumberFormat::FP16, NumberFormat::BF16, NumberFormat::TF32, NumberFormat::FP32})
     library(SchemeVariant::direct(k, NumberFormat::FP32));
-
-  for (unsigned n : {2u, 3u, 5u})
-    split(SchemeVariant::tcec(NumberFormat::FP16, NumberFormat::FP32, n));
-  split(SchemeVariant::tcec(NumberFormat::BF16, NumberFormat::FP32, 2));
-  for (unsigned n : {2u, 3u, 5u})
-    split(SchemeVariant::tcec(NumberFormat::TF32, NumberFormat::FP32, n));
   return 0;
 }
 
@@ -65,12 +54,3 @@ int main() {
 // CHECK-NEXT: library direct [] bf16/f32: descriptor Direct 2
 // CHECK-NEXT: library direct [] tf32/f32: descriptor Direct 3
 // CHECK-NEXT: library direct [] f32/f32: descriptor Direct 4
-
-// The library split is the in-kernel n=2 FP16 split: the same 22 bits.
-// CHECK-NEXT: split n=2 f16_f32: 22 bits
-// CHECK-NEXT: split n=3 f16_f32: 24 bits
-// CHECK-NEXT: split n=5 f16_f32: 24 bits
-// CHECK-NEXT: split n=2 bf16_f32: 16 bits
-// CHECK-NEXT: split n=2 tf32_f32: 22 bits
-// CHECK-NEXT: split n=3 tf32_f32: 24 bits
-// CHECK-NEXT: split n=5 tf32_f32: 24 bits

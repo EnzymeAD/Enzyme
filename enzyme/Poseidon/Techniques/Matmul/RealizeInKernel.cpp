@@ -806,7 +806,7 @@ static void emitMmaChain(const RaiseContext &C, IRBuilder<> &bodyB,
 
       if (C.split) {
         // For each (i, j) with i + j < N accumulate a[i]*b[j] into group
-        // c[i+j]; products with i + j >= N are below the captured resolution.
+        // c[i+j]; the accuracy model leaves the other products out too.
         // The dominant c[0] uses fresh acc + add rather than a chained mma:
         // the K-stream reduction stays outside the wmma's internal
         // K-reduction, and the order matters in the F32 sum.

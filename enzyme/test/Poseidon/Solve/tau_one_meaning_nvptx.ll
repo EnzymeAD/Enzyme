@@ -47,17 +47,17 @@
 ; SUM: [poseidon] pin: matmul_body:M0=wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
 ; SUM-EXPLAIN: site 8.692653e-05 product 8.692588e-05
 ; SHARE-NOT: M0=wmma
-; SHARE: [poseidon] preprocess_matmul_body: tau=2.909958e-04 {{.*}} rel=1.583396e-07{{$}}
+; SHARE: [poseidon] preprocess_matmul_body: tau=2.909958e-04 {{.*}} rel=9.751496e-08{{$}}
 ; SHARE: [poseidon] pin: matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; SHARE-EXPLAIN: site 1.583396e-07 product 1.576873e-07
+; SHARE-EXPLAIN: site 9.751496e-08 product 9.686266e-08
 
 ; With the squared sums SumSqGrad and SumSqSens (squares: those of SumAbsGrad
 ; and SumSens) a product's term is the square of its relative error and the
 ; site's error the root of the sum of the units' squares.
 ; SQUARES: [poseidon] domain error matmul in=f16 acc=f32 p95_relErr=1.080034e-04 (sumcost={{[0-9.e+-]+}})
-; SQUARES: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=8.950759e-30 selected cost=-1.047433e-01 accCost=3.569322e-10 rel=8.364921e-08{{$}}
+; SQUARES: [poseidon] preprocess_matmul_body: tau=1.000000e-04 S=5.101078e+04 A0=8.950759e-30 selected cost=-1.047433e-01 accCost=2.856921e-10 rel=7.483730e-08{{$}}
 ; SQUARES: [poseidon] pin: matmul_body:M0=tcec n=2 wmma m16n16k16 f16/f32,matmul_body:P0=All FP64(0%) + FP32(100%){{$}}
-; SQUARES-EXPLAIN: site 8.364921e-08 product 8.275679e-08 precision 1.218625e-08 root-sum-of-squares 8.364921e-08{{$}}
+; SQUARES-EXPLAIN: site 7.483730e-08 product 7.383845e-08 precision 1.218625e-08 root-sum-of-squares 7.483730e-08{{$}}
 
 source_filename = "tcec_matmul.cu"
 target datalayout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"

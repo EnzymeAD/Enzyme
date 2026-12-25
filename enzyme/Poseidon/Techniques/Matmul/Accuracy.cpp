@@ -41,6 +41,7 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -280,8 +281,8 @@ static std::string describe(const MatmulAccuracyQuery &q) {
   switch (q.model) {
   case MatmulAccuracyQuery::Model::Rounded: {
     std::string s = "matmul in=" + std::string(dtypeName(q.inputPrec));
-    if (q.inputMantBits)
-      s += "(" + std::to_string(q.inputMantBits) + "b)";
+    if (q.slices)
+      s += " n=" + std::to_string(q.slices);
     return s + floor + " acc=" + dtypeName(q.accPrec);
   }
   case MatmulAccuracyQuery::Model::TcecLibrary:
@@ -292,71 +293,74 @@ static std::string describe(const MatmulAccuracyQuery &q) {
   llvm_unreachable("unknown MatmulAccuracyQuery::Model");
 }
 
-// The parts of a query the sampled products read: the exponent format is
-// checked against the profile afterwards, and operands rounded to a bit count
-// never see the input format.
-static MatmulAccuracyQuery sampledPart(MatmulAccuracyQuery q) {
-  q.exponentPrec = NumberFormat::Invalid;
-  if (q.inputMantBits)
-    q.inputPrec = NumberFormat::Invalid;
-  return q;
-}
-
 static bool operator==(const MatmulAccuracyQuery &a,
                        const MatmulAccuracyQuery &b) {
   auto fields = [](const MatmulAccuracyQuery &q) {
-    return std::make_tuple(q.model, q.inputPrec, q.accPrec, q.exponentPrec,
-                           q.orderTileK, q.inputMantBits, q.moduli,
-                           q.operandMin);
+    return std::make_tuple(q.model, q.inputPrec, q.accPrec, q.orderTileK,
+                           q.slices, q.moduli, q.operandMin);
   };
   return fields(a) == fields(b);
 }
 
-// Round `x` to `bits` significand bits, keeping the F64 exponent range: an
-// emulation scheme's captured precision (16 bits for two BF16 limbs, 22 for two
-// FP16/TF32 limbs) is not a hardware NumberFormat, and rounding to the nearest
-// kind is wrong in both directions. The exponent range is charged separately
-// via `exponentPrec`.
-static double roundToMantBits(double x, unsigned bits) {
-  if (bits == 0 || bits >= 53 || !std::isfinite(x) || x == 0.0)
-    return x;
-  int e;
-  std::frexp(x, &e); // |x| in [2^(e-1), 2^e)
-  double scale = std::ldexp(1.0, (int)bits - e);
-  if (!std::isfinite(scale) || scale == 0.0)
-    return x; // subnormal/huge: below any tolerance this model expresses
-  return std::nearbyint(x * scale) / scale;
+// The operand `x` as the product reads it: rounded to the format once, or cut
+// into the slices of the in-kernel raise (emitSliceSplit), each divided by its
+// scale. What is below operandMin in the format is zero.
+static void roundOperand(double x, const MatmulAccuracyQuery &q,
+                         const Rounding &toInput,
+                         MutableArrayRef<double> slices) {
+  auto flush = [&](double r) {
+    return std::fabs(r) < q.operandMin ? std::copysign(0.0, r) : r;
+  };
+  if (!q.slices) {
+    slices[0] = flush(toInput(x));
+    return;
+  }
+  const float scale = 1u << sliceFormat(q.inputPrec).scaleExponent;
+  float residual = (float)x;
+  double unit = 1.0;
+  for (double &slice : slices) {
+    const float s = (float)toInput(residual);
+    slice = flush(s) * unit;
+    residual = (residual - s) * scale;
+    unit /= scale;
+  }
 }
 
-// A Rounded query's product: operands rounded once, those below operandMin read
-// as zero, then every multiply-accumulate rounded to the accumulator format. A
+// A Rounded query's product: operands rounded by roundOperand, then every
+// multiply-accumulate rounded to the accumulator format. Slice i of A meets the
+// slices j of B with i + j < q.slices, the ones the raise multiplies it by. A
 // nonzero orderTileK follows the raised loop's accumulation order, partial dots
 // per k-tile folded into the accumulator: a product in the source formats is
 // otherwise exact to this model, and would enter the budget-0 solution with
 // zero error.
 static void roundedProduct(const RecognizedMatmul &m,
-                           const MatmulAccuracyQuery &q, const double *A,
-                           const double *B, double *Ar, double *Br, double *C) {
-  const size_t mk = (size_t)m.M * m.K, kn = (size_t)m.K * m.N;
+                           const MatmulAccuracyQuery &q, ArrayRef<double> A,
+                           ArrayRef<double> B, MutableArrayRef<double> C) {
   const Rounding toInput(q.inputPrec), toAcc(q.accPrec);
-  auto narrow = [&](double x) {
-    double r =
-        q.inputMantBits ? roundToMantBits(x, q.inputMantBits) : toInput(x);
-    return std::fabs(r) < q.operandMin ? std::copysign(0.0, r) : r;
-  };
-  for (size_t i = 0; i < mk; ++i)
-    Ar[i] = narrow(A[i]);
-  for (size_t i = 0; i < kn; ++i)
-    Br[i] = narrow(B[i]);
+  const size_t S = std::max(q.slices, 1u);
+  // Entry i of an element of B is the sum of its slices j < S - i.
+  std::vector<double> Ar(A.size() * S), Br(B.size() * S);
+  for (size_t i = 0; i < A.size(); ++i)
+    roundOperand(A[i], q, toInput, {&Ar[i * S], S});
+  for (size_t i = 0; i < B.size(); ++i) {
+    double *slices = &Br[i * S];
+    roundOperand(B[i], q, toInput, {slices, S});
+    std::partial_sum(slices, slices + S, slices);
+    std::reverse(slices, slices + S);
+  }
   const unsigned tileK = q.orderTileK;
   for (unsigned mi = 0; mi < m.M; ++mi) {
-    const double *row = Ar + (size_t)mi * m.K;
+    const double *row = &Ar[(size_t)mi * m.K * S];
     for (unsigned ni = 0; ni < m.N; ++ni) {
-      const double *col = Br + ni;
+      const double *col = &Br[ni * S];
       double accC = 0.0;
       double tilePartial = 0.0;
       for (unsigned ki = 0; ki < m.K; ++ki) {
-        double prod = row[ki] * col[(size_t)ki * m.N];
+        const double *a = row + ki * S;
+        const double *b = col + (size_t)ki * m.N * S;
+        double prod = 0.0;
+        for (size_t i = 0; i < S; ++i)
+          prod += a[i] * b[i];
         if (tileK) {
           // Raised order: dot within the k-tile, then fold the tile partial
           // into the running accumulator (mirrors per-tile mma into acc).
@@ -384,7 +388,7 @@ struct SampledError {
   bool nonFinite = false;
 };
 
-// The products of distinct sampled parts on the same samples. Every query of
+// The products of distinct queries on the same samples. Every query of
 // one product draws the same operands, from the same seed and profile, so the
 // operands and the FP64 product are computed once per sample. A sample owns
 // its random stream, its operands and its slot of every result, so the
@@ -448,7 +452,7 @@ private:
     const size_t kn = (size_t)m.K * m.N;
     const size_t mn = (size_t)m.M * m.N;
     std::mt19937_64 rng = streams[s];
-    std::vector<double> A(mk), B(kn), gold(mn), cand(mn), Ar, Br;
+    std::vector<double> A(mk), B(kn), gold(mn), cand(mn);
     for (size_t i = 0; i < mk; ++i)
       A[i] = aCell.sample(rng);
     for (size_t i = 0; i < kn; ++i)
@@ -471,10 +475,7 @@ private:
       const MatmulAccuracyQuery &q = parts[j];
       switch (q.model) {
       case MatmulAccuracyQuery::Model::Rounded:
-        Ar.resize(mk);
-        Br.resize(kn);
-        roundedProduct(m, q, A.data(), B.data(), Ar.data(), Br.data(),
-                       cand.data());
+        roundedProduct(m, q, A, B, cand);
         break;
       case MatmulAccuracyQuery::Model::TcecLibrary:
         simulateTcecDgemm(A.data(), B.data(), m.M, m.N, m.K, q.operandMin,
@@ -554,9 +555,8 @@ Memo::Memo(const Options &O, const RecognizedMatmul &m,
     key.add("model", "rounded");
     key.add("input format", dtypeName(q.inputPrec));
     key.add("accumulator format", dtypeName(q.accPrec));
-    key.add("exponent format", dtypeName(q.exponentPrec));
     key.add("order tile K", std::to_string(q.orderTileK));
-    key.add("input mantissa bits", std::to_string(q.inputMantBits));
+    key.add("slices", std::to_string(q.slices));
     addOperandMin(key, q.operandMin);
     break;
   case MatmulAccuracyQuery::Model::TcecLibrary:
@@ -641,7 +641,7 @@ bool Memo::lookup(const Options &O, MatmulAccuracy &result) const {
   return false;
 }
 
-// A query's result from the error of its sampled part. Per sample, the error
+// A query's result from the error of its product. Per sample, the error
 // is the weighted error summed over the outputs in the profile's moment; the
 // accuracy cost is its mean over the samples where it is finite, and the
 // domain error (call-site budget) the kDefaultConfidence percentile of its
@@ -661,26 +661,23 @@ static MatmulAccuracy finish(const Options &O, const MatmulProfile &prof,
                  << " (sumcost=" << r.accuracyCost << ")\n";
   if (e.nonFinite)
     r.outOfRange = "a sampled product overflows its format";
-  // The operands reach `exponentPrec` (Invalid = inputPrec) unscaled: a
-  // scheme that scales them first has its own simulation.
+  // The operands reach the format unscaled: a scheme that scales them first has
+  // its own simulation.
   if (q.model == MatmulAccuracyQuery::Model::Rounded) {
-    NumberFormat expK = (q.exponentPrec == NumberFormat::Invalid)
-                            ? q.inputPrec
-                            : q.exponentPrec;
-    double minSub = minSubnormalOf(expK);
+    double minSub = minSubnormalOf(q.inputPrec);
     if (minSub > 0.0)
       for (const CellStat *c : {&prof.a, &prof.b}) {
         if (c->minMag <= 0.0)
           continue;
         if (c->minMag < minSub)
-          r.outOfRange = (Twine(dtypeName(expK)) +
+          r.outOfRange = (Twine(dtypeName(q.inputPrec)) +
                           " flushes the smallest profiled operand "
                           "magnitude, " +
                           shortDouble(c->minMag) + ", to zero")
                              .str();
         else if (c->minMag < q.operandMin)
           r.outOfRange =
-              ("this device's product keeps " + Twine(dtypeName(expK)) +
+              ("this device's product keeps " + Twine(dtypeName(q.inputPrec)) +
                " operands down to " + shortDouble(q.operandMin) +
                " and reads the smallest profiled operand "
                "magnitude, " +
@@ -724,11 +721,10 @@ Error evaluateMatmulAccuracy(Session &S, const RecognizedMatmul &m,
   SmallVector<MatmulAccuracyQuery> parts;
   SmallVector<size_t> partOf;
   for (size_t i : computed) {
-    MatmulAccuracyQuery part = sampledPart(queries[i]);
-    auto it = llvm::find(parts, part);
+    auto it = llvm::find(parts, queries[i]);
     partOf.push_back(it - parts.begin());
     if (it == parts.end())
-      parts.push_back(part);
+      parts.push_back(queries[i]);
   }
   const SampledProducts products(O, m, prof, sampleLogBits, numSamples, parts);
   // One warning tells of a cache that cannot be written.

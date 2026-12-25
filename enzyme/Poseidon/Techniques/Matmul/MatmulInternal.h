@@ -196,11 +196,11 @@ void materializeInKernel(const RecognizedMatmul &m, const MatmulCandidate &opt);
 struct MatmulAccuracyQuery {
   /// How the candidate's arithmetic is simulated.
   enum class Model {
-    /// Operands rounded to inputPrec, or to inputMantBits significand bits when
-    /// that is nonzero, every multiply-accumulate rounded to accPrec, k-tiles
-    /// of orderTileK folded into the accumulator when that is nonzero; the
-    /// operands' smallest magnitude has to lie in the range of exponentPrec
-    /// (Invalid = inputPrec) and at or above operandMin.
+    /// Operands rounded to inputPrec, or to the sum of `slices` slices of it
+    /// when that is nonzero, every multiply-accumulate rounded to accPrec,
+    /// k-tiles of orderTileK folded into the accumulator when that is nonzero;
+    /// the operands' smallest magnitude has to lie in the range of inputPrec
+    /// and at or above operandMin.
     Rounded,
     /// __poseidon_tcec_dgemm in compute mode kTcecFp16Tcec, on cuMpSGEMM.
     TcecLibrary,
@@ -209,19 +209,15 @@ struct MatmulAccuracyQuery {
   };
   /// The simulation the query runs.
   Model model = Model::Rounded;
-  /// The format operands are rounded to (Rounded).
+  /// The format operands, or their slices, are rounded to (Rounded).
   NumberFormat inputPrec = NumberFormat::Invalid;
   /// The format each multiply-accumulate is rounded to (Rounded).
   NumberFormat accPrec = NumberFormat::Invalid;
-  /// The format whose range the operands' smallest magnitude must lie in;
-  /// Invalid means inputPrec.
-  NumberFormat exponentPrec = NumberFormat::Invalid;
   /// The K extent in elements of the tiles folded into the accumulator one at a
   /// time; 0 accumulates element by element.
   unsigned orderTileK = 0;
-  /// The significand bits operands are rounded to in place of inputPrec; 0 for
-  /// none.
-  unsigned inputMantBits = 0;
+  /// The slices the in-kernel raise splits an operand into; 0 rounds it once.
+  unsigned slices = 0;
   /// The modulus count of an OzakiII query.
   unsigned moduli = 0;
   /// Rounded and TcecLibrary: the smallest magnitude of an operand in its

@@ -23,7 +23,6 @@
 
 #include "llvm/Support/ErrorHandling.h"
 
-#include <algorithm>
 #include <cassert>
 #include <string>
 
@@ -101,24 +100,20 @@ inline unsigned modulusCount(const SchemeVariant &v) {
 
 /// A format a split scheme slices an operand into. Each slice is the residual
 /// left by the slices before it, multiplied by 2^scaleExponent and rounded to
-/// nearest in the format, so it keeps `significandBits` bits of that residual;
-/// the reconstruction divides the scale back out exactly. The scale therefore
-/// sets no precision: it only keeps a residual, at most 2^-significandBits of
-/// what it is cut from, inside the format's exponent range, which BF16 shares
-/// with F32.
+/// nearest in the format; the reconstruction divides the scale back out
+/// exactly. The scale sets no precision: it only keeps a residual inside the
+/// format's exponent range, which BF16 shares with F32.
 struct SliceFormat {
   /// The slice format.
   NumberFormat kind;
-  /// The bits of its residual one slice keeps.
-  unsigned significandBits;
   /// The power of two each residual is multiplied by before it is rounded.
   int scaleExponent;
 };
 /// The formats a split scheme slices into.
 inline constexpr SliceFormat kSliceFormats[] = {
-    {NumberFormat::FP16, 11, 11},
-    {NumberFormat::BF16, 8, 7},
-    {NumberFormat::TF32, 11, 11},
+    {NumberFormat::FP16, 11},
+    {NumberFormat::BF16, 7},
+    {NumberFormat::TF32, 11},
 };
 
 /// The slice format of `k`, which must be one of kSliceFormats.
@@ -127,13 +122,6 @@ inline const SliceFormat &sliceFormat(NumberFormat k) {
     if (f.kind == k)
       return f;
   llvm_unreachable("a split scheme slices only into a slice format");
-}
-
-/// Captured significand bits of the N-slice split: N times the bits of one
-/// slice. The fill narrows F64 to F32 and the accumulator is F32, so the family
-/// is capped at 24 bits.
-inline unsigned splitCapturedBits(const SchemeVariant &v) {
-  return std::min(sliceFormat(v.operand).significandBits * sliceCount(v), 24u);
 }
 
 // __poseidon_tcec_dgemm (runtime/gemm/Tcec.cu) runs on cuMpSGEMM and exists

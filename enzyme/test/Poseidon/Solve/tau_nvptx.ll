@@ -83,7 +83,7 @@
 ; RUN: %{mm} %{mmcm} -poseidon-cache=%t/c -poseidon-tau=1e-18 2>&1 | FileCheck --check-prefix=NATIVE %s
 ; RUN: %{mm} %{mmcm} -poseidon-cache=%t/k -poseidon-matmul-library-calls=false -poseidon-tau=1e-3 2>&1 | FileCheck --check-prefix=WMMA %s
 ; RUN: %{mm} %{mmcm} -poseidon-cache=%t/k -poseidon-matmul-library-calls=false -poseidon-tau=1e-6 2>&1 | FileCheck --check-prefix=TCEC2 %s
-; RUN: %{mm} %{mmcm} -poseidon-cache=%t/k -poseidon-matmul-library-calls=false -poseidon-tau=1e-7 2>&1 | FileCheck --check-prefix=TCEC3 %s
+; RUN: %{mm} %{mmcm} -poseidon-cache=%t/k -poseidon-matmul-library-calls=false -poseidon-tau=7e-8 2>&1 | FileCheck --check-prefix=TCEC3 %s
 ; RUN: %{mm} %{mmcm} -poseidon-cache=%t/k -poseidon-matmul-library-calls=false -poseidon-tau=1e-8 2>&1 | FileCheck --check-prefix=WRITTEN %s
 ; RUN: sed 's/^library_direct_rel,tf32_f32,.*/library_direct_rel,tf32_f32,0.00784375/' %cost_models/cm_sm_120_synthetic_library.csv > %t/tie.csv
 ; RUN: sed 's/^library_direct_rel,tf32_f32,.*/library_direct_rel,tf32_f32,0.0078671875/' %cost_models/cm_sm_120_synthetic_library.csv > %t/apart.csv

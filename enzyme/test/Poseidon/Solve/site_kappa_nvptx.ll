@@ -36,8 +36,8 @@
 ; KAPPA: [poseidon] preprocess_matmul_body: measured condition number 1.000000e+03 (ok), profiled sensitivity 4.903078e+04, error scale 2.039535e-02
 ; KAPPA-NEXT: [poseidon] matmul[0] candidates (initial cost=5.120000e+02, executions=8192, globalM=16, globalN=16, globalK=16, K=16, gridCTAs=1):
 ; KAPPA-NEXT: wmma m16n16k16 f16/f32: dcost=-3.932160e+06 dacc=3.332236e+01
-; KAPPA-NEXT: tcec n=2 wmma m16n16k16 f16/f32: dcost=-3.866624e+06 dacc=2.978463e-02
-; KAPPA-NEXT: tcec n=3 wmma m16n16k16 f16/f32: dcost=-3.801088e+06 dacc=2.540700e-02
+; KAPPA-NEXT: tcec n=2 wmma m16n16k16 f16/f32: dcost=-3.866624e+06 dacc=2.688718e-02
+; KAPPA-NEXT: tcec n=3 wmma m16n16k16 f16/f32: dcost=-3.801088e+06 dacc=2.540756e-02
 
 ; Without the Kappa lines every accuracy cost is unscaled; computation costs
 ; are the same.
@@ -50,8 +50,8 @@
 ; PLAIN: {{^}}8.072609e-12 -3.333120e+05 All FP64(0%) + Expansion2(100%){{$}}
 ; PLAIN: [poseidon] matmul[0] candidates (initial cost=5.120000e+02, executions=8192, globalM=16, globalN=16, globalK=16, K=16, gridCTAs=1):
 ; PLAIN-NEXT: wmma m16n16k16 f16/f32: dcost=-3.932160e+06 dacc=1.633821e+03
-; PLAIN-NEXT: tcec n=2 wmma m16n16k16 f16/f32: dcost=-3.866624e+06 dacc=1.460363e+00
-; PLAIN-NEXT: tcec n=3 wmma m16n16k16 f16/f32: dcost=-3.801088e+06 dacc=1.245725e+00
+; PLAIN-NEXT: tcec n=2 wmma m16n16k16 f16/f32: dcost=-3.866624e+06 dacc=1.318299e+00
+; PLAIN-NEXT: tcec n=3 wmma m16n16k16 f16/f32: dcost=-3.801088e+06 dacc=1.245753e+00
 
 ; A condition number below the runs' noise is ignored, with a warning.
 ; NOISE: warning: {{.*}}the profiling runs did not resolve the condition number of preprocess_fms_body against the declared metric from their noise (Kappa = 0, below-noise), so the site is solved against its own target; measure it with larger perturbation steps in POSEIDON_KAPPA_LADDER{{$}}

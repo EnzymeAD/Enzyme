@@ -46,11 +46,11 @@
 ; ABSENT-NOT: _operand_min,
 
 ; KEEP:       [poseidon] domain error matmul in=f16 acc=f32 p95_relErr=[[F16:3.137966e-04]] (sumcost=9.867296e+00)
-; KEEP-NEXT:  [poseidon] domain error matmul in=f32(22b) acc=f32 p95_relErr=[[N2:1.572576e-07]] (sumcost=5.093297e-03)
-; KEEP-NEXT:  [poseidon] domain error matmul in=f32(24b) acc=f32 p95_relErr=[[N3:5.874975e-08]] (sumcost=1.896120e-03)
+; KEEP-NEXT:  [poseidon] domain error matmul in=f16 n=2 acc=f32 p95_relErr=[[N2:9.616654e-08]] (sumcost=3.061001e-03)
+; KEEP-NEXT:  [poseidon] domain error matmul in=f16 n=3 acc=f32 p95_relErr=[[N3:5.874960e-08]] (sumcost=1.896138e-03)
 ; FLUSH:      [poseidon] domain error matmul in=f16 min=6.103516e-05 acc=f32 p95_relErr=4.745738e-04 (sumcost=1.436528e+01)
-; FLUSH-NEXT: [poseidon] domain error matmul in=f32(22b) min=6.103516e-05 acc=f32 p95_relErr=2.466484e-04 (sumcost=5.285686e+00)
-; FLUSH-NEXT: [poseidon] domain error matmul in=f32(24b) min=6.103516e-05 acc=f32 p95_relErr=2.465581e-04 (sumcost=5.284999e+00)
+; FLUSH-NEXT: [poseidon] domain error matmul in=f16 n=2 min=6.103516e-05 acc=f32 p95_relErr=2.465607e-04 (sumcost=5.284549e+00)
+; FLUSH-NEXT: [poseidon] domain error matmul in=f16 n=3 min=6.103516e-05 acc=f32 p95_relErr=2.465514e-04 (sumcost=5.284237e+00)
 ; KEEP:       [poseidon] domain error matmul in=bf16 acc=f32 p95_relErr=[[BF16:2.340575e-03]] (sumcost=7.878135e+01)
 ; KEEP-NEXT:  [poseidon] domain error matmul in=tf32 acc=f32 p95_relErr=[[TF32:3.137466e-04]] (sumcost=9.864277e+00)
 ; FLUSH:      [poseidon] domain error matmul in=bf16 min=1.175494e-38 acc=f32 p95_relErr=[[BF16:2.340575e-03]] (sumcost=7.878135e+01)
