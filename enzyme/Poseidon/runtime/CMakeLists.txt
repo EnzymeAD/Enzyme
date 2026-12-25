@@ -193,7 +193,7 @@ if(POSEIDON_HAS_CUDA)
       poseidon_gemm_cuda
       PRIVATE ${POSEIDON_CUMPSGEMM_ROOT}/build/libcumpsgemm.so)
   endif()
-  install(TARGETS poseidon_gemm_cuda LIBRARY DESTINATION lib)
+  install(TARGETS poseidon_gemm_cuda LIBRARY DESTINATION lib COMPONENT shlib)
 endif()
 if(POSEIDON_HAS_HIP)
   # Compiled in the Poseidon build directory, from which clang derives the CUID
@@ -230,5 +230,5 @@ if(POSEIDON_HAS_HIP)
     PRIVATE
       ${POSEIDON_ROCM_PATH}/lib/libhipblas.so
       ${POSEIDON_ROCM_PATH}/lib/libamdhip64.so)
-  install(TARGETS poseidon_gemm_hip LIBRARY DESTINATION lib)
+  install(TARGETS poseidon_gemm_hip LIBRARY DESTINATION lib COMPONENT shlib)
 endif()

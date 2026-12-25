@@ -30,6 +30,8 @@
 // RUN: env POSEIDON_ECHO=1 %t/inst/bin/poseidon-clang++ -poseidon-profile-generate %S/../Inputs/package/host.cpp -### -o %t/inst.exe 2>&1 | FileCheck --check-prefix=INSTDRV -DLIBDIR=%install_libdir -DPREFIX=%t/inst %s
 // RUN: %if cuda-toolkit %{ llvm-readelf -d %t/inst/bin/poseidon-calibrate-library-cuda | FileCheck --check-prefix=INSTCUDA -DCUDA=%cuda_lib_dir %s %}
 // RUN: %if amdgpu-device-profiler %{ llvm-readelf -d %t/inst/bin/poseidon-calibrate-library-hip | FileCheck --check-prefix=INSTHIP -DROCM=%rocm_path %s %}
+// RUN: %cmake --install %poseidon_package_dir --component dev --prefix %t/dev | FileCheck --check-prefix=DEV --implicit-check-not=libposeidon --implicit-check-not=poseidon-clang %s
+// RUN: %if cuda-toolkit %{ %cmake --install %poseidon_package_dir --component shlib --prefix %t/shlib | FileCheck --check-prefix=SHLIB --implicit-check-not=poseidon.h --implicit-check-not=poseidon-clang %s %}
 // RUN: rm %t/inst/lib/ClangEnzyme-*.so
 // RUN: not %t/inst/bin/poseidon-clang++ -c %S/../Inputs/package/host.cpp -o %t/none.o 2>&1 | FileCheck --check-prefix=NOPLUGIN -DPREFIX=%t/inst %s
 
@@ -68,4 +70,7 @@
 // toolkit of the build, and no build tree.
 // INSTCUDA: Library runpath: [$ORIGIN/../lib:[[CUDA]]]
 // INSTHIP: Library runpath: [$ORIGIN/../lib:$ORIGIN/../../Enzyme:[[ROCM]]/lib]
+// DEV: /include/poseidon/poseidon.h
+// DEV: /PoseidonConfig.cmake
+// SHLIB: /lib/libposeidon_gemm_cuda.so
 // NOPLUGIN: poseidon-clang++: error: Poseidon: Enzyme's plugin not found at [[PREFIX]]/lib/ClangEnzyme-{{[0-9]+}}.so; set POSEIDON_PLUGIN{{$}}

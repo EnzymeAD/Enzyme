@@ -340,7 +340,8 @@ endif()
 
 install(
   DIRECTORY ${POSEIDON_INCLUDE_DIR}/poseidon
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  COMPONENT dev)
 
 add_subdirectory(runtime)
 add_subdirectory(tools)
@@ -385,4 +386,5 @@ write_basic_package_version_file(
 install(
   FILES ${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PoseidonConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/PoseidonConfigVersion.cmake
-  DESTINATION ${POSEIDON_INSTALL_CMAKEDIR})
+  DESTINATION ${POSEIDON_INSTALL_CMAKEDIR}
+  COMPONENT dev)
