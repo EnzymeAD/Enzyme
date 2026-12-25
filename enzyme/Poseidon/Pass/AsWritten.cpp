@@ -41,7 +41,8 @@ namespace poseidon {
 // False if it reported an error.
 static bool compileAsWritten(Module &asWrittenModule, const Session &parent,
                              PassBuilder &PB, OptimizationLevel Level,
-                             ThinOrFullLTOPhase Phase) {
+                             ThinOrFullLTOPhase Phase,
+                             FunctionAnalysisManager &Outer) {
   struct Quiet : DiagnosticHandler {
     bool failed = false;
     bool handleDiagnostics(const DiagnosticInfo &DI) override {
@@ -59,7 +60,7 @@ static bool compileAsWritten(Module &asWrittenModule, const Session &parent,
   asWritten.Diagnostics.Print = false;
   Session S(std::move(asWritten), PB, /*IsAsWritten=*/true);
   {
-    LocalAnalysisManagers AMs(PB, S);
+    LocalAnalysisManagers AMs(PB, S, Outer);
     ModulePassManager MPM =
         Phase == ThinOrFullLTOPhase::ThinLTOPreLink
             ? PB.buildThinLTOPreLinkDefaultPipeline(Level)
@@ -277,8 +278,9 @@ std::unique_ptr<Module> snapshotAsWritten(const Module &M) {
 void replaceWithAsWritten(Module &M, std::unique_ptr<Module> asWrittenModule,
                           const Session &parent, PassBuilder &PB,
                           OptimizationLevel Level, ThinOrFullLTOPhase Phase,
+                          FunctionAnalysisManager &FAM,
                           ArrayRef<Function *> rewritten) {
-  if (!compileAsWritten(*asWrittenModule, parent, PB, Level, Phase))
+  if (!compileAsWritten(*asWrittenModule, parent, PB, Level, Phase, FAM))
     return;
   if (!takeRewritten(*asWrittenModule, rewritten)) {
     if (parent.Opts.Diagnostics.Print)

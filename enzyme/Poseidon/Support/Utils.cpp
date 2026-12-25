@@ -60,14 +60,27 @@ unsigned inlineCallsWhile(Function &F, function_ref<bool(CallBase &)> pick) {
   return inlined;
 }
 
+NestedAnalysisManagers::NestedAnalysisManagers(
+    PassBuilder &PB,
+    function_ref<void(NestedAnalysisManagers &)> registerFirst) {
+  registerFirst(*this);
+  PB.registerModuleAnalyses(MAM);
+  PB.registerCGSCCAnalyses(CGAM);
+  PB.registerFunctionAnalyses(FAM);
+  PB.registerLoopAnalyses(LAM);
+  PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+}
+
+void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
+                      FunctionAnalysisManager &FAM) {
+  PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None)
+      .run(F, FAM);
+}
+
 void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
                       function_ref<void()> afterPass) {
-  LoopAnalysisManager LAM;
-  FunctionAnalysisManager FAM;
-  CGSCCAnalysisManager CGAM;
-  ModuleAnalysisManager MAM;
   // The compile's pass instrumentation (printing, bisection, timing) stays
-  // out of these runs; registered first, this analysis is the one kept.
+  // out of these runs.
   PassInstrumentationCallbacks PIC;
   if (afterPass) {
     PIC.registerAfterPassCallback(
@@ -75,24 +88,20 @@ void simplifyFunction(Function &F, PassBuilder &PB, OptimizationLevel Level,
     PIC.registerAfterPassInvalidatedCallback(
         [&](StringRef, const PreservedAnalyses &) { afterPass(); });
   }
-  LAM.registerPass([&] { return PassInstrumentationAnalysis(&PIC); });
-  FAM.registerPass([&] { return PassInstrumentationAnalysis(&PIC); });
-  CGAM.registerPass([&] { return PassInstrumentationAnalysis(&PIC); });
-  MAM.registerPass([&] { return PassInstrumentationAnalysis(&PIC); });
-  PB.registerModuleAnalyses(MAM);
-  PB.registerCGSCCAnalyses(CGAM);
-  PB.registerFunctionAnalyses(FAM);
-  PB.registerLoopAnalyses(LAM);
-  PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+  NestedAnalysisManagers AMs(PB, [&](NestedAnalysisManagers &AMs) {
+    auto instrumentation = [&] { return PassInstrumentationAnalysis(&PIC); };
+    AMs.LAM.registerPass(instrumentation);
+    AMs.FAM.registerPass(instrumentation);
+    AMs.CGAM.registerPass(instrumentation);
+    AMs.MAM.registerPass(instrumentation);
+  });
 
   if (verifyFunction(F, &llvm::errs())) {
     F.print(llvm::errs());
     reportFatalInternalError("Poseidon: a rewritten function does not verify");
   }
 
-  FunctionPassManager FPM =
-      PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None);
-  (void)FPM.run(F, FAM);
+  simplifyFunction(F, PB, Level, AMs.FAM);
 }
 
 void simplifyFunction(Function &F, OptimizationLevel Level) {

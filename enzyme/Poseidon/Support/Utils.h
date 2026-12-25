@@ -20,10 +20,13 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/CGSCCPassManager.h"
+#include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/PassManager.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Support/JSON.h"
@@ -31,13 +34,10 @@
 #include <string>
 
 namespace llvm {
+class DebugLoc;
 class PassBuilder;
 class SCEVExpander;
 class ScalarEvolution;
-} // namespace llvm
-
-namespace llvm {
-class DebugLoc;
 } // namespace llvm
 
 namespace poseidon {
@@ -104,10 +104,32 @@ void eraseDeadGlobals(llvm::SmallVectorImpl<llvm::WeakVH> &maybeDead,
 unsigned inlineCallsWhile(llvm::Function &F,
                           llvm::function_ref<bool(llvm::CallBase &)> pick);
 
-/// Runs the function simplification pipeline of `Level` that `PB` builds on F,
-/// calling `afterPass`, when given, after each pass: the compile's own
-/// pipeline, whose passes ask the compile's target, for instance whether a
-/// branch on a loop-invariant condition may diverge.
+/// The analysis managers of a pipeline that runs inside a pass. They are
+/// registered through the surrounding pipeline's PassBuilder, so that another
+/// plugin's pipeline names resolve, and kept local, so that nothing the outer
+/// pipeline cached reaches a pass that runs out of order.
+struct NestedAnalysisManagers {
+  /// The loop, function, CGSCC and module managers, cross-registered.
+  llvm::LoopAnalysisManager LAM;
+  llvm::FunctionAnalysisManager FAM;
+  llvm::CGSCCAnalysisManager CGAM;
+  llvm::ModuleAnalysisManager MAM;
+  /// Registers `PB`'s analyses, after those `registerFirst` registers, which
+  /// take the place of `PB`'s.
+  NestedAnalysisManagers(
+      llvm::PassBuilder &PB,
+      llvm::function_ref<void(NestedAnalysisManagers &)> registerFirst);
+};
+
+/// Runs the function simplification pipeline of `Level` that `PB` builds on F:
+/// the compile's own pipeline, whose passes ask the compile's target, for
+/// instance whether a branch on a loop-invariant condition may diverge.
+void simplifyFunction(llvm::Function &F, llvm::PassBuilder &PB,
+                      llvm::OptimizationLevel Level,
+                      llvm::FunctionAnalysisManager &FAM);
+
+/// Runs it with analysis managers of its own, calling `afterPass`, when given,
+/// after each pass.
 void simplifyFunction(llvm::Function &F, llvm::PassBuilder &PB,
                       llvm::OptimizationLevel Level,
                       llvm::function_ref<void()> afterPass = nullptr);

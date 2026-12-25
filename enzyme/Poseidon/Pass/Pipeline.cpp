@@ -283,19 +283,6 @@ public:
       Post.run(*F, AMs.FAM);
   }
 
-  // Re-runs the function simplification pipeline over the kernels that carried
-  // a marker: nothing later simplifies what this pass produced, and the marker
-  // held the site's argument storage in memory for the whole pipeline.
-  void resimplify(PassBuilder &PB, ArrayRef<Function *> kernels,
-                  LocalAnalysisManagers &AMs) {
-    if (Level == OptimizationLevel::O0 || kernels.empty())
-      return;
-    FunctionPassManager FPM =
-        PB.buildFunctionSimplificationPipeline(Level, ThinOrFullLTOPhase::None);
-    for (Function *F : kernels)
-      FPM.run(*F, AMs.FAM);
-  }
-
   // Runs Enzyme once more, by its registered pipeline name, to lower the
   // reverse-mode request profile generation emits for a deferred clone; nothing
   // later in the pipeline would.
@@ -314,7 +301,9 @@ public:
     if (S.Stopped)
       return PreservedAnalyses::all();
     const Options &O = S.Opts;
-    LocalAnalysisManagers AMs(S.PB, S);
+    LocalAnalysisManagers AMs(
+        S.PB, S,
+        MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager());
 
     SmallVector<Function *, 4> bodies;
     SmallPtrSet<Function *, 4> bodySet;
@@ -387,12 +376,13 @@ public:
       runAlwaysInliner(M, AMs.MAM);
     }
 
-    SmallVector<Function *, 4> live;
-    for (WeakVH &handle : kernels)
-      if (auto *F = dyn_cast_or_null<Function>(handle))
-        if (!F->isDeclaration() && F->getParent() == &M)
-          live.push_back(F);
-    resimplify(S.PB, live, AMs);
+    // Nothing later simplifies what this pass produced, and the marker held the
+    // site's argument storage in memory for the whole pipeline.
+    if (Level != OptimizationLevel::O0)
+      for (WeakVH &handle : kernels)
+        if (auto *F = dyn_cast_or_null<Function>(handle))
+          if (!F->isDeclaration() && F->getParent() == &M)
+            simplifyFunction(*F, S.PB, Level, AMs.FAM);
 
     return PreservedAnalyses::none();
   }
@@ -554,8 +544,10 @@ public:
                             Phase == ThinOrFullLTOPhase::FullLTOPreLink;
     std::unique_ptr<Module> Copy = std::move(S.AsWritten);
     if (Copy && fromSource)
-      replaceWithAsWritten(M, std::move(Copy), S, S.PB, Level, *Phase,
-                           rewritten.getArrayRef());
+      replaceWithAsWritten(
+          M, std::move(Copy), S, S.PB, Level, *Phase,
+          MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager(),
+          rewritten.getArrayRef());
     return PreservedAnalyses::none();
   }
 

@@ -22,11 +22,11 @@
 
 #include "Core/Session.h"
 #include "Support/Options.h"
+#include "Support/Utils.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Analysis/CGSCCPassManager.h"
-#include "llvm/Analysis/LoopAnalysisManager.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
@@ -100,27 +100,36 @@ private:
 /// it lives as long as the module's compile.
 Session &sessionOf(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
 
-/// The analysis managers the plugin's nested pipelines run against. They are
-/// registered through the surrounding pipeline's PassBuilder, so that another
-/// plugin's pipeline names resolve, and kept local, so that nothing the outer
-/// pipeline cached reaches a pass that runs out of order. The session of the
-/// module is registered first, so that it is the one they hand out.
-struct LocalAnalysisManagers {
-  /// The loop, function, CGSCC and module managers, cross-registered.
-  llvm::LoopAnalysisManager LAM;
-  llvm::FunctionAnalysisManager FAM;
-  llvm::CGSCCAnalysisManager CGAM;
-  llvm::ModuleAnalysisManager MAM;
-  /// Registers `PB`'s analyses and the session `S`, which must outlive the
-  /// managers.
-  LocalAnalysisManagers(llvm::PassBuilder &PB, Session &S) {
-    MAM.registerPass([&S] { return SessionAnalysis(S); });
-    PB.registerModuleAnalyses(MAM);
-    PB.registerCGSCCAnalyses(CGAM);
-    PB.registerFunctionAnalyses(FAM);
-    PB.registerLoopAnalyses(LAM);
-    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+/// The library information of the surrounding pipeline: the one place the
+/// vector library of a compile (-fveclib) is known.
+struct SurroundingLibraryInfo : llvm::TargetLibraryAnalysis {
+  /// `Outer`, the surrounding pipeline's manager, must outlive the analysis.
+  explicit SurroundingLibraryInfo(llvm::FunctionAnalysisManager &Outer)
+      : Outer(&Outer) {}
+  llvm::TargetLibraryInfo run(llvm::Function &F,
+                              llvm::FunctionAnalysisManager &) {
+    llvm::TargetLibraryInfo Info =
+        Outer->getResult<llvm::TargetLibraryAnalysis>(F);
+    // The nested pipeline erases functions without telling `Outer`, which would
+    // answer for the next one at the same address with this result.
+    Outer->clear(F, F.getName());
+    return Info;
   }
+
+private:
+  llvm::FunctionAnalysisManager *Outer;
+};
+
+/// The analysis managers the plugin's nested pipelines run against. They hand
+/// out the session `S` of the module and the library information of `Outer`;
+/// both must outlive the managers.
+struct LocalAnalysisManagers : NestedAnalysisManagers {
+  LocalAnalysisManagers(llvm::PassBuilder &PB, Session &S,
+                        llvm::FunctionAnalysisManager &Outer)
+      : NestedAnalysisManagers(PB, [&](NestedAnalysisManagers &AMs) {
+          AMs.MAM.registerPass([&] { return SessionAnalysis(S); });
+          AMs.FAM.registerPass([&] { return SurroundingLibraryInfo(Outer); });
+        }) {}
 };
 
 /// Profile use: each of `sites` solved and its call made a call of what the
@@ -150,12 +159,14 @@ std::unique_ptr<llvm::Module> snapshotAsWritten(const llvm::Module &M);
 /// of `Phase` as a build without a profile, takes into it the functions in
 /// `rewritten`, those a rewrite reached, and gives M its contents. M is left as
 /// it is when the compile of `asWrittenModule` reports an error or a rewritten
-/// function refers to what `asWrittenModule` does not hold alike.
+/// function refers to what `asWrittenModule` does not hold alike. `FAM` is the
+/// function analysis manager of M's compile.
 void replaceWithAsWritten(llvm::Module &M,
                           std::unique_ptr<llvm::Module> asWrittenModule,
                           const Session &parent, llvm::PassBuilder &PB,
                           llvm::OptimizationLevel Level,
                           llvm::ThinOrFullLTOPhase Phase,
+                          llvm::FunctionAnalysisManager &FAM,
                           llvm::ArrayRef<llvm::Function *> rewritten);
 
 } // namespace poseidon
