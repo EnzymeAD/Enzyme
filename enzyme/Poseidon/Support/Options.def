@@ -182,8 +182,7 @@ POSEIDON_SOLVER_OPTION(TauCheapest, Bool, true, "poseidon-tau-cheapest", Hidden,
                        "accurate one")
 // The solver charges a conversion between two units on both sides of it.
 POSEIDON_SOLVER_OPTION(WholeSitePrices, Unsigned, 24,
-                       "poseidon-whole-site-prices", Hidden, SolveInput,
-                       "n",
+                       "poseidon-whole-site-prices", Hidden, SolveInput, "n",
                        "Under -poseidon-tau-cheapest, price the n cheapest "
                        "strategies that meet the target, and each strategy "
                        "that gives every FP subgraph one precision change, "
