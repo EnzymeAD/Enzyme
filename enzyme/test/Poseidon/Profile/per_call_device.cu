@@ -54,10 +54,10 @@
 // call (or the call again) may read it (SEEDS); the address of an empty
 // functor, poison when lowered, is passed as a constant (FUNCTOR).
 
-#include "poseidon/poseidon.h"
-
 #define DEVICE __attribute__((device))
 #define GLOBAL __attribute__((global))
+
+template <typename R, typename... T> DEVICE R __poseidon_optimize(void *, T...);
 
 #ifdef __NVPTX__
 #define THREAD_X __nvvm_read_ptx_sreg_tid_x()
@@ -83,13 +83,13 @@ __attribute__((device)) void step(double *s, double *y) {
 __attribute__((global)) void k(double *x, int n) {
   for (int i = 0; i < n; ++i) {
     double in[2] = {x[2 * i], x[2 * i + 1]}, p, t;
-    __poseidon_optimize(both, in, &p, &t);
+    __poseidon_optimize<void>((void *)both, in, &p, &t);
     x[2 * i] = 3.0 * t;
   }
   double s = x[0];
   for (int i = 0; i < n; ++i) {
     double y;
-    __poseidon_optimize(step, &s, &y);
+    __poseidon_optimize<void>((void *)step, &s, &y);
     x[i + 1] = 3.0 * y;
   }
 }
@@ -108,7 +108,7 @@ __attribute__((device)) void apply(const f_t *f, const double *x, double *y) {
 __attribute__((global)) void k(double *x) {
   const square f{};
   double a = x[0], b;
-  __poseidon_optimize(apply<square>, &f, &a, &b);
+  __poseidon_optimize<void>((void *)apply<square>, &f, &a, &b);
   x[1] = 2.0 * b;
 }
 #elif defined(LOCALS)
@@ -129,14 +129,14 @@ __attribute__((device)) void weigh(const holder &h, const double *x,
 }
 
 __attribute__((global)) void k(double *x) {
-  x[0] = __poseidon_optimize(sq, x[1]);
+  x[0] = __poseidon_optimize<double>((void *)sq, x[1]);
   double a[2] = {x[2], x[3]}, b[2];
-  __poseidon_optimize(scale, a, b);
+  __poseidon_optimize<void>((void *)scale, a, b);
   x[4] = b[0] + b[1];
-  __poseidon_optimize(scale, x + 5, x + 7);
+  __poseidon_optimize<void>((void *)scale, x + 5, x + 7);
   holder h{x + 9};
   double c, d = x[10];
-  __poseidon_optimize(weigh, h, &d, &c);
+  __poseidon_optimize<void>((void *)weigh, &h, &d, &c);
   x[11] = c;
 }
 #elif defined(BY_VALUE)
@@ -153,7 +153,7 @@ DEVICE void body(const F *f, const double *x, double *y) { (*f)(*x, *y); }
 // The closure of a lambda captured by value, the functor its first member.
 template <typename F>
 DEVICE void call_site(const F &f, const double *x, double *y) {
-  __poseidon_optimize(body<F>, &f, x, y);
+  __poseidon_optimize<void>((void *)body<F>, &f, x, y);
 }
 
 struct closure {
@@ -184,7 +184,7 @@ GLOBAL void k_data(GRID_CONSTANT const data_t data, int n) {
   int i = BLOCK_ID_X;
   if (i < n) {
     double a = data.u[i], b;
-    __poseidon_optimize(body<qfunc>, &data.qf, &a, &b);
+    __poseidon_optimize<void>((void *)body<qfunc>, &data.qf, &a, &b);
     data.u[i] = 2.0 * b;
   }
 }
@@ -199,7 +199,7 @@ DEVICE void advance(state *st) {
 }
 
 __attribute__((noinline)) DEVICE double run(state st) {
-  __poseidon_optimize(advance, &st);
+  __poseidon_optimize<void>((void *)advance, &st);
   return st.s[1];
 }
 
@@ -216,7 +216,7 @@ DEVICE void qf(const double *x, double *y) {
 GLOBAL void k_inout(const double *x, double *y, int n) {
   int i = THREAD_X;
   if (i < n)
-    __poseidon_optimize(qf, x + 2 * i, y + 2 * i);
+    __poseidon_optimize<void>((void *)qf, x + 2 * i, y + 2 * i);
 }
 
 // A local input, the output in device memory.
@@ -225,7 +225,7 @@ GLOBAL void k_out(const double *x, double *y, int n) {
   if (i >= n)
     return;
   double a[2] = {x[2 * i], x[2 * i + 1]};
-  __poseidon_optimize(qf, a, y + 2 * i);
+  __poseidon_optimize<void>((void *)qf, a, y + 2 * i);
 }
 
 // In place, a constant distance apart: one shadow, nothing checked.
@@ -233,14 +233,14 @@ GLOBAL void k_inplace(double *x, int n) {
   int i = THREAD_X;
   int j = 2 * i + 1;
   if (i < n)
-    __poseidon_optimize(qf, x + 2 * i, x + j);
+    __poseidon_optimize<void>((void *)qf, x + 2 * i, x + j);
 }
 
 // A pointer into a local object through a select: checked for overlap.
 GLOBAL void k_select(const double *x, double *y, int n) {
   double a[2] = {x[0], x[1]}, b[2] = {x[2], x[3]};
   const double *in = n > 0 ? a : b;
-  __poseidon_optimize(qf, in, a);
+  __poseidon_optimize<void>((void *)qf, in, a);
   y[0] = a[0] + b[1];
 }
 
@@ -256,7 +256,7 @@ DEVICE void body(const qfunc *f, const double *x, double *y) {
 __attribute__((noinline)) DEVICE void run_ref(const qfunc &f, double *u,
                                               int i) {
   double a = u[i], b;
-  __poseidon_optimize(body, &f, &a, &b);
+  __poseidon_optimize<void>((void *)body, &f, &a, &b);
   u[i] = 2.0 * b;
 }
 
@@ -279,8 +279,9 @@ DEVICE void lean(const pair *p, double *y) {
 
 GLOBAL void k_align(const double *x, double *y) {
   int i = THREAD_X;
-  __poseidon_optimize(lean, reinterpret_cast<const pair *>(x + 4 * i + 2),
-                      y + i);
+  __poseidon_optimize<void>((void *)lean,
+                            reinterpret_cast<const pair *>(x + 4 * i + 2),
+                            y + i);
 }
 
 #ifdef REFUSED
@@ -313,12 +314,12 @@ DEVICE void climb(const double *x, double *y) { *y = 2.0 * chain(x, 3); }
 GLOBAL void k_refused(const double *x, double *y, int n) {
   int i = THREAD_X;
   double s;
-  __poseidon_optimize(sum, x + 8 * i, &s, n);
+  __poseidon_optimize<void>((void *)sum, x + 8 * i, &s, n);
   y[i] = s;
-  __poseidon_optimize(leak, x + 8 * i, &s);
+  __poseidon_optimize<void>((void *)leak, x + 8 * i, &s);
   y[i + 1] = s;
-  __poseidon_optimize(scan, x + 8 * i, y + 8 * i, n);
-  __poseidon_optimize(climb, x + 8 * i, &s);
+  __poseidon_optimize<void>((void *)scan, x + 8 * i, y + 8 * i, n);
+  __poseidon_optimize<void>((void *)climb, x + 8 * i, &s);
   y[i + 2] = s;
 }
 #endif
@@ -337,12 +338,12 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // REFUSED-GEN: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
 // REFUSED-USE: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
 // USE-NOT: {{qf|body|lean}}({{.*}}) at call 0 in {{.*}} cannot be a Poseidon site
-// USE-DAG: per_call_device.cu:[[@LINE-124]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z7k_inoutPKdPdi.0.fpprofile:
-// USE-DAG: per_call_device.cu:[[@LINE-118]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z5k_outPKdPdi.0.fpprofile:
-// USE-DAG: per_call_device.cu:[[@LINE-110]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z9k_inplacePdi.0.fpprofile:
-// USE-DAG: per_call_device.cu:[[@LINE-103]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z8k_selectPKdPdi.0.fpprofile:
-// USE-DAG: per_call_device.cu:[[@LINE-88]]:39: warning: Poseidon: no profile at {{.*}}_Z4bodyPK5qfuncPKdPd.poseidon._Z7run_refRK5qfuncPdi.0.fpprofile:
-// USE-DAG: per_call_device.cu:[[@LINE-65]]:13: warning: Poseidon: no profile at {{.*}}_Z4leanPK4pairPd.poseidon._Z7k_alignPKdPd.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-125]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z7k_inoutPKdPdi.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-119]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z5k_outPKdPdi.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-111]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z9k_inplacePdi.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-104]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z8k_selectPKdPdi.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-89]]:39: warning: Poseidon: no profile at {{.*}}_Z4bodyPK5qfuncPKdPd.poseidon._Z7run_refRK5qfuncPdi.0.fpprofile:
+// USE-DAG: per_call_device.cu:[[@LINE-66]]:13: warning: Poseidon: no profile at {{.*}}_Z4leanPK4pairPd.poseidon._Z7k_alignPKdPd.0.fpprofile:
 // USE: {{^}}6 warnings generated when compiling for {{.+}}.{{$}}
 
 // Each overlap check names its call.
@@ -924,16 +925,16 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // VAL-BODY-AMDGPU-NOT: call {{.*}}@llvm.mem{{.*}}(ptr addrspace(5) {{.*}}%[[ST]],
 // VAL-BODY-AMDGPU: {{^}}}
 // VAL-USE-NOT: cannot be a Poseidon site
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-758]]:35: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z9call_siteI5qfuncEvRKT_PKdPd.0.fpprofile:
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-745]]:13: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z6k_data6data_ti.0.fpprofile:
-// VAL-USE-DAG: per_call_device.cu:[[@LINE-728]]:41: warning: Poseidon: no profile at {{.*}}_Z7advanceP5state.poseidon._Z3run5state.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-759]]:35: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z9call_siteI5qfuncEvRKT_PKdPd.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-746]]:13: warning: Poseidon: no profile at {{.*}}_Z4bodyI5qfuncEvPKT_PKdPd.poseidon._Z6k_data6data_ti.0.fpprofile:
+// VAL-USE-DAG: per_call_device.cu:[[@LINE-729]]:41: warning: Poseidon: no profile at {{.*}}_Z7advanceP5state.poseidon._Z3run5state.0.fpprofile:
 // VAL-USE-NOT: cannot be a Poseidon site
 // VAL-USE: {{^}}3 warnings generated when compiling for {{.+}}.{{$}}
 
-// LOC-DAG: per_call_device.cu:[[@LINE-802]]:30: warning: Poseidon: no profile at {{.*}}_Z2sqd.poseidon._Z1kPd.0.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-803]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-804]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.2.fpprofile:
-// LOC-DAG: per_call_device.cu:[[@LINE-805]]:30: warning: Poseidon: no profile at {{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.3.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-803]]:30: warning: Poseidon: no profile at {{.*}}_Z2sqd.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-804]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-805]]:30: warning: Poseidon: no profile at {{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1.fpprofile:
+// LOC-DAG: per_call_device.cu:[[@LINE-806]]:30: warning: Poseidon: no profile at {{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2.fpprofile:
 // LOC-NOT: cannot be a Poseidon site
 // LOC: {{^}}4 warnings generated when compiling for {{.+}}.{{$}}
 // LOC-IR-NVPTX-LABEL: define {{.*}}ptx_kernel void @_Z1kPd(
@@ -941,10 +942,10 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-IR-NOT: call {{.*}}@_
 // LOC-IR: ret void
 // LOC-IR-NOT: __poseidon_fp_optimize
-// LOC-IR-NOT: __poseidon_site
-// LOC-GEN-DAG: [poseidon] scale(double const*, double*) at call 1 in k(double*): 2 shadow object(s), output(s) 1
-// LOC-GEN-DAG: [poseidon] scale(double const*, double*) at call 2 in k(double*): 1 shadow object(s), output(s) 1
-// LOC-GEN-DAG: [poseidon] weigh(holder const&, double const*, double*) at call 3 in k(double*): 2 shadow object(s), output(s) 2
+// LOC-IR-NOT: __poseidon_optimize
+// LOC-GEN-DAG: [poseidon] scale(double const*, double*) at call 0 in k(double*): 2 shadow object(s), output(s) 1
+// LOC-GEN-DAG: [poseidon] scale(double const*, double*) at call 1 in k(double*): 1 shadow object(s), output(s) 1
+// LOC-GEN-DAG: [poseidon] weigh(holder const&, double const*, double*) at call 2 in k(double*): 2 shadow object(s), output(s) 2
 // LOC-GENIR-NVPTX-LABEL: define {{.*}} @_Z1kPd(
 // LOC-GENIR-NVPTX-SAME: ptr {{.*}}%[[XP:[0-9]+]])
 // LOC-GENIR-NVPTX-DAG: %[[X:[0-9]+]] = alloca [32 x i8], align {{[0-9]+}}
@@ -957,10 +958,12 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX-DAG: %[[DC:[0-9]+]] = alloca double, align {{[0-9]+}}
 // LOC-GENIR-NVPTX-DAG: %[[D:[0-9]+]] = alloca double, align {{[0-9]+}}
 // LOC-GENIR-NVPTX-DAG: %[[DD:[0-9]+]] = alloca double, align {{[0-9]+}}
-// A call that passes no pointer has no shadow.
+// A call that passes no pointer has no shadow and profiles sq itself.
 // LOC-GENIR-NVPTX: %[[X1P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 8
 // LOC-GENIR-NVPTX: %[[X1:[0-9]+]] = load double, ptr %[[X1P]],
-// LOC-GENIR-NVPTX: %[[SQ:[0-9]+]] = {{.*}}call {{.*}}double @diffe{{.*}}_Z2sqd.poseidon._Z1kPd.0(double %[[X1]])
+// LOC-GENIR-NVPTX: %[[M:[0-9]+]] = {{.*}}call double @llvm.fmuladd.f64(double %[[X1]], double %[[X1]], double 1.000000e+00){{.*}} !poseidon.slot
+// LOC-GENIR-NVPTX: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 0, double %[[M]])
+// LOC-GENIR-NVPTX: call void @__poseidon_device_log_grad({{.*}} @poseidon.site.preprocess__Z2sqd {{.*}}, i64 0, double %[[M]], double 1.000000e+00)
 // LOC-GENIR-NVPTX: store double %[[SQ]], ptr %[[XP]],
 // a's shadow is zero; b is read after the call, seeded in both elements.
 // LOC-GENIR-NVPTX: %[[X2P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 16
@@ -974,7 +977,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DB]],
 // LOC-GENIR-NVPTX: %[[DB1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[DB]], i64 8
 // LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DB1]],
-// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
+// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0(ptr %[[A]], ptr %[[DA]], ptr %[[B]], ptr %[[DB]])
 // LOC-GENIR-NVPTX: load double, ptr %[[B]],
 // LOC-GENIR-NVPTX: %[[B1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[B]], i64 8
 // LOC-GENIR-NVPTX: load double, ptr %[[B1]],
@@ -986,7 +989,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[Y]],
 // LOC-GENIR-NVPTX: %[[Y1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[X]], i64 24
 // LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[Y1]],
-// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.2(ptr {{(nonnull )?}}%[[X5]], ptr %[[X]], ptr {{(nonnull )?}}%[[X7]], ptr %[[Y]])
+// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr {{(nonnull )?}}%[[X5]], ptr %[[X]], ptr {{(nonnull )?}}%[[X7]], ptr %[[Y]])
 // The holder has no shadow; d's is zero, c's seeded.
 // LOC-GENIR-NVPTX: %[[X9:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 72
 // LOC-GENIR-NVPTX: store ptr %[[X9]], ptr %[[H]],
@@ -995,7 +998,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-NVPTX: store double %[[X10]], ptr %[[D]],
 // LOC-GENIR-NVPTX: store i64 0, ptr %[[DD]],
 // LOC-GENIR-NVPTX: store double 1.000000e+00, ptr %[[DC]],
-// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.3(ptr %[[H]], ptr %[[D]], ptr %[[DD]], ptr %[[C]], ptr %[[DC]])
+// LOC-GENIR-NVPTX: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2(ptr %[[H]], ptr %[[D]], ptr %[[DD]], ptr %[[C]], ptr %[[DC]])
 // LOC-GENIR-NVPTX: %[[CV:[0-9]+]] = load double, ptr %[[C]],
 // LOC-GENIR-NVPTX: %[[X11P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XP]], i64 88
 // LOC-GENIR-NVPTX: store double %[[CV]], ptr %[[X11P]],
@@ -1022,7 +1025,9 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU-DAG: %[[XG:[0-9]+]] = addrspacecast ptr addrspace(1) %[[XP]] to ptr
 // LOC-GENIR-AMDGPU: %[[X1P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 8
 // LOC-GENIR-AMDGPU: %[[X1:[0-9]+]] = load double, ptr addrspace(1) %[[X1P]],
-// LOC-GENIR-AMDGPU: %[[SQ:[0-9]+]] = {{.*}}call {{.*}}double @diffe{{.*}}_Z2sqd.poseidon._Z1kPd.0(double %[[X1]])
+// LOC-GENIR-AMDGPU: %[[M:[0-9]+]] = {{.*}}call double @llvm.fmuladd.f64(double %[[X1]], double %[[X1]], double 1.000000e+00){{.*}} !poseidon.slot
+// LOC-GENIR-AMDGPU: %[[SQ:[0-9]+]] = {{.*}}call double @__poseidon_device_perturb(i32 0, double %[[M]])
+// LOC-GENIR-AMDGPU: call void @__poseidon_device_log_grad({{.*}} @poseidon.site.preprocess__Z2sqd {{.*}}, i64 0, double %[[M]], double 1.000000e+00)
 // LOC-GENIR-AMDGPU: store double %[[SQ]], ptr addrspace(1) %[[XP]],
 // LOC-GENIR-AMDGPU: %[[X2P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 16
 // LOC-GENIR-AMDGPU: %[[X2:[0-9]+]] = load double, ptr addrspace(1) %[[X2P]],
@@ -1037,7 +1042,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DB1]],
 // LOC-GENIR-AMDGPU: %[[DAG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DA]] to ptr
 // LOC-GENIR-AMDGPU: %[[DBG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DB]] to ptr
-// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr %[[AG]], ptr %[[DAG]], ptr %[[BG]], ptr %[[DBG]])
+// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.0(ptr %[[AG]], ptr %[[DAG]], ptr %[[BG]], ptr %[[DBG]])
 // LOC-GENIR-AMDGPU: load double, ptr addrspace(5) %[[B]],
 // LOC-GENIR-AMDGPU: %[[B1:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(5) %[[B]], i32 8
 // LOC-GENIR-AMDGPU: load double, ptr addrspace(5) %[[B1]],
@@ -1050,7 +1055,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[Y1]],
 // LOC-GENIR-AMDGPU: %[[SXG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[X]] to ptr
 // LOC-GENIR-AMDGPU: %[[SYG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[Y]] to ptr
-// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.2(ptr {{(nonnull )?}}%[[X5]], ptr %[[SXG]], ptr {{(nonnull )?}}%[[X7]], ptr %[[SYG]])
+// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5scalePKdPd.poseidon._Z1kPd.1(ptr {{(nonnull )?}}%[[X5]], ptr %[[SXG]], ptr {{(nonnull )?}}%[[X7]], ptr %[[SYG]])
 // LOC-GENIR-AMDGPU: %[[X9:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr %[[XG]], i64 72
 // LOC-GENIR-AMDGPU: store ptr %[[X9]], ptr addrspace(5) %[[H]],
 // LOC-GENIR-AMDGPU: %[[X10P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 80
@@ -1060,7 +1065,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // LOC-GENIR-AMDGPU: store double 1.000000e+00, ptr addrspace(5) %[[DC]],
 // LOC-GENIR-AMDGPU: %[[DDG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DD]] to ptr
 // LOC-GENIR-AMDGPU: %[[DCG:[0-9]+]] = addrspacecast ptr addrspace(5) %[[DC]] to ptr
-// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.3(ptr %[[HG]], ptr %[[DG]], ptr %[[DDG]], ptr %[[CG]], ptr %[[DCG]])
+// LOC-GENIR-AMDGPU: call {{.*}} @diffe{{.*}}_Z5weighRK6holderPKdPd.poseidon._Z1kPd.2(ptr %[[HG]], ptr %[[DG]], ptr %[[DDG]], ptr %[[CG]], ptr %[[DCG]])
 // LOC-GENIR-AMDGPU: %[[CV:[0-9]+]] = load double, ptr addrspace(5) %[[C]],
 // LOC-GENIR-AMDGPU: %[[X11P:[0-9]+]] = getelementptr inbounds{{.*}} i8, ptr addrspace(1) %[[XP]], i64 88
 // LOC-GENIR-AMDGPU: store double %[[CV]], ptr addrspace(1) %[[X11P]],

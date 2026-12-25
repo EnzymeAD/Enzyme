@@ -11,9 +11,9 @@
 // The annotations that mark the code Poseidon optimizes, and poseidon_metric.
 // A site is code whose floating-point operations Poseidon profiles and
 // rewrites: a function marked POSEIDON_OPTIMIZE or POSEIDON_OPTIMIZE_TAU, or
-// one call made through __poseidon_optimize or __poseidon_optimize_tau. A site
-// without an accuracy target of its own is solved under the compile's
-// -poseidon-tau or -poseidon-cost-budget.
+// one call made through __poseidon_optimize. A site without an accuracy target
+// of its own is solved under the compile's -poseidon-tau or
+// -poseidon-cost-budget.
 //
 //===----------------------------------------------------------------------===//
 
@@ -35,72 +35,38 @@
 #define POSEIDON_OPTIMIZE_TAU(t)                                               \
   __attribute__((annotate("poseidon", (double)(t))))
 
-/// __poseidon_optimize(fn, args...) calls fn(args...) and makes that one call a
-/// site, with the call's own argument conversions and return value;
-/// __poseidon_optimize_tau(t, fn, args...) also gives it the accuracy target t.
-//
-// The call goes through an identity the pass recognizes. In C++ the argument
-// list chooses the identity: the plain one when fn takes the arguments as
-// written; else the explicit one, which nothing defines, and the call has fn's
-// return type and the arguments as given.
-#if defined(__cplusplus) && defined(__clang__)
-#define POSEIDON_DETAIL_CALLEE(fn, ...)                                        \
-  decltype(::poseidon::detail::calleeOf(0, fn __VA_OPT__(, ) __VA_ARGS__))
-#define __poseidon_optimize(fn, ...)                                           \
-  __builtin_choose_expr(                                                       \
-      POSEIDON_DETAIL_CALLEE(fn, __VA_ARGS__)::IsExplicit,                     \
-      ((typename POSEIDON_DETAIL_CALLEE(                                       \
-          fn, __VA_ARGS__)::Type)__poseidon_site_explicit((void *)(fn))),      \
-      ((__typeof__(fn) *)__poseidon_site((void *)(fn))))(__VA_ARGS__)
-#define __poseidon_optimize_tau(t, fn, ...)                                    \
-  __builtin_choose_expr(                                                       \
-      POSEIDON_DETAIL_CALLEE(fn, __VA_ARGS__)::IsExplicit,                     \
-      ((typename POSEIDON_DETAIL_CALLEE(fn, __VA_ARGS__)::Type)                \
-           __poseidon_site_explicit_tau((void *)(fn), (double)(t))),           \
-      ((__typeof__(fn) *)__poseidon_site_tau((void *)(fn), (double)(t))))(     \
-      __VA_ARGS__)
-#else
-#define __poseidon_optimize(fn, ...)                                           \
-  ((__typeof__(fn) *)__poseidon_site((void *)(fn)))(__VA_ARGS__)
-#define __poseidon_optimize_tau(t, fn, ...)                                    \
-  ((__typeof__(fn) *)__poseidon_site_tau((void *)(fn), (double)(t)))(          \
-      __VA_ARGS__)
-#endif
-
-/// The forms above lower to a marker call the plugin also accepts as written,
-/// declared by the program and defined by nothing:
+/// __poseidon_optimize makes one call of a function a site. The program
+/// declares it, as it declares __enzyme_autodiff, and nothing defines it:
 ///
-///   __poseidon_fp_optimize(fn, entry...)
+///   extern int poseidon_tau;
+///   template <typename R, typename... T>
+///   R __poseidon_optimize(void *, T...);        // C++
+///   double __poseidon_optimize(void *, ...);    // C
 ///
-/// It makes the call of fn its arguments describe a site and is replaced by
-/// that call. Each parameter of fn is given by one entry, in order:
+///   __poseidon_optimize<double>((void *)fn, args...)
+///   __poseidon_optimize<double>((void *)fn, poseidon_tau, t, args...)
+///
+/// Either is replaced by the call fn(args...), whose arguments have the types
+/// of fn's parameters; the second gives the site the relative accuracy target
+/// t, a constant. The profiler makes the shadows of the pointers passed. A
+/// program that has its own passes them as to __enzyme_autodiff, with a marker
+/// before each pointer:
 ///
 ///   enzyme_const x      x, constant to the derivative
 ///   enzyme_out x        a floating-point x whose derivative is taken
 ///   enzyme_dup p dp     a pointer p and the shadow dp that holds its adjoint
 ///   poseidon_shadow p   a pointer p whose shadow the profiler makes
 ///
-/// and anywhere among them, once,
-///
-///   poseidon_tau t      the site's relative accuracy target, a constant
-///
-/// The markers are int globals of those names, passed as with Enzyme, whose
-/// other argument markers (enzyme_primal_return, ...) are read as Enzyme reads
-/// them. A scalar may go without a marker; a pointer may not, as whether its
-/// shadow follows it is what the marker says. The name __enzyme_fp_optimize
-/// is the same marker.
+/// Enzyme's other argument markers (enzyme_primal_return, ...) are read as
+/// Enzyme reads them, and poseidon_tau may stand before any argument or last.
+/// __poseidon_fp_optimize and __enzyme_fp_optimize are older names of
+/// __poseidon_optimize.
 
-// The identity keeps its plain name in C and C++ alike, never throws, and is
-// callable from device code.
+// poseidon_metric keeps its plain name in C and C++ alike and never throws.
 #ifdef __cplusplus
 #define POSEIDON_SITE_HELPER inline __attribute__((nothrow))
 #else
 #define POSEIDON_SITE_HELPER static inline __attribute__((nothrow))
-#endif
-#if defined(__CUDA__) || defined(__HIP__)
-#define POSEIDON_SITE_TARGETS __attribute__((host, device))
-#else
-#define POSEIDON_SITE_TARGETS
 #endif
 
 /// Where a profiling run writes its profile and -poseidon-profile-use reads it
@@ -124,47 +90,10 @@ POSEIDON_SITE_HELPER void poseidon_metric(const char *name, double value) {
     __poseidon_metric(name, value);
 }
 
-POSEIDON_SITE_HELPER POSEIDON_SITE_TARGETS void *__poseidon_site(void *fn) {
-  return fn;
-}
-POSEIDON_SITE_HELPER POSEIDON_SITE_TARGETS void *
-__poseidon_site_tau(void *fn, double tau) {
-  (void)tau;
-  return fn;
-}
-
 #ifdef __cplusplus
 }
 #endif
 
-#if defined(__cplusplus) && defined(__clang__)
-extern "C" POSEIDON_SITE_TARGETS __attribute__((nothrow)) void *
-__poseidon_site_explicit(void *);
-extern "C" POSEIDON_SITE_TARGETS __attribute__((nothrow)) void *
-__poseidon_site_explicit_tau(void *, double);
-
-// The callee type of a call of __poseidon_optimize, and which identity it goes
-// through, by overload resolution in an unevaluated operand: the first
-// overload is the better match whenever fn takes the arguments as written.
-extern "C++" {
-namespace poseidon {
-namespace detail {
-template <typename T, bool Explicit> struct Callee {
-  typedef T Type;
-  static const bool IsExplicit = Explicit;
-};
-template <typename Fn, typename... Args>
-POSEIDON_SITE_TARGETS auto calleeOf(int, Fn *fn, Args &&...args)
-    -> decltype((void)fn(static_cast<Args &&>(args)...), Callee<Fn *, false>());
-template <typename Ret, typename... Params, typename... Args>
-POSEIDON_SITE_TARGETS auto calleeOf(long, Ret (*)(Params...), Args...)
-    -> Callee<Ret (*)(Args...), true>;
-} // namespace detail
-} // namespace poseidon
-}
-#endif
-
 #undef POSEIDON_SITE_HELPER
-#undef POSEIDON_SITE_TARGETS
 
 #endif // POSEIDON_POSEIDON_H

@@ -9,7 +9,9 @@
 // A module whose call sites are all left alone is emitted as a build without a
 // profile compiles it: the determinant caller and callee share is computed once.
 
-#include "poseidon/poseidon.h"
+__attribute__((device)) int poseidon_tau;
+template <typename R, typename... T>
+__attribute__((device)) R __poseidon_optimize(void *, T...);
 
 __attribute__((device)) void vol(const double *a, double *v) {
   double J = a[0] * a[1] - a[2] * a[3];
@@ -19,7 +21,7 @@ __attribute__((device)) void vol(const double *a, double *v) {
 __attribute__((global)) void k(double *x) {
   double a[4] = {x[0], x[1], x[2], x[3]}, v;
   double J = a[0] * a[1] - a[2] * a[3];
-  __poseidon_optimize_tau(1e-10, vol, a, &v);
+  __poseidon_optimize<void>((void *)vol, poseidon_tau, 1e-10, a, &v);
   x[4] = v / J;
 }
 

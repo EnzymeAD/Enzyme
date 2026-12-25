@@ -120,11 +120,7 @@ static bool hasSite(const Options &O, Module &M) {
   for (Function &F : M) {
     if (F.hasFnAttribute(kSiteBody) || F.hasFnAttribute(kSiteCallee))
       return true;
-    if (!F.use_empty() &&
-        ((F.isDeclaration() && isMarkerCall(F.getName())) ||
-         (!hostHalf && is_contained({kPlainIdentity, kPlainIdentityTau,
-                                     kExplicitIdentity, kExplicitIdentityTau},
-                                    F.getName()))))
+    if (!F.use_empty() && F.isDeclaration() && isMarkerCall(F.getName()))
       return true;
   }
   return false;

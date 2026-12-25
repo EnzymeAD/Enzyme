@@ -4,13 +4,15 @@
 
 // plugin_alone.c in C++, with a site at one call.
 
-#include <poseidon/poseidon.h>
+template <typename R, typename... T> R __poseidon_optimize(void *, T...);
 
 template <typename T> __attribute__((noinline)) T poly(T x) {
   return (x * x + 1) * x;
 }
 
-double caller(double x) { return __poseidon_optimize(poly<double>, x); }
+double caller(double x) {
+  return __poseidon_optimize<double>((void *)poly<double>, x);
+}
 
 // GEN: call {{.*}}@__poseidon_log_value(
 // GEN: call {{.*}}@__poseidon_log_grad(

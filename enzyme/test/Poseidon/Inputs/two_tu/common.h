@@ -2,6 +2,10 @@
 #include "poseidon/poseidon.h"
 #include <cuda_runtime.h>
 
+extern __device__ int poseidon_tau;
+template <typename R, typename... T>
+__device__ R __poseidon_optimize(void *, T...);
+
 struct mat3 {
   float a[3][3];
 };
@@ -30,7 +34,8 @@ __device__ inline float vol_at(const float *g, float D1, int i) {
     for (int c = 0; c < 3; ++c)
       dudx.a[r][c] = g[9 * i + 3 * r + c];
   float out;
-  __poseidon_optimize_tau(1e-6, hooke_vol, dudx, D1, &out);
+  __poseidon_optimize<void>((void *)hooke_vol, poseidon_tau, 1e-6, &dudx, D1,
+                            &out);
   return out;
 }
 

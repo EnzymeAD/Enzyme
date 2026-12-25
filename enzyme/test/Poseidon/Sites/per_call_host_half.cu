@@ -6,7 +6,7 @@
 // DEFINE: %{bodies} = sed -n -e '/^define dso_local/,/^}/{' -e '/__poseidon_profile_init_device/d' \
 // DEFINE:   -e 's/ #[0-9][0-9]*//g' -e p -e '}'
 // RUN: rm -rf %t && mkdir %t
-// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -o %t/nvptx-plain.ll %}
+// RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only -DDIRECT -o %t/nvptx-plain.ll %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/nvptx-u -o %t/nvptx-use.ll 2>&1 | FileCheck --allow-empty --check-prefix=HOST %s %}
 // RUN: %if cuda-toolkit %{ diff %t/nvptx-plain.ll %t/nvptx-use.ll %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-g -mllvm -poseidon-print -o %t/nvptx-gen.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
@@ -16,7 +16,7 @@
 // RUN: %if cuda-toolkit %{ %{bodies} %t/nvptx-gen.ll > %t/nvptx-gen.body %}
 // RUN: %if cuda-toolkit %{ diff %t/nvptx-plain.body %t/nvptx-gen.body %}
 // RUN: %if cuda-toolkit %{ %{nvptx} --cuda-device-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/nvptx-d -mllvm -poseidon-print -o %t/nvptx-dev.ll 2>&1 | FileCheck --check-prefix=DEV %s %}
-// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only -o %t/amdgpu-plain.ll %}
+// RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only -DDIRECT -o %t/amdgpu-plain.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/amdgpu-u -o %t/amdgpu-use.ll 2>&1 | FileCheck --allow-empty --check-prefix=HOST %s %}
 // RUN: %if amdgpu-registered-target && rocm %{ diff %t/amdgpu-plain.ll %t/amdgpu-use.ll %}
 // RUN: %if amdgpu-registered-target && rocm %{ %{amdgpu} --cuda-host-only %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/amdgpu-g -mllvm -poseidon-print -o %t/amdgpu-gen.ll 2>&1 | FileCheck --check-prefix=GEN %s %}
@@ -29,7 +29,8 @@
 
 // In a CUDA or HIP compilation only the device half holds sites: the host half
 // of a host-device function with either form, and a host function, compile as
-// written, silently, in profile generation and use.
+// written, with a call of the function itself (DIRECT) in place of each marker
+// call, silently, in profile generation and use.
 
 #include "poseidon/poseidon.h"
 
@@ -45,6 +46,13 @@
 
 #include "Inputs/kernel_stub_runtime.h"
 
+#ifdef DIRECT
+#define VOL(a, v) vol(a, v)
+#else
+template <typename R, typename... T> HD R __poseidon_optimize(void *, T...);
+#define VOL(a, v) __poseidon_optimize<void>((void *)vol, a, v)
+#endif
+
 HD void vol(const double *a, double *v) {
   double J = a[0] * a[1] - a[2] * a[3];
   *v = J * (J - 1.0);
@@ -52,7 +60,7 @@ HD void vol(const double *a, double *v) {
 
 HD KEEP double qpoint(const double *g) {
   double a[4] = {g[0], g[1], g[2], g[3]}, v;
-  __poseidon_optimize(vol, a, &v);
+  VOL(a, &v);
   return 2.0 * v;
 }
 
@@ -60,7 +68,7 @@ POSEIDON_OPTIMIZE HD double area(double r) { return 3.14159 * r * r; }
 
 double host_only(const double *g) {
   double a[4] = {g[3], g[2], g[1], g[0]}, v;
-  __poseidon_optimize(vol, a, &v);
+  VOL(a, &v);
   return v;
 }
 

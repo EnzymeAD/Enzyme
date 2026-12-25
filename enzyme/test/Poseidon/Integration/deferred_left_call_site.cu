@@ -26,11 +26,12 @@
 // body and tangent as the pipeline left them: the two square roots stay two
 // calls. The program loads Enzyme's plugin itself.
 
-#include "poseidon/poseidon.h"
 #include <cuda_runtime.h>
 
 template <typename R, typename... T> __device__ R __enzyme_fwddiff(void *, T...);
-__device__ int enzyme_dup;
+template <typename R, typename... T>
+__device__ R __poseidon_optimize(void *, T...);
+__device__ int enzyme_dup, poseidon_tau;
 
 __device__ __attribute__((noinline)) void qf(const double *x, double *y) {
   y[0] = x[0] / sqrt(1.0 + x[0] * x[0]);
@@ -45,7 +46,8 @@ __global__ void jvp_a(const double *x, const double *dx, double *y,
                       double *dy) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   double xl = x[i], dxl = dx[i], yl, dyl;
-  __poseidon_optimize_tau(1e-6, jvp_body, &xl, &dxl, &yl, &dyl);
+  __poseidon_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6, &xl, &dxl,
+                            &yl, &dyl);
   y[i] = 2.0 * yl;
   dy[i] = 2.0 * dyl;
 }
@@ -54,7 +56,8 @@ __global__ void jvp_b(const double *x, const double *dx, double *y,
                       double *dy) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   double xl = x[i], dxl = dx[i], yl, dyl;
-  __poseidon_optimize_tau(1e-30, jvp_body, &xl, &dxl, &yl, &dyl);
+  __poseidon_optimize<void>((void *)jvp_body, poseidon_tau, 1e-30, &xl, &dxl,
+                            &yl, &dyl);
   y[i] = 3.0 * yl;
   dy[i] = 3.0 * dyl;
 }

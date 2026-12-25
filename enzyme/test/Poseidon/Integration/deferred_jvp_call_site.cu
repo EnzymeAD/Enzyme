@@ -18,13 +18,12 @@
 // explicit form: each is a deferred site solved on Enzyme's tangent code. The
 // optimizing compile loads Enzyme's plugin itself.
 
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 #include <cuda_runtime.h>
 
 template <typename R, typename... T>
-__device__ R __poseidon_fp_optimize(void *, T...);
+__device__ R __poseidon_optimize(void *, T...);
 template <typename R, typename... T> __device__ R __enzyme_fwddiff(void *, T...);
 __device__ int enzyme_dup;
 __device__ int poseidon_tau;
@@ -61,7 +60,8 @@ __global__ void jvp_call(const double *x, const double *dx, double *y,
     return;
   double xl[3], dxl[3], yl[2], dyl[2];
   load(x, dx, i, xl, dxl);
-  __poseidon_optimize_tau(1e-6, jvp_body, xl, dxl, yl, dyl);
+  __poseidon_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6, xl, dxl, yl,
+                            dyl);
   for (int k = 0; k < 2; ++k) {
     y[2 * i + k] = yl[k];
     dy[2 * i + k] = dyl[k];
@@ -79,9 +79,9 @@ __global__ void jvp_explicit(const double *x, const double *dx, double *y,
   double dx_sh[3] = {0.0, 0.0, 0.0};
   double y_sh[2] = {1.0, 1.0};
   double dy_sh[2] = {1.0, 1.0};
-  __poseidon_fp_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6,
-                               enzyme_dup, xl, x_sh, enzyme_dup, dxl, dx_sh,
-                               enzyme_dup, yl, y_sh, enzyme_dup, dyl, dy_sh);
+  __poseidon_optimize<void>((void *)jvp_body, poseidon_tau, 1e-6, enzyme_dup,
+                            xl, x_sh, enzyme_dup, dxl, dx_sh, enzyme_dup, yl,
+                            y_sh, enzyme_dup, dyl, dy_sh);
   for (int k = 0; k < 2; ++k) {
     y[2 * i + k] = yl[k];
     dy[2 * i + k] = dyl[k];

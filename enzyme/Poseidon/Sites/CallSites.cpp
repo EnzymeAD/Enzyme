@@ -38,6 +38,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <optional>
@@ -72,53 +73,11 @@ static std::string targetFreeName(StringRef name, ArrayRef<double> targets) {
   return out;
 }
 
-/// The accuracy target the identity call `H` carries for its call, 0 when it
-/// carries none; an error when it is no accuracy target.
-static Expected<double> identityTarget(CallInst *H, CallBase *call,
-                                       const Function &fn) {
-  if (H->arg_size() < 2)
-    return 0.0;
-  return readTarget(call, H->getArgOperand(1), fn);
-}
-
-constexpr StringLiteral kNoRoutedCall =
-    "__poseidon_optimize needs a function name and a call of it";
-
-/// The function the identity call `H` routes and the one call of it through H;
-/// none when H names no function or is not used by exactly one call.
-static std::optional<std::pair<Function *, CallBase *>>
-routedCall(CallInst *H) {
-  auto *fn = dyn_cast<Function>(H->getArgOperand(0)->stripPointerCasts());
-  SmallVector<CallBase *, 4> calls = callsOf(*H);
-  if (!fn || calls.size() != 1 || !H->hasOneUse())
-    return std::nullopt;
-  return std::make_pair(fn, calls.front());
-}
-
-/// The accuracy target of `call` of `fn` through the identity call `H`; an
-/// error when the target or the argument list of `identity`'s form cannot be
-/// read, or when fn is annotated itself.
-static Expected<double>
-readRoutedCall(CallInst *H, CallBase *call, Function &fn, Identity identity,
-               const MapVector<Function *, std::optional<double>> &annotated) {
-  Expected<double> tau = identityTarget(H, call, fn);
-  if (!tau)
-    return tau;
-  if (Expected<CallArguments> list = readArgumentList(call, fn, identity);
-      !list)
-    return list.takeError();
-  if (annotated.count(&fn))
-    return annotatedCallError(*call, displayName(fn));
-  return tau;
-}
-
 /// `call` made the marker call over `fn` with `tau`, unless 0, as its
-/// poseidon_tau, then enzyme_primal_return for a value, then `list` with the
-/// parameter attributes `listAttrs`. The call's value is fn's, in the profiling
-/// run as well.
-static CallInst *emitMarkerCall(CallBase *call, Function *fn, double tau,
-                                ArrayRef<Value *> list,
-                                ArrayRef<AttributeSet> listAttrs) {
+/// poseidon_tau, then enzyme_primal_return for a value, then `list`. The call's
+/// value is fn's, in the profiling run as well.
+static void emitMarkerCall(CallBase *call, Function *fn, double tau,
+                           ArrayRef<Value *> list) {
   LLVMContext &C = call->getContext();
   SmallVector<Value *, 16> args{fn};
   if (tau > 0.0) {
@@ -127,8 +86,6 @@ static CallInst *emitMarkerCall(CallBase *call, Function *fn, double tau,
   }
   if (!call->getType()->isVoidTy())
     args.push_back(activityArg(C, "enzyme_primal_return"));
-  SmallVector<AttributeSet, 16> params(args.size());
-  append_range(params, listAttrs);
   append_range(args, list);
   auto *FT = FunctionType::get(call->getType(), {getInt8PtrTy(C)},
                                /*isVarArg=*/true);
@@ -139,221 +96,40 @@ static CallInst *emitMarkerCall(CallBase *call, Function *fn, double tau,
   CI->setDebugLoc(call->getDebugLoc());
   AttributeList old = call->getAttributes();
   CI->setAttributes(
-      AttributeList::get(C, old.getFnAttrs(), old.getRetAttrs(), params));
+      AttributeList::get(C, old.getFnAttrs(), old.getRetAttrs(), {}));
   call->replaceAllUsesWith(CI);
   call->eraseFromParent();
-  return CI;
 }
 
-/// `marker`, a marker call of `fn`, made the call of fn with the primal values
-/// of its arguments, or erased, with an error, when its list cannot be read.
-static Error callAsWritten(CallInst *marker, Function *fn) {
-  Expected<MarkerArgs> parsed = parseMarker(marker, fn);
-  if (parsed) {
-    IRBuilder<> Builder(marker);
-    CallInst *direct =
-        Builder.CreateCall(fn->getFunctionType(), fn, parsed->primalArgs);
-    direct->setCallingConv(fn->getCallingConv());
-    direct->setDebugLoc(marker->getDebugLoc());
-    marker->replaceAllUsesWith(direct);
-  } else if (!marker->use_empty()) {
-    marker->replaceAllUsesWith(PoisonValue::get(marker->getType()));
-  }
-  marker->eraseFromParent();
-  return parsed.takeError();
+/// The marker call `CI` made a call of `callee`, the function it names or the
+/// copy made for it, with the primal values `args` gives.
+static void callAsWritten(CallInst *CI, Function *callee,
+                          const MarkerArgs &args) {
+  SmallVector<Value *, 8> values;
+  if (callee->hasParamAttribute(0, Attribute::StructRet))
+    values.push_back(CI->getArgOperand(CI->hasStructRetAttr() ? 0 : 1));
+  append_range(values, args.primalArgs);
+  CallInst *direct = IRBuilder<>(CI).CreateCall(callee, values);
+  direct->setAttributes(
+      callee->getAttributes().removeFnAttributes(CI->getContext()));
+  direct->setCallingConv(callee->getCallingConv());
+  direct->setDebugLoc(CI->getDebugLoc());
+  if (!CI->use_empty())
+    CI->replaceAllUsesWith(direct);
+  CI->eraseFromParent();
 }
 
-/// `call`, a marker call of `fn` whose list `list` reads as automatic, made the
-/// call __poseidon_optimize or,
-/// with the list's target, __poseidon_optimize_tau writes: fn's own arguments,
-/// as given, through the plain identity, whose target is added to the caller's
-/// `targets`. The host half of a CUDA or HIP compilation holds no site, so
-/// there it is the call of fn. Erased, with an error at `call`, when the
-/// arguments are not of fn's parameter types or the call's value is used as
-/// another type than fn returns.
-static Error
-asPlainCall(CallBase *call, Function *fn, const CallArguments &list,
-            bool hostHalf,
-            DenseMap<Function *, SmallVector<double, 2>> &targets) {
-  const std::string name = displayName(*fn);
-  auto types = map_range(list.own, [](Value *A) { return A->getType(); });
-  std::string why;
-  if (call->hasStructRetAttr() ||
-      !llvm::equal(fn->getFunctionType()->params(), types))
-    why = "this call passes " + name +
-          " arguments of other types than it takes, and none of them is an "
-          "activity marker; pass its own arguments";
-  else if (!call->use_empty() && call->getType() != fn->getReturnType())
-    why = "this call uses the value of " + name +
-          " as another type than it returns; give the call " + name +
-          "'s return type";
-  if (!why.empty()) {
-    Error E = userError(*call, why);
-    if (!call->use_empty())
-      call->replaceAllUsesWith(PoisonValue::get(call->getType()));
-    call->eraseFromParent();
-    return E;
-  }
-  Module &M = *call->getModule();
-  IRBuilder<> Builder(call);
-  Value *callee = fn;
-  if (!hostHalf) {
-    LLVMContext &C = M.getContext();
-    Type *Ptr = getInt8PtrTy(C);
-    CallInst *identity;
-    if (list.tau) {
-      Type *Double = Type::getDoubleTy(C);
-      FunctionCallee F = M.getOrInsertFunction(
-          kPlainIdentityTau, FunctionType::get(Ptr, {Ptr, Double}, false));
-      identity =
-          Builder.CreateCall(F, {fn, ConstantFP::get(Double, *list.tau)});
-      targets[call->getFunction()].push_back(*list.tau);
-    } else {
-      FunctionCallee F = M.getOrInsertFunction(
-          kPlainIdentity, FunctionType::get(Ptr, {Ptr}, false));
-      identity = Builder.CreateCall(F, {fn});
-    }
-    identity->setDebugLoc(call->getDebugLoc());
-    callee = identity;
-  }
-  CallInst *direct =
-      Builder.CreateCall(fn->getFunctionType(), callee, list.own);
-  direct->setCallingConv(fn->getCallingConv());
-  direct->setDebugLoc(call->getDebugLoc());
-  if (!call->use_empty())
-    call->replaceAllUsesWith(direct);
-  call->eraseFromParent();
-  return Error::success();
-}
-
-/// The calls of the module's functions named `names`, in module order.
-static SmallVector<CallInst *, 4> callsOfAny(Module &M,
-                                             ArrayRef<StringRef> names) {
-  SmallVector<Function *, 2> callees;
-  for (StringRef name : names)
-    if (Function *F = M.getFunction(name))
-      callees.push_back(F);
-  SmallVector<CallInst *, 4> out;
-  if (callees.empty())
-    return out;
+/// Makes each invoke of a marker a call, as Enzyme does with its requests.
+static void callInvokedMarkers(Module &M) {
+  SmallVector<InvokeInst *, 4> invokes;
   for (Function &F : M)
     for (Instruction &I : instructions(F))
-      if (auto *CI = dyn_cast<CallInst>(&I))
-        if (is_contained(callees, CI->getCalledFunction()))
-          out.push_back(CI);
-  return out;
-}
-
-/// __poseidon_optimize with an explicit list: the call through the explicit
-/// identity is the marker call over fn, and the marker's lowering makes it the
-/// site. The host half of a CUDA or HIP compilation holds no site, so there the
-/// call runs fn with the primal values of its arguments. The mistakes found are
-/// added to `errors`.
-static bool lowerExplicitCalls(Module &M, Error &errors) {
-  SmallVector<CallInst *, 4> identities =
-      callsOfAny(M, {kExplicitIdentity, kExplicitIdentityTau});
-  if (identities.empty())
-    return false;
-  const bool hostHalf = isOffloadHostHalf(M);
-  MapVector<Function *, std::optional<double>> annotated =
-      annotatedFunctions(M);
-  for (CallInst *H : identities) {
-    std::optional<std::pair<Function *, CallBase *>> routed = routedCall(H);
-    if (!routed) {
-      errors = joinErrors(std::move(errors), userError(*H, kNoRoutedCall));
-      H->replaceAllUsesWith(PoisonValue::get(H->getType()));
-      H->eraseFromParent();
-      continue;
-    }
-    auto [fn, call] = *routed;
-    Expected<double> tau =
-        readRoutedCall(H, call, *fn, Identity::Explicit, annotated);
-    // Whatever the outcome, the call stops going through the identity, which
-    // nothing defines.
-    call->setCalledOperand(fn);
-    H->eraseFromParent();
-    if (!tau) {
-      errors = joinErrors(std::move(errors), tau.takeError());
-      continue;
-    }
-    SmallVector<Value *, 8> args(call->args());
-    SmallVector<AttributeSet, 8> argAttrs;
-    for (unsigned i = 0; i < call->arg_size(); ++i)
-      argAttrs.push_back(call->getAttributes().getParamAttrs(i));
-    CallInst *marker = emitMarkerCall(call, fn, *tau, args, argAttrs);
-    if (hostHalf)
-      errors = joinErrors(std::move(errors), callAsWritten(marker, fn));
-  }
-  return true;
-}
-
-/// A marker call whose list is automatic and passes a pointer among fn's own
-/// arguments is the call form of __poseidon_optimize, through the plain
-/// identity, so that the pass makes its shadows as it makes that form's. One
-/// whose own arguments hold no pointer needs no shadow and stays the marker
-/// call it is, as does one with an explicit list. In the host half of a CUDA or
-/// HIP compilation, which holds no site, every marker call runs fn with the
-/// primal values of its arguments. The mistakes found are added to `errors`.
-static bool
-routeAutomaticMarkers(Module &M,
-                      DenseMap<Function *, SmallVector<double, 2>> &targets,
-                      Error &errors) {
-  SmallVector<CallInst *, 4> markers;
-  collectMarkerCalls(M, markers);
-  const bool hostHalf = isOffloadHostHalf(M);
-  bool changed = false;
-  for (CallInst *CI : markers) {
-    Function *fn = markerTargetOrNull(CI);
-    if (!fn)
-      continue;
-    Expected<CallArguments> list = readArgumentList(CI, *fn, Identity::None);
-    if (list && list->kind == ArgumentList::Explicit) {
-      if (hostHalf) {
-        errors = joinErrors(std::move(errors), callAsWritten(CI, fn));
-        changed = true;
-      } else {
-        // Read here as well as where it is lowered: a mistake among the
-        // other calls stops the compile before then.
-        errors = joinErrors(std::move(errors), parseMarker(CI, fn).takeError());
-      }
-      continue;
-    }
-    if (list && !hostHalf && !CI->hasStructRetAttr() &&
-        llvm::none_of(list->own,
-                      [](Value *A) { return A->getType()->isPointerTy(); }))
-      continue;
-    changed = true;
-    if (!list) {
-      errors = joinErrors(std::move(errors), list.takeError());
-      if (!CI->use_empty())
-        CI->replaceAllUsesWith(PoisonValue::get(CI->getType()));
-      CI->eraseFromParent();
-      continue;
-    }
-    errors = joinErrors(std::move(errors),
-                        asPlainCall(CI, fn, *list, hostHalf, targets));
-  }
-  return changed;
-}
-
-/// The accuracy targets each function's calls through the identities with a
-/// target give, which its per-call copies leave out of their names.
-static DenseMap<Function *, SmallVector<double, 2>> identityTargets(Module &M) {
-  DenseMap<Function *, SmallVector<double, 2>> targets;
-  for (CallInst *H : callsOfAny(M, {kPlainIdentityTau, kExplicitIdentityTau}))
-    if (H->arg_size() > 1)
-      if (auto *C = dyn_cast<ConstantFP>(H->getArgOperand(1)))
-        targets[H->getFunction()].push_back(C->getValueAPF().convertToDouble());
-  return targets;
-}
-
-/// Why `call` of `fn` cannot be a per-call site; none if it can.
-static std::optional<std::string> perCallRefusal(CallBase &call, Function &fn) {
-  if (call.getFunctionType() != fn.getFunctionType())
-    return "is called with another signature";
-  if (fn.isDeclaration())
-    return "has no body in this translation unit";
-  return hostSiteRefusal(fn);
+      if (auto *II = dyn_cast<InvokeInst>(&I))
+        if (Function *callee = getFunctionFromCall(II);
+            callee && isMarkerCall(callee->getName()))
+          invokes.push_back(II);
+  for (InvokeInst *II : invokes)
+    changeToCall(II);
 }
 
 /// The copy of `fn` made for its `k`-th call in `caller`, whose name without
@@ -380,98 +156,120 @@ static Function *makePerCallCopy(SiteRecords &T, Function &fn, Function &caller,
   return B;
 }
 
-/// __poseidon_optimize: the call through the plain identity becomes a call of
-/// a copy of the function made for that call alone, which is then a host site
-/// like an outlined body. The copy is named after the caller, without the
+/// __poseidon_optimize: a marker call that passes a pointer among the
+/// function's own arguments becomes a call of a copy of the function made for
+/// that call alone, which is then a host site like an outlined body, so that
+/// the pass makes its shadows. The copy is named after the caller, without the
 /// targets (targetFreeName), and the call's position among the caller's
 /// per-call sites, taken before inlining, so that the generate and use compiles
-/// name it alike at any -O level and for any target. The host half of a CUDA or
-/// HIP compilation holds no site: the compilation has one device and one cost
-/// model, and the call of a host-device function is the device half's site.
-/// There the call through the identity is left for the inliner to fold. The
-/// calls through the explicit identity and the marker calls are read first
-/// (lowerExplicitCalls, routeAutomaticMarkers).
+/// name it alike at any -O level and for any target. Without a profile action a
+/// marker call with the function's own arguments runs it as written, and so
+/// does every marker call in the host half of a CUDA or HIP compilation, which
+/// holds no site. Every other marker call stays one, and is read here as well
+/// as where it is lowered: a mistake among the other calls stops the compile
+/// before then.
 Expected<bool> lowerPerCallSites(const Options &O, SiteRecords &T, Module &M) {
-  // The targets of the explicit calls are left out of their callers' names
-  // too, so they are read before those calls become marker calls; the
-  // targets poseidon_tau gives in marker calls are added as those calls
-  // are routed through the plain identity.
-  DenseMap<Function *, SmallVector<double, 2>> targets = identityTargets(M);
-  Error errors = Error::success();
-  bool changed = lowerExplicitCalls(M, errors);
-  changed |= routeAutomaticMarkers(M, targets, errors);
-  SmallVector<CallInst *, 4> helpers =
-      callsOfAny(M, {kPlainIdentity, kPlainIdentityTau});
-  if (isOffloadHostHalf(M) || helpers.empty()) {
-    if (errors)
-      return std::move(errors);
-    return changed;
-  }
+  callInvokedMarkers(M);
+  SmallVector<CallInst *, 4> markers;
+  collectMarkerCalls(M, markers);
+  const bool hostHalf = isOffloadHostHalf(M);
   const bool active = O.Profiling.profileAction();
+  struct PerCall {
+    CallInst *CI;
+    Function *fn;
+    MarkerArgs args;
+  };
+  SmallVector<PerCall, 4> calls;
+  // The accuracy targets the calls of each function give, which its per-call
+  // copies leave out of their names.
+  DenseMap<Function *, SmallVector<double, 2>> targets;
+  Error errors = Error::success();
+  for (CallInst *CI : markers) {
+    Function *fn = markerTargetOrNull(CI);
+    if (!fn)
+      continue;
+    Expected<MarkerArgs> args = parseMarker(CI, fn);
+    if (!args) {
+      errors = joinErrors(std::move(errors), args.takeError());
+      continue;
+    }
+    if (args->tau)
+      targets[CI->getFunction()].push_back(*args->tau);
+    // With scalars alone no shadow is needed, and with an explicit list the
+    // shadows are the caller's.
+    const bool stays =
+        !hostHalf &&
+        (!args->automatic || (active && !CI->hasStructRetAttr() &&
+                              llvm::none_of(args->primalArgs, [](Value *A) {
+                                return A->getType()->isPointerTy();
+                              })));
+    // Profile generation returns the gradient where a marker's type asks for
+    // it, which of an automatic list only a struct does.
+    if (!CI->use_empty() && CI->getType() != fn->getReturnType() &&
+        !(stays && (!args->automatic || CI->getType()->isStructTy()))) {
+      const std::string name = displayName(*fn);
+      errors = joinErrors(
+          std::move(errors),
+          userError(*CI,
+                    "this call uses the value of " + name +
+                        " as another type than it returns; give the call " +
+                        name + "'s return type"));
+      continue;
+    }
+    if (!stays)
+      calls.push_back({CI, fn, std::move(*args)});
+  }
+
   MapVector<Function *, std::optional<double>> annotated =
       annotatedFunctions(M);
   // Two callers whose names differ in targets alone number their calls on
   // from each other, so that they stay two sites.
   StringMap<unsigned> ordinal;
-
-  for (CallInst *H : helpers) {
-    Function *caller = H->getFunction();
+  for (auto &[CI, fn, args] : calls) {
+    if (hostHalf) {
+      callAsWritten(CI, fn, args);
+      continue;
+    }
+    Function *caller = CI->getFunction();
     const std::string callerKey =
         targetFreeName(caller->getName(), targets.lookup(caller));
     unsigned k = ordinal[callerKey]++;
-    // Whatever the outcome, the call stops going through the helper, which
-    // returns its argument, so a later run of the pass does not see it again.
-    auto asWritten = [&] {
-      H->replaceAllUsesWith(H->getArgOperand(0));
-      H->eraseFromParent();
-    };
-    std::optional<std::pair<Function *, CallBase *>> routed = routedCall(H);
-    if (!routed) {
-      if (active)
-        errors = joinErrors(std::move(errors), userError(*H, kNoRoutedCall));
-      else
-        diagnose(*H, kNoRoutedCall + "; the call runs as written", DS_Warning);
-      asWritten();
-      continue;
-    }
-    auto [fn, call] = *routed;
     const std::string name = displayName(*fn);
-    Expected<double> tau =
-        readRoutedCall(H, call, *fn, Identity::Plain, annotated);
-    if (!tau) {
-      errors = joinErrors(std::move(errors), tau.takeError());
-      asWritten();
+    if (annotated.count(fn)) {
+      errors = joinErrors(std::move(errors), annotatedCallError(*CI, name));
       continue;
     }
-    std::optional<std::string> why = perCallRefusal(*call, *fn);
-    if (why && active)
+    std::optional<std::string> why = hostSiteRefusal(*fn);
+    if (fn->isDeclaration())
+      why = "has no body in this translation unit";
+    if (why && active) {
       errors = joinErrors(
           std::move(errors),
-          userError(*call, name + " " + *why +
-                               ", so this call cannot be a Poseidon site"));
-    else if (why)
-      diagnose(*call,
-               name + " " + *why +
-                   ", so this call is not a Poseidon site and runs as written",
-               DS_Warning);
-    else if (!active)
-      diagnose(*call, kNoProfileAction, DS_Warning);
-    if (why || !active) {
-      asWritten();
+          userError(*CI, name + " " + *why +
+                             ", so this call cannot be a Poseidon site"));
       continue;
     }
-
-    call->setCalledOperand(
-        makePerCallCopy(T, *fn, *caller, callerKey, k, *tau));
-    H->eraseFromParent();
-    if (O.Diagnostics.Print && *tau > 0.0)
+    if (!active) {
+      diagnose(*CI,
+               why ? name + " " + *why +
+                         ", so this call is not a Poseidon site and runs as "
+                         "written"
+                   : std::string(kNoProfileAction),
+               DS_Warning);
+      callAsWritten(CI, fn, args);
+      continue;
+    }
+    const double tau = args.tau.value_or(0.0);
+    callAsWritten(CI, makePerCallCopy(T, *fn, *caller, callerKey, k, tau),
+                  args);
+    if (O.Diagnostics.Print && tau > 0.0)
       llvm::errs() << "[poseidon] site " << name << " at its call in "
                    << displayName(*caller) << ": accuracy target "
-                   << shortDouble(*tau) << '\n';
+                   << shortDouble(tau) << '\n';
   }
   if (errors)
     return std::move(errors);
-  return true;
+  return !markers.empty();
 }
 
 Value *localObject(Value *p, const Function *caller) {
@@ -712,7 +510,7 @@ Expected<bool> lowerDeviceCallSites(const Options &O, Module &M) {
                                           : "enzyme_const"));
         list.push_back(a);
       }
-      emitMarkerCall(CB, B, tau, list, {});
+      emitMarkerCall(CB, B, tau, list);
     }
   }
   if (errors)

@@ -7,7 +7,7 @@
 // RUN:   | FileCheck --allow-empty --check-prefix=QUIET %s
 // RUN: %{host} %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/c -o %t/gen.ll 2>&1 \
 // RUN:   | FileCheck --allow-empty --check-prefix=QUIET %s
-// RUN: FileCheck --check-prefixes=CALLS,STUB --implicit-check-not=__poseidon_fp_optimize --implicit-check-not=__enzyme_fp_optimize --implicit-check-not=__enzyme_autodiff %s < %t/gen.ll
+// RUN: FileCheck --check-prefixes=CALLS,STUB --implicit-check-not=__poseidon_optimize --implicit-check-not=__enzyme_fp_optimize --implicit-check-not=__enzyme_autodiff %s < %t/gen.ll
 // RUN: %{host} %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/c -DNO_MARKERS -o %t/nomarkers.ll
 // RUN: FileCheck --check-prefix=STUB %s < %t/nomarkers.ll
 // RUN: sed -n '/^define .*@_Z19__device_stub__kickPdPKdd(/,/^}/p' %t/gen.ll > %t/stub.gen
@@ -15,9 +15,9 @@
 // RUN: diff %t/stub.nomarkers %t/stub.gen
 // RUN: %{host} %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/u -o %t/use.ll 2>&1 \
 // RUN:   | FileCheck --allow-empty --check-prefix=QUIET %s
-// RUN: FileCheck --check-prefix=CALLS --implicit-check-not=__poseidon_fp_optimize --implicit-check-not=__enzyme_fp_optimize %s < %t/use.ll
+// RUN: FileCheck --check-prefix=CALLS --implicit-check-not=__poseidon_optimize --implicit-check-not=__enzyme_fp_optimize %s < %t/use.ll
 // RUN: %{host} %loadClangEnzyme -o %t/plain.ll 2>&1 | FileCheck --allow-empty --check-prefix=QUIET %s
-// RUN: FileCheck --check-prefix=CALLS --implicit-check-not=__poseidon_fp_optimize --implicit-check-not=__enzyme_fp_optimize %s < %t/plain.ll
+// RUN: FileCheck --check-prefix=CALLS --implicit-check-not=__poseidon_optimize --implicit-check-not=__enzyme_fp_optimize %s < %t/plain.ll
 
 // In the host half a marker call, under either name and list, calls the
 // function with the primal values, silently, in every mode; the launch stub of
@@ -30,7 +30,7 @@
 #include "Inputs/kernel_stub_runtime.h"
 
 int enzyme_dup, enzyme_const, poseidon_tau;
-template <typename R, typename... T> R __poseidon_fp_optimize(void *, T...);
+template <typename R, typename... T> R __poseidon_optimize(void *, T...);
 template <typename R, typename... T> R __enzyme_fp_optimize(void *, T...);
 
 // STUB-LABEL: define {{.*}} @_Z19__device_stub__kickPdPKdd(
@@ -65,15 +65,15 @@ __attribute__((noinline)) void axpy(const double *x, double *y, int n) {
 double host(const double *x, double *y, double *dy, int n) {
   double s = 0.0;
 #ifndef NO_MARKERS
-  // CALLS-NEXT: [[S:%[0-9]+]] = {{(tail )?}}call {{.*}}double @_Z2sqdd(double [[X0]], double [[X1]])
-  s = __poseidon_fp_optimize<double>((void *)sq, x[0], x[1]);
-  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr {{(nonnull )?}}[[X]], ptr {{(nonnull )?}}[[Y]], i32 [[N]])
+  // CALLS-NEXT: [[S:%[0-9]+]] = {{(tail )?}}call {{.*}}double @_Z2sqdd(double noundef [[X0]], double noundef [[X1]])
+  s = __poseidon_optimize<double>((void *)sq, x[0], x[1]);
+  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr noundef {{(nonnull )?}}[[X]], ptr noundef {{(nonnull )?}}[[Y]], i32 noundef [[N]])
   __enzyme_fp_optimize<void>((void *)axpy, enzyme_const, x, enzyme_dup, y, dy,
                              n);
-  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr {{(nonnull )?}}[[X]], ptr {{(nonnull )?}}[[Y]], i32 [[N]])
-  __poseidon_fp_optimize<void>((void *)axpy, poseidon_tau, 1e-6, enzyme_const,
+  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr noundef {{(nonnull )?}}[[X]], ptr noundef {{(nonnull )?}}[[Y]], i32 noundef [[N]])
+  __poseidon_optimize<void>((void *)axpy, poseidon_tau, 1e-6, enzyme_const,
                                x, enzyme_dup, y, dy, n);
-  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr {{(nonnull )?}}[[X]], ptr {{(nonnull )?}}[[Y]], i32 [[N]])
+  // CALLS-NEXT: {{(tail )?}}call void @_Z4axpyPKdPdi(ptr noundef {{(nonnull )?}}[[X]], ptr noundef {{(nonnull )?}}[[Y]], i32 noundef [[N]])
   __enzyme_fp_optimize<void>((void *)axpy, x, y, n);
 #endif
   // CALLS-NEXT: ret double [[S]]

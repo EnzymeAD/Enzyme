@@ -1,6 +1,7 @@
 // RUN: rm -rf %t && mkdir %t
-// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %s -lstdc++ -lm -o %t/stock
+// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %loadClangEnzyme %s -lstdc++ -lm -o %t/stock
 // RUN: %t/stock > %t/stock.out
+// RUN: FileCheck --check-prefix=STOCK %s < %t/stock.out
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/cg -poseidon-print %s -o %t/gen 2>&1 | FileCheck --check-prefix=GEN %s
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen > %t/gen.out
 // RUN: diff %t/stock.out %t/gen.out
@@ -29,7 +30,10 @@
 #include <cmath>
 #include <cstdio>
 
-double sq(double x, double y) { return x * x + y * y; }
+extern int poseidon_tau;
+template <typename R, typename... T> R __poseidon_optimize(void *, T...);
+
+double sq(const double *v) { return v[0] * v[0] + v[1] * v[1]; }
 
 #ifdef MARKED
 POSEIDON_OPTIMIZE
@@ -43,50 +47,55 @@ int main(int argc, char **argv) {
   static double x[256], y1[256], y2[256], y3[256];
   double small = 0, huge = 0, plain = 0;
   for (int i = 0; i < 256; ++i) {
-    double s = 1.0 + 0.01 * i, h = 1e30 * s;
+    double t = 1.0 + 0.01 * i;
+    double s[2] = {t, 2.0 * t}, h[2] = {1e30 * t, 2e30 * t};
     // REMARK: per_call_site.cpp:[[@LINE+2]]:{{[0-9]+}}: remark: Poseidon site sq: target 1e-06
     // REPORT: called at per_call_site.cpp:[[@LINE+1]]:
-    small += __poseidon_optimize(sq, s, 2.0 * s);
+    small += __poseidon_optimize<double>((void *)sq, s);
     // REMARK: per_call_site.cpp:[[@LINE+2]]:{{[0-9]+}}: remark: Poseidon site sq: target 1e-06
     // REPORT: called at per_call_site.cpp:[[@LINE+1]]:
-    huge += __poseidon_optimize(sq, h, 2.0 * h);
-    plain += sq(s, 2.0 * s);
+    huge += __poseidon_optimize<double>((void *)sq, h);
+    plain += sq(s);
   }
   for (int i = 0; i < 256; ++i)
     x[i] = -2.0 + 4.0 * i / 255;
 #ifdef NONCONST
   double t = argc * 1e-3;
-  __poseidon_optimize_tau(t, wave, x, y1, 256);
+  __poseidon_optimize<void>((void *)wave, poseidon_tau, t, x, y1, 256);
 #endif
   // REMARK: per_call_site.cpp:[[@LINE+2]]:{{[0-9]+}}: remark: Poseidon site wave: target 0.001
   // REPORT: called at per_call_site.cpp:[[@LINE+1]]:
-  __poseidon_optimize_tau(1e-3, wave, x, y1, 256);
+  __poseidon_optimize<void>((void *)wave, poseidon_tau, 1e-3, x, y1, 256);
   // REMARK: per_call_site.cpp:[[@LINE+2]]:{{[0-9]+}}: remark: Poseidon site wave: target 1e-12
   // REPORT: called at per_call_site.cpp:[[@LINE+1]]:
-  __poseidon_optimize_tau(1e-12, wave, x, y2, 256);
+  __poseidon_optimize<void>((void *)wave, poseidon_tau, 1e-12, x, y2, 256);
   wave(x, y3, 256);
   printf("%.17g %.17g %.17g\n%.17g %.17g %.17g\n", small, huge, plain, y1[100],
          y2[100], y3[100]);
 }
 
-// GEN: [poseidon] sq(double, double) at call 0 in main: site 0, 0 shadow buffer(s), output(s) return, 1 call(s)
-// GEN: [poseidon] sq(double, double) at call 1 in main: site 1, 0 shadow buffer(s), output(s) return, 1 call(s)
+// GEN: [poseidon] sq(double const*) at call 0 in main: site 0, 1 shadow buffer(s), output(s) return, 1 call(s)
+// GEN: [poseidon] sq(double const*) at call 1 in main: site 1, 1 shadow buffer(s), output(s) return, 1 call(s)
 // GEN: [poseidon] wave(double const*, double*, int) at call 2 in main: site 2, 2 shadow buffer(s), output(s) 1, 1 call(s)
 // GEN: [poseidon] wave(double const*, double*, int) at call 3 in main: site 3, 2 shadow buffer(s), output(s) 1, 1 call(s)
 
-// PROFILES: _Z2sqdd.poseidon.main.0.fpprofile
-// PROFILES-NEXT: _Z2sqdd.poseidon.main.1.fpprofile
+// PROFILES: _Z2sqPKd.poseidon.main.0.fpprofile
+// PROFILES-NEXT: _Z2sqPKd.poseidon.main.1.fpprofile
 // PROFILES-NEXT: _Z4wavePKdPdi.poseidon.main.2.fpprofile
 // PROFILES-NEXT: _Z4wavePKdPdi.poseidon.main.3.fpprofile
 
-// USE: [poseidon] preprocess__Z2sqdd.poseidon.main.0: tau=1.000000e-06
+// USE: [poseidon] preprocess__Z2sqPKd.poseidon.main.0: tau=1.000000e-06
 // USE: Applying solution for precision change All FP64(0%) + FP32(100%)
-// USE: [poseidon] preprocess__Z2sqdd.poseidon.main.1: tau=1.000000e-06
-// USE: no rewrite applied for preprocess__Z2sqdd.poseidon.main.1
+// USE: [poseidon] preprocess__Z2sqPKd.poseidon.main.1: tau=1.000000e-06
+// USE: no rewrite applied for preprocess__Z2sqPKd.poseidon.main.1
 // USE: preprocess__Z4wavePKdPdi.poseidon.main.2: the site's own accuracy target 1.000000e-03 overrides -poseidon-tau=1.000000e-06
 // USE: Applying solution for precision change All FP64(0%) + FP32(100%)
 // USE: preprocess__Z4wavePKdPdi.poseidon.main.3: the site's own accuracy target 1.000000e-12 overrides -poseidon-tau=1.000000e-06
 // USE: no rewrite applied for preprocess__Z4wavePKdPdi.poseidon.main.3
+
+// Without a profile action a site computes what the unmarked call computes.
+// STOCK: [[SQ:[^ ]+]] {{[^ ]+}} [[SQ]]{{$}}
+// STOCK-NEXT: [[WAVE:[^ ]+]] [[WAVE]] [[WAVE]]{{$}}
 
 // SAME: 0 1 1
 // SAME-NEXT: 0 1 1

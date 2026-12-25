@@ -82,10 +82,16 @@ static void emitSiteCall(CallBase *CI, Function *F,
                                             II->getNormalDest(),
                                             II->getUnwindDest(), primalArgs)
          : Builder.CreateCall(F->getFunctionType(), F, primalArgs);
+  // The caller extends a narrow integer argument where the callee relies on it.
+  for (Argument &A : F->args())
+    for (Attribute::AttrKind extension : {Attribute::SExt, Attribute::ZExt})
+      if (A.hasAttribute(extension))
+        optCall->addParamAttr(A.getArgNo(), extension);
   optCall->setCallingConv(F->getCallingConv());
   optCall->setDebugLoc(CI->getDebugLoc());
 
-  CI->replaceAllUsesWith(optCall);
+  if (!CI->use_empty())
+    CI->replaceAllUsesWith(optCall);
   CI->eraseFromParent();
 
   calls.push_back(optCall);
@@ -308,8 +314,8 @@ static Expected<bool> optimizeMarker(Session &S, CallInst *CI,
   Expected<MarkerArgs> marker = parseMarker(CI, *F);
   if (!marker)
     return marker.takeError();
-  if (Error E =
-          optimizeSiteBody(S, CI, *F, marker->primalArgs, marker->tau, calls))
+  if (Error E = optimizeSiteBody(S, CI, *F, marker->primalArgs,
+                                 marker->tau.value_or(0.0), calls))
     return std::move(E);
   return true;
 }

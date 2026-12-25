@@ -36,8 +36,11 @@ namespace poseidon {
 
 struct Options;
 
-/// Whether a called function is the Poseidon annotation, under either of its
-/// names, __poseidon_fp_optimize and __enzyme_fp_optimize.
+/// The function a program declares to make one call of a function a site.
+constexpr llvm::StringLiteral kMarkerName = "__poseidon_optimize";
+
+/// Whether a called function is the marker, under its name or one of its older
+/// ones, __poseidon_fp_optimize and __enzyme_fp_optimize.
 bool isMarkerCall(llvm::StringRef calleeName);
 
 /// The reverse-mode request profile generation makes of a site, which Enzyme
@@ -53,62 +56,11 @@ llvm::Expected<llvm::Function *> markerTarget(llvm::CallInst *CI);
 /// argument after it is, as enzyme_dup does.
 llvm::Value *activityArg(llvm::LLVMContext &C, llvm::StringRef name);
 
-/// Whether `V`, an argument of a marker call or of a call through an identity,
-/// is the activity marker `name`.
+/// Whether `V`, an argument of a marker call, is the activity marker `name`.
 bool isActivityMarker(llvm::Value *V, llvm::StringRef name);
-
-/// The identity of poseidon.h a call of __poseidon_optimize goes through: the
-/// plain one when fn takes the arguments as written, the explicit one when it
-/// does not. A marker call goes through none.
-enum class Identity { Plain, Explicit, None };
-
-/// The names of the identities, without and with an accuracy target. The
-/// explicit ones are declared and never defined, so that a build without the
-/// plugin does not link a call fn does not take.
-constexpr llvm::StringLiteral kPlainIdentity = "__poseidon_site";
-constexpr llvm::StringLiteral kPlainIdentityTau = "__poseidon_site_tau";
-constexpr llvm::StringLiteral kExplicitIdentity = "__poseidon_site_explicit";
-constexpr llvm::StringLiteral kExplicitIdentityTau =
-    "__poseidon_site_explicit_tau";
-
-/// The marker call poseidon.h writes for a call of __poseidon_fp_optimize.
-constexpr llvm::StringLiteral kMarkerName = "__poseidon_fp_optimize";
-
-/// How the arguments of a call of `fn` are read: as fn's own (automatic), or
-/// with activity markers and shadows, as the marker reads them (explicit).
-enum class ArgumentList { Automatic, Explicit };
-
-/// What a call's list is, and of an automatic list, fn's own arguments and the
-/// accuracy target its poseidon_tau gives, if it has one.
-struct CallArguments {
-  /// Whether the list is automatic or explicit.
-  ArgumentList kind;
-  /// Of an automatic list, the values passed for fn's parameters, in order;
-  /// empty for an explicit list.
-  llvm::SmallVector<llvm::Value *, 8> own;
-  /// The accuracy target a marker call's poseidon_tau gives; none without one.
-  std::optional<double> tau;
-};
-
-/// The arguments `call` passes for the parameters of `fn` (all of a call
-/// through an identity, those after the function of a marker call) are an
-/// explicit list when one of them is an activity marker (an enzyme_* name, or a
-/// poseidon_* name other than poseidon_tau), and an automatic list otherwise.
-/// poseidon_tau and the constant after it give the accuracy target of a marker
-/// call; the rest of an automatic list are fn's own arguments. An explicit list
-/// is read by parseMarker. An error at `call` when the list cannot be read as
-/// either.
-llvm::Expected<CallArguments> readArgumentList(llvm::CallBase *call,
-                                               const llvm::Function &fn,
-                                               Identity identity);
 
 /// Whether `tau` is an accuracy target: positive and finite.
 bool isAccuracyTarget(double tau);
-
-/// The accuracy target `value` gives a call of `fn`; an error at `call` unless
-/// it is a floating-point constant that isAccuracyTarget.
-llvm::Expected<double> readTarget(llvm::CallBase *call, llvm::Value *value,
-                                  const llvm::Function &fn);
 
 /// Inlines into the deferred `body` the functions Enzyme generated for it;
 /// how many calls were inlined.
@@ -136,6 +88,11 @@ bool isDeferredBody(const llvm::Function &F);
 /// the site's parameters, the accuracy target, and which marker arguments are
 /// Poseidon's own and must not be forwarded to the derivative request.
 struct MarkerArgs {
+  /// Whether the arguments are the site's own (an automatic list): none is an
+  /// activity marker, an enzyme_* name or a poseidon_* name other than
+  /// poseidon_tau. A list with one (an explicit list) says the activity of each
+  /// pointer and gives the shadows.
+  bool automatic = true;
   /// The caller value of each of the site's parameters, in parameter order.
   llvm::SmallVector<llvm::Value *, 8> primalArgs;
   /// Per marker argument, whether it is forwarded to the derivative request.
@@ -147,13 +104,14 @@ struct MarkerArgs {
   };
   /// The pointers marked poseidon_shadow, in argument order.
   llvm::SmallVector<MadeShadow, 4> madeShadows;
-  /// The accuracy target the marker gives; 0 for none, which leaves the site to
-  /// -poseidon-tau.
-  double tau = 0.0;
+  /// The accuracy target the marker gives after a poseidon_tau, which may stand
+  /// anywhere after the function; none leaves the site to -poseidon-tau.
+  std::optional<double> tau;
 };
 
-/// What the marker call `CI` of body `F` says; an error at `CI` if the marker
-/// cannot be read.
+/// What the marker call `CI` of body `F` says, with the default argument
+/// promotions of a C call undone in `CI`; an error at `CI` if the marker cannot
+/// be read or passes an argument of another type than its parameter's.
 llvm::Expected<MarkerArgs> parseMarker(llvm::CallInst *CI, llvm::Function *F);
 
 } // namespace poseidon

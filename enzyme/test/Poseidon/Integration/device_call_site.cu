@@ -16,16 +16,15 @@
 // RUN: FileCheck --check-prefix=USE %s < %t/use.err
 // RUN: %t/use | FileCheck --check-prefix=OUT %s
 
-// __poseidon_optimize_tau in device code, shadows made by the pass, against
-// __poseidon_fp_optimize with the caller's shadows. J - 1 cancels near J = 1.
+// __poseidon_optimize in device code, shadows made by the pass, against the
+// same call with the caller's shadows. J - 1 cancels near J = 1.
 
-#include "poseidon/poseidon.h"
 #include <cmath>
 #include <cstdio>
 #include <cuda_runtime.h>
 
 template <typename R, typename... T>
-__device__ R __poseidon_fp_optimize(void *, T...);
+__device__ R __poseidon_optimize(void *, T...);
 __device__ int enzyme_const, enzyme_dup, poseidon_tau;
 
 struct mat3 {
@@ -62,7 +61,8 @@ __global__ void vol_call(const float *g, float D1, float *res, int n) {
     return;
   mat3 dudx = load(g, i);
   float out;
-  __poseidon_optimize_tau(1e-6, hooke_vol, dudx, D1, &out);
+  __poseidon_optimize<void>((void *)hooke_vol, poseidon_tau, 1e-6, &dudx, D1,
+                            &out);
   res[i] = out;
 }
 
@@ -72,9 +72,8 @@ __global__ void vol_explicit(const float *g, float D1, float *res, int n) {
     return;
   mat3 dudx = load(g, i);
   float out, out_shadow = 1.0f;
-  __poseidon_fp_optimize<void>((void *)hooke_vol, poseidon_tau, 1e-6,
-                               enzyme_const, &dudx, D1, enzyme_dup, &out,
-                               &out_shadow);
+  __poseidon_optimize<void>((void *)hooke_vol, poseidon_tau, 1e-6, enzyme_const,
+                            &dudx, D1, enzyme_dup, &out, &out_shadow);
   res[i] = out;
 }
 

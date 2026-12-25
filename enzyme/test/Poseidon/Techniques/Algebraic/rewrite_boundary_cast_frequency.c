@@ -16,8 +16,9 @@
 // eight iterations (1/8 each), against the 12 the rewrite erases, over 512
 // executions.
 
-#include "poseidon/poseidon.h"
 #include <stdio.h>
+
+double __poseidon_optimize(void *, ...);
 
 double iterate(double p, double q) {
   double a = p * q;
@@ -32,14 +33,14 @@ double iterate(double p, double q) {
 int main(void) {
   double s = 0;
   for (int i = 1; i <= 64; ++i)
-    s += __poseidon_optimize(iterate, 0.5 + 0.001 * i, 0.25);
+    s += __poseidon_optimize((void *)iterate, 0.5 + 0.001 * i, 0.25);
   printf("%.17g\n", s);
   return 0;
 }
 
 // PRICE: Initial ComputationCost: 1.200000e+01
 // PRICE: {{^}}2.227679e-14 -2.944000e+03 7.500000e-01 9.921875e-01 (*.f32 (*.f32 v0 v1) (+.f32 v3 (+.f32 v0 v1))){{$}}
-// PRICE: [poseidon] pin: iterate.poseidon.main.0:A3=(*.f32 (*.f32 v0 v1) (+.f32 v3 (+.f32 v0 v1))){{$}}
+// PRICE: [poseidon] pin: iterate:A3=(*.f32 (*.f32 v0 v1) (+.f32 v3 (+.f32 v0 v1))){{$}}
 
 // IR-LABEL: define {{.*}} @main(
 // IR: [[X:%.+]] = fdiv double

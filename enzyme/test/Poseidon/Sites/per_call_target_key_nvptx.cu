@@ -9,7 +9,9 @@
 // integer): both compiles, with other targets A and B, look for the same
 // profiles. An integer argument whose digits contain a target's is no target.
 
-#include "poseidon/poseidon.h"
+__attribute__((device)) int poseidon_tau;
+template <typename R, typename... T>
+__attribute__((device)) R __poseidon_optimize(void *, T...);
 
 #define CAT(a, b) CAT_(a, b)
 #define CAT_(a, b) a##b
@@ -22,29 +24,32 @@ template <unsigned long code> struct Code {
   static constexpr double value = __builtin_bit_cast(double, code);
 };
 
-__attribute__((device)) double sq(double x) { return x * x + 1.0; }
+__attribute__((device)) double sq(const double *x) { return x[0] * x[0] + 1.0; }
 
 template <auto t, int n> __attribute__((device)) double scaled(double x) {
-  return n * __poseidon_optimize_tau(t, sq, x);
+  return n * __poseidon_optimize<double>((void *)sq, poseidon_tau, t, &x);
 }
 
 template <typename tag> __attribute__((device)) double tagged(double x) {
-  return __poseidon_optimize_tau(tag::value, sq, x);
+  return __poseidon_optimize<double>((void *)sq, poseidon_tau, tag::value, &x);
 }
 
 template <unsigned long code, int n>
 __attribute__((device)) double coded(double x) {
-  return n * __poseidon_optimize_tau(Code<code>::value, sq, x);
+  return n * __poseidon_optimize<double>((void *)sq, poseidon_tau,
+                                         Code<code>::value, &x);
 }
 
 template <unsigned long long code>
 __attribute__((device)) double wide(double x) {
-  return __poseidon_optimize_tau(Code<code>::value, sq, x);
+  return __poseidon_optimize<double>((void *)sq, poseidon_tau,
+                                     Code<code>::value, &x);
 }
 
 template <unsigned long code, unsigned long other>
 __attribute__((device)) double pair(double x) {
-  return __poseidon_optimize_tau(Code<code>::value, sq, x);
+  return __poseidon_optimize<double>((void *)sq, poseidon_tau,
+                                     Code<code>::value, &x);
 }
 
 __attribute__((global)) void k(double *x) {
@@ -61,14 +66,14 @@ __attribute__((global)) void k(double *x) {
   x[10] = pair<CA, CAT(CAT(1, CA), ul)>(x[10]);
 }
 
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6scaledITnDaL_Z3tauELi1EEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6scaledITnDaL_Z3tauELi2EEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6scaledITnDaL_Z3tauELi2EEdd.1.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6taggedI9ToleranceIL_Z3tauEEEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6scaledITnDaL_Z3tauELi3EEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z5codedIL_Z3tauELi1EEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z5codedIL_Z3tauELi2EEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z5codedIL_Z3tauELi2EEdd.1.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z6taggedI4CodeIL_Z3tauEEEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z4wideIL_Z3tauEEdd.0.fpprofile:
-// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqd.poseidon._Z4pairIL_Z3tauELm1{{[0-9]+}}EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6scaledITnDaL_Z3tauELi1EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6scaledITnDaL_Z3tauELi2EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6scaledITnDaL_Z3tauELi2EEdd.1.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6taggedI9ToleranceIL_Z3tauEEEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6scaledITnDaL_Z3tauELi3EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z5codedIL_Z3tauELi1EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z5codedIL_Z3tauELi2EEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z5codedIL_Z3tauELi2EEdd.1.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z6taggedI4CodeIL_Z3tauEEEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z4wideIL_Z3tauEEdd.0.fpprofile:
+// CHECK-DAG: warning: Poseidon: no profile at {{.*}}/_Z2sqPKd.poseidon._Z4pairIL_Z3tauELm1{{[0-9]+}}EEdd.0.fpprofile:

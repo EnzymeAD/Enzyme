@@ -45,18 +45,25 @@ GEMM runtimes and a CMake package.
 
 ### 1. Mark the code to optimize
 
-```c
+```c++
 #include "poseidon/poseidon.h"
 
 POSEIDON_OPTIMIZE void step(const double *x, double *y, int n) { ... }
 POSEIDON_OPTIMIZE_TAU(1e-10) __global__ void force(const double *p, double *f) { ... }
 
-double r = __poseidon_optimize(energy, x, n); /* this call alone */
+extern int poseidon_tau;
+template <typename R, typename... T> R __poseidon_optimize(void *, T...);
+
+double r = __poseidon_optimize<double>((void *)energy, poseidon_tau, 1e-6, x, n);
 ```
 
 A site is a function marked `POSEIDON_OPTIMIZE` (a host or device function, a
-kernel or a lambda), or one call made through `__poseidon_optimize`. The
-`_TAU` forms give a site an accuracy target of its own.
+kernel or a lambda), or one call of a function made through
+`__poseidon_optimize`. The program declares `__poseidon_optimize` as it does
+`__enzyme_autodiff`; in C, as `double __poseidon_optimize(void *, ...);`.
+`POSEIDON_OPTIMIZE_TAU` and `poseidon_tau`, which may also follow the
+arguments, give a site an accuracy target of its own. The older names
+`__poseidon_fp_optimize` and `__enzyme_fp_optimize` still work.
 `-poseidon-kernels=<regex>` makes every matching kernel a site without a
 change to the source.
 

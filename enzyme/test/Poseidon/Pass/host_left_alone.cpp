@@ -3,7 +3,7 @@
 // RUN: %clang -x c++ -O2 -S -emit-llvm -I%poseidon_profile_inc %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-print -mllvm -poseidon-cache=%t/u %s -o %t/left.ll 2>&1 | FileCheck --check-prefix=LEFT %s
 // RUN: diff %t/plain.ll %t/left.ll
 //
-// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc %s -lstdc++ -lm -o %t/stock
+// RUN: %clang -x c++ -O2 -ffp-contract=on -I%poseidon_profile_inc -DDIRECT %s -lstdc++ -lm -o %t/stock
 // RUN: %t/stock > %t/stock.out
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/cg %s -o %t/gen
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof %t/gen > /dev/null
@@ -18,6 +18,9 @@
 #include "poseidon/poseidon.h"
 #include <cstdio>
 
+extern int poseidon_tau;
+template <typename R, typename... T> R __poseidon_optimize(void *, T...);
+
 void vol(const double *a, double *v) {
   double J = a[0] * a[1] - a[2] * a[3];
   *v = J * (J - 1.0);
@@ -25,7 +28,11 @@ void vol(const double *a, double *v) {
 
 double qpoint(const double *g) {
   double a[4] = {g[0], g[1], g[2], g[3]}, v;
-  __poseidon_optimize_tau(1e-12, vol, a, &v);
+#ifdef DIRECT
+  vol(a, &v);
+#else
+  __poseidon_optimize<void>((void *)vol, poseidon_tau, 1e-12, a, &v);
+#endif
   return 2.0 * v;
 }
 

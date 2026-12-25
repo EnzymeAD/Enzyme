@@ -40,6 +40,7 @@ namespace poseidon {
 /// instantiation.
 bool isMarkerCall(StringRef calleeName) {
   return calleeName.contains(kMarkerName) ||
+         calleeName.contains("__poseidon_fp_optimize") ||
          calleeName.contains("__enzyme_fp_optimize");
 }
 
@@ -253,111 +254,73 @@ bool isActivityMarker(Value *V, StringRef name) {
   return activityMarkerName(V) == name;
 }
 
-/// What a mistaken argument list is to become, said after what is wrong with
-/// it.
-static std::string listRemedy(StringRef name) {
-  return ("; pass " + name +
-          "'s own arguments, or an explicit list that puts enzyme_dup "
-          "before each pointer and its shadow after it, or enzyme_const "
-          "before it")
-      .str();
-}
-
 bool isAccuracyTarget(double tau) { return tau > 0.0 && std::isfinite(tau); }
 
-Expected<double> readTarget(CallBase *call, Value *value, const Function &fn) {
-  if (!value)
-    return userError(*call, "poseidon_tau without a value");
+/// The accuracy target `value` gives the site `F`; an error at `CI` unless it
+/// is a floating-point constant that isAccuracyTarget.
+static Expected<double> readTarget(CallInst *CI, Value *value,
+                                   const Function &F) {
   auto *CFP = dyn_cast<ConstantFP>(value);
   if (!CFP)
-    return userError(*call,
-                     "the accuracy target of " + displayName(fn) +
+    return userError(*CI,
+                     "the accuracy target of " + displayName(F) +
                          " must be a compile-time floating-point constant (a "
                          "literal, a macro or a constant expression)");
   double tau = CFP->getValueAPF().convertToDouble();
   if (!isAccuracyTarget(tau))
-    return userError(*call, "the accuracy target " + shortDouble(tau) + " of " +
-                                displayName(fn) +
-                                " is not a positive finite number");
+    return userError(*CI, "the accuracy target " + shortDouble(tau) + " of " +
+                              displayName(F) +
+                              " is not a positive finite number");
   return tau;
 }
 
-Expected<CallArguments> readArgumentList(CallBase *call, const Function &fn,
-                                         Identity identity) {
-  const bool marker = identity == Identity::None;
-  const bool sret = marker && (call->hasStructRetAttr() ||
-                               fn.hasParamAttribute(0, Attribute::StructRet));
-  SmallVector<Value *, 8> args(drop_begin(call->args(), marker ? 1 + sret : 0));
-  std::optional<StringRef> activity;
-  bool hasTau = false;
-  for (Value *A : args)
-    if (std::optional<StringRef> name = activityMarkerName(A);
-        name && isMarkerName(*name)) {
-      if (*name == "poseidon_tau")
-        hasTau = true;
-      else if (!activity)
-        activity = name;
-    }
-  const std::string name = displayName(fn);
-  if (hasTau && identity != Identity::None)
-    return userError(
-        *call, "poseidon_tau among the arguments of this call of " + name +
-                   " gives the accuracy target only of a marker call; give "
-                   "the target as the first argument of "
-                   "__poseidon_optimize_tau");
-  if (activity && identity == Identity::Plain)
-    return userError(
-        *call, name + " takes the arguments of this call as written, but " +
-                   *activity + " among them is an activity marker, which " +
-                   "makes them an explicit list" + listRemedy(name));
-  if (activity)
-    return CallArguments{ArgumentList::Explicit, {}, std::nullopt};
-  if (identity == Identity::Explicit)
-    return userError(
-        *call, name +
-                   " does not take the arguments of this call as written, "
-                   "and none of them is an activity marker" +
-                   listRemedy(name));
-  CallArguments out{ArgumentList::Automatic, {}, std::nullopt};
-  // A marker call without sret passes fn's sret pointer before the list.
-  const bool resultPointer =
-      sret && !call->hasStructRetAttr() && call->arg_size() > 1;
-  if (resultPointer)
-    out.own.push_back(call->getArgOperand(1));
-  for (size_t i = 0; i < args.size(); ++i) {
-    if (!isActivityMarker(args[i], "poseidon_tau")) {
-      out.own.push_back(args[i]);
+/// Reads poseidon_tau and the target after it, wherever they stand among the
+/// arguments of the marker call `CI` of `F` from `first` on, into `out`, and
+/// the positions of the other arguments into `list`.
+static Error splitTarget(CallInst *CI, const Function &F, unsigned first,
+                         MarkerArgs &out, SmallVectorImpl<unsigned> &list) {
+  for (unsigned i = first; i < CI->arg_size(); ++i) {
+    if (!isActivityMarker(CI->getArgOperand(i), "poseidon_tau")) {
+      list.push_back(i);
       continue;
     }
     if (out.tau)
-      return userError(*call,
-                       "this call of " + name +
+      return userError(*CI,
+                       "this call of " + displayName(F) +
                            " gives its accuracy target twice, each time after "
                            "poseidon_tau; give it once");
-    ++i;
-    Expected<double> tau =
-        readTarget(call, i < args.size() ? args[i] : nullptr, fn);
+    out.forward[i] = false;
+    if (++i == CI->arg_size())
+      return userError(*CI, "poseidon_tau without a value");
+    Expected<double> tau = readTarget(CI, CI->getArgOperand(i), F);
     if (!tau)
       return tau.takeError();
     out.tau = *tau;
+    out.forward[i] = false;
   }
-  // A call through the plain identity is checked against fn's signature where
-  // it is lowered, the same with and without a profile.
-  const size_t passed = out.own.size() - resultPointer,
-               params = fn.arg_size() - sret;
-  if (identity != Identity::Plain && passed != params)
-    return userError(*call, "this call passes " + Twine(passed) +
-                                " argument(s) to " + name + ", which takes " +
-                                Twine(params) +
-                                ", and none of them is an activity marker" +
-                                listRemedy(name));
-  return out;
+  return Error::success();
+}
+
+/// Converts argument `i` of `CI`, passed for a parameter of type `T`, back from
+/// what C's default argument promotions made of it, which only the arguments
+/// after the parameters of a variadic declaration undergo.
+static void undoPromotion(CallInst *CI, unsigned i, Type *T) {
+  if (i < CI->getFunctionType()->getNumParams())
+    return;
+  Value *V = CI->getArgOperand(i);
+  IRBuilder<> Builder(CI);
+  if (V->getType()->isDoubleTy() && T->isFloatingPointTy() &&
+      T->getScalarSizeInBits() < 64)
+    CI->setArgOperand(i, Builder.CreateFPTrunc(V, T));
+  else if (V->getType()->isIntegerTy(32) && T->isIntegerTy() &&
+           T->getIntegerBitWidth() < 32)
+    CI->setArgOperand(i, Builder.CreateTrunc(V, T));
 }
 
 namespace {
 /// What the activity markers before one argument of a marker call say: its
 /// activity when they give one, the marker argument of a poseidon_shadow, and
-/// whether they consumed the argument (a target, a call flag's operand).
+/// whether they consumed the argument (a call flag's operand).
 struct ArgumentMarkers {
   std::optional<bool> dup;
   std::optional<unsigned> madeShadow;
@@ -365,31 +328,20 @@ struct ArgumentMarkers {
 };
 } // namespace
 
-/// Reads the activity markers from argument `i` of the marker call `CI` of
-/// `F`, leaving `i` at the argument they precede; a poseidon_tau's target goes
-/// to `out`. An error if they cannot be read.
+/// Reads the activity markers from argument `list[i]` of the marker call `CI`
+/// on, leaving `i` at the argument they precede. An error if they cannot be
+/// read.
 static Expected<ArgumentMarkers>
-readArgumentMarkers(CallInst *CI, Function *F, size_t &i, MarkerArgs &out) {
+readArgumentMarkers(CallInst *CI, ArrayRef<unsigned> list, size_t &i) {
   ArgumentMarkers markers;
-  Value *res = CI->getArgOperand(i);
+  Value *res = CI->getArgOperand(list[i]);
   while (std::optional<StringRef> name = activityMarkerName(res)) {
     if (!isMarkerName(*name))
       break;
     unsigned skip = 0;
     if (*name == "poseidon_shadow") {
-      markers.madeShadow = i;
+      markers.madeShadow = list[i];
       markers.dup = false;
-    } else if (*name == "poseidon_tau") {
-      out.forward[i] = false;
-      ++i;
-      Expected<double> tau = readTarget(
-          CI, i < CI->arg_size() ? CI->getArgOperand(i) : nullptr, *F);
-      if (!tau)
-        return tau.takeError();
-      out.tau = *tau;
-      out.forward[i] = false;
-      markers.consumed = true;
-      return markers;
     } else if (std::optional<enzyme_markers::MarkerInfo> info =
                    enzyme_markers::lookupEnzymeMarker(*name);
                info && info->role != enzyme_markers::MarkerRole::Interleave) {
@@ -401,7 +353,7 @@ readArgumentMarkers(CallInst *CI, Function *F, size_t &i, MarkerArgs &out) {
       skip = info->extraOperands;
       if (info->role == enzyme_markers::MarkerRole::CallFlag) {
         i += skip;
-        if (i >= CI->arg_size())
+        if (i >= list.size())
           return userError(*CI, *name + " without its operand");
         markers.consumed = true;
         return markers;
@@ -411,35 +363,43 @@ readArgumentMarkers(CallInst *CI, Function *F, size_t &i, MarkerArgs &out) {
                        "unsupported Poseidon annotation argument " + *name);
     }
     i += 1 + skip;
-    if (i >= CI->arg_size())
+    if (i >= list.size())
       return userError(*CI, "activity marker without an argument");
-    res = CI->getArgOperand(i);
+    res = CI->getArgOperand(list[i]);
   }
   return markers;
 }
 
-/// Records argument `i` of the marker call `CI` as the caller value of the
-/// next parameter of `F` (after an sret one when `sret`), with the activity
+/// Records argument `list[i]` of the marker call `CI` as the caller value of
+/// the next parameter of `F` (after an sret one when `sret`), with the activity
 /// `markers` give it or its type implies, stepping `i` over its shadow. An
-/// error if the argument fits no parameter or needs a marker.
-static Error readArgument(CallInst *CI, Function *F, bool sret, size_t &i,
+/// error if the argument does not fit the parameter or needs a marker.
+static Error readArgument(CallInst *CI, Function *F, bool sret,
+                          ArrayRef<unsigned> list, size_t &i,
                           ArgumentMarkers markers, MarkerArgs &out) {
   size_t param = out.primalArgs.size() + sret;
   if (param >= F->getFunctionType()->getNumParams())
     return userError(*CI,
                      "more arguments than " + F->getName() + " has parameters");
+  Type *PTy = F->getFunctionType()->getParamType(param);
+  undoPromotion(CI, list[i], PTy);
+  if (CI->getArgOperand(list[i])->getType() != PTy)
+    return userError(*CI,
+                     "this call passes " + displayName(*F) +
+                         " arguments of other types than it takes" +
+                         (out.automatic ? ", and none of them is an activity "
+                                          "marker; pass its own arguments"
+                                        : ""));
   if (markers.madeShadow) {
-    if (!F->getFunctionType()->getParamType(param)->isPointerTy())
+    if (!PTy->isPointerTy())
       return userError(*CI, "poseidon_shadow on parameter " + Twine(param) +
                                 " of " + F->getName() +
                                 ", which is not a pointer");
-    out.madeShadows.push_back(
-        {*markers.madeShadow, (unsigned)i, (unsigned)param});
+    out.madeShadows.push_back({*markers.madeShadow, list[i], (unsigned)param});
   }
-  if (!markers.dup) {
+  if (!markers.dup && !out.automatic) {
     // Whether a pointer without a marker is followed by its shadow or not is
     // what the markers of an explicit list say, so it needs one.
-    Type *PTy = F->getFunctionType()->getParamType(param);
     if (PTy->isPointerTy()) {
       return userError(
           *CI, "parameter " + Twine(param) + " of " + F->getName() +
@@ -451,10 +411,9 @@ static Error readArgument(CallInst *CI, Function *F, bool sret, size_t &i,
       return userError(*CI, "parameter " + Twine(param) + " of " +
                                 F->getName() +
                                 " needs an explicit activity marker");
-    markers.dup = false;
   }
-  out.primalArgs.push_back(CI->getArgOperand(i));
-  if (*markers.dup)
+  out.primalArgs.push_back(CI->getArgOperand(list[i]));
+  if (markers.dup.value_or(false))
     ++i;
   return Error::success();
 }
@@ -464,18 +423,35 @@ Expected<MarkerArgs> parseMarker(CallInst *CI, Function *F) {
   bool sret =
       CI->hasStructRetAttr() || F->hasParamAttribute(0, Attribute::StructRet);
   out.forward.assign(CI->arg_size(), true);
+  SmallVector<unsigned, 16> list;
+  if (Error E = splitTarget(CI, *F, 1 + sret, out, list))
+    return std::move(E);
+  out.automatic = llvm::none_of(list, [&](unsigned i) {
+    std::optional<StringRef> name = activityMarkerName(CI->getArgOperand(i));
+    return name && isMarkerName(*name);
+  });
 
-  for (size_t i = 1 + sret; i < CI->arg_size(); ++i) {
-    Expected<ArgumentMarkers> markers = readArgumentMarkers(CI, F, i, out);
+  size_t expected = F->getFunctionType()->getNumParams() - sret;
+  if (out.automatic && list.size() != expected)
+    return userError(
+        *CI, "this call passes " + Twine(list.size()) + " argument(s) to " +
+                 displayName(*F) + ", which takes " + Twine(expected) +
+                 ", and none of them is an activity marker; pass " +
+                 displayName(*F) +
+                 "'s own arguments, or an explicit list that puts "
+                 "enzyme_dup before each pointer and its shadow "
+                 "after it, or enzyme_const before it");
+
+  for (size_t i = 0; i < list.size(); ++i) {
+    Expected<ArgumentMarkers> markers = readArgumentMarkers(CI, list, i);
     if (!markers)
       return markers.takeError();
     if (markers->consumed)
       continue;
-    if (Error E = readArgument(CI, F, sret, i, *markers, out))
-      return E;
+    if (Error E = readArgument(CI, F, sret, list, i, *markers, out))
+      return std::move(E);
   }
 
-  size_t expected = F->getFunctionType()->getNumParams() - sret;
   if (out.primalArgs.size() != expected)
     return userError(*CI, "decoded " + Twine(out.primalArgs.size()) +
                               " argument(s) for " + F->getName() +
