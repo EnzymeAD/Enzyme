@@ -38,7 +38,8 @@ namespace poseidon {
 // A divisor or radicand is near zero when its smallest magnitude is below this
 // share of its largest one.
 static constexpr double kCancellationThreshold = 1e-12;
-// The smallest separation of a near-coincident pair, over the pair's range.
+// The smallest separation of a near-coincident pair of doubles, over the pair's
+// range; that of a narrower type is larger by the digits it lacks.
 static constexpr double kSmallestSeparation = 1e-18;
 static constexpr double kCancellationFraction = 0.5;
 static constexpr size_t kJointDrawFactor = 64;
@@ -251,6 +252,20 @@ bool JointSampler::evaluate(const SubgraphSamples::Point &leafPoint,
   return true;
 }
 
+// `v` rounded to the type of `leaf`.
+static double asValueOf(const Value &leaf, double v) {
+  Type *Ty = leaf.getType();
+  if (Ty->isDoubleTy() || !Ty->isFloatingPointTy())
+    return v;
+  APFloat rounded(v);
+  bool losesInfo;
+  rounded.convert(Ty->getFltSemantics(), APFloat::rmNearestTiesToEven,
+                  &losesInfo);
+  rounded.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven,
+                  &losesInfo);
+  return rounded.convertToDouble();
+}
+
 // Two leaves the subgraph subtracts, drawn independently, never come close, so
 // each such pair is moved to a common near-coincident value, with one
 // log-uniform separation scale shared across all pairs so every subtracted
@@ -260,9 +275,15 @@ void JointSampler::drawCoincident(
     ArrayRef<std::pair<Value *, Value *>> pairs, size_t target,
     SmallVectorImpl<SubgraphSamples::Point> &out) {
   const size_t budget = kJointDrawFactor * O.Model.NumSamples;
-  double maxRange = 0.0;
+  double maxRange = 0.0, smallest = kSmallestSeparation;
   for (const auto &pr : pairs)
     for (Value *leaf : {pr.first, pr.second}) {
+      const int precision =
+          APFloat::semanticsPrecision(leaf->getType()->getFltSemantics());
+      smallest =
+          std::max(smallest,
+                   std::ldexp(kSmallestSeparation,
+                              std::numeric_limits<double>::digits - precision));
       const SmallVector<double, 2> &range = leafBox.find(leaf)->second;
       double r = range[1] - range[0];
       if (std::isfinite(r) && r > maxRange)
@@ -276,10 +297,10 @@ void JointSampler::drawCoincident(
     ++drawn;
     SubgraphSamples::Point leafPoint;
     for (const auto &[leaf, range] : leafBox)
-      leafPoint.insert({leaf, uniformReal(gen, range[0], range[1])});
+      leafPoint.insert(
+          {leaf, asValueOf(*leaf, uniformReal(gen, range[0], range[1]))});
     double scale =
-        maxRange *
-        std::exp(uniformReal(gen, std::log(kSmallestSeparation), 0.0));
+        maxRange * std::exp(uniformReal(gen, std::log(smallest), 0.0));
     for (const auto &pr : pairs) {
       double anchor = leafPoint[pr.first];
       double jitter = uniformReal(gen, 0.5, 1.5);
@@ -288,7 +309,8 @@ void JointSampler::drawCoincident(
       // value is fabricated.
       const SmallVector<double, 2> &range = leafBox.find(pr.second)->second;
       leafPoint[pr.second] =
-          std::clamp(anchor + sign * scale * jitter, range[0], range[1]);
+          asValueOf(*pr.second, std::clamp(anchor + sign * scale * jitter,
+                                           range[0], range[1]));
     }
     SubgraphSamples::Point point;
     if (evaluate(leafPoint, point, results))
@@ -318,8 +340,8 @@ void JointSampler::drawIndependent(
     leafValues.resize(n * numLeaves);
     for (size_t i = 0; i < n; ++i)
       for (auto [l, entry] : enumerate(leafBox))
-        leafValues[i * numLeaves + l] =
-            uniformReal(gen, entry.second[0], entry.second[1]);
+        leafValues[i * numLeaves + l] = asValueOf(
+            *entry.first, uniformReal(gen, entry.second[0], entry.second[1]));
     points.assign(n, {});
     inBox.assign(n, 0);
     forEachBlock(

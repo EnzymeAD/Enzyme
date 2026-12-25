@@ -20,6 +20,11 @@
 ; NEAR: selected cost=0.000000e+00
 ; FAR: [poseidon] Applying solution for precision change All FP64(0%) + FP32(100%)
 
+; FP32 inputs are sampled at values of FP32, at which (x - y)/2 + (y - x)/4 is
+; exact. Profile: x = 1.5 + i/256, y = 1 + i/128 for i in 1..64.
+; RUN: %{opt} %t/floats.ll -poseidon-profile-use=%S/Inputs/fp32_inputs -poseidon-tau=1e-9 -poseidon-cache=%t/floats 2>&1 | FileCheck --check-prefix=FLOATS %s
+; FLOATS: Initial AccuracyCost: 0.000000e+00
+
 ;--- computed.ll
 define double @tester(double %x, double %y) #0 {
 entry:
@@ -63,4 +68,24 @@ entry:
 }
 
 declare double @__poseidon_fp_optimize(ptr, ...)
+attributes #0 = { "target-cpu"="x86-64" }
+
+;--- floats.ll
+define float @tester(float %x, float %y) #0 {
+entry:
+  %d = fsub float %x, %y
+  %a = fmul float %d, 5.000000e-01
+  %e = fsub float %y, %x
+  %b = fmul float %e, 2.500000e-01
+  %r = fadd float %a, %b
+  ret float %r
+}
+
+define float @site(float %x, float %y) #0 {
+entry:
+  %0 = tail call float (ptr, ...) @__poseidon_fp_optimize(ptr nonnull @tester, float %x, float %y)
+  ret float %0
+}
+
+declare float @__poseidon_fp_optimize(ptr, ...)
 attributes #0 = { "target-cpu"="x86-64" }
