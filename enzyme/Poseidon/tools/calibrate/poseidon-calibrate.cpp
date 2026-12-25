@@ -577,9 +577,9 @@ static void armHerbiePlatform(StringRef Csv) {
   outs() << "poseidon-calibrate: wrote " << Out << '\n';
 }
 
-/// Measures the host `D` with ops_cpu.py into `Part`, and returns its exit
-/// status.
-static int measureHost(const Device &D, StringRef Part) {
+/// The per-op rows of the host `D`, as ops_cpu.py prints them; none when it
+/// fails.
+static std::optional<std::string> measureHost(const Device &D) {
   std::string Py = python();
   std::optional<std::string> Missing =
       capture({Py, "-c",
@@ -608,7 +608,7 @@ static int measureHost(const Device &D, StringRef Part) {
   }
   if (CpuChainOnly)
     Argv.push_back("--chain-only");
-  return run(Argv, Part);
+  return capture(Argv);
 }
 
 // A GPU is measured kOpsRuns times and each row is the median of its runs:
@@ -666,46 +666,50 @@ static bool isUsableModel(StringRef Rows) {
   return Rows.contains("\nfmul,double,") && Rows.contains("# native_arch=");
 }
 
-/// Measures the per-op rows into a new `Csv`.
+/// The rows of `Model` that an arm other than ops measured.
+static std::string rowsOfOtherArms(StringRef Model) {
+  std::string Rows;
+  for (StringRef Line : llvm::split(Model, '\n'))
+    if (Line.starts_with("stream_") || Line.starts_with("library_") ||
+        Line.starts_with("inkernel_"))
+      (Rows += Line) += '\n';
+  return Rows;
+}
+
+/// Measures the headers and the per-op rows of `Csv`, whose other rows stay.
 static void armOps(StringRef Csv, const Device &D) {
-  if (sys::fs::exists(Csv) && !Force) {
-    outs() << "poseidon-calibrate: per-op throughputs already measured: " << Csv
-           << '\n';
-    return;
+  std::string Old;
+  if (sys::fs::exists(Csv)) {
+    if (!Force) {
+      outs() << "poseidon-calibrate: per-op throughputs already measured: "
+             << Csv << '\n';
+      return;
+    }
+    Old = readFile(Csv);
+    if (!StringRef(Old).contains("# native_arch=" + D.Arch + "\n"))
+      fail(Csv + " is not a model of " + D.Arch +
+           ", so its other rows cannot stay; delete it or pass another --out");
   }
-  // The rows land in <csv>.part; the file takes the model's name once the
-  // runs have written a usable model.
-  std::string Part = (Csv + ".part").str();
   std::string Rows;
   if (D.Host) {
     outs() << "poseidon-calibrate: measuring per-op throughput\n";
-    Rows = measureHost(D, Part) == 0 ? readFile(Part) : std::string();
+    Rows = measureHost(D).value_or("");
   } else {
     SmallVector<std::string, kOpsRuns> Runs;
     for (unsigned I = 1; I <= kOpsRuns; ++I) {
       outs() << "poseidon-calibrate: measuring per-op throughput, run " << I
              << " of " << kOpsRuns << '\n';
-      outs().flush();
-      // The redirection does not truncate the file it writes.
-      sys::fs::remove(Part);
-      std::string Run = run({tool(D, Calibrator::Ops)}, Part) == 0
-                            ? readFile(Part)
-                            : std::string();
+      std::string Run = capture({tool(D, Calibrator::Ops)}).value_or("");
       if (!isUsableModel(Run))
         break;
       Runs.push_back(std::move(Run));
     }
-    if (Runs.size() == kOpsRuns) {
+    if (Runs.size() == kOpsRuns)
       Rows = medianOfRuns(Runs);
-      writeFile(Part, Rows);
-    }
   }
-  if (!isUsableModel(Rows)) {
-    sys::fs::remove(Part);
+  if (!isUsableModel(Rows))
     fail("the microbenchmark produced no usable cost model");
-  }
-  if (std::error_code EC = sys::fs::rename(Part, Csv))
-    fail("cannot write " + Csv + ": " + EC.message());
+  writeFile(Csv, Rows + rowsOfOtherArms(Old));
   outs() << "poseidon-calibrate: wrote " << Csv << '\n';
 }
 
