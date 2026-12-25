@@ -672,9 +672,10 @@ static Expected<bool> rewriteStub(const Options &O, Module &M, Function &F,
         continue;
       require(B.CreateICmpSGE(dims[ld], dims[extent]));
     }
-  for (const LaunchedExtent &e : d.covered)
-    require(
-        B.CreateICmpUGE(launched(e.index), B.CreateZExt(dim(e.bound), i64)));
+  for (const LaunchedExtent &e : d.covered) {
+    Value *reached = launched(e.index);
+    require(B.CreateICmpUGE(reached, B.CreateZExt(dim(e.bound), i64)));
+  }
   a.M = dims[DimM];
   a.Ncols = dims[DimNcols];
   a.K = dims[DimK];
