@@ -420,9 +420,10 @@ Expected<PointerExtent> accessedExtent(Argument &A) {
   return W.ext;
 }
 
-/// __poseidon_optimize in device code: every call of the copy lowerPerCallSites
-/// made becomes a marker over that copy, so that profiling, deferral and the
-/// solve are the marker's. Its pointers are marked poseidon_shadow for
+/// __poseidon_optimize in device code: the copy lowerPerCallSites made takes in
+/// what the inliner left of the calls it makes (foldDeviceSiteCallees), and
+/// every call of it becomes a marker over it, so that profiling, deferral and
+/// the solve are the marker's. Its pointers are marked poseidon_shadow for
 /// profileSite, which makes the shadow of a pointer into an object of the
 /// caller whose extent it knows (localObject; inlining has put the objects a
 /// call passes there by now) or else of the constant range the call reaches
@@ -438,6 +439,7 @@ Expected<bool> lowerDeviceCallSites(const Options &O, Module &M) {
   for (Site &site : bodies) {
     Function *B = site.fn;
     double tau = site.target.value_or(0.0);
+    foldDeviceSiteCallees(*B, perCallSiteName(B->getName()));
     releaseHostBody(*B);
     for (CallBase *CB : callsOf(*B)) {
       if (!isa<CallInst>(CB)) {

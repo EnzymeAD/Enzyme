@@ -402,7 +402,7 @@ DEVICE void scan(const double *x, double *y, int n) {
 DEVICE __attribute__((noinline)) double chain(const double *x, int n) {
   return n > 0 ? x[0] + chain(x + 1, n - 1) : 0.0;
 }
-DEVICE void climb(const double *x, double *y) { *y = 2.0 * chain(x, 3); }
+DEVICE void climb(const double *x, double *y, int n) { *y = 2.0 * chain(x, n); }
 
 GLOBAL void k_refused(const double *x, double *y, int n) {
   int i = THREAD_X;
@@ -412,7 +412,7 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
   __poseidon_optimize<void>((void *)leak, x + 8 * i, &s);
   y[i + 1] = s;
   __poseidon_optimize<void>((void *)scan, x + 8 * i, y + 8 * i, n);
-  __poseidon_optimize<void>((void *)climb, x + 8 * i, &s);
+  __poseidon_optimize<void>((void *)climb, x + 8 * i, &s, n);
   y[i + 2] = s;
 }
 #endif
@@ -427,9 +427,9 @@ GLOBAL void k_refused(const double *x, double *y, int n) {
 // REFUSED-DAG: per_call_device.cu:[[@LINE-20]]:13: error: Poseidon: sum(double const*, double*, int) at call 0 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call indexes with a value that is not a constant; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
 // REFUSED-DAG: per_call_device.cu:[[@LINE-21]]:13: error: Poseidon: leak(double const*, double*) at call 1 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to sink(double const*), whose body the pass cannot see; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
 // REFUSED-DAG: per_call_device.cu:[[@LINE-22]]:13: error: Poseidon: scan(double const*, double*, int) at call 2 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call indexes with a value that is not a constant; argument 2 is a pointer the call indexes with a value that is not a constant; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
-// REFUSED-DAG: per_call_device.cu:[[@LINE-23]]:13: error: Poseidon: climb(double const*, double*) at call 3 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to chain(double const*, int), which passes it on to itself at another offset; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
-// REFUSED-GEN: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
-// REFUSED-USE: {{^}}4 errors generated when compiling for {{.+}}.{{$}}
+// REFUSED-DAG: per_call_device.cu:[[@LINE-23]]:13: error: Poseidon: climb(double const*, double*, int) at call 3 in k_refused(double const*, double*, int) cannot be a Poseidon site: argument 1 is a pointer the call passes to chain(double const*, int), which passes it on to itself at another offset; copy the argument into a local object, or pass its shadow in the call (enzyme_dup before the pointer, the shadow after it)
+// REFUSED-GEN: {{^}}1 warning and 4 errors generated when compiling for {{.+}}.{{$}}
+// REFUSED-USE: {{^}}1 warning and 4 errors generated when compiling for {{.+}}.{{$}}
 // USE-NOT: {{qf|body|lean}}({{.*}}) at call 0 in {{.*}} cannot be a Poseidon site
 // USE-DAG: per_call_device.cu:[[@LINE-125]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z7k_inoutPKdPdi.0.fpprofile:
 // USE-DAG: per_call_device.cu:[[@LINE-119]]:13: warning: Poseidon: no profile at {{.*}}_Z2qfPKdPd.poseidon._Z5k_outPKdPdi.0.fpprofile:
