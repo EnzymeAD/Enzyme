@@ -387,6 +387,10 @@ struct ExtentWalk {
         claim(off, dest ? MI->getDestAlign()
                         : cast<MemTransferInst>(MI)->getSourceAlign());
       } else if (auto *II = dyn_cast<IntrinsicInst>(I);
+                 II && II->getIntrinsicID() == Intrinsic::ptr_annotation) {
+        if (!walk(II, off))
+          return false;
+      } else if (auto *II = dyn_cast<IntrinsicInst>(I);
                  II && II->isAssumeLikeIntrinsic()) {
         continue;
       } else if (isa<ICmpInst>(I)) {
