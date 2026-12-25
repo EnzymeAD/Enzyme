@@ -190,13 +190,21 @@ Error validateOptions(const Options &O) {
                      "'all'");
   if (!O.Profiling.usesProfile())
     return Error::success();
+  if (O.Profiling.generatesProfile())
+    return userError("-poseidon-profile-generate and -poseidon-profile-use "
+                     "are the two halves of the workflow; pass one");
   const std::pair<StringRef, double> numbers[] = {
       {"poseidon-tau", O.Solver.Tau},
+      {"poseidon-min-gain", O.Solver.MinGain},
       {"poseidon-min-cost-share", O.Profiling.MinCostShare},
       {"poseidon-algebraic-max-broken-share", O.Model.AlgebraicMaxBrokenShare}};
   for (const auto &[flag, value] : numbers)
     if (std::isnan(value))
       return noNumber(flag);
+  if (O.Solver.Tau < 0.0 || std::isinf(O.Solver.Tau))
+    return userError("-poseidon-tau=" + Twine(exactDouble(O.Solver.Tau)) +
+                     " is not a positive finite number; give one, or 0 for no "
+                     "accuracy target");
   // Only a solve with no accuracy target selects by the budget.
   if (O.Solver.Tau <= 0.0 && O.Solver.Pin.empty())
     return validateCostBudget(O.Solver.CostBudget);

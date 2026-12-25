@@ -78,9 +78,10 @@
 ; MOMENTS-SQUARES: [poseidon] pin: tester_a:P0=All FP64(0%) + FP32(100%)
 ; MOMENTS-SQUARES: [poseidon] pin: tester_b:P0=All FP64(0%) + FP32(100%)
 
-; A budget share that cannot be met (-400, inf, above 2^30) and a number flag
-; given an empty value or nan are errors of a solve that reads them; a compile
-; that solves nothing or solves under a target does not read the budget.
+; A budget share that cannot be met (-400, inf, above 2^30), a negative or
+; infinite accuracy target and a number flag given an empty value or nan are
+; errors of a solve that reads them; a compile that solves nothing or solves
+; under a target does not read the budget. A compile takes one profile action.
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-cost-budget=-400 -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-STALE %s
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-solve-jointly -poseidon-cost-budget=inf -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-NONFINITE %s
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-cost-budget=1e300 -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-HUGE -DBUDGET=1.0000000000000001e+300 %s
@@ -90,6 +91,10 @@
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-tau= -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-NONUMBER -DFLAG=poseidon-tau %s
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-min-cost-share= -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-NONUMBER -DFLAG=poseidon-min-cost-share %s
 ; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-algebraic-max-broken-share= -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-NONUMBER -DFLAG=poseidon-algebraic-max-broken-share %s
+; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-min-gain= -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-NONUMBER -DFLAG=poseidon-min-gain %s
+; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-tau=-0.5 -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-TAU -DTAU=-0.5 %s
+; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-tau=inf -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-TAU -DTAU=inf %s
+; RUN: not %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false %{cm} -poseidon-cache= -poseidon-profile-generate -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-BOTH-ACTIONS --implicit-check-not=error: %s
 ; RUN: %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" -poseidon-tau= -poseidon-cost-budget= -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-UNUSED --allow-empty %s
 ; RUN: %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" -poseidon-cost-budget=-400 -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-UNUSED --allow-empty %s
 ; RUN: %opt %S/Inputs/two_sites.ll %newLoadEnzyme -passes="poseidon" %{prof} -poseidon-enable-algebraic=false -poseidon-enable-precision=false %{cm} -poseidon-cache= -poseidon-tau=0.5 -poseidon-cost-budget=nan -S -o /dev/null 2>&1 | FileCheck --check-prefix=SITES-UNUSED --allow-empty %s
@@ -101,6 +106,10 @@
 ; SITES-NONFINITE: error: {{.*}}Poseidon: -poseidon-cost-budget=inf is not a finite number; give the share of a site's profiled cost a solution may add, negative for one it has to save (-0.25 saves a quarter)
 ; SITES-UNUSED-NOT: error:
 ; SITES-UNUSED-NOT: -poseidon-cost-budget
+
+; SITES-TAU-NOT: Starting accuracy DP solver
+; SITES-TAU: error: {{.*}}Poseidon: -poseidon-tau=[[TAU]] is not a positive finite number; give one, or 0 for no accuracy target
+; SITES-BOTH-ACTIONS: error: {{.*}}Poseidon: -poseidon-profile-generate and -poseidon-profile-use are the two halves of the workflow; pass one
 
 ; SITES-NONUMBER-NOT: Starting accuracy DP solver
 ; SITES-NONUMBER: error: {{.*}}Poseidon: -[[FLAG]] was given an empty value or nan; write a number after '=', or leave the flag out for its default

@@ -464,8 +464,7 @@ public:
     const Options &O = S.Opts;
     if (S.Stopped || S.TakeAsWritten || isOffloadHostHalf(M) || !hasSite(O, M))
       return PreservedAnalyses::all();
-    if (O.Profiling.usesProfile() && !O.Profiling.generatesProfile() &&
-        !O.Solver.SolveJointly)
+    if (O.Profiling.usesProfile() && !O.Solver.SolveJointly)
       S.AsWritten = snapshotAsWritten(M);
     return PreservedAnalyses::all();
   }
