@@ -1132,6 +1132,9 @@ static Error generateMatmulCandidates(Session &S,
       continue;
     }
 
+    // What is proposed below depends on the kernel of the site's own call.
+    S.SolvedForOneCall.insert(anchorOf(m).getFunction());
+
     MatmulUnit cm;
     cm.matmul = const_cast<RecognizedMatmul *>(&m);
     cm.executions = prof->macs;
@@ -1234,8 +1237,6 @@ Error MatmulUnit::materialize(size_t i) {
   assert(i < candidates.size() && "the solver names one of the candidates");
   Session &S = session();
   const MatmulCandidate &opt = candidates[i];
-  // Both realizations are proposed for the kernel of the site's own call.
-  S.SolvedForOneCall.insert(anchorOf(*matmul).getFunction());
 
   if (opt.realization == Realization::LibraryCall) {
     assert(library && "a library call is proposed only with its descriptor");

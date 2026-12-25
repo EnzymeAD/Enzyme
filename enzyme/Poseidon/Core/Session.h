@@ -114,8 +114,8 @@ public:
   /// Markers on the same body with the same target share one solve, as they
   /// share one profile record.
   std::map<std::pair<const llvm::Function *, double>, llvm::WeakVH> SolvedSites;
-  /// The solved clones that serve only the call they were solved for: what was
-  /// applied to them holds for the kernel that call is in.
+  /// The clones whose solve serves only the call they were solved for: what was
+  /// offered or applied to them holds for the kernel that call is in.
   llvm::SmallPtrSet<const llvm::Function *, 4> SolvedForOneCall;
   /// The module as written, compiled at the end of the compile.
   AsWrittenModule AsWritten;

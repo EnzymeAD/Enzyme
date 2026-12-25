@@ -266,6 +266,7 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
 
       noteSiteLaunch(S, CI, *F, primalArgs);
 
+      const bool reusable = !S.SolvedForOneCall.contains(F);
       // The canonical clone's lowering may differ from the original body's at
       // ulp level, so a site with no rewrite calls the original body.
       if (!*optimized) {
@@ -275,7 +276,7 @@ static Error optimizeSiteBody(Session &S, CallBase *CI, Function *F,
                        << " (bit-transparent no-op)\n";
         F = sourceBody;
       }
-      if (!S.SolvedForOneCall.contains(F))
+      if (reusable)
         S.SolvedSites[key] = F;
     }
   }

@@ -33,17 +33,21 @@
 ; MIDDLE-ONCE: define {{.*}} @middle(
 ; MIDDLE-ONCE: call void @preprocess_gemm_body(
 
-; What is applied for one kernel's call of a body is not reused for another's:
-; the later kernels keep their other work, offset and condition.
+; What is offered and applied for one kernel's call of a body is not reused for
+; another's: the later kernels keep their other work, offset and condition, and
+; get what an earlier one could not have.
 ; RUN: cat %t/body.ll %t/plain.ll %t/work.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=PLAIN,WORK --implicit-check-not='wrote descriptor' %s
 ; RUN: cat %t/body.ll %t/plain.ll %t/offset.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=PLAIN,OFFSET --implicit-check-not='wrote descriptor' %s
 ; RUN: cat %t/body.ll %t/plain.ll %t/guarded.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=RAISED,KEPT %s
 ; RUN: cat %t/body.ll %t/plain.ll %t/work.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=RAISED,RAISED-TWICE --implicit-check-not='call void @gemm_body(' %s
+; RUN: cat %t/body.ll %t/guarded.ll %t/plain.ll | %{lib} -o - 2>&1 | FileCheck --check-prefixes=GUARDED-FIRST,PLAIN %s
+; RUN: cat %t/body.ll %t/guarded.ll %t/plain.ll | %{raise} -o - 2>&1 | FileCheck --check-prefixes=GUARDED,RAISED %s
+; GUARDED-FIRST: not every thread of its kernel guarded_kernel reaches the site once
 ; PLAIN: [poseidon] wrote descriptor for plain_kernel: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 ; PLAIN: define {{.*}} @plain_kernel(
-; PLAIN: call void @preprocess_gemm_body(
+; PLAIN: call void @preprocess_gemm_body{{.*}}(
 ; RAISED: define {{.*}} @plain_kernel(
-; RAISED: call void @preprocess_gemm_body(
+; RAISED: call void @preprocess_gemm_body{{.*}}(
 ; WORK: define {{.*}} @work_kernel(
 ; WORK: call void @gemm_body(
 ; WORK: store double 1.000000e+00, ptr %D
