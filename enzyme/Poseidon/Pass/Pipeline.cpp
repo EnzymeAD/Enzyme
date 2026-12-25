@@ -26,9 +26,10 @@ public:
 
   Result run(Module &M, ModuleAnalysisManager &MAM) {
     for (Function *F : poseidon::getMarkedFunctions(M))
-      EmitWarningAlways("PoseidonNotOptimized", *F, F->getName(),
-                        " is marked with POSEIDON_OPTIMIZE, but Poseidon does "
-                        "not optimize anything yet; it is left as written");
+      EmitWarningAlways("PoseidonNotOptimized", *F,
+                        "this function is marked poseidon_optimize, but "
+                        "Poseidon does not optimize anything yet; it is left "
+                        "as written");
     return PreservedAnalyses::all();
   }
 
