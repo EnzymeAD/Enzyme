@@ -260,8 +260,12 @@ Error attachProfile(const Options &O, const ProfileMap &profileMap,
       auto node = valueToNodeMap[op];
       node->sens = profileInfo.sumSens;
       node->grad = profileInfo.weight(errorSum);
-      if (profileInfo.hasSecondMoments)
+      if (profileInfo.hasSecondMoments) {
         node->sqGrad = profileInfo.sumSqGrad;
+        node->measuredSqGrad = profileInfo.measuredSqGrad;
+        node->sqSens = profileInfo.sumSqSens;
+        node->sqSensSubnormal = profileInfo.sumSqSensSubnormal;
+      }
       node->executions = profileInfo.exec;
       node->updateBounds(profileInfo.minRes, profileInfo.maxRes);
 
@@ -279,8 +283,10 @@ Error attachProfile(const Options &O, const ProfileMap &profileMap,
                                     "); re-run profile generation for this "
                                     "program");
         }
-        valueToNodeMap[operand]->updateBounds(profileInfo.minOperands[i],
-                                              profileInfo.maxOperands[i]);
+        FPNode *read = valueToNodeMap[operand];
+        read->updateBounds(profileInfo.minOperands[i],
+                           profileInfo.maxOperands[i]);
+        read->updateLeastMagnitude(profileInfo.minMagOperands[i]);
       }
     }
   }

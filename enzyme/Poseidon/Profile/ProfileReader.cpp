@@ -37,6 +37,8 @@ static constexpr double kSensNullRatio = 1e-9;
 
 unsigned applySensitivityFloor(ProfileMap &profileMap,
                                llvm::StringRef functionName, bool print) {
+  for (auto &kv : profileMap)
+    kv.second.measuredSqGrad = kv.second.sumSqGrad;
   if (profileMap.empty())
     return 0;
 
@@ -147,6 +149,10 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
       if (second) {
         l.sumSqGrad = std::max(l.sumSqGrad, p.sumSqGrad / sqTotal);
         l.sumSqSens = std::max(l.sumSqSens, p.sumSqSens / sqTotal);
+        // Not recorded in one output's profile is not known of the largest.
+        if (!std::isnan(l.sumSqSensSubnormal))
+          l.sumSqSensSubnormal =
+              std::max(p.sumSqSensSubnormal / sqTotal, l.sumSqSensSubnormal);
       }
     }
   }
@@ -158,6 +164,7 @@ Error mergeOutputProfiles(ProfileMap &profileMap, ArrayRef<std::string> dirs,
     if (second) {
       p.sumSqGrad = l.sumSqGrad;
       p.sumSqSens = l.sumSqSens;
+      p.sumSqSensSubnormal = l.sumSqSensSubnormal;
     }
   }
   if (print)
@@ -399,6 +406,10 @@ Error ProfileParser::record(size_t Slot, ProfileInfo &Info) {
           {"SumSqSens", &Info.sumSqSens}})
       if (Error E = number(Slot, Key, *Out))
         return E;
+  Info.sumSqSensSubnormal = std::numeric_limits<double>::quiet_NaN();
+  if (Info.hasSecondMoments && nextIs("SumSqSensSubnormal"))
+    if (Error E = number(Slot, "SumSqSensSubnormal", Info.sumSqSensSubnormal))
+      return E;
   if (Error E = number(Slot, "Exec", Info.exec))
     return E;
   unsigned NumOperands = 0;

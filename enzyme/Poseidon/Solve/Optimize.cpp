@@ -74,13 +74,15 @@ resolveErrorSum(const Options &O, const SiteProfileData &P, const Function &F) {
     return ErrorSum::Signed;
   if (O.Model.ErrorSum == "absolute")
     return ErrorSum::Absolute;
-  assert(O.Model.ErrorSum == "squares" && "validateOptions checked the value");
+  assert((O.Model.ErrorSum == "squares" || O.Model.ErrorSum == "relative") &&
+         "validateOptions checked the value");
   if (!squares && !P.map.empty())
-    return userError(F,
-                     "-poseidon-error-sum=squares sums squared errors, which "
-                     "needs the SumSqGrad and SumSqSens lines " +
-                         P.path + " does not have; re-run profile generation");
-  return ErrorSum::Squares;
+    return userError(F, "-poseidon-error-sum=" + O.Model.ErrorSum +
+                            " sums squared errors, which needs the SumSqGrad "
+                            "and SumSqSens lines " +
+                            P.path +
+                            " does not have; re-run profile generation");
+  return O.Model.ErrorSum == "squares" ? ErrorSum::Squares : ErrorSum::Relative;
 }
 
 // Reads the site's profile, checked against the canonical form its slots were
@@ -374,7 +376,7 @@ static Expected<bool> collectFPCandidates(Session &S, Function &F,
     return std::move(E);
   shapeSubgraphs(O, F, st.subgraphs);
   for (Subgraph &subgraph : st.subgraphs)
-    subgraph.moment = st.moment();
+    subgraph.errorSum = st.errorSum;
 
   if (st.subgraphs.empty() && !recognized)
     return false;

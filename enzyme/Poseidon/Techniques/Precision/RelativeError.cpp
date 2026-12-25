@@ -1,0 +1,474 @@
+//===- RelativeError.cpp - first-order error of formats in a site ---------===//
+//
+// Part of the Enzyme Project, under the Apache License v2.0 with LLVM
+// Exceptions. See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "RelativeError.h"
+#include "Precision.h"
+#include "Support/Diagnostics.h"
+#include "Support/Utils.h"
+#include "Targets/MathLibrary.h"
+
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Intrinsics.h"
+
+#include <algorithm>
+#include <cmath>
+
+using namespace llvm;
+
+namespace poseidon {
+
+unsigned significandBits(NumberFormat f) {
+  if (unsigned n = expansionComponents(f))
+    return 24 * n;
+  switch (f) {
+  case NumberFormat::FP64:
+    return 53;
+  case NumberFormat::FP80:
+    return 64;
+  case NumberFormat::FP128:
+    return 113;
+  default:
+    break;
+  }
+  const NumberFormatInfo &info = formatOf(f);
+  assert(info.Semantics && "a format the pass rounds to has semantics");
+  return APFloat::semanticsPrecision(info.Semantics());
+}
+
+double relativeRoundingMoment(NumberFormat f, const FPNode &value) {
+  const NumberFormatInfo &info =
+      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+  if (info.Semantics) {
+    const fltSemantics &sem = info.Semantics();
+    double largest = APFloat::getLargest(sem).convertToDouble();
+    double smallest = APFloat::getSmallestNormalized(sem).convertToDouble();
+    std::optional<std::pair<double, double>> range = value.profiledRange();
+    std::optional<double> least = value.leastMagnitude();
+    if (!range ||
+        std::max(std::fabs(range->first), std::fabs(range->second)) > largest)
+      return 1.0;
+    if (least && *least < smallest)
+      return 1.0;
+  }
+  double u = std::ldexp(1.0, -int(significandBits(f)));
+  return u * u / 3.0;
+}
+
+double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
+                    double sqGrad, double sqSensSubnormal) {
+  const NumberFormatInfo &info =
+      expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+  double moment = relativeRoundingMoment(f, value);
+  std::optional<std::pair<double, double>> range = value.profiledRange();
+  if (moment < 1.0 || !info.Semantics || !range)
+    return moment * sqSens;
+  const fltSemantics &sem = info.Semantics();
+  if (std::max(std::fabs(range->first), std::fabs(range->second)) >
+      APFloat::getLargest(sem).convertToDouble())
+    return moment * sqSens;
+  double u = std::ldexp(1.0, -int(significandBits(f)));
+  double least = APFloat::getSmallestNormalized(sem).convertToDouble();
+  double lost = sqSens;
+  if (!std::isnan(sqGrad))
+    lost = std::min(lost, least * least * sqGrad);
+  if (!std::isnan(sqSensSubnormal) &&
+      least <= std::numeric_limits<float>::min())
+    lost = std::min(lost, sqSensSubnormal);
+  return u * u / 3.0 * sqSens + lost;
+}
+
+double roundingCost(NumberFormat f, const FPNode &value) {
+  return roundingCost(f, value, value.sqSens, value.sqGrad,
+                      value.sqSensSubnormal);
+}
+
+// How an operation uses its FP operand `i`: as a factor of a product or a
+// quotient, whose relative error it passes on, as a term of a sum, whose
+// error it passes on, or as a factor of the product an fma adds, which passes
+// its relative error on to a term of a sum.
+enum class OperandUse { Factor, Term, TermFactor, Other };
+static OperandUse operandUse(const Instruction &I, unsigned i) {
+  switch (I.getOpcode()) {
+  case Instruction::FMul:
+  case Instruction::FDiv:
+  case Instruction::FNeg:
+    return OperandUse::Factor;
+  case Instruction::FAdd:
+  case Instruction::FSub:
+    return OperandUse::Term;
+  default:
+    break;
+  }
+  if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::fma:
+    case Intrinsic::fmuladd:
+      return i < 2 ? OperandUse::TermFactor : OperandUse::Term;
+    case Intrinsic::sqrt:
+    case Intrinsic::fabs:
+    case Intrinsic::minnum:
+    case Intrinsic::maxnum:
+    case Intrinsic::copysign:
+      return OperandUse::Factor;
+    default:
+      break;
+    }
+  }
+  // A math library fma is the intrinsic's sum of a product; a call that
+  // returns one of its operands or their square root passes a relative error
+  // on unamplified.
+  if (auto *CI = dyn_cast<CallInst>(&I))
+    if (Function *callee = CI->getCalledFunction()) {
+      StringRef name = callee->getName();
+      if (name.ends_with("fma") || name.ends_with("fmaf"))
+        return i < 2 ? OperandUse::TermFactor : OperandUse::Term;
+      for (StringRef base : {"sqrt", "fabs", "fmin", "fmax", "copysign"})
+        if (name.ends_with(base) || name.ends_with(base.str() + "f"))
+          return OperandUse::Factor;
+      // hypot moves by at most the relative error of an operand, and cos and
+      // sin, whose slopes are at most 1, by at most the operand's error.
+      StringRef fn = mathFunctionOf(name);
+      if (fn == "hypot")
+        return OperandUse::Factor;
+      if (fn == "cos" || fn == "sin")
+        return OperandUse::Term;
+    }
+  return OperandUse::Other;
+}
+
+// Whether `I` returns an operand, up to its sign: its result is an operand or
+// its magnitude at every execution, and passes no other operand's error on.
+static bool returnsOperand(const Instruction &I) {
+  if (I.getOpcode() == Instruction::FNeg)
+    return true;
+  if (auto *II = dyn_cast<IntrinsicInst>(&I))
+    return is_contained({Intrinsic::fabs, Intrinsic::minnum, Intrinsic::maxnum,
+                         Intrinsic::copysign},
+                        II->getIntrinsicID());
+  if (auto *CI = dyn_cast<CallInst>(&I))
+    if (Function *callee = CI->getCalledFunction())
+      for (StringRef base : {"fabs", "fmin", "fmax", "copysign"})
+        if (callee->getName().ends_with(base) ||
+            callee->getName().ends_with(base.str() + "f"))
+          return true;
+  return false;
+}
+
+LoopInfo &ReadErrors::loops() {
+  if (!LI) {
+    DT.emplace(*G.F);
+    LI.emplace(*DT);
+  }
+  return *LI;
+}
+
+// The largest profiled magnitude of `V`.
+static std::optional<double> magnitude(const FPGraph &G, Value *V) {
+  if (auto *C = dyn_cast<ConstantFP>(V))
+    return std::fabs(C->getValueAPF().convertToDouble());
+  FPNode *N = G.valueToNodeMap.lookup(V);
+  if (std::optional<std::pair<double, double>> range =
+          N ? N->profiledRange() : std::nullopt)
+    return std::max(std::fabs(range->first), std::fabs(range->second));
+  return std::nullopt;
+}
+
+OperandMoment ReadErrors::of(Instruction *I, FPNode *node, unsigned i) {
+  auto magnitude = [&](Value *V) { return poseidon::magnitude(G, V); };
+  auto lacks = [](const char *record) {
+    OperandMoment none;
+    none.missing = record;
+    return none;
+  };
+  OperandUse use = operandUse(*I, i);
+  if (use == OperandUse::Other)
+    return {};
+  const double sqGrad = node->measuredSqGrad;
+  if (use == OperandUse::Factor) {
+    // An operation whose result is at most c times x in magnitude has a
+    // result below the range where x is, if c <= 1.
+    std::optional<double> atMost;
+    if (I->getOpcode() == Instruction::FMul)
+      atMost = magnitude(I->getOperand(1 - i));
+    else if (returnsOperand(*I))
+      atMost = 1.0;
+    if (!atMost)
+      return {node->sqSens};
+    return {node->sqSens, sqGrad * *atMost * *atMost,
+            *atMost <= 1.0 ? node->sqSensSubnormal
+                           : std::numeric_limits<double>::quiet_NaN()};
+  }
+  if (std::isnan(sqGrad))
+    return lacks("SumSqGrad");
+  // The bound on sum g^2 t^2 over the executions, with t the term the
+  // rounding perturbs: the operand, or for an fma factor the product it
+  // adds.
+  double bound = 1.0;
+  for (const auto &[k, term] : enumerate(fpOperands(*I))) {
+    if (k != i && (use == OperandUse::Term || k > 1))
+      continue;
+    std::optional<double> m = magnitude(term);
+    if (!m)
+      return lacks("operand range");
+    bound *= *m;
+  }
+  double moment = sqGrad * bound * bound;
+  if (use == OperandUse::Term)
+    return {moment, sqGrad};
+  const double other = *magnitude(I->getOperand(1 - i));
+  // a * b = r - c, so sum g^2 (a b)^2 <= 2 (SumSqSens(r) + M_c) with M_c a
+  // bound on sum g^2 c^2 over the fma's executions.
+  Value *addend = I->getOperand(2);
+  auto profiledSens = [&](Value *V) -> std::optional<double> {
+    FPNode *N = G.valueToNodeMap.lookup(V);
+    if (!isa<Instruction>(V) || !N || std::isnan(N->sqSens))
+      return std::nullopt;
+    return N->sqSens;
+  };
+  auto isZero = [](Value *V) {
+    auto *C = dyn_cast<ConstantFP>(V);
+    return C && C->isZero();
+  };
+  std::optional<double> addendMoment;
+  auto *addendInst = dyn_cast<Instruction>(addend);
+  if (isZero(addend)) {
+    addendMoment = 0.0;
+    ++parts.addendZero;
+  } else if (auto *P = dyn_cast<PHINode>(addend);
+             P && P->hasOneUse() &&
+             loops().getLoopFor(P->getParent()) ==
+                 loops().getLoopFor(I->getParent())) {
+    // P executes at most once per execution of the fma, its only use. An
+    // incoming value reaches P, sharing P's gradient, on each of its
+    // executions with a nonzero gradient when P is its only use, or when P
+    // heads the loop, the value comes round the loop, and its other uses lie
+    // outside the loop (they read only the last execution, which leaves the
+    // loop instead). Its SumSqSens then bounds its share of P's sum.
+    const Loop *L = loops().getLoopFor(P->getParent());
+    bool header = L && L->getHeader() == P->getParent();
+    double sum = 0.0;
+    bool bounded = true;
+    for (auto [in, from] : zip(P->incoming_values(), P->blocks())) {
+      if (isZero(in))
+        continue;
+      std::optional<double> sens = profiledSens(in);
+      bool shares =
+          in->hasOneUse() ||
+          (header && L->contains(from) && all_of(in->users(), [&](User *U) {
+             return U == P || !L->contains(cast<Instruction>(U));
+           }));
+      if (!sens || !shares) {
+        bounded = false;
+        break;
+      }
+      sum += *sens;
+    }
+    if (bounded) {
+      addendMoment = sum;
+      ++parts.addendCarried;
+    }
+  } else if (addendInst && addendInst->hasOneUse() &&
+             addendInst->getParent() == I->getParent()) {
+    // Executed once per execution of the fma, its only use, whose gradient
+    // it shares.
+    if ((addendMoment = profiledSens(addend)))
+      ++parts.addendOwn;
+  }
+  if (!addendMoment) {
+    std::optional<double> m = magnitude(addend);
+    if (!m)
+      return lacks("operand range");
+    addendMoment = sqGrad * *m * *m;
+    ++parts.addendRange;
+  }
+  return {std::min(moment, 2.0 * (node->sqSens + *addendMoment)),
+          sqGrad * other * other};
+}
+
+Expected<double> relativeAccuracyCost(const PrecisionCandidate &candidate,
+                                      const Subgraph &SG, FPGraph &G,
+                                      MapVector<FPNode *, double> &perOutput,
+                                      RelativeCostParts &parts) {
+  DenseMap<FPNode *, NumberFormat> lowered;
+  for (const FormatChange &ch : candidate.changes)
+    if (ch.newType != ch.oldType)
+      for (FPLLValue *node : ch.nodes)
+        lowered[node] = ch.newType;
+  auto formatAt = [&](Value *V, FPNode *node) {
+    auto it = node ? lowered.find(node) : lowered.end();
+    if (it != lowered.end())
+      return it->second;
+    const NumberFormatInfo *info = formatOf(V->getType());
+    assert(info && "an FP operand has a format");
+    return info->Kind;
+  };
+  auto missing = [](const Instruction &I, StringRef what) {
+    return userError(I, "-poseidon-error-sum=relative needs the " + what +
+                            " of this operation, which the profile does not "
+                            "record; re-run profile generation");
+  };
+
+  // Whether `V` is a literal `f` holds exactly.
+  auto exactIn = [](Value *V, NumberFormat f) {
+    auto *C = dyn_cast<ConstantFP>(V);
+    if (!C)
+      return false;
+    APFloat v = C->getValueAPF();
+    bool inexact = false;
+    const NumberFormatInfo &to =
+        expansionComponents(f) ? formatOf(NumberFormat::FP32) : formatOf(f);
+    v.convert(to.Semantics(), APFloat::rmNearestTiesToEven, &inexact);
+    return !inexact;
+  };
+  // Whether `V` is a loop-carried value or a select every incoming value of
+  // which is a literal `f` holds exactly, an operation the candidate computes
+  // in `f`, or such a value in turn: it holds values of `f` alone, and
+  // reading it in `f` rounds nothing.
+  auto carriedIn = [&](Value *V, NumberFormat f) {
+    SmallPtrSet<PHINode *, 4> seen;
+    SmallVector<Value *, 4> work{V};
+    while (!work.empty()) {
+      Value *X = work.pop_back_val();
+      if (auto *P = dyn_cast<PHINode>(X)) {
+        if (seen.insert(P).second)
+          append_range(work, P->incoming_values());
+        continue;
+      }
+      if (auto *S = dyn_cast<SelectInst>(X)) {
+        work.push_back(S->getTrueValue());
+        work.push_back(S->getFalseValue());
+        continue;
+      }
+      if (exactIn(X, f))
+        continue;
+      auto it = lowered.find(G.valueToNodeMap.lookup(X));
+      if (it == lowered.end() || it->second != f)
+        return false;
+    }
+    return isa<PHINode, SelectInst>(V);
+  };
+  ReadErrors reads(G, parts);
+
+  // The reads of each profiled value the candidate converts to a narrower
+  // format, with the accuracy cost of the conversion at each alone.
+  struct Conversion {
+    FPNode *src;
+    NumberFormat f;
+    SmallVector<std::pair<FPNode *, std::optional<double>>, 4> reads;
+  };
+  MapVector<std::pair<FPNode *, unsigned>, Conversion> conversions;
+  DenseMap<FPNode *, double> charged;
+  for (auto &[node, f] : lowered) {
+    auto *I = cast<Instruction>(cast<FPLLValue>(node)->value);
+    if (std::isnan(node->sqSens))
+      return missing(*I, "SumSqSens");
+    double rho = relativeRoundingMoment(f, *node);
+    double own = roundingCost(f, *node);
+    charged[node] += own;
+    parts.own += own;
+    for (const auto &[i, operand] : enumerate(fpOperands(*I))) {
+      FPNode *src = G.valueToNodeMap.lookup(operand);
+      if (significandBits(formatAt(operand, src)) <= significandBits(f) ||
+          exactIn(operand, f) || carriedIn(operand, f))
+        continue;
+      OperandMoment read = reads.of(I, node, i);
+      if (src && !std::isnan(src->sqSens) && isa<Instruction>(operand)) {
+        conversions.try_emplace({src, unsigned(f)}, Conversion{src, f, {}})
+            .first->second.reads.push_back(
+                {node, read.moment ? std::optional<double>(roundingCost(
+                                         f, *src, *read.moment, read.sqGrad,
+                                         read.subnormal))
+                                   : std::nullopt});
+        continue;
+      }
+      if (read.missing)
+        return missing(*I, read.missing);
+      if (!read.moment)
+        // No bound on how the operation amplifies the rounding of an operand
+        // the profile has no record of: the candidate is not priced.
+        return std::numeric_limits<double>::infinity();
+      bool factor = operandUse(*I, i) == OperandUse::Factor;
+      double c =
+          src ? roundingCost(f, *src, *read.moment, read.sqGrad, read.subnormal)
+              : rho * *read.moment;
+      charged[node] += c;
+      (factor ? parts.firstOrder : parts.bound) += c;
+    }
+  }
+  // Every other operation rounds in its written format, as in the baseline
+  // the cost is compared with.
+  for (Instruction *I : SG.operations) {
+    FPNode *node = G.valueToNodeMap.lookup(I);
+    const NumberFormatInfo *info = formatOf(I->getType());
+    if (!node || !info || lowered.count(node))
+      continue;
+    if (std::isnan(node->sqSens))
+      return missing(*I, "SumSqSens");
+    double c = roundingCost(info->Kind, *node);
+    charged[node] += c;
+    parts.asWritten += c;
+  }
+  // A converted value's rounding reaches the outputs through its reads in the
+  // narrower format alone: the second moment of the sum of their terms, which
+  // Minkowski's inequality bounds by the square of the sum of the reads' root
+  // costs, and which is the producer's own when they are all its uses.
+  for (auto &[key, C] : conversions) {
+    bool exact = C.reads.size() == cast<FPLLValue>(C.src)->value->getNumUses();
+    double roots = 0.0;
+    for (auto &[node, cost] : C.reads)
+      roots = cost ? roots + std::sqrt(*cost)
+                   : std::numeric_limits<double>::infinity();
+    if (double c = roundingCost(C.f, *C.src); exact && c <= roots * roots) {
+      charged[C.reads.front().first] += c;
+      parts.firstOrder += c;
+      continue;
+    }
+    if (std::isinf(roots))
+      return std::numeric_limits<double>::infinity();
+    // Charged at the reads in proportion to their root costs.
+    for (auto &[node, cost] : C.reads) {
+      double c = roots * std::sqrt(*cost);
+      charged[node] += c;
+      parts.firstOrder += c;
+    }
+  }
+
+  // The outputs whose operand trees within the subgraph hold each operation.
+  DenseMap<FPNode *, SmallVector<FPNode *, 2>> reachedBy;
+  for (Instruction *out : SG.outputs) {
+    FPNode *outNode = G.valueToNodeMap.lookup(out);
+    SmallPtrSet<Instruction *, 32> seen;
+    SmallVector<Instruction *, 32> work{out};
+    while (!work.empty()) {
+      Instruction *I = work.pop_back_val();
+      if (!SG.operations.count(I) || !seen.insert(I).second)
+        continue;
+      reachedBy[G.valueToNodeMap.lookup(I)].push_back(outNode);
+      for (Value *operand : fpOperands(*I))
+        if (auto *OI = dyn_cast<Instruction>(operand))
+          work.push_back(OI);
+    }
+  }
+  double total = 0.0;
+  for (Instruction *out : SG.outputs)
+    perOutput[G.valueToNodeMap.lookup(out)] = 0.0;
+  for (auto &[node, cost] : charged) {
+    const SmallVector<FPNode *, 2> &outs = reachedBy[node];
+    assert(!outs.empty() && "every operation feeds an output");
+    for (FPNode *out : outs)
+      perOutput[out] += cost / outs.size();
+    total += cost;
+  }
+  return total;
+}
+
+} // namespace poseidon

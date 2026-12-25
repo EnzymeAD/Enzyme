@@ -593,7 +593,7 @@ void SubgraphCores::nameInputs(int &symbolCounter) {
 Expected<std::optional<EligibleOutput>>
 SubgraphCores::eligible(Instruction *output) const {
   FPNode &node = *G.valueToNodeMap[output];
-  const double grad = accuracyWeight(node, subgraph.moment);
+  const double grad = accuracyWeight(node, subgraph.moment());
   if (grad == 0.) {
     if (O.Diagnostics.Print)
       llvm::errs() << "[poseidon] Skipping zero gradient instruction: "
@@ -1309,7 +1309,7 @@ RewriteAccuracy::prepare(const AlgebraicCandidate &candidate) const {
     E.orig = rootSamples[k].node;
     E.ref = rootSamples[k].ref;
     E.origCost = rootSamples[k].error;
-    E.moment = RU.subgraph->moment;
+    E.moment = RU.subgraph->moment();
     E.exprForLog = &candidate.expr;
     if (O.Model.AlgebraicMinRegimeSamples > 0) {
       SmallPtrSet<const FPNode *, 32> seenIfs;

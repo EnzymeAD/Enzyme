@@ -251,13 +251,22 @@ POSEIDON_MODEL_OPTION(
 // The DP key holds the value the site's profile resolves this to.
 POSEIDON_MODEL_OPTION(
     ErrorSum, String, "", "poseidon-error-sum", Hidden, Other,
-    "signed|absolute|squares",
+    "signed|absolute|squares|relative",
     "How an operation's rounding errors are summed over its executions: "
     "weighted by the signed sum of its profiled gradients (signed), by the sum "
     "of their magnitudes (absolute), or as a root-sum-of-squares weighted by "
     "the sum of their squares (squares, from the profile's SumSqGrad and "
     "SumSqSens lines); unset, the last of the three whose lines the profile "
-    "records")
+    "records. relative prices a precision candidate to first order instead "
+    "of by sampling: each operation of the subgraph rounds relative to its "
+    "own result in the format the candidate computes it in, weighted by that "
+    "operation's SumSqSens, and so does each value the candidate converts to "
+    "a narrower format, charged through the operations that read it: by the "
+    "reader's SumSqSens for a factor of a product, conservatively for a term "
+    "of a sum, as the upper bound SumSqGrad x max|term|^2, and for a factor "
+    "of the product an fma adds, as the smaller of that bound and the bound "
+    "2 (SumSqSens(fma) + the addend's), so the model never under-prices a "
+    "cancellation of converted inputs")
 POSEIDON_MODEL_OPTION(Threads, Unsigned, 1, "poseidon-threads", Hidden, Other,
                       "",
                       "Threads the accuracy model runs on (0 = all hardware "

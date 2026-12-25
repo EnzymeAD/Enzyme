@@ -89,6 +89,14 @@ public:
   /// The second moment's weight, gradient^2 summed over the profiled
   /// executions; NaN when the profile records no second moments.
   double sqGrad = std::numeric_limits<double>::quiet_NaN();
+  /// sqGrad as measured, without the sensitivity floor.
+  double measuredSqGrad = std::numeric_limits<double>::quiet_NaN();
+  /// (gradient x value)^2 summed over the profiled executions; NaN when the
+  /// profile records no second moments or has no record of the node.
+  double sqSens = std::numeric_limits<double>::quiet_NaN();
+  /// The part of sqSens from values below the normal range of a float; NaN
+  /// when the profile does not record it.
+  double sqSensSubnormal = std::numeric_limits<double>::quiet_NaN();
   /// How often the profiling run executed the operation.
   uint64_t executions = 0;
 
@@ -130,6 +138,17 @@ public:
       return std::nullopt;
     return std::make_pair(lb, ub);
   }
+  /// Lowers the least nonzero magnitude of the value to `magnitude`, a
+  /// reader's smallest nonzero |operand|, unless that is 0 (the reader never
+  /// read the value nonzero) or the node is a literal.
+  void updateLeastMagnitude(double magnitude);
+  /// The least nonzero |value| the profile recorded; none when it recorded no
+  /// nonzero value.
+  std::optional<double> leastMagnitude() const {
+    if (!std::isfinite(leastMag))
+      return std::nullopt;
+    return leastMag;
+  }
   /// Emits the node at `builder`, its operands first and each cast to the
   /// node's format, and returns its value. `VMap`, when given, maps each value
   /// of the program a leaf names to the value to read instead.
@@ -145,6 +164,8 @@ protected:
   /// The profiled range of the value; empty (lb > ub) before any is recorded.
   double lb = std::numeric_limits<double>::infinity();
   double ub = -std::numeric_limits<double>::infinity();
+  /// The least nonzero magnitude recorded; +inf before any was recorded.
+  double leastMag = std::numeric_limits<double>::infinity();
 };
 
 /// The weight of `node`'s sampled error in moment `m`: |grad|, or its summed
@@ -245,8 +266,10 @@ struct Subgraph {
   size_t outputsRewritten = 0;
   /// The points its units are priced at, while they are priced.
   std::shared_ptr<SubgraphSamples> samples;
-  /// The moment its accuracy costs are summed in, its site's.
-  ErrorMoment moment = ErrorMoment::First;
+  /// How its accuracy costs are summed, its site's.
+  ErrorSum errorSum = ErrorSum::Absolute;
+  /// The moment the sum is in.
+  ErrorMoment moment() const { return momentOf(errorSum); }
 
   Subgraph() = default;
   explicit Subgraph(llvm::SetVector<llvm::Value *> inputs,

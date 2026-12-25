@@ -24,6 +24,7 @@
 #include "Model/Sampling.h"
 #include "Narrowing.h"
 #include "Profile/ProfileReader.h"
+#include "RelativeError.h"
 #include "Solve/Explain.h"
 #include "Support/Diagnostics.h"
 #include "Support/Parallel.h"
@@ -492,9 +493,9 @@ scoreCandidate(const PrecisionCandidate &candidate, ArrayRef<FPNode *> outputs,
 // outputs over the subgraph's samples weighted by the outputs' accuracy
 // weights, both in the subgraph's moment, and drops the candidates that cannot
 // be scored. With no usable sample the unit keeps the subgraph as written.
-static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
+static Error priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
   SubgraphSamples &samples = samplesOf(O, *PU.subgraph, G);
-  const ErrorMoment moment = PU.subgraph->moment;
+  const ErrorMoment moment = PU.subgraph->moment();
   SmallVector<FPNode *, 4> outputs;
   SmallVector<const FPNode *, 4> nodes;
   SmallVector<double, 4> weights;
@@ -507,12 +508,29 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
   std::optional<BaselineAccuracy> baseline =
       PU.priceBaseline(samples, nodes, weights, O.Diagnostics.Print);
   if (!baseline)
-    return;
+    return Error::success();
   ArrayRef<SubgraphSamples::Point> sampledPoints = baseline->points;
   SmallVector<const SubgraphSamples::Reference *, 4> refs;
   for (auto [node, out] : zip(outputs, baseline->outputs)) {
     PU.perOutputInitialAccCost[node] = out.error * std::fabs(out.grad);
     refs.push_back(out.ref);
+  }
+  if (PU.subgraph->errorSum == ErrorSum::Relative) {
+    // The subgraph as written is priced as its candidates are, every
+    // operation rounding in its written format, so that the two are on one
+    // scale: a sampled baseline weights the error over an output's whole
+    // range by a gradient that may concentrate on a small part of it, and
+    // can exceed every candidate's cost by more than a double resolves.
+    PrecisionCandidate written({}, "as written");
+    RelativeCostParts parts;
+    MapVector<FPNode *, double> perOutput;
+    Expected<double> cost =
+        relativeAccuracyCost(written, *PU.subgraph, G, perOutput, parts);
+    if (!cost)
+      return cost.takeError();
+    PU.initialAccCost = *cost;
+    for (auto &[node, part] : perOutput)
+      PU.perOutputInitialAccCost[node] = part;
   }
 
   SmallVector<CandidateErrors, 0> scored(PU.candidates.size());
@@ -531,6 +549,33 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
       continue;
     }
     candidate.accuracyCost = 0.0;
+    if (PU.subgraph->errorSum == ErrorSum::Relative) {
+      RelativeCostParts parts;
+      Expected<double> cost = relativeAccuracyCost(
+          candidate, *PU.subgraph, G, candidate.perOutputAccCost, parts);
+      if (!cost)
+        return cost.takeError();
+      if (std::isinf(*cost)) {
+        PU.dropped.push_back(
+            {candidate.desc,
+             "-poseidon-error-sum=relative has no bound on how an operation "
+             "it lowers amplifies the rounding of an unprofiled operand it "
+             "converts"});
+        continue;
+      }
+      candidate.accuracyCost = *cost;
+      if (O.Diagnostics.Print)
+        llvm::errs() << "[poseidon] relative accuracy cost of '"
+                     << candidate.desc << "': own " << format("%e", parts.own)
+                     << ", first order " << format("%e", parts.firstOrder)
+                     << ", range bound " << format("%e", parts.bound)
+                     << "; fma addends: own " << parts.addendOwn << ", carried "
+                     << parts.addendCarried << ", zero " << parts.addendZero
+                     << ", range " << parts.addendRange << "; as written "
+                     << format("%e", parts.asWritten) << "\n";
+      kept.push_back(std::move(candidate));
+      continue;
+    }
     for (FPNode *node : outputs) {
       const CandidateErrors::Mean &mean = errors.at[node];
       assert(mean.count != 0 && "No valid sample found for candidate subgraph");
@@ -543,6 +588,7 @@ static void priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
     kept.push_back(std::move(candidate));
   }
   PU.candidates = std::move(kept);
+  return Error::success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1799,8 +1845,7 @@ Error PrecisionUnit::price() {
                  << " precision candidate(s) dropped, first because "
                  << firstWhy << '\n';
   candidates = std::move(priced);
-  priceAccuracy(session().Opts, *this, graph());
-  return Error::success();
+  return priceAccuracy(session().Opts, *this, graph());
 }
 
 void PrecisionUnit::scaleErrors(double factor) {

@@ -128,7 +128,7 @@
 ; LADDER-JSON-NEXT: "cost_model": "{{.*}}/cm_cpu_native.csv",
 ; LADDER-JSON-NEXT: "error_sum": "squares",
 ; NO-SQUARES: error: <unknown>:0:0: in function preprocess_tester double (double, double, double): Poseidon: -poseidon-error-sum=squares sums squared errors, which needs the SumSqGrad and SumSqSens lines {{.*}}/alternating/tester.fpprofile does not have; re-run profile generation{{$}}
-; BAD: error: Poseidon: -poseidon-error-sum=magnitude is not 'signed', 'absolute' or 'squares'{{$}}
+; BAD: error: Poseidon: -poseidon-error-sum=magnitude is not 'signed', 'absolute', 'squares' or 'relative'{{$}}
 
 ; dot.cpp: each output is a 64-term dot product plus a product p of four
 ; inputs. Narrowing p's multiplies (FP64 30% + FP32 70%) rounds one value per
@@ -138,10 +138,12 @@
 ; PROF: {{^}}0{{$}}
 ; PROF: SumSqGrad = 1.0434558885{{[0-9]+}}e+02
 ; PROF-NEXT: SumSqSens = 3.6372672733{{[0-9]+}}e+01
+; PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 ; PROF-NEXT: Exec = 512
 ; PROF: {{^}}4{{$}}
 ; PROF: SumSqGrad = 3.5990405341{{[0-9]+}}e+04
 ; PROF-NEXT: SumSqSens = 1.5421053491{{[0-9]+}}e+07
+; PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 ; PROF-NEXT: Exec = 32768
 ; PROF-NOT: {{^}}5{{$}}
 ; SOLVE: Initial AccuracyCost: 5.545200e-29

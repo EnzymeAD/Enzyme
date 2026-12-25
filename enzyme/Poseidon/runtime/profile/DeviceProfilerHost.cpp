@@ -160,6 +160,7 @@ static void mergeRow(ProfileTables &t, int to, int from) {
     a.sumSens += b.sumSens;
     a.sumSqGrad += b.sumSqGrad;
     a.sumSqSens += b.sumSqSens;
+    a.sumSqSensSubnormal += b.sumSqSensSubnormal;
     a.exec += b.exec;
     a.numOperands = std::max(a.numOperands, b.numOperands);
   }
@@ -246,6 +247,7 @@ static void writeRow(ProfileTables &t, int fi) {
     r.sumAbsGrad = slot.sumAbsGrad;
     r.sumSqGrad = slot.sumSqGrad;
     r.sumSqSens = slot.sumSqSens;
+    r.sumSqSensSubnormal = slot.sumSqSensSubnormal;
     r.exec = slot.exec;
     ProfileRecord::Operand operands[POSEIDON_MAX_OPERANDS];
     r.numOperands = slot.numOperands;

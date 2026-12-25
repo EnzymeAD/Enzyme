@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <cfloat>
 #include <cstdint>
 #include <cstdio>
 
@@ -293,5 +294,7 @@ __poseidon_device_log_grad(const char *funcName, size_t idx, double value,
     atomicAdd(&slot->sumSens, fabs(grad * value));
     atomicAdd(&slot->sumSqGrad, grad * grad);
     atomicAdd(&slot->sumSqSens, (grad * value) * (grad * value));
+    if (fabs(value) < FLT_MIN)
+      atomicAdd(&slot->sumSqSensSubnormal, (grad * value) * (grad * value));
   }
 }

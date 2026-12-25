@@ -117,6 +117,7 @@ int main() {
 // CHECK-NEXT: SumAbsGrad = 2.6151930816{{[0-9]+}}e+02
 // CHECK-NEXT: SumSqGrad = 2.8785001301{{[0-9]+}}e+02
 // CHECK-NEXT: SumSqSens = {{[0-9]\.[0-9]+}}e+04
+// CHECK-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 // CHECK-NEXT: Exec = 256
 
 // NULL-PRIMAL: |sum(y)| < 1e-12: 1, y[0] = {{-?[0-9]+\.[0-9]+}}

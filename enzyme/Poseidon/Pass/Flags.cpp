@@ -178,9 +178,10 @@ Error validateOptions(const Options &O) {
   if (!is_contained({"sensitivity", "gradient", "none"}, H.ArrayWeights))
     return userError("-poseidon-herbie-array-weights=" + Twine(H.ArrayWeights) +
                      " is not 'sensitivity', 'gradient' or 'none'");
-  if (!is_contained({"", "signed", "absolute", "squares"}, O.Model.ErrorSum))
+  if (!is_contained({"", "signed", "absolute", "squares", "relative"},
+                    O.Model.ErrorSum))
     return userError("-poseidon-error-sum=" + Twine(O.Model.ErrorSum) +
-                     " is not 'signed', 'absolute' or 'squares'");
+                     " is not 'signed', 'absolute', 'squares' or 'relative'");
   if (std::string err; !O.Profiling.Kernels.empty() &&
                        O.Profiling.Kernels != "all" &&
                        !Regex(O.Profiling.Kernels).isValid(err))

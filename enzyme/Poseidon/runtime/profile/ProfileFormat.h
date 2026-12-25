@@ -22,8 +22,10 @@
 // alone on a line, then, each on a line of its own and in this order, MinRes,
 // MaxRes, SumSens, SumGrad, SumAbsGrad, SumSqGrad and SumSqSens (the sums of
 // gradient^2 and of (gradient x value)^2, both or neither, in every record of a
-// profile or in none), Exec, NumOperands and Operand[i] = [minimum, maximum,
-// smallest nonzero magnitude or 0] for each operand.
+// profile or in none), SumSqSensSubnormal (the part of SumSqSens from values
+// below the normal range of a float; optional), Exec, NumOperands and
+// Operand[i] = [minimum, maximum, smallest nonzero magnitude or 0] for each
+// operand.
 //
 // The header of a kernel site also carries its memory traffic, one record per
 // array the kernel reaches. The profile-generate compile names the launch
@@ -203,7 +205,7 @@ struct ProfileRecord {
   };
   double minRes = DBL_MAX, maxRes = -DBL_MAX;
   double sumSens = 0.0, sumGrad = 0.0, sumAbsGrad = 0.0;
-  double sumSqGrad = 0.0, sumSqSens = 0.0;
+  double sumSqGrad = 0.0, sumSqSens = 0.0, sumSqSensSubnormal = 0.0;
   uint64_t exec = 0;
   size_t numOperands = 0;
   Operand *operands = nullptr;
@@ -229,9 +231,11 @@ inline void writeProfileRecord(FILE *out, size_t slot, const ProfileRecord &r) {
   fprintf(out,
           "%zu\n\tMinRes = %.17e\n\tMaxRes = %.17e\n\tSumSens = %.17e\n"
           "\tSumGrad = %.17e\n\tSumAbsGrad = %.17e\n\tSumSqGrad = %.17e\n"
-          "\tSumSqSens = %.17e\n\tExec = %llu\n\tNumOperands = %zu\n",
+          "\tSumSqSens = %.17e\n\tSumSqSensSubnormal = %.17e\n\tExec = %llu\n"
+          "\tNumOperands = %zu\n",
           slot, r.minRes, r.maxRes, r.sumSens, r.sumGrad, r.sumAbsGrad,
-          r.sumSqGrad, r.sumSqSens, (unsigned long long)r.exec, r.numOperands);
+          r.sumSqGrad, r.sumSqSens, r.sumSqSensSubnormal,
+          (unsigned long long)r.exec, r.numOperands);
   for (size_t i = 0; i < r.numOperands; ++i)
     fprintf(out, "\tOperand[%zu] = [%.17e, %.17e, %.17e]\n", i,
             r.operands[i].min, r.operands[i].max, r.operands[i].minMag);

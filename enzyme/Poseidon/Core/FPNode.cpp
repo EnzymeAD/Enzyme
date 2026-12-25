@@ -81,6 +81,12 @@ void FPNode::updateBounds(double lower, double upper) {
   ub = std::max(ub, upper);
 }
 
+void FPNode::updateLeastMagnitude(double magnitude) {
+  if (isa<FPConst>(this) || !(magnitude > 0.0))
+    return;
+  leastMag = std::min(leastMag, magnitude);
+}
+
 static Value *lowerPow(IRBuilder<> &b, Module *M, ArrayRef<Value *> ops) {
   if (auto *CF = dyn_cast<ConstantFP>(ops[1])) {
     double value = CF->getValueAPF().convertToDouble();

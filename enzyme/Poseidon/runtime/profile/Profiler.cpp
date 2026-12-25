@@ -20,6 +20,7 @@
 #include "ProfileFormat.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +71,8 @@ struct Instruction : ProfileRecord {
       sumSens += std::fabs(grad * value);
       sumSqGrad += grad * grad;
       sumSqSens += (grad * value) * (grad * value);
+      if (std::fabs(value) < FLT_MIN)
+        sumSqSensSubnormal += (grad * value) * (grad * value);
     }
   }
 };

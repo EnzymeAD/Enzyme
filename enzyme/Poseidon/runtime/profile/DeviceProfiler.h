@@ -132,6 +132,8 @@ struct GPUProfileSlot {
   // squares.
   double sumSqGrad;
   double sumSqSens;
+  // The part of sumSqSens from values below the normal range of a float.
+  double sumSqSensSubnormal;
   uint64_t exec;
   uint32_t numOperands;
 };

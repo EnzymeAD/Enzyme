@@ -53,6 +53,11 @@ struct ProfileInfo {
   /// sensitivity of the second moment; read only when `hasSecondMoments`.
   double sumSqGrad = 0.0;
   double sumSqSens = 0.0;
+  /// The part of sumSqSens from values below the normal range of a float; NaN
+  /// when the profile does not record it.
+  double sumSqSensSubnormal = 0.0;
+  /// sumSqGrad before applySensitivityFloor.
+  double measuredSqGrad = 0.0;
   /// Whether the profile records sumSqGrad and sumSqSens. A profile records
   /// them in every record or in none.
   bool hasSecondMoments = false;

@@ -152,6 +152,7 @@ int main(int argc, char **argv) {
 // PROF-NEXT: SumAbsGrad = 2.354895545{{[0-9]+}}e+06
 // PROF-NEXT: SumSqGrad = 2.5476433097{{[0-9]+}}e+06
 // PROF-NEXT: SumSqSens = 1.1367521132{{[0-9]+}}e+07
+// PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 // PROF-NEXT: Exec = 2359296
 // PROF-NEXT: NumOperands = 3
 // PROF: {{^1$}}
@@ -159,6 +160,7 @@ int main(int argc, char **argv) {
 // PROF-NEXT: SumAbsGrad = 2.354895545{{[0-9]+}}e+06
 // PROF-NEXT: SumSqGrad = 2.5476433097{{[0-9]+}}e+06
 // PROF-NEXT: SumSqSens = 1.2993728684{{[0-9]+}}e+07
+// PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 // PROF-NEXT: Exec = 2359296
 // PROF-NEXT: NumOperands = 3
 // PROF: {{^2$}}
@@ -166,6 +168,7 @@ int main(int argc, char **argv) {
 // PROF-NEXT: SumAbsGrad = 3.6795242903{{[0-9]+}}e+04
 // PROF-NEXT: SumSqGrad = 3.9806926714{{[0-9]+}}e+04
 // PROF-NEXT: SumSqSens = 7.4549103121{{[0-9]+}}e+04
+// PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 // PROF-NEXT: Exec = 36864
 // PROF-NEXT: NumOperands = 2
 // PROF: {{^3$}}
@@ -173,6 +176,7 @@ int main(int argc, char **argv) {
 // PROF-NEXT: SumAbsGrad = 2.354895545{{[0-9]+}}e+06
 // PROF-NEXT: SumSqGrad = 2.5476433097{{[0-9]+}}e+06
 // PROF-NEXT: SumSqSens = 1.2994205866{{[0-9]+}}e+07
+// PROF-NEXT: SumSqSensSubnormal = 0.00000000000000000e+00
 // PROF-NEXT: Exec = 2359296
 // PROF-NEXT: NumOperands = 3
 // PROF-NOT: {{^[0-9]+$}}
