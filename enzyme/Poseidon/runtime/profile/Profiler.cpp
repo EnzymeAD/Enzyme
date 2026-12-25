@@ -293,13 +293,12 @@ static void answerKappaRequest() {
       fprintf(out, "%d %s\n", site.id, site.path);
     return;
   }
-  size_t steps = 0;
-  profileKappaLadder([&](double) { ++steps; });
   report("metric \"%s\" was declared but its condition numbers at %zu sites "
          "were not measured, and profile use needs them (POSEIDON_KAPPA=0 on "
          "this run solves each site against its own target instead); "
          "measuring takes %zu more runs of this program: poseidon-kappa -- %s",
-         metricName, measured.size, 1 + measured.size * steps, command);
+         metricName, measured.size,
+         1 + measured.size * profileKappaLadder().size, command);
 }
 
 // What a file holds of a site.

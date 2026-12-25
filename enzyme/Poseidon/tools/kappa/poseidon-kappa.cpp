@@ -31,6 +31,7 @@
 
 #include "runtime/profile/ProfileFormat.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -165,48 +166,49 @@ private:
   std::string path;
 };
 
+enum class Outcome { WithinNoise, Resolved, Diverged };
+
+// The run of a site at one step: whether the metric's response rose above the
+// noise floor, and the slope it gives.
 struct Step {
-  double eps;
+  Outcome outcome;
+  double slope;
+};
+
+struct ConditionNumber {
   double kappa;
-  bool diverged;
+  const char *mark;
 };
 
 // Two slopes within this factor of each other agree.
 constexpr double kSlopeAgreement = 2.0;
 
-// A slope that holds across two neighbouring eps is a measured derivative; a
-// ladder with no such pair is marked nonlinear; an eps that diverges above a
-// clean one says where the site breaks without discarding the clean
-// measurement.
-void decide(const std::vector<Step> &ladder, double &kappa, std::string &mark,
-            bool &hasDiverge) {
-  hasDiverge = false;
-  for (const Step &r : ladder)
-    hasDiverge |= r.diverged;
-  if (ladder.empty() || ladder.front().diverged) {
-    kappa = std::numeric_limits<double>::infinity();
-    mark = kProfileKappaDiverged;
-    hasDiverge = false;
-    return;
+// The condition number that the runs of a site at `steps`, smallest first,
+// measured. A step within the noise says nothing, and a site with no other has
+// none (below-noise). Nor has one that diverges at the smallest that says
+// something (diverged). Else it is the first slope that the next one agrees
+// with (ok). Where no two do, it is the first slope: nonlinear, unless it is
+// the only one because the site diverges above it.
+ConditionNumber decide(const std::vector<Step> &steps) {
+  std::vector<double> slopes;
+  bool diverged = false;
+  for (const Step &step : steps) {
+    if (step.outcome == Outcome::Resolved)
+      slopes.push_back(step.slope);
+    diverged |= step.outcome == Outcome::Diverged;
+    if (diverged && slopes.empty())
+      return {std::numeric_limits<double>::infinity(), kProfileKappaDiverged};
   }
-  for (size_t i = 0; i + 1 < ladder.size(); ++i) {
-    if (ladder[i].diverged || ladder[i + 1].diverged)
-      continue;
-    double lo = std::fabs(ladder[i].kappa), hi = std::fabs(ladder[i + 1].kappa);
-    if (lo > hi)
-      std::swap(lo, hi);
-    if (hi == 0.0 || (lo > 0.0 && hi / lo <= kSlopeAgreement)) {
-      kappa = ladder[i].kappa;
-      mark = kProfileKappaOk;
-      return;
-    }
+  if (slopes.empty())
+    return {0.0, kProfileKappaBelowNoise};
+  for (size_t i = 0; i + 1 < slopes.size(); ++i) {
+    const auto [lo, hi] = std::minmax(slopes[i], slopes[i + 1]);
+    if (hi <= kSlopeAgreement * lo)
+      return {slopes[i], kProfileKappaOk};
   }
-  for (const Step &r : ladder)
-    if (!r.diverged) {
-      kappa = r.kappa;
-      break;
-    }
-  mark = hasDiverge ? kProfileKappaOk : kProfileKappaNonlinear;
+  return {slopes.front(), slopes.size() == 1 && diverged
+                              ? kProfileKappaOk
+                              : kProfileKappaNonlinear};
 }
 
 std::vector<std::string> childEnv(const std::string &dir) {
@@ -216,13 +218,12 @@ std::vector<std::string> childEnv(const std::string &dir) {
 // A response this many times the noise floor is the site's, not noise.
 constexpr double kAboveNoise = 4.0;
 
-// The ladder of runs of `site` at each eps, and whether any response rose
-// above the noise floor; the metric of the unperturbed run is m0.
+// The runs of `site` at each eps of `ladder`; the metric of the unperturbed run
+// is m0.
 std::vector<Step> measureSite(const std::string &tmp, int site,
-                              const std::vector<double> &ladder, double m0,
-                              double noise, bool &responded) {
+                              const Array<double> &ladder, double m0,
+                              double noise) {
   std::vector<Step> steps;
-  responded = false;
   for (double eps : ladder) {
     const std::string d = tmp + "/site" + std::to_string(site) + "_step" +
                           std::to_string(steps.size());
@@ -237,7 +238,7 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
     double mk = 0.0;
     if (rc != 0 || !readMetric(d, metric, mk) || !std::isfinite(mk)) {
       fprintf(stderr, "    eps=%-8g DIVERGED (exit %d)\n", eps, rc);
-      steps.push_back({eps, 0.0, true});
+      steps.push_back({Outcome::Diverged, 0.0});
       continue;
     }
     const double resp = std::fabs(mk - m0);
@@ -246,8 +247,7 @@ std::vector<Step> measureSite(const std::string &tmp, int site,
     fprintf(stderr,
             "    eps=%-8g metric=%-24.17g response=%-12.4e kappa=%-12.4e %s\n",
             eps, mk, resp, kappa, over ? "above noise" : "within noise");
-    steps.push_back({eps, kappa, false});
-    responded |= over;
+    steps.push_back({over ? Outcome::Resolved : Outcome::WithinNoise, kappa});
   }
   return steps;
 }
@@ -264,13 +264,12 @@ bool isBaseline(double m) {
   return false;
 }
 
-// The condition number of the metric m0 named `metric` at each of `sites`, and
-// its mark; the scratch directories go under `tmp`. None, with the reason on
-// stderr, if the second unperturbed run gives no noise floor.
-std::optional<std::map<int, std::pair<double, std::string>>>
+// The condition number of the metric m0 named `metric` at each of `sites`; the
+// scratch directories go under `tmp`. None, with the reason on stderr, if the
+// second unperturbed run gives no noise floor.
+std::optional<std::map<int, ConditionNumber>>
 measure(const std::string &tmp, const std::map<int, std::string> &sites,
-        const std::vector<double> &ladder, const std::string &metric,
-        double m0) {
+        const Array<double> &ladder, const std::string &metric, double m0) {
   const std::string base2 = tmp + "/baseline2";
   profileMkdirP(base2.c_str());
   fprintf(stderr, "[poseidon] baseline run 2 -> noise floor\n");
@@ -292,20 +291,19 @@ measure(const std::string &tmp, const std::map<int, std::string> &sites,
   fprintf(stderr, "[poseidon] metric %s = %.17g and %.17g; noise floor %.6e\n",
           metric.c_str(), m0, m2, noise);
 
-  std::map<int, std::pair<double, std::string>> result;
+  std::map<int, ConditionNumber> result;
   for (const auto &[site, path] : sites) {
     fprintf(stderr, "[poseidon] site %d (%s)\n", site, path.c_str());
-    bool responded = false;
-    const std::vector<Step> steps =
-        measureSite(tmp, site, ladder, m0, noise, responded);
-    double kappa = 0.0;
-    std::string mark = kProfileKappaBelowNoise;
-    bool hasDiverge = false;
-    if (responded)
-      decide(steps, kappa, mark, hasDiverge);
-    result[site] = {kappa, mark};
-    fprintf(stderr, "    -> Kappa = %.6e  (%s)%s\n", kappa, mark.c_str(),
-            hasDiverge ? "  diverges above" : "");
+    const std::vector<Step> steps = measureSite(tmp, site, ladder, m0, noise);
+    const ConditionNumber measured = decide(steps);
+    result[site] = measured;
+    const bool divergesAbove =
+        std::isfinite(measured.kappa) &&
+        std::any_of(steps.begin(), steps.end(), [](const Step &step) {
+          return step.outcome == Outcome::Diverged;
+        });
+    fprintf(stderr, "    -> Kappa = %.6e  (%s)%s\n", measured.kappa,
+            measured.mark, divergesAbove ? "  diverges above" : "");
   }
   return result;
 }
@@ -327,8 +325,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   Program.assign(argv + First, argv + argc);
-  std::vector<double> ladder;
-  profileKappaLadder([&](double eps) { ladder.push_back(eps); });
+  const Array<double> ladder = profileKappaLadder();
 
   const char *tmpdir = getenv("TMPDIR");
   std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") +
@@ -366,7 +363,7 @@ int main(int argc, char **argv) {
   if (!isBaseline(m0))
     return 1;
 
-  const size_t runs = 1 + sites.size() * ladder.size();
+  const size_t runs = 1 + sites.size() * ladder.size;
   fprintf(stderr,
           "[poseidon] measuring the condition numbers of metric \"%s\" at %zu "
           "sites: %zu more runs of this program (run it without "
@@ -386,9 +383,9 @@ int main(int argc, char **argv) {
     const std::string &path = sites.at(site);
     profileReplaceKappa(path.c_str(),
                         Text("%s = %.17g\n%s = %s\n", kProfileKeyKappa, kappa,
-                             kProfileKeyKappaMark, mark.c_str()));
-    fprintf(stderr, "[poseidon] %-5d %-16.6e %-13s %s\n", site, kappa,
-            mark.c_str(), path.c_str());
+                             kProfileKeyKappaMark, mark));
+    fprintf(stderr, "[poseidon] %-5d %-16.6e %-13s %s\n", site, kappa, mark,
+            path.c_str());
   }
   fprintf(stderr, "[poseidon] profile run: %.2f s\n", profileRun.count());
   fprintf(stderr, "[poseidon] condition-number measurement: %zu runs, %.2f s\n",

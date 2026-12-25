@@ -452,23 +452,28 @@ inline double profileEnvPositiveReal(const char *name, double dflt) {
   return out;
 }
 
-// Hands `use` each relative perturbation the condition-number measurement runs
-// a site at: POSEIDON_KAPPA_LADDER, a comma-separated list.
-template <typename F> void profileKappaLadder(F use) {
+// The relative perturbations the condition-number measurement runs a site at,
+// each once and the smallest first: POSEIDON_KAPPA_LADDER, a comma-separated
+// list.
+inline Array<double> profileKappaLadder() {
   constexpr char name[] = "POSEIDON_KAPPA_LADDER";
   const char *v = getenv(name);
   if (!v || !*v)
     v = "1e-8,1e-6,1e-4";
+  Array<double> steps;
   for (const char *p = v;; ++p) {
     const char *stop = p + strcspn(p, ",");
     double eps;
     if (!profileParsePositive(p, stop, eps))
       profileBadEnv(name, v, "a comma-separated list of positive numbers");
-    use(eps);
+    steps.push(eps);
     if (!*stop)
-      return;
+      break;
     p = stop;
   }
+  std::sort(steps.begin(), steps.end());
+  steps.size = std::unique(steps.begin(), steps.end()) - steps.begin();
+  return steps;
 }
 
 // The site a run of the condition-number measurement perturbs,

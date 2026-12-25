@@ -4,6 +4,15 @@
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c %s -o %t/gen
 // RUN: %{kappa} 1 1 1.002 1.02 1.2 %{check}=SLOPE2
 // RUN: cat %t/p/_Z6squarePKdPd.fpprofile | FileCheck %s --check-prefix=WRITTEN
+// RUN: %{kappa} 1 1 1.002 1.1 fail %{check}=APART
+// RUN: %{kappa} 1 1 1.002 fail fail %{check}=BREAKS
+// RUN: %{kappa} 1 1 1 1.02 1.2 %{check}=SLOPE2
+// RUN: %{kappa} 1 1 1 1 1.2 %{check}=SINGLE
+// RUN: %{kappa} 1 1.01 1.03 1.05 1.3 %{check}=NOISE
+// RUN: %{kappa} 1 1 1 1 1 %{check}=QUIET
+// RUN: %{kappa} 1 1 fail fail fail %{check}=DIVERGED
+// RUN: %{kappa} 1 1 1 fail fail %{check}=DIVERGED
+// RUN: env POSEIDON_KAPPA_LADDER=1e-1,1e-3,1e-2,1e-3 POSEIDON_PROFILE_DIR=%t/p %poseidon_kappa -- %t/gen 1 1 1.002 1.02 fail %{check}=ORDER
 // RUN: not %{kappa} nan 1 1.002 1.02 1.2 %{check}=NOBASE
 // RUN: not %{kappa} 1 nan 1.002 1.02 1.2 %{check}=NOBASE
 // RUN: printf '#!/bin/sh\n[ "$POSEIDON_KAPPA" = child ] && rm -f %t/p/*\nexec %t/gen "$@"\n' > %t/lose.sh
@@ -40,7 +49,17 @@ int main(int, char **argv) {
   poseidon_metric("given", atof(metric));
 }
 
+// The steps are 1e-3, 1e-2 and 1e-1, and one that does not move the metric, or
+// moves it by less than the noise, measures nothing.
 // SLOPE2: -> Kappa = 2.000000e+00 (ok){{$}}
+// APART: -> Kappa = 2.000000e+00 (nonlinear) diverges above
+// BREAKS: -> Kappa = 2.000000e+00 (ok) diverges above
+// SINGLE: -> Kappa = 2.000000e+00 (nonlinear){{$}}
+// NOISE: -> Kappa = 5.000000e+00 (ok){{$}}
+// QUIET: -> Kappa = 0.000000e+00 (below-noise){{$}}
+// DIVERGED: -> Kappa = inf (diverged){{$}}
+// ORDER: at 2 sites: 7 more runs
+// ORDER: -> Kappa = 2.000000e+00 (ok) diverges above
 // WRITTEN: Kappa = {{2|1\.9999|2\.0000}}
 // WRITTEN-NEXT: KappaMark = ok
 // NOBASE: poseidon-kappa: error: the metric of an unperturbed run is nan, so no condition number can be measured
