@@ -596,7 +596,8 @@ static bool sameStep(const SolutionStep &a, const SolutionStep &b) {
 static Expected<std::optional<CostMap>>
 priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
                 Admits withinTarget, const CostMap &uniform,
-                const SolutionMap &uniformSolutions, CostMap &accuracy,
+                const SolutionMap &uniformSolutions,
+                ArrayRef<SmallVector<SolutionStep>> proposed, CostMap &accuracy,
                 SolutionMap &solutions) {
   const bool print = S.Opts.Diagnostics.Print;
   struct Contender {
@@ -637,6 +638,19 @@ priceWholeSites(Session &S, ArrayRef<SiteState *> sites, const CostScale &scale,
                    << ", the whole site's is " << *error << '\n';
     if (std::isfinite(*error) && withinTarget(cost, *error))
       contenders.push_back({std::nullopt, ", uniform", cost, *error, steps});
+  }
+  for (const SmallVector<SolutionStep> &steps : proposed) {
+    double sum = 0.0, acc = 0.0;
+    for (auto [k, step] : enumerate(steps)) {
+      ArrayRef<SolutionStep> prior = ArrayRef(steps).take_front(k);
+      sum += step.unit->costDelta(step.candidateIndex, prior);
+      acc += step.unit->errorDelta(step.candidateIndex, prior);
+    }
+    Expected<double> error = wholeError(S, sites, steps, acc);
+    if (!error)
+      return error.takeError();
+    if (std::optional<DPCost> cost = scale.toDPCost(sum))
+      contenders.push_back({std::nullopt, ", proposed", *cost, *error, steps});
   }
 
   std::vector<SitePricer> pricers;
@@ -880,9 +894,19 @@ solveSites(Session &S, ArrayRef<SiteState *> sites,
   };
   std::optional<CostMap> whole;
   if (tau > 0.0 && O.Solver.TauCheapest && O.Solver.WholeSitePrices) {
+    SmallVector<SmallVector<SolutionStep>> proposed;
+    if (sites.size() == 1) {
+      const BlockRuns &runs = sites.front()->get<SolvedFrom>().blockRuns;
+      for (const Technique *T : techniques())
+        if (Error E = T->proposeStrategies(
+                S, *sites.front(),
+                [&](const BasicBlock *BB) { return runs.lookup(BB); },
+                [&](double error) { return admits(0, error); }, proposed))
+          return std::move(E);
+    }
     Expected<std::optional<CostMap>> priced =
         priceWholeSites(S, sites, scale, admits, uniform, uniformSolutions,
-                        costToAccuracyMap, costToSolutionMap);
+                        proposed, costToAccuracyMap, costToSolutionMap);
     if (!priced)
       return priced.takeError();
     whole = std::move(*priced);

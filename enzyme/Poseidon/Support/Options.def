@@ -116,6 +116,12 @@ POSEIDON_CANDIDATE_OPTION(PrecisionTierStep, Int, 10,
                           "Step, in percent of an FP subgraph's operations, "
                           "between the candidates that split them by profiled "
                           "sensitivity between two precisions (at least 5)")
+POSEIDON_CANDIDATE_OPTION(
+    PrecisionSiteFormats, Bool, true, "poseidon-precision-site-formats", Hidden,
+    SolveInput, "",
+    "Also propose, under a target and -poseidon-error-sum=relative, the "
+    "cheapest assignments of FP64 and FP32 to all operations of a site "
+    "together, by minimum cuts")
 POSEIDON_CANDIDATE_OPTION(EnableMatmul, Bool, true, "poseidon-enable-matmul",
                           Hidden, SolveInput, "",
                           "Propose computing the matrix products of scalar "

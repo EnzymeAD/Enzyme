@@ -67,7 +67,7 @@ struct FormatChange {
   /// null when its operations are rounded to it.
   EmulatedArithmetic::Factory arithmetic;
 
-  explicit FormatChange(llvm::SetVector<FPLLValue *> &nodes,
+  explicit FormatChange(const llvm::SetVector<FPLLValue *> &nodes,
                         NumberFormat oldType, NumberFormat newType,
                         EmulatedArithmetic::Factory arithmetic = nullptr)
       : nodes(nodes), oldType(oldType), newType(newType),

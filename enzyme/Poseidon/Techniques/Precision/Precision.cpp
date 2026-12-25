@@ -26,6 +26,7 @@
 #include "Narrowing.h"
 #include "Profile/ProfileReader.h"
 #include "RelativeError.h"
+#include "SiteFormats.h"
 #include "Solve/Explain.h"
 #include "Support/Diagnostics.h"
 #include "Support/Parallel.h"
@@ -1003,6 +1004,11 @@ static Expected<double> priceCandidate(Session &S, Subgraph &subgraph,
 static constexpr int kThreeTierStep = 20;
 static constexpr int kMinTwoTierStep = 5;
 
+// How many minimum cuts a target is approached by, and how many of those that
+// meet it are proposed, the cheapest ones.
+static constexpr unsigned kMaxSiteCuts = 24;
+static constexpr size_t kProposedSiteCuts = 6;
+
 // The tiers of a candidate, widest first.
 static const std::array<NumberFormat, 2> kCanonicalPairs[] = {
     {NumberFormat::FP64, NumberFormat::FP32},
@@ -1891,6 +1897,43 @@ Error PrecisionUnit::price() {
   return priceAccuracy(session().Opts, *this, graph());
 }
 
+Expected<size_t> PrecisionUnit::withNarrow(const SetVector<FPLLValue *> &narrow,
+                                           double errorScale) {
+  size_t ordinal = 0;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const PrecisionCandidate &c = candidates[i];
+    ordinal = std::max(ordinal, c.ordinal + 1);
+    if (c.changes.size() == 1 &&
+        c.changes.front().newType == NumberFormat::FP32 &&
+        c.changes.front().nodes.size() == narrow.size() &&
+        all_of(narrow, [&](FPLLValue *node) {
+          return c.changes.front().nodes.contains(node);
+        }))
+      return i;
+  }
+  PrecisionCandidate cand(
+      {FormatChange(narrow, NumberFormat::FP64, NumberFormat::FP32)},
+      ("Site FP64(" + Twine(subgraph->operations.size() - narrow.size()) +
+       ") + FP32(" + Twine(narrow.size()) + ") #" + Twine(ordinal))
+          .str());
+  cand.ordinal = ordinal;
+  Expected<double> cost =
+      priceCandidate(session(), *subgraph, frequencies, cand);
+  if (!cost)
+    return cost.takeError();
+  cand.compCost = *cost;
+  RelativeCostParts parts;
+  Expected<double> error = relativeAccuracyCost(cand, *subgraph, graph(),
+                                                cand.perOutputAccCost, parts);
+  if (!error)
+    return error.takeError();
+  cand.accuracyCost = *error * errorScale;
+  for (auto &[node, part] : cand.perOutputAccCost)
+    part *= errorScale;
+  candidates.push_back(std::move(cand));
+  return candidates.size() - 1;
+}
+
 void PrecisionUnit::scaleErrors(double factor) {
   SubgraphUnit::scaleErrors(factor);
   for (auto &[node, cost] : perOutputInitialAccCost)
@@ -1984,6 +2027,89 @@ public:
     if (!error)
       return error.takeError();
     return *error;
+  }
+
+  /// Minimum cuts for prices of error that close in on the target from the
+  /// cheapest assignment and from the site as written: between two of them, the
+  /// price at which they cost the same finds the one that beats both.
+  Error proposeStrategies(
+      Session &S, SiteState &st,
+      function_ref<double(const BasicBlock *)> runsOf,
+      function_ref<bool(double)> withinTarget,
+      SmallVectorImpl<SmallVector<SolutionStep>> &strategies) const override {
+    PrecisionSiteState &PS = st.get<PrecisionSiteState>();
+    if (!S.Opts.Candidates.PrecisionSiteFormats ||
+        st.errorSum != ErrorSum::Relative || PS.units.empty())
+      return Error::success();
+    Expected<const std::unordered_set<std::string> *> types =
+        scalarTypes(S.get<CostModelState>(), *st.F);
+    if (!types)
+      return types.takeError();
+    const bool device = Target::of(*st.F).isDevice();
+    if (!tiersAllowed(S.Opts, {NumberFormat::FP64, NumberFormat::FP32}, device,
+                      PS.expansionSafe, device ? *types : nullptr))
+      return Error::success();
+    Expected<SiteFormats> formats = SiteFormats::of(S, st, runsOf);
+    if (!formats)
+      return formats.takeError();
+
+    auto within = [&](const SiteFormats::Assignment &A) -> Expected<bool> {
+      Expected<double> error = siteError(
+          st, {FormatChange(A.Narrow, NumberFormat::FP64, NumberFormat::FP32)});
+      if (!error)
+        return error.takeError();
+      return std::isfinite(*error) && withinTarget(*error);
+    };
+    SmallVector<SiteFormats::Assignment, 0> found;
+    SiteFormats::Assignment over = formats->cheapest(0.0);
+    SiteFormats::Assignment under =
+        formats->cheapest(std::numeric_limits<double>::infinity());
+    Expected<bool> cheapestFits = within(over);
+    if (!cheapestFits)
+      return cheapestFits.takeError();
+    if (*cheapestFits)
+      found.push_back(over);
+    for (unsigned step = 0; !*cheapestFits && step < kMaxSiteCuts; ++step) {
+      const double errors = over.Error - under.Error;
+      const double saved = under.Cost - over.Cost;
+      if (!(errors > 0.0) || !(saved > 0.0))
+        break;
+      SiteFormats::Assignment mid = formats->cheapest(saved / errors);
+      if (mid.Cost >= under.Cost || mid.Cost <= over.Cost)
+        break;
+      Expected<bool> fits = within(mid);
+      if (!fits)
+        return fits.takeError();
+      if (*fits)
+        found.push_back(mid);
+      (*fits ? under : over) = std::move(mid);
+    }
+
+    const size_t first =
+        found.size() - std::min(found.size(), kProposedSiteCuts);
+    for (const SiteFormats::Assignment &A : drop_begin(found, first)) {
+      SmallVector<SolutionStep> steps;
+      for (PrecisionUnit &PU : PS.units) {
+        SetVector<FPLLValue *> narrow;
+        for (Instruction *I : PU.subgraph->operations)
+          if (auto *node = cast<FPLLValue>(st.valueToNodeMap.lookup(I));
+              A.Narrow.contains(node))
+            narrow.insert(node);
+        if (narrow.empty())
+          continue;
+        Expected<size_t> i = PU.withNarrow(narrow, st.scaleFactor);
+        if (!i)
+          return i.takeError();
+        steps.push_back(SolutionStep(&PU, *i));
+      }
+      if (S.Opts.Diagnostics.Print)
+        llvm::errs() << "[poseidon] site formats: " << A.Narrow.size()
+                     << " operation(s) in FP32, cost " << A.Cost << ", error "
+                     << A.Error << '\n';
+      if (!steps.empty())
+        strategies.push_back(std::move(steps));
+    }
+    return Error::success();
   }
 
   /// What `changes` make to the accuracy cost of the whole site.

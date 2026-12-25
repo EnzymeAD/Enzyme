@@ -32,6 +32,7 @@
 #include "Support/Options.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -151,6 +152,18 @@ public:
   /// of a price.
   virtual double baseline(SiteState &Site, unsigned &Unpriced) const {
     return 0.0;
+  }
+  /// Strategies over the whole of `Site`, whose block `BB` ran `RunsOf(BB)`
+  /// times, that the solver's sum of unit prices would not lead to: each is
+  /// admitted by `WithinTarget`, which takes a change of the site's accuracy
+  /// cost, and may add candidates to the technique's units.
+  virtual llvm::Error
+  proposeStrategies(Session &S, SiteState &Site,
+                    llvm::function_ref<double(const llvm::BasicBlock *)> RunsOf,
+                    llvm::function_ref<bool(double)> WithinTarget,
+                    llvm::SmallVectorImpl<llvm::SmallVector<SolutionStep>>
+                        &Strategies) const {
+    return llvm::Error::success();
   }
   /// The change `Steps`, all of `Site`, make together to its accuracy cost,
   /// where the technique proposed them all and models what they change as one
