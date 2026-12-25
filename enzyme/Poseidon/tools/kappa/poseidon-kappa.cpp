@@ -377,14 +377,15 @@ int main(int argc, char **argv) {
       std::chrono::steady_clock::now() - measureStart;
   // A profile that cannot be written ends the process.
   scratch.reset();
-  fprintf(stderr, "[poseidon] site  kappa            mark          profile\n");
+  fprintf(stderr,
+          "[poseidon] site       kappa            mark          profile\n");
   for (const auto &[site, result] : *kappas) {
     const auto &[kappa, mark] = result;
     const std::string &path = sites.at(site);
     profileReplaceKappa(path.c_str(),
                         Text("%s = %.17g\n%s = %s\n", kProfileKeyKappa, kappa,
                              kProfileKeyKappaMark, mark));
-    fprintf(stderr, "[poseidon] %-5d %-16.6e %-13s %s\n", site, kappa, mark,
+    fprintf(stderr, "[poseidon] %-10d %-16.6e %-13s %s\n", site, kappa, mark,
             path.c_str());
   }
   fprintf(stderr, "[poseidon] profile run: %.2f s\n", profileRun.count());
