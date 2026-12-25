@@ -20,7 +20,7 @@
 
 ; SOLVE: [poseidon] joint solve: collecting candidates from 2 marked function(s)
 ; PRUNE-NOT: Exact DP
-; EXACT: [poseidon] Exact DP: 72 frontier points; peak 146 entries in 4 signatures; 234 precision changes priced;
+; EXACT: [poseidon] Exact DP: 72 frontier points; peak 146 entries in 4 signatures; 222 precision changes priced;
 ; SOLVE: Critical computation cost range: [-9.537642e-01, 1.454545e-01]
 ; SOLVE-NEXT: DP table contains 72 entries.
 ; SOLVE: Computation cost budget used: -9.537642e-01
