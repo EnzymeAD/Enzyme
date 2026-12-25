@@ -12,6 +12,9 @@
 // RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c4 -DFLUX %s -o %t/flux
 // RUN: env POSEIDON_PROFILE_DIR=%t/prof4 %t/flux | FileCheck --check-prefix=FLUX-OUT %s
 // RUN: FileCheck --check-prefix=FLUX %s < %t/prof4/_Z4fluxPKdPdi.fpprofile
+// RUN: %poseidon_clangxx -O2 -poseidon-profile-generate -poseidon-cache=%t/c5 -DCOPY -poseidon-print %s -o %t/copy 2>&1 | FileCheck --check-prefix=COPY-GEN %s
+// RUN: env POSEIDON_PROFILE_DIR=%t/prof5 %t/copy
+// RUN: FileCheck --check-prefix=COPY %s < %t/prof5/_Z4fillPKdP5statei.fpprofile
 
 // Host site shadows are sized from the allocation each pointer points into:
 // every heap allocator, static arrays, stack arrays (also through a call that
@@ -20,7 +23,8 @@
 // the profiler did not see allocated stops the run. A build with marker sites
 // only (MARKER_ONLY) keeps the C library's allocator. A flux added to one
 // output and subtracted from the next (FLUX), which the sum of the outputs does
-// not depend on, has a sensitivity under the seed.
+// not depend on, has a sensitivity under the seed. A struct the site fills and
+// copies out (COPY) is an output.
 
 #include <cstdlib>
 
@@ -66,6 +70,28 @@ int main() {
     x[f] = 0.5 + 0.01 * f;
   flux(x, y, m);
   printf("%g %g\n", y[0], y[63]);
+}
+#elif defined(COPY)
+struct state {
+  double v[8];
+};
+
+__attribute__((poseidon_optimize)) void fill(const double *x, state *out,
+                                             int last) {
+  state s;
+  for (int i = 0; i < 8; ++i)
+    s.v[i] = x[i] * x[i];
+  s.v[last] = 0.0;
+  *out = s;
+}
+
+int main() {
+  double *x = (double *)malloc(sizeof(state));
+  state *out = (state *)malloc(sizeof(state));
+  for (int i = 0; i < 8; ++i)
+    x[i] = 0.5 + 0.01 * i;
+  fill(x, out, 7);
+  return out->v[0] > 1.0;
 }
 #else
 #include <cstdio>
@@ -178,3 +204,5 @@ int main() {
 // FLUX-NEXT: SumSqSens = 1.3342142892{{[0-9]+}}e+01
 // FLUX-NEXT: Exec = 32
 // FLUX-NOT: {{^3$}}
+// COPY-GEN: [poseidon] fill(double const*, state*, int): site {{[0-9]+}}, 2 shadow buffer(s), output(s) 1,
+// COPY: SumAbsGrad = 1.383310808{{[0-9]+}}e+00

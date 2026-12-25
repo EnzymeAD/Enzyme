@@ -397,30 +397,40 @@ static void forEachFPScalar(Type *T, int64_t at, const DataLayout &DL,
   }
 }
 
-/// Every floating-point scalar a store or atomicrmw of `clone` writes, with
-/// each object the pointer it writes through may point into and the constant
-/// part of its distance from there. The pointer may choose between objects, or
-/// between an object and null: a view that holds null when it is empty writes
-/// into the object it was made from.
+/// Every floating-point scalar a store or atomicrmw of `clone` writes, or a
+/// copy out of an object of its own, with each object the pointer it writes
+/// through may point into and the constant part of its distance from there. The
+/// pointer may choose between objects, or between an object and null: a view
+/// that holds null when it is empty writes into the object it was made from.
 static void forEachWrite(
     Function &clone,
     function_ref<void(const Value *obj, int64_t at, Type *scalar)> mark) {
   const DataLayout &DL = clone.getParent()->getDataLayout();
-  auto write = [&](Value *ptr, Type *T) {
+  // Writes `bytes` bytes of a `T`, from its byte `from` on.
+  auto write = [&](Value *ptr, Type *T, int64_t from = 0,
+                   uint64_t bytes = UINT64_MAX) {
     SmallVector<const Value *, 4> objs;
     getUnderlyingObjects(ptr, objs, /*LI=*/nullptr, /*MaxLookup=*/0);
     const int64_t start = addressOf(ptr, DL).offset;
     for (const Value *obj : objs)
       if (!isa<ConstantPointerNull>(obj))
-        forEachFPScalar(T, start, DL, [&](int64_t at, Type *scalar) {
-          mark(obj, at, scalar);
+        forEachFPScalar(T, -from, DL, [&](int64_t at, Type *scalar) {
+          if (at >= 0 && at + DL.getTypeStoreSize(scalar) <= bytes)
+            mark(obj, start + at, scalar);
         });
   };
   for (Instruction &I : instructions(clone)) {
-    if (auto *SI = dyn_cast<StoreInst>(&I))
+    if (auto *SI = dyn_cast<StoreInst>(&I)) {
       write(SI->getPointerOperand(), SI->getValueOperand()->getType());
-    else if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+    } else if (auto *RMW = dyn_cast<AtomicRMWInst>(&I)) {
       write(RMW->getPointerOperand(), RMW->getValOperand()->getType());
+    } else if (auto *MT = dyn_cast<AnyMemTransferInst>(&I)) {
+      const Address source = addressOf(MT->getRawSource(), DL);
+      const auto *length = dyn_cast<ConstantInt>(MT->getLength());
+      if (auto *AI = dyn_cast<AllocaInst>(source.root))
+        write(MT->getRawDest(), AI->getAllocatedType(), source.offset,
+              length ? length->getZExtValue() : UINT64_MAX);
+    }
   }
 }
 

@@ -95,6 +95,7 @@ DEVICE void fill(const double *u, mixed *m) {
 }
 
 // TYPES-DAG: @[[LOCAL:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [8 x i8], double, double, float, [4 x i8] }> <{ [8 x i8] zeroinitializer, double {{[^,]+}}, double {{[^,]+}}, float {{[^,]+}}, [4 x i8] zeroinitializer }>, align 8
+// TYPES-DAG: @[[COPY:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [8 x i8], double, double, float, [4 x i8] }>
 // TYPES-DAG: @[[REGION:poseidon.seeds[.0-9]*]] = private {{.*}} <{ [16 x i8], double, float }> <{ [16 x i8] zeroinitializer, double {{[^,]+}}, float {{[^,]+}} }>, align 8
 
 // TYPES-LABEL: define {{.*}} @_Z6k_fluxPKdPd(
@@ -117,10 +118,28 @@ GLOBAL void k_local(const double *u, mixed *r) {
   r[THREAD_X] = m;
 }
 
+DEVICE void copy(const double *u, mixed *m, float *f) {
+  mixed t;
+  t.n = 3;
+  t.d[(int)u[1] & 1] = u[0] * u[0] + 0.3;
+  t.f = 2.0f * (float)u[0];
+  *m = t;
+  __builtin_memcpy(f, &t.f, sizeof(float));
+}
+
 // TYPES-LABEL: define {{.*}} @_Z8k_regionPKdP5mixed(
 // TYPES: call void @llvm.memcpy{{.*}} @[[REGION]], i64 28,
 GLOBAL void k_region(const double *u, mixed *r) {
   __poseidon_optimize<void>((void *)fill, u + THREAD_X, r + THREAD_X);
+}
+
+// A struct the call fills and copies out, whole and in part.
+// TYPES-LABEL: define {{.*}} @_Z6k_copyPKdP5mixedPf(
+// TYPES: call void @llvm.memcpy{{.*}} @[[COPY]], i64 32,
+// TYPES: store i32 {{-?[1-9][0-9]*}}, ptr
+GLOBAL void k_copy(const double *u, mixed *r, float *f) {
+  __poseidon_optimize<void>((void *)copy, u + THREAD_X, r + THREAD_X,
+                            f + THREAD_X);
 }
 
 #ifdef UNTYPED
