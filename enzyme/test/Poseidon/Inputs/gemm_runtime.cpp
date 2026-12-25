@@ -21,7 +21,10 @@
 //   empty:    K == 0 gives C = beta * C, touching nothing outside the view;
 //             M == 0 touches nothing.
 //   streams:  calls interleaved on two streams return the bits each returns alone.
+//   memory:   Ozaki-II products of swapped large extents, whose larger extents
+//             together would need more scratch than the device has, in turn.
 //   negative: a negative extent stops the program with a message.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -599,12 +602,37 @@ int streams() {
   return failed;
 }
 
+// M x 64 x K products of extents 64 and `large` in turn; `large` x `large`
+// residue planes would not fit the device.
+int memory() {
+  size_t freeBytes = 0, totalBytes = 0;
+  CK(gpuMemGetInfo(&freeBytes, &totalBytes));
+  const int large = std::min((int)std::sqrt(totalBytes / 14.0) + 64, 131000);
+  const Shape shapes[] = {{"wide", 64, 64, large, 0, 0, 0, 0.0},
+                          {"tall", large, 64, 64, 0, 0, 0, 0.0}};
+  Problem wide(shapes[0]), tall(shapes[1]);
+  int failed = 0;
+  for (Problem *p : {&wide, &tall, &wide}) {
+    p->reset(p->dC);
+    __poseidon_ozakiii_dgemm(p->dC, p->dA, p->dB, p->s.M, p->s.Ncols, p->s.K,
+                             p->lda, p->ldb, p->ldc, 0, 0, 0, 1.0, 0.0, nullptr,
+                             14);
+    CK(gpuDeviceSynchronize());
+    std::vector<double> out;
+    const double e = p->error(out);
+    const bool ok = e <= 1e-13;
+    printf("memory ozaki %s err=%.3e %s\n", p->s.name, e, ok ? "ok" : "WRONG");
+    failed |= !ok;
+  }
+  return failed;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   if (argc < 2) {
     printf("usage: %s ozaki|ozaki-record|direct <floors>|empty|streams|"
-           "negative\n",
+           "memory|negative\n",
            argv[0]);
     return 2;
   }
@@ -623,6 +651,8 @@ int main(int argc, char **argv) {
     failed = empty();
   else if (!strcmp(argv[1], "streams"))
     failed = streams();
+  else if (!strcmp(argv[1], "memory"))
+    failed = memory();
   else if (!strcmp(argv[1], "negative"))
     __poseidon_ozakiii_dgemm(nullptr, nullptr, nullptr, 16, 16, -1, 16, 16, 16, 0,
                            0, 0, 1.0, 0.0, nullptr, 10);
@@ -683,5 +713,10 @@ int main(int argc, char **argv) {
 // STREAMS-NEXT: streams ozaki pad300 nm=10 BITS-MATCH
 // STREAMS-NEXT: streams direct rect343x192x1536 mode=1 BITS-MATCH
 // STREAMS-NEXT: PASS
+
+// MEMORY: memory ozaki wide err={{.*}} ok
+// MEMORY-NEXT: memory ozaki tall err={{.*}} ok
+// MEMORY-NEXT: memory ozaki wide err={{.*}} ok
+// MEMORY-NEXT: PASS
 
 // NEGATIVE: [poseidon] __poseidon_ozakiii_dgemm with M = 16, Ncols = 16, K = -1: an extent is negative

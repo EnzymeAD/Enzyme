@@ -7,4 +7,5 @@
 // RUN: env -u CUMPSGEMM_COMPUTE_MODE %t.exe direct %t.floors | FileCheck --check-prefixes=SGEMM,DIRECT %S/../Inputs/gemm_runtime.cpp
 // RUN: %t.exe empty | FileCheck --check-prefixes=EMPTY,EMPTY-CUDA %S/../Inputs/gemm_runtime.cpp
 // RUN: %t.exe streams | FileCheck --check-prefix=STREAMS %S/../Inputs/gemm_runtime.cpp
+// RUN: %t.exe memory | FileCheck --check-prefix=MEMORY %S/../Inputs/gemm_runtime.cpp
 // RUN: not --crash %t.exe negative 2>&1 | FileCheck --check-prefix=NEGATIVE %S/../Inputs/gemm_runtime.cpp

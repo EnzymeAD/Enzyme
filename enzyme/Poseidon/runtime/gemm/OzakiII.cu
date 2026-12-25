@@ -438,14 +438,15 @@ static void checkModuli(int nm) {
         nm, kOzakiIIMinModuli, kMaxModuli);
 }
 
-// The device scratch of a dispatch, one allocation: the residue planes of A
-// (Mp x Kp) and of a chunk of up to Ncp columns of B, their INT32 products,
-// the shifts, and the partial sums of squares of strided vectors.
+// The device scratch of the runtime, one allocation every dispatch lays its own
+// buffers out in: the residue planes of A (Mp x Kp) and of a chunk of up to Ncp
+// columns of B, their INT32 products, the shifts, and the partial sums of
+// squares of strided vectors.
 struct Scratch {
-  int Mp = 0, Kp = 0, Ncp = 0;
-  // The device held no more than Ncp columns for this Mp and Kp.
-  bool columnsCapped = false;
   void *block = nullptr;
+  size_t bytes = 0;
+  // The smallest allocation the device refused.
+  size_t refused = SIZE_MAX;
   int8_t *Ar = nullptr, *Br = nullptr;
   int32_t *Cr = nullptr;
   short *sA = nullptr, *sB = nullptr;
@@ -455,29 +456,28 @@ struct OzakiDevice : Device {
   Scratch scratch;
 };
 
-// Points the buffers of s into base (null: sizes them only) and returns the
-// bytes they take, each 256-byte aligned.
-static size_t layoutScratch(Scratch &s, char *base) {
+// Points the buffers of s into its block and returns the bytes they take, each
+// 256-byte aligned.
+static size_t layoutScratch(Scratch &s, int Mp, int Kp, int Ncp) {
   size_t at = 0;
   auto take = [&](auto *&p, size_t bytes) {
-    p = base ? reinterpret_cast<std::remove_reference_t<decltype(p)>>(base + at)
-             : nullptr;
+    p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(
+        reinterpret_cast<uintptr_t>(s.block) + at);
     at += (bytes + 255) & ~(size_t)255;
   };
-  take(s.Cr, (size_t)kMaxModuli * s.Ncp * s.Mp * sizeof(int32_t));
-  take(s.Ar, (size_t)kMaxModuli * s.Mp * s.Kp);
-  take(s.Br, (size_t)kMaxModuli * s.Ncp * s.Kp);
-  take(s.part,
-       (size_t)std::max(s.Mp, s.Ncp) * normChunks(s.Kp) * sizeof(double));
-  take(s.sA, (size_t)s.Mp * sizeof(short));
-  take(s.sB, (size_t)s.Ncp * sizeof(short));
+  take(s.Cr, (size_t)kMaxModuli * Ncp * Mp * sizeof(int32_t));
+  take(s.Ar, (size_t)kMaxModuli * Mp * Kp);
+  take(s.Br, (size_t)kMaxModuli * Ncp * Kp);
+  take(s.part, (size_t)std::max(Mp, Ncp) * normChunks(Kp) * sizeof(double));
+  take(s.sA, (size_t)Mp * sizeof(short));
+  take(s.sB, (size_t)Ncp * sizeof(short));
   return at;
 }
 
-// Makes the scratch of `dev` hold an Mp x Kp operand A and the columns of B,
-// and returns how many columns a chunk takes. Scratch that holds them already
-// is reused. It asks for all Ncols columns; when the device cannot hold them,
-// it asks again for half as many, down to one tile of kOzakiIIPadTile columns.
+// Lays out the scratch of `dev` for an Mp x Kp operand A and the columns of B,
+// growing it when it is too small, and returns how many columns a chunk takes:
+// all Ncols, or half as many again and again, down to one tile of
+// kOzakiIIPadTile columns, when the device cannot hold them.
 // The chunking is numerically inert: A's shift is a property of a whole row and
 // B's of one whole column, so every chunk count returns the same bits. Only an
 // out-of-memory status is retried. CUDA documents which errors leave the
@@ -487,43 +487,41 @@ static size_t layoutScratch(Scratch &s, char *base) {
 // any other failure, including a later call's on a damaged context, is fatal.
 static int ensureScratch(OzakiDevice &dev, int Mp, int Kp, int Ncols) {
   Scratch &s = dev.scratch;
-  const int want = padded(Ncols);
-  if (s.block && s.Mp >= Mp && s.Kp >= Kp && (s.Ncp >= want || s.columnsCapped))
-    return std::min(Ncols, s.Ncp);
-  Scratch next;
-  next.Mp = std::max(Mp, s.Mp);
-  next.Kp = std::max(Kp, s.Kp);
-  next.Ncp = s.columnsCapped ? want : std::max(want, s.Ncp);
-  if (s.block) {
-    drainScratch(dev);
-    POSEIDON_GPU_CHECK(gpuFree(s.block));
-  }
-  s = Scratch();
-  for (;;) {
-    const size_t bytes = layoutScratch(next, nullptr);
-    const gpuError_t e = gpuMalloc(&next.block, bytes);
-    if (e == gpuSuccess)
-      break;
+  for (int Ncp = padded(Ncols);;
+       Ncp = std::max(kOzakiIIPadTile,
+                      Ncp / 2 / kOzakiIIPadTile * kOzakiIIPadTile)) {
+    const size_t bytes = layoutScratch(s, Mp, Kp, Ncp);
+    if (bytes <= s.bytes)
+      return std::min(Ncols, Ncp);
+    if (bytes >= s.refused && Ncp > kOzakiIIPadTile)
+      continue;
+    if (s.block) {
+      drainScratch(dev);
+      POSEIDON_GPU_CHECK(gpuFree(s.block));
+    }
+    s.block = nullptr;
+    s.bytes = 0;
+    const gpuError_t e = gpuMalloc(&s.block, bytes);
+    if (e == gpuSuccess) {
+      s.bytes = bytes;
+      layoutScratch(s, Mp, Kp, Ncp);
+      return std::min(Ncols, Ncp);
+    }
     if (e != gpuErrorMemoryAllocation)
       poseidon::fatalCall("gpuMalloc", gpuGetErrorString(e));
     // The failure is the last error of this thread; the entry checks that.
     (void)gpuGetLastError();
-    if (next.Ncp == kOzakiIIPadTile) {
+    s.refused = std::min(s.refused, bytes);
+    if (Ncp == kOzakiIIPadTile) {
       size_t freeBytes = 0, totalBytes = 0;
       POSEIDON_GPU_CHECK(gpuMemGetInfo(&freeBytes, &totalBytes));
       poseidon::fatal(
           "__poseidon_ozakiii_dgemm needs %zu bytes of device memory for a %d "
           "x %d operand and %d columns of the other, and the device has %zu "
           "bytes free",
-          bytes, next.Mp, next.Kp, next.Ncp, freeBytes);
+          bytes, Mp, Kp, Ncp, freeBytes);
     }
-    next.Ncp = std::max(kOzakiIIPadTile,
-                        next.Ncp / 2 / kOzakiIIPadTile * kOzakiIIPadTile);
-    next.columnsCapped = true;
   }
-  layoutScratch(next, static_cast<char *>(next.block));
-  s = next;
-  return std::min(Ncols, s.Ncp);
 }
 
 // The residues of the R vectors of length K of one operand into NM planes of
