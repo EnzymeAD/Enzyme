@@ -172,12 +172,6 @@ __device__ inline void atomicMaxDouble(uint64_t *addr, double val) {
             (unsigned long long)doubleToOrderedUint64(val));
 }
 
-__device__ inline void atomicAddFinite(double *addr, double val) {
-  if (isnan(val) || isinf(val))
-    return;
-  atomicAdd(addr, val);
-}
-
 // Block-geometry probe at the entry of a profiled function, keyed by the
 // funcName global its value probes use, so the geometry lands in that
 // function's own record.
@@ -294,10 +288,10 @@ __poseidon_device_log_grad(const char *funcName, size_t idx, double value,
   GPUProfileSlot *slot = poseidonSlot(funcName, idx);
 
   if (!isnan(grad) && !isinf(grad) && !isnan(value) && !isinf(value)) {
-    atomicAddFinite(&slot->sumGrad, grad);
-    atomicAddFinite(&slot->sumAbsGrad, fabs(grad));
-    atomicAddFinite(&slot->sumSens, fabs(grad * value));
-    atomicAddFinite(&slot->sumSqGrad, grad * grad);
-    atomicAddFinite(&slot->sumSqSens, (grad * value) * (grad * value));
+    atomicAdd(&slot->sumGrad, grad);
+    atomicAdd(&slot->sumAbsGrad, fabs(grad));
+    atomicAdd(&slot->sumSens, fabs(grad * value));
+    atomicAdd(&slot->sumSqGrad, grad * grad);
+    atomicAdd(&slot->sumSqSens, (grad * value) * (grad * value));
   }
 }
