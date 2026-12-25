@@ -29,6 +29,8 @@
 ; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=UNKNOWN-OPERATOR %s
 ; RUN: cp %t/answers/operator_arity.json %t/c/herbie_*.json
 ; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=ARITY %s
+; RUN: cp %t/answers/array_for_one_output.json %t/c/herbie_*.json
+; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=ARRAY %s
 ; RUN: cp %t/answers/zero_denominator.json %t/c/herbie_*.json
 ; RUN: not %{opt} -poseidon-herbie-binary=%t/no-herbie 2>&1 | FileCheck --check-prefix=ZERO-DENOMINATOR %s
 
@@ -60,10 +62,13 @@
 ; OPERATOR: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (the operator +.f16 of an unmodelled format in '(+.f16 v0 v1)')
 ; UNKNOWN-OPERATOR: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (the operator logb, which Poseidon does not model in '(logb.f64 v0)')
 ; ARITY: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (the operator < with 3 operand(s), not 2 in '(<.f64 v0 v1 v0)')
+; ARRAY: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (an array of 2 element(s) for 1 output(s) in '(array<binary64:binary64> v0 v1)')
 ; ZERO-DENOMINATOR: error: {{.*}}Poseidon: the Herbie answer for subgraph 0 of preprocess_tester in {{.*}}herbie_default_{{[0-9A-F]+}}.json has, for core "0", an expression Poseidon cannot model (a rational literal with denominator 0 in '#s(literal 1/0 binary64)')
 
 ;--- approx_without_result.json
 {"key": {"Herbie binary": "0000000000000000", "format": "1"}, "value": {"tests": [{"bits": 64, "name": "0", "status": "imp-start", "output": "#s(approx v0)", "cost-accuracy": [[1.0, 30.0], [1.4, 0.6], []]}]}}
+;--- array_for_one_output.json
+{"key": {"Herbie binary": "0000000000000000", "format": "1"}, "value": {"tests": [{"bits": 64, "name": "0", "status": "imp-start", "output": "(array<binary64:binary64> v0 v1)", "cost-accuracy": [[1.0, 30.0], [1.4, 0.6], []]}]}}
 ;--- literal_binary16.json
 {"key": {"Herbie binary": "0000000000000000", "format": "1"}, "value": {"tests": [{"bits": 64, "name": "0", "status": "imp-start", "output": "(+.f64 v0 #s(literal 1 binary16))", "cost-accuracy": [[1.0, 30.0], [1.4, 0.6], []]}]}}
 ;--- no_alternatives.json

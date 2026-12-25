@@ -242,6 +242,25 @@ static void addAnswer(const HerbieCoreAnswer &answer, StringRef status,
       add(alternative.Point, *alternative.Expr);
 }
 
+// `expr`, an answer for the unit `RU` over the graph `G`, parsed: an array of
+// one element per output for an array core, a number for any other.
+static Expected<FPNode *> parseRewrite(StringRef expr, const AlgebraicUnit &RU,
+                                       FPGraph &G) {
+  Expected<FPNode *> parsed =
+      parseHerbieExpr(expr, G, nullptr, &RU.subgraph->inputs);
+  if (!parsed)
+    return parsed;
+  const bool isArray = (*parsed)->is(fpcore::Array);
+  const size_t numElements = isArray ? (*parsed)->operands.size() : 1;
+  if (isArray != RU.isArray() || numElements != RU.roots.size())
+    return createStringError(
+        inconvertibleErrorCode(),
+        formatv("{0} of {1} element(s) for {2} output(s) in '{3}'",
+                isArray ? "an array" : "a number", numElements, RU.roots.size(),
+                expr));
+  return parsed;
+}
+
 // An error at the site `F` if an expression of `answer`, for the unit `RU`
 // and read from `source` (its run's label and cache file), is one the model
 // cannot read: an answer is external input, checked before anything evaluates
@@ -251,8 +270,7 @@ static Error checkAnswer(const HerbieCoreAnswer &answer,
                          const AlgebraicUnit &RU, const Function &F,
                          FPGraph &G) {
   auto check = [&](const std::string &expr) -> Error {
-    Expected<FPNode *> parsed =
-        parseHerbieExpr(expr, G, nullptr, &RU.subgraph->inputs);
+    Expected<FPNode *> parsed = parseRewrite(expr, RU, G);
     if (parsed)
       return Error::success();
     return userError(
@@ -1240,20 +1258,12 @@ static void collectInputs(const FPNode *node, const SetVector<Value *> &inputs,
     collectInputs(operand, inputs, seen, used);
 }
 
-// The elements of a candidate of RU parsed as `parsed`, one per output: the
-// operands of an array, or the candidate itself; none when an array candidate
-// has another count.
-static std::optional<SmallVector<FPNode *, 1>>
-elementsOf(FPNode *parsed, const AlgebraicUnit &RU) {
-  SmallVector<FPNode *, 1> elements;
-  if (!RU.isArray()) {
-    elements.push_back(parsed);
-    return elements;
-  }
-  if (!parsed->is(fpcore::Array) || parsed->operands.size() != RU.roots.size())
-    return std::nullopt;
-  elements.append(parsed->operands.begin(), parsed->operands.end());
-  return elements;
+// The elements of a rewrite parsed as `parsed`, one per output: the operands
+// of an array, or the rewrite itself.
+static SmallVector<FPNode *, 1> elementsOf(FPNode *parsed) {
+  if (parsed->is(fpcore::Array))
+    return {parsed->operands.begin(), parsed->operands.end()};
+  return {parsed};
 }
 
 namespace {
@@ -1273,8 +1283,6 @@ public:
 private:
   // One candidate's elements, priced against their outputs.
   struct CandidatePricing {
-    FPNode *parsed;
-    bool wrongShape = false;
     // The elements in order up to the first that reads a value its output
     // does not, whose index is `strayElement`.
     SmallVector<ElementPricing, 1> elements;
@@ -1302,14 +1310,8 @@ private:
 RewriteAccuracy::CandidatePricing
 RewriteAccuracy::prepare(const AlgebraicCandidate &candidate) const {
   CandidatePricing P;
-  P.parsed = cantFail(
-      parseHerbieExpr(candidate.expr, G, nullptr, &RU.subgraph->inputs));
-  std::optional<SmallVector<FPNode *, 1>> elements = elementsOf(P.parsed, RU);
-  if (!elements) {
-    P.wrongShape = true;
-    return P;
-  }
-  for (auto [k, element] : enumerate(*elements)) {
+  FPNode *parsed = cantFail(parseRewrite(candidate.expr, RU, G));
+  for (auto [k, element] : enumerate(elementsOf(parsed))) {
     SmallPtrSet<const FPNode *, 32> seen;
     SmallPtrSet<Value *, 8> used;
     collectInputs(element, RU.subgraph->inputs, seen, used);
@@ -1338,16 +1340,6 @@ RewriteAccuracy::prepare(const AlgebraicCandidate &candidate) const {
 }
 
 bool RewriteAccuracy::keep(AlgebraicCandidate &candidate, CandidatePricing &P) {
-  if (P.wrongShape) {
-    if (O.Diagnostics.Print)
-      llvm::errs() << "[poseidon] dropping array candidate with "
-                   << P.parsed->operands.size() << " element(s) for "
-                   << RU.roots.size() << " outputs\n";
-    RU.dropped.push_back(
-        {candidate.expr, "it does not have one element per output"});
-    return false;
-  }
-
   double total = 0.0;
   std::string perElement;
   for (auto [k, E] : enumerate(P.elements)) {
@@ -1709,20 +1701,15 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
                 }) &&
          "a rewrite's outputs are in the site when it is materialized");
 
-  FPNode *parsedNode = cantFail(parseHerbieExpr(candidates[candidateIndex].expr,
-                                                G, nullptr, &subgraph->inputs));
-  std::optional<SmallVector<FPNode *, 1>> elements =
-      elementsOf(parsedNode, *this);
-  if (!elements)
-    report_fatal_error("Poseidon: an array rewrite does not have one element "
-                       "per output of its subgraph");
+  SmallVector<FPNode *, 1> elements = elementsOf(
+      cantFail(parseRewrite(candidates[candidateIndex].expr, *this, G)));
 
   SmallVector<Value *, 4> newOutputs;
   if (isArray()) {
     DominatorTree DT(*cast<Instruction>(roots.front())->getFunction());
     std::optional<IRBuilder<>> builder;
     newOutputs = emitSharedElements(
-        G, *elements,
+        G, elements,
         [&](size_t k) -> IRBuilder<> & {
           auto *oldInst = cast<Instruction>(roots[k]);
           builder.emplace(oldInst->getParent());
@@ -1734,7 +1721,7 @@ Error AlgebraicUnit::materialize(size_t candidateIndex) {
         nullptr, &DT);
   }
 
-  for (auto [k, root, element] : llvm::enumerate(roots, *elements)) {
+  for (auto [k, root, element] : llvm::enumerate(roots, elements)) {
     auto *oldInst = cast<Instruction>(root);
     IRBuilder<> builder =
         builderAt(oldInst->getParent(), ++BasicBlock::iterator(oldInst));
