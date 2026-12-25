@@ -197,7 +197,8 @@ target_compile_options(app PRIVATE
 | Technique | Host | NVPTX (CUDA) | AMDGPU (HIP) |
 |---|---|---|---|
 | Algebraic rewrites (Herbie) | yes | yes | yes |
-| Precision changes, floating-point expansions | yes | yes | yes |
+| Precision changes | yes | yes | yes |
+| Floating-point expansions | no | yes | yes |
 | Matrix product raised to tensor cores in the kernel | no | yes | no |
 | Matrix product as a library call: native, Ozaki-II, direct | no | yes | yes, without TF32 |
 | Matrix product as a library call: TCEC (cuMpSGEMM) | no | when built with it | no |
