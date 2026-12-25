@@ -96,10 +96,13 @@ static Expected<std::string> callRowName(const CallInst &Call) {
   if (!Callee)
     return unpriced(&Call);
   if (Callee->isIntrinsic()) {
-    // The approximate F32 square root is priced as sqrt.
+    // The approximate F32 square root is priced as sqrt, and nearbyint, which
+    // differs from rint in the exceptions it raises only, as rint.
     std::string Name = isApproxSqrtF32(Callee->getIntrinsicID())
                            ? "sqrt"
                            : intrinsicBaseName(*Callee).str();
+    if (Name == "nearbyint")
+      return "rint";
     if (!isLibmFunction(Name) &&
         !is_contained({"fmuladd", "maxnum", "minnum"}, Name))
       return unpriced(&Call);
@@ -142,6 +145,11 @@ static Expected<std::optional<std::string>> rowName(const Instruction &I) {
   case Instruction::Select:
   case Instruction::Load:
   case Instruction::ExtractValue:
+  // No subgraph holds a conversion from an integer. A candidate's clone reaches
+  // one where the cast of an input folded into it, and it then costs no more
+  // than the conversion the program already makes.
+  case Instruction::SIToFP:
+  case Instruction::UIToFP:
     return std::nullopt;
   case Instruction::Call: {
     Expected<std::string> Name = callRowName(cast<CallInst>(I));
