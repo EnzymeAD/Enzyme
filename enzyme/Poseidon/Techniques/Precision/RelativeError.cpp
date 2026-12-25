@@ -59,16 +59,19 @@ bool overflowsIn(NumberFormat f, const FPNode &value) {
              APFloat::getLargest(info.Semantics()).convertToDouble();
 }
 
-// Whether the profiled magnitudes of `value` lie in the normal range of `f`.
+// Whether `f` has its whole precision at the profiled magnitudes of `value`:
+// where the last component of an expansion is in the normal range too.
 static bool inNormalRange(NumberFormat f, const FPNode &value) {
   const NumberFormatInfo &info = rangeFormat(f);
   if (!info.Semantics)
     return true;
-  const fltSemantics &sem = info.Semantics();
+  const unsigned components = expansionComponents(f);
+  const double normal = std::ldexp(
+      APFloat::getSmallestNormalized(info.Semantics()).convertToDouble(),
+      components ? 24 * (components - 1) : 0);
   std::optional<double> least = value.leastMagnitude();
   return value.profiledRange() && !overflowsIn(f, value) &&
-         !(least &&
-           *least < APFloat::getSmallestNormalized(sem).convertToDouble());
+         !(least && *least < normal);
 }
 
 bool holdsLiteral(NumberFormat f, const ConstantFP &C) {
@@ -103,7 +106,11 @@ double roundingCost(NumberFormat f, const FPNode &value, double sqSens,
     lost = std::min(lost, least * least * sqGrad);
   if (!std::isnan(sqSensSubnormal) &&
       least <= std::numeric_limits<float>::min())
-    lost = std::min(lost, sqSensSubnormal);
+    lost = std::min(lost, sqSensSubnormal +
+                              (expansionComponents(f)
+                                   // The first component alone holds the rest.
+                                   ? std::ldexp(sqSens, -2 * 24)
+                                   : 0.0));
   return u * u / 3.0 * sqSens + lost;
 }
 
