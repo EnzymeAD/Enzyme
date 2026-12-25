@@ -95,13 +95,9 @@ static Value *emitRoundToTF32(IRBuilderBase &B, Module *M, Value *x) {
 }
 
 namespace {
-// The fragment operations of one m x n x k shape, through generic pointers, of
-// row-major A, B and D. `operand` and `accumulator`
-// name the element types as the instructions spell them (f16, bf16, tf32,
-// f64; f16, f32, f64).
+// The fragment loads of A and B, the multiply-accumulate and the store of D of
+// one tile and type combination.
 struct Wmma {
-  // The fragment loads of A and B, the multiply-accumulate, and the store of
-  // D, declared in the module.
   Function *LoadA, *LoadB, *Mma, *StoreD;
 };
 } // namespace
@@ -113,8 +109,10 @@ static Intrinsic::ID resolveWmmaIntrinsic(const Twine &name) {
   return id;
 }
 
-// The fragment operations of the `m` x `n` x `k` shape, declared in `M`. A
-// shape and type combination NVPTX has no intrinsic for is a fatal error.
+// Declares in `M` the fragment operations of the `m` x `n` x `k` tile on
+// row-major A, B and D behind generic pointers. `operand` and `accumulator`
+// name the element types as the instructions spell them (f16, bf16, tf32, f64;
+// f16, f32, f64); a combination NVPTX has no intrinsic for is a fatal error.
 static Wmma declareWmma(Module *M, unsigned m, unsigned n, unsigned k,
                         StringRef operand, StringRef accumulator) {
   const std::string shape =

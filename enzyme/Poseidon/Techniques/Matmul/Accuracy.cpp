@@ -213,7 +213,7 @@ struct CellSampler {
 } // namespace
 
 static CellSampler cellSampler(const CellStat &c, unsigned sampleLogBits) {
-  assert(c.min <= c.max && "sampleCell: corrupted profile (min > max)");
+  assert(c.min <= c.max && "corrupted profile (min > max)");
   CellSampler s;
   if (c.min == c.max) {
     s.lo = c.min;
@@ -328,14 +328,12 @@ static double roundToMantBits(double x, unsigned bits) {
   return std::nearbyint(x * scale) / scale;
 }
 
-// A Rounded query's product: operands rounded once, those below operandMin
-// read as zero, then every multiply-accumulate rounded to the accumulator
-// format. orderTileK (0 = off)
-// simulates the raised loop's accumulation order (per k-tile partial dots
-// folded into the accumulator). A same-precision DMMA raise is otherwise
-// bit-transparent to the rounding model while the hardware's tile order is
-// unspecified; modeling it keeps a zero-cost zero-error candidate out of the
-// budget-0 solution.
+// A Rounded query's product: operands rounded once, those below operandMin read
+// as zero, then every multiply-accumulate rounded to the accumulator format. A
+// nonzero orderTileK follows the raised loop's accumulation order, partial dots
+// per k-tile folded into the accumulator: a product in the source formats is
+// otherwise exact to this model, and would enter the budget-0 solution with
+// zero error.
 static void roundedProduct(const RecognizedMatmul &m,
                            const MatmulAccuracyQuery &q, const double *A,
                            const double *B, double *Ar, double *Br, double *C) {
