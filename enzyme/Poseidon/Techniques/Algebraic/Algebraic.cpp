@@ -1950,7 +1950,8 @@ Error AlgebraicUnit::explain(Explanation &E, UnitExplanation &U) {
     base = *c;
   }
 
-  auto fill = [&](Alternative &A, const std::string &text) -> Error {
+  auto fill = [&](Alternative &A, const std::string &text,
+                  AlgebraicCandidate *cand) -> Error {
     A.kind = "algebraic";
     A.kindWords = "the algebraic rewrite";
     A.expr = text;
@@ -1967,6 +1968,10 @@ Error AlgebraicUnit::explain(Explanation &E, UnitExplanation &U) {
       A.keys["precision"] = herbiePrecision;
     if (!text.empty())
       A.keys["fpcore"] = text;
+    if (cand) {
+      cand->note = N.note;
+      cand->series = N.series;
+    }
     A.keys["approx"] = N.approx;
     if (!N.note.empty())
       A.keys["approx_note"] = N.note;
@@ -1984,13 +1989,13 @@ Error AlgebraicUnit::explain(Explanation &E, UnitExplanation &U) {
   };
 
   for (size_t j = 0; j < candidates.size(); ++j) {
-    const AlgebraicCandidate &cand = candidates[j];
+    AlgebraicCandidate &cand = candidates[j];
     Expected<Alternative> priced =
         pricedAlternative(E, *this, j, pricedCostDelta(j), getAccCostDelta(j));
     if (!priced)
       return priced.takeError();
     Alternative &A = *priced;
-    if (Error Err = fill(A, cand.expr))
+    if (Error Err = fill(A, cand.expr, &cand))
       return Err;
     if (std::isfinite(herbieBits)) {
       json::Object bits;
@@ -2005,7 +2010,7 @@ Error AlgebraicUnit::explain(Explanation &E, UnitExplanation &U) {
   }
   for (const auto &[text, why] : dropped) {
     Alternative A = droppedAlternative("the accuracy model dropped it: ", why);
-    if (Error Err = fill(A, text))
+    if (Error Err = fill(A, text, nullptr))
       return Err;
     U.alts.push_back(std::move(A));
   }
@@ -2021,23 +2026,20 @@ void AlgebraicUnit::remarkApplied(OptimizationRemarkEmitter &ORE,
                                   Explanation &E, const UnitExplanation &U,
                                   const Alternative &A, StringRef ErrorChange,
                                   StringRef CostChange) const {
-  const std::string &text = candidates[A.index].expr;
-  // explain() read the same rewrite, so it parses.
-  RewriteNotes N = cantFail(
-      notesOf(text, E, *subgraph, dtypeOfType(roots.front()->getType())));
+  const AlgebraicCandidate &cand = candidates[A.index];
   for (size_t k = 0; k < A.outputs.size(); ++k) {
     unsigned o = A.outputs[k];
     const Instruction *at = A.at;
     if (o < subgraph->outputs.size())
       at = subgraph->outputs[o];
     std::string orig = o < U.outC.size() ? U.outC[o] : "";
-    std::string now = k < A.c.size() ? A.c[k] : text;
+    std::string now = k < A.c.size() ? A.c[k] : cand.expr;
     ORE.emit([&]() {
       OptimizationRemark R(kRemarkPass, "Rewritten", at);
       R << "Poseidon rewrote " << ore::NV("Expr", clip(orig)) << " as "
         << ore::NV("Rewritten", clip(now));
-      std::string how = N.note;
-      if (N.series && !U.inputRanges.empty())
+      std::string how = cand.note;
+      if (cand.series && !U.inputRanges.empty())
         how += ", valid on the profiled range " + join(U.inputRanges, ", ");
       if (!how.empty())
         R << " (" << ore::NV("Technique", how) << ")";

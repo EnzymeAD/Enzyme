@@ -63,6 +63,10 @@ struct AlgebraicCandidate {
   /// its A<i>_<j> id. Pricing drops candidates and a table hit prices none, so
   /// the position in `candidates` differs between the two.
   size_t ordinal = 0;
+  /// How it approximates and splits regimes, in words, and whether an
+  /// approximation is a series; set by the unit's explain().
+  std::string note;
+  bool series = false;
 
   /// A candidate of Herbie's relative cost `cost` and accuracy `accuracy`.
   AlgebraicCandidate(double cost, double accuracy, std::string expression,
