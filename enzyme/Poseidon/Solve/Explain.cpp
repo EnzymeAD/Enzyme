@@ -928,21 +928,19 @@ Error Explainer::buildSubgraph(size_t s) {
 }
 
 std::optional<int64_t> Explainer::appliedDelta() const {
+  // The selected point may be priced over the whole site, which the units'
+  // changes do not sum to.
+  if (rec.selector == SolveSelector::DP && rec.selected && !selectedNotTaken())
+    return *rec.selected;
   int64_t total = 0;
-  bool complete = true;
   for (const UnitExplanation &U : units)
     for (const Alternative &A : U.alts)
       if (A.standing == Standing::Applied) {
-        if (A.costDelta)
-          total += *A.costDelta;
-        else
-          complete = false;
+        if (!A.costDelta)
+          return std::nullopt;
+        total += *A.costDelta;
       }
-  if (complete)
-    return total;
-  if (rec.selector == SolveSelector::DP && rec.selected)
-    return *rec.selected;
-  return std::nullopt;
+  return total;
 }
 
 // What the units cost as written, when every unit's cost is known.

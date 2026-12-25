@@ -223,6 +223,18 @@ Expected<double> SitePricer::price(ArrayRef<SolutionStep> Steps) {
   return Cost;
 }
 
+Expected<double> SitePricer::costWith(ArrayRef<SolutionStep> Steps) {
+  std::vector<std::pair<const OptimizationUnit *, size_t>> Key;
+  for (const SolutionStep &Step : Steps)
+    Key.push_back({Step.unit, Step.candidateIndex});
+  if (auto It = Prices.find(Key); It != Prices.end())
+    return It->second;
+  Expected<double> Cost = price(Steps);
+  if (Cost)
+    Prices[Key] = *Cost;
+  return Cost;
+}
+
 Expected<std::optional<double>>
 SitePricer::costDelta(ArrayRef<SolutionStep> Steps) {
   double Measured = 0.0;
@@ -236,21 +248,11 @@ SitePricer::costDelta(ArrayRef<SolutionStep> Steps) {
       return std::nullopt;
     Measured += Step.unit->costDelta(Step.candidateIndex, {});
   }
-  auto priced = [&](ArrayRef<SolutionStep> Of) -> Expected<double> {
-    std::vector<std::pair<const OptimizationUnit *, size_t>> Key;
-    for (const SolutionStep &Step : Of)
-      Key.push_back({Step.unit, Step.candidateIndex});
-    if (auto It = Prices.find(Key); It != Prices.end())
-      return It->second;
-    Expected<double> Cost = price(Of);
-    if (Cost)
-      Prices[Key] = *Cost;
-    return Cost;
-  };
-  Expected<double> Written = priced({});
+  // The copy as written first: it finds the operations no price needs.
+  Expected<double> Written = costWith({});
   if (!Written)
     return Written.takeError();
-  Expected<double> Applied = priced(InCopy);
+  Expected<double> Applied = costWith(InCopy);
   if (!Applied)
     return Applied.takeError();
   return Measured + *Applied - *Written;

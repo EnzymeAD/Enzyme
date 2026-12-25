@@ -13,12 +13,14 @@
 ; one operation that would convert its two inputs and its output, in FP64. In
 ; FP32 with the operations before it, it converts the stored value only, which
 ; the price of the whole site sees, also when the DP table comes from the cache.
+; The change is a share of what the simplified site spends as written, where both
+; sides of the branch run.
 
 ; SOLVED: Solving the DP for preprocess_k_poseidon_body.
 ; CACHED: Loaded DP tables from cache.
-; WHOLE: [poseidon] strategy of 1 step(s): the units' prices sum to -3.988281e-01, the whole site costs -5.976562e-01
-; WHOLE: [poseidon] strategy of 2 step(s), uniform: the units' prices sum to 1.562500e-03, the whole site costs -7.972656e-01
-; WHOLE: selected cost=-7.972656e-01
+; WHOLE: [poseidon] strategy of 1 step(s): the units' prices sum to -3.988281e-01, the whole site costs -4.268973e-01
+; WHOLE: [poseidon] strategy of 2 step(s), uniform: the units' prices sum to 1.562500e-03, the whole site costs -5.694754e-01
+; WHOLE: selected cost=-5.694754e-01
 ; WHOLE: [poseidon] pin: k:P0=All FP64(0%) + FP32(100%),k:P1=All FP64(0%) + FP32(100%)
 ; WHOLE: define internal void @preprocess_k_poseidon_body(
 ; WHOLE-COUNT-2: fptrunc double

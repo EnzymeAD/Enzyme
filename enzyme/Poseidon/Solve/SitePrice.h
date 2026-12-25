@@ -61,8 +61,12 @@ public:
   /// against others.
   llvm::Expected<std::optional<double>>
   costDelta(llvm::ArrayRef<SolutionStep> Steps);
+  /// The price of the simplified copy as written, which costDelta is against.
+  llvm::Expected<double> costAsWritten() { return costWith({}); }
 
 private:
+  /// The price of the simplified copy with `Steps` applied, memoized.
+  llvm::Expected<double> costWith(llvm::ArrayRef<SolutionStep> Steps);
   llvm::Expected<double> price(llvm::ArrayRef<SolutionStep> Steps);
 
   Session &S;
