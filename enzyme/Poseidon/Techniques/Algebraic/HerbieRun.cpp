@@ -85,19 +85,21 @@ herbieSearchArgs(const Options &O, std::optional<unsigned> TaylorTerms) {
   return Args;
 }
 
-// Whether `herbie report --help` of the Herbie at `Program` lists
-// --num-taylor-terms.
-static bool takesTaylorTerms(StringRef Program) {
+// Whether `herbie report --help` of the Herbie at `Program` runs and does not
+// list --num-taylor-terms.
+static bool lacksTaylorTerms(StringRef Program) {
   SmallString<128> Help;
   if (sys::fs::createTemporaryFile("herbie_help", "txt", Help))
     return false;
   FileRemover RemoveHelp(Help);
   std::optional<StringRef> Redirects[] = {std::nullopt, StringRef(Help),
                                           StringRef(Help)};
-  sys::ExecuteAndWait(Program, {Program, "report", "--help"},
-                      /*Env=*/std::nullopt, Redirects, /*SecondsToWait=*/60);
+  if (sys::ExecuteAndWait(Program, {Program, "report", "--help"},
+                          /*Env=*/std::nullopt, Redirects,
+                          /*SecondsToWait=*/60))
+    return false;
   auto Buf = MemoryBuffer::getFile(Help);
-  return Buf && (*Buf)->getBuffer().contains("--num-taylor-terms");
+  return Buf && !(*Buf)->getBuffer().contains("--num-taylor-terms");
 }
 
 // Writes the entry `value`, answered by the Herbie `answeredBy` names, to the
@@ -447,7 +449,7 @@ static std::string noResultsReason(StringRef Program,
                                    const HerbiePlatform &Platform,
                                    std::optional<unsigned> TaylorTerms,
                                    int status) {
-  if (TaylorTerms && !takesTaylorTerms(Program))
+  if (TaylorTerms && lacksTaylorTerms(Program))
     return "-poseidon-herbie-num-taylor-terms passes it --num-taylor-terms, "
            "which it does not take ('report --help' does not list it); use a "
            "Herbie built with the option, or leave the flag out";

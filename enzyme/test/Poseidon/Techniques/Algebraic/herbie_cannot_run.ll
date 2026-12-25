@@ -18,7 +18,8 @@
 ; ENABLED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: no Herbie answer for subgraph 0 of preprocess_tester is cached in {{.*}}/c/herbie_default_{{[0-9A-F]+}}.json, and there is no Herbie at {{.*}}/no-herbie to compute it; copy here the -poseidon-cache directory of a compile that ran Herbie, or turn algebraic rewriting off with -poseidon-enable-algebraic=0{{$}}
 
 ; A Herbie exiting nonzero after writing usable results is used, with one
-; warning (USED); with no results the compile stops (NONE).
+; warning (USED); with no results the compile stops (NONE), also
+; when the Herbie does not say which options it takes (TERMS).
 ; RUN: printf '#!/bin/sh\n%S/../../Inputs/fake-herbie.sh "$@"\nexit 1\n' > %t/herbie.sh && chmod +x %t/herbie.sh
 ; RUN: printf '#!/bin/sh\nexit 3\n' > %t/no-results.sh && chmod +x %t/no-results.sh
 ; RUN: env FAKE_HERBIE_DIR=%S/../../Inputs/dp_cache_keys %{opt} -poseidon-enable-algebraic=true -poseidon-herbie-binary=%t/herbie.sh -poseidon-herbie-processes=1 -poseidon-cache=%t/used -poseidon-print 2>&1 | FileCheck --check-prefix=USED --implicit-check-not=crash %s
@@ -28,7 +29,10 @@
 ; USED: warning: {{.*}}preprocess_tester{{.*}}: Poseidon: Herbie subgraph 0 of preprocess_tester exited with status 1 but wrote a usable results.json, which is used{{$}}
 ; USED: Applying solution for (- (sqrt (+ (* v0 v0) (* v1 v1))) v0) --(1)-> (/.f64 (*.f64 v1 v1)
 
+; RUN: not %{opt} -poseidon-enable-algebraic=true -poseidon-herbie-binary=%t/no-results.sh -poseidon-herbie-processes=1 -poseidon-herbie-num-taylor-terms=4 -poseidon-cache=%t/none 2>&1 | FileCheck --check-prefix=TERMS %s
+
 ; NONE: error: {{.*}}Poseidon: the cache {{.*}}none holds no Herbie answer for subgraph 0 of preprocess_tester, and the Herbie at {{.*}}no-results.sh cannot run (it exited with status 3 and wrote no usable results.json (platform {{.*}}); its own diagnostics are on stderr above)
+; TERMS: error: {{.*}} for subgraph 0 of preprocess_tester at 4 Taylor terms, and the Herbie at {{.*}}no-results.sh cannot run (it exited with status 3 and wrote no usable results.json
 
 ; A Herbie killed by a signal inside its wall budget crashed, not timed out:
 ; no candidates, body kept, nothing cached (SIGNAL, FILES, RETRY); fatal under
