@@ -9846,10 +9846,11 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
     if (isConditionalBranch(B.getTerminator())) {
       auto br = B.getTerminator();
       for (int bidx = 0; bidx < 2; bidx++) {
-        auto uncond_br = br->getSuccessor(bidx)->getTerminator();
+        auto blk = br->getSuccessor(bidx);
+        auto merge = br->getSuccessor(1 - bidx);
+        auto uncond_br = blk->getTerminator();
         if (isUnconditionalBranch(uncond_br))
-          if (uncond_br->getSuccessor(0) == br->getSuccessor(1 - bidx)) {
-            auto blk = br->getSuccessor(bidx);
+          if (uncond_br->getSuccessor(0) == merge) {
             int countSparse = 0;
             for (auto &I : *blk) {
               if (auto CI = dyn_cast<CallInst>(&I)) {
@@ -9862,6 +9863,24 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
             }
             if (countSparse == 0)
               continue;
+            if (blk->getSinglePredecessor() != &B) {
+              legalToSparse = false;
+              EmitFailure("NoSparsification", br->getDebugLoc(), br, "F: ", F,
+                          "\nSparse block has multiple predecessors: ", *blk);
+              break;
+            }
+            for (auto &PN : merge->phis()) {
+              if (PN.getIncomingValueForBlock(blk) !=
+                  PN.getIncomingValueForBlock(&B)) {
+                legalToSparse = false;
+                EmitFailure(
+                    "NoSparsification", br->getDebugLoc(), br, "F: ", F,
+                    "\nSparse block feeds distinct PHI value in merge: ", PN);
+                break;
+              }
+            }
+            if (!legalToSparse)
+              break;
             if (countSparse > 1) {
               legalToSparse = false;
               EmitFailure(
@@ -10233,6 +10252,7 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
       }
       auto blk = en.value().first;
       auto term = blk->getTerminator();
+      term->getSuccessor(0)->removePredecessor(blk, /*KeepOneInputPHIs=*/true);
       IRBuilder<> B2(blk);
       B2.CreateRetVoid();
       term->eraseFromParent();
