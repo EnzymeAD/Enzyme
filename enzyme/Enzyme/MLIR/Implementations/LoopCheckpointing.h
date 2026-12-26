@@ -322,9 +322,9 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return false;
   }
 
-  // While alive, maps the values the replayed `body` reads from above to what
-  // the replay reads instead. The reverse rules of the ops of `body` look these
-  // up, while the ops before the loop have to see the original mapping.
+  /// While alive, maps the values the replayed `body` reads from above to what
+  /// the replay reads instead. The reverse rules of the ops of `body` look these
+  /// up, while the ops before the loop have to see the original mapping.
   struct ScopedSeedPublication {
     MGradientUtilsReverse *gutils;
     Block *body;
@@ -518,8 +518,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     }
   };
 
-  // Erases the terminator the builders of scf.for and affine.for add to the
-  // body of `loop` when it carries no value, and returns `loop`.
+  /// Erases the terminator the builders of scf.for and affine.for add to the
+  /// body of `loop` when it carries no value, and returns `loop`.
   template <typename LoopOp> static LoopOp withoutTerminator(LoopOp loop) {
     if (!loop.getBody()->empty())
       loop.getBody()->front().erase();
@@ -639,8 +639,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return buf;
   }
 
-  // Allocates the memory the reverse pass replays writes to `ref` in, with
-  // unspecified contents. `buf` is the popped buffer of clones of `ref`.
+  /// Allocates the memory the reverse pass replays writes to `ref` in, with
+  /// unspecified contents. `buf` is the popped buffer of clones of `ref`.
   static Value allocWorkingClone(OpBuilder &builder, Location loc, Value ref,
                                  Value buf) {
     auto type = dyn_cast<MemRefType>(ref.getType());
