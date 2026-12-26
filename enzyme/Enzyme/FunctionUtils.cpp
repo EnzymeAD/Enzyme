@@ -7991,7 +7991,8 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
           push(U);
         }
         auto point = getFirstNonPHI(PN->getParent());
-        auto tmp = cast<PHINode>(pushcse(B.CreatePHI(cur->getType(), 1)));
+        auto *tmp =
+            cast<Instruction>(B.CreateFreeze(PoisonValue::get(cur->getType())));
         cur->replaceAllUsesWith(tmp);
         cur->eraseFromParent();
 
