@@ -138,7 +138,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
             vd = defaultTypeTreeForLLVM(ET, const_cast<StoreInst *>(SI));
           }
         }
-        bool hasFloat = true;
+        bool hasFloat = false;
         for (ssize_t i = -1; i < (ssize_t)storeSize; ++i) {
           if (vd[{(int)i}].isFloat()) {
             hasFloat = true;
@@ -230,7 +230,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         }
         auto &DL = gutils->newFunc->getParent()->getDataLayout();
         auto LoadSize = (DL.getTypeSizeInBits(LI->getType()) + 1) / 8;
-        bool hasFloat = true;
+        bool hasFloat = false;
         for (ssize_t i = -1; i < (ssize_t)LoadSize; ++i) {
           if (vd[{(int)i}].isFloat()) {
             hasFloat = true;
