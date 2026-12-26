@@ -377,3 +377,26 @@ func.func @dsign(%x: complex<f64>, %dx: complex<f64>) -> complex<f64> {
 // CHECK-NEXT:    %{{.+}} = complex.sign %[[x]] : complex<f64>
 // CHECK-NEXT:    return %[[res]] : complex<f64>
 // CHECK-NEXT:  }
+
+// -----
+
+func.func @angle(%x: complex<f64>) -> f64 {
+  %res = complex.angle %x : complex<f64>
+  return %res : f64
+}
+
+func.func @dangle(%x: complex<f64>, %dx: complex<f64>) -> f64 {
+  %0 = enzyme.fwddiff @angle(%x, %dx) <{ activity=[#enzyme.activity<enzyme_dup>], ret_activity=[#enzyme.activity<enzyme_dupnoneed>] }> : (complex<f64>, complex<f64>) -> f64
+  return %0 : f64
+}
+
+// CHECK: func.func private @fwddiffeangle(%[[x:.+]]: complex<f64>, %[[dx:.+]]: complex<f64>) -> f64 {
+// CHECK-NEXT:    %[[zero:.+]] = complex.constant [0.000000e+00, 0.000000e+00] : complex<f64>
+// CHECK-NEXT:    %[[iszero:.+]] = complex.eq %[[x]], %[[zero]] : complex<f64>
+// CHECK-NEXT:    %[[zeroim:.+]] = complex.im %[[zero]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[div:.+]] = complex.div %[[dx]], %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[im:.+]] = complex.im %[[div]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = arith.select %[[iszero]], %[[zeroim]], %[[im]] : f64
+// CHECK-NEXT:    %{{.+}} = complex.angle %[[x]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : f64
+// CHECK-NEXT:  }

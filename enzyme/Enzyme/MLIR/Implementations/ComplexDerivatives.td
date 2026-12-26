@@ -249,8 +249,7 @@ def : MLIRDerivative<"complex", "ConjOp", (Op $x),
                     ]
                   >;
 
-// With s = sign(x), dsign(x) = i * s * Im(conj(s) * dx) / |x|, taken as 0 at
-// x = 0.
+// With s = sign(x), dsign(x) = i * s * Im(conj(s) * dx) / |x|
 def : MLIRDerivative<"complex", "SignOp", (Op $x),
                     [
                       (Arith_Select
@@ -307,5 +306,28 @@ def : MLIRDerivative<"complex", "SignOp", (Op $x),
                         ),
                         (NegF (MulF $k, (ComplexRe $sign)))
                       )
+                    )
+                  >;
+
+// angle(x) = Im(log(x)), so dangle(x) = Im(dx / x)
+def : MLIRDerivative<"complex", "AngleOp", (Op $x),
+                    [
+                      (Arith_Select
+                        (ComplexEq $x, (ComplexConstant<"0"> $x):$zero),
+                        $zero,
+                        (ComplexDiv
+                          (ComplexCreate
+                            (TypeOf $x),
+                            (ConstantFP<"0", "arith", "ConstantOp">),
+                            (NegF (DiffeRet))
+                          ),
+                          $x
+                        )
+                      )
+                    ],
+                    (Arith_Select
+                      (ComplexEq $x, (ComplexConstant<"0"> $x):$zero),
+                      (ComplexIm $zero),
+                      (ComplexIm (ComplexDiv (Shadow $x), $x))
                     )
                   >;
