@@ -6969,6 +6969,7 @@ public:
                     cast<PointerType>(tape->getType())->getAddressSpace()));
             auto truetape =
                 BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
+            truetape->setAlignment(getHeapTapeAlignment(truetape->getAlign()));
             truetape->setMetadata("enzyme_mustcache",
                                   MDNode::get(truetape->getContext(), {}));
             if (fnandtapetype->tapeTrueType)
@@ -7137,6 +7138,7 @@ public:
                        deferredTapeType,
                        cast<PointerType>(ntape->getType())->getAddressSpace()));
         auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
+        truetape->setAlignment(getHeapTapeAlignment(truetape->getAlign()));
         if (subdata->tapeTrueType)
           truetape->setMetadata("enzyme_truetype", subdata->tapeTrueType);
         if (shouldFree())

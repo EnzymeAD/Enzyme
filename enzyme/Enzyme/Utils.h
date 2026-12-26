@@ -273,6 +273,13 @@ llvm::PointerType *getDefaultAnonymousTapeType(llvm::LLVMContext &C);
 /// lower aggregates with very many fields. Disabled by default.
 bool isLargeTapeType(llvm::Type *T);
 
+/// Cap the alignment of a load or store to heap-allocated tape memory (from
+/// CreateAllocation) to at most 8 bytes, matching
+/// CacheUtility::getCacheAlignment.
+static inline llvm::Align getHeapTapeAlignment(llvm::Align ABIAlign) {
+  return std::min(ABIAlign, llvm::Align(8));
+}
+
 class GradientUtils;
 extern llvm::StringMap<std::function<llvm::Value *(
     llvm::IRBuilder<> &, llvm::CallInst *, llvm::ArrayRef<llvm::Value *>,
