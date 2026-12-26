@@ -8465,7 +8465,7 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
     if (PN->getNumIncomingValues() == 2) {
       for (int i = 0; i < 2; i++) {
         auto prev = PN->getIncomingBlock(i);
-        if (!DT.dominates(prev, PN->getParent())) {
+        if (!DT.properlyDominates(prev, PN->getParent())) {
           continue;
         }
         auto br = (isAnyBranch(prev->getTerminator())
@@ -8477,10 +8477,15 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
         if (!isConditionalBranch(br)) {
           continue;
         }
-        if (br->getSuccessor(0) != PN->getParent()) {
+        auto elseBB = PN->getIncomingBlock(1 - i);
+        bool trueIsPrev = br->getSuccessor(0) == PN->getParent() &&
+                          br->getSuccessor(1) == elseBB;
+        bool falseIsPrev = br->getSuccessor(1) == PN->getParent() &&
+                           br->getSuccessor(0) == elseBB;
+        if (!trueIsPrev && !falseIsPrev) {
           continue;
         }
-        if (br->getSuccessor(1) != PN->getIncomingBlock(1 - i)) {
+        if (elseBB->getSinglePredecessor() != prev) {
           continue;
         }
 
@@ -8495,14 +8500,14 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
           auto I = dyn_cast<Instruction>(cur);
           if (!I)
             continue;
-          if (I->mayReadOrWriteMemory()) {
+          if (DT.dominates(I, br))
+            continue;
+          if (isa<PHINode>(I) || I->mayReadOrWriteMemory()) {
             legal = false;
             break;
           }
-          if (DT.dominates(I, PN))
-            continue;
-          for (size_t i = 0; i < I->getNumOperands(); i++)
-            todo.insert(I->getOperand(i));
+          for (size_t opIdx = 0; opIdx < I->getNumOperands(); opIdx++)
+            todo.insert(I->getOperand(opIdx));
           toMove.insert(I);
         }
         if (!legal)
@@ -8511,10 +8516,13 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
              iter++) {
           moveBeforeInst(*iter, br);
         }
-        auto sel = pushcse(B.CreateSelect(
-            getBranchCondition(br), PN->getIncomingValueForBlock(prev),
-            PN->getIncomingValueForBlock(br->getSuccessor(1)),
-            "tphisel." + cur->getName()));
+        Value *trueVal =
+            trueIsPrev ? PN->getIncomingValue(i) : PN->getIncomingValue(1 - i);
+        Value *falseVal =
+            trueIsPrev ? PN->getIncomingValue(1 - i) : PN->getIncomingValue(i);
+        auto sel =
+            pushcse(B.CreateSelect(getBranchCondition(br), trueVal, falseVal,
+                                   "tphisel." + cur->getName()));
 
         replaceAndErase(cur, sel);
         return "TPhiSel";
