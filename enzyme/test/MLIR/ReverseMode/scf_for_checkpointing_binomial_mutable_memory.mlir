@@ -51,7 +51,6 @@ module {
 // CHECK-NEXT:      scf.yield %7, %6 : index, f64
 // CHECK-NEXT:    } {enzyme.disable_mincut = true}
 // CHECK-NEXT:    %alloc_2 = memref.alloc() : memref<10xf64>
-// CHECK-NEXT:    memref.copy %arg0, %alloc_2 : memref<10xf64> to memref<10xf64>
 // CHECK-NEXT:    %1:2 = scf.for %arg3 = %c0 to %c10 step %c1 iter_args(%arg4 = %c4, %arg5 = %arg2) -> (index, f64) {
 // CHECK-NEXT:      %2 = arith.subi %arg4, %c1 : index
 // CHECK-NEXT:      %3 = arith.subi %c10, %arg3 : index

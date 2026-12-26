@@ -7991,7 +7991,8 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
           push(U);
         }
         auto point = getFirstNonPHI(PN->getParent());
-        auto tmp = cast<PHINode>(pushcse(B.CreatePHI(cur->getType(), 1)));
+        auto *tmp =
+            cast<Instruction>(B.CreateFreeze(PoisonValue::get(cur->getType())));
         cur->replaceAllUsesWith(tmp);
         cur->eraseFromParent();
 
@@ -8464,7 +8465,7 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
     if (PN->getNumIncomingValues() == 2) {
       for (int i = 0; i < 2; i++) {
         auto prev = PN->getIncomingBlock(i);
-        if (!DT.dominates(prev, PN->getParent())) {
+        if (!DT.properlyDominates(prev, PN->getParent())) {
           continue;
         }
         auto br = (isAnyBranch(prev->getTerminator())
@@ -8476,10 +8477,15 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
         if (!isConditionalBranch(br)) {
           continue;
         }
-        if (br->getSuccessor(0) != PN->getParent()) {
+        auto elseBB = PN->getIncomingBlock(1 - i);
+        bool trueIsPrev = br->getSuccessor(0) == PN->getParent() &&
+                          br->getSuccessor(1) == elseBB;
+        bool falseIsPrev = br->getSuccessor(1) == PN->getParent() &&
+                           br->getSuccessor(0) == elseBB;
+        if (!trueIsPrev && !falseIsPrev) {
           continue;
         }
-        if (br->getSuccessor(1) != PN->getIncomingBlock(1 - i)) {
+        if (elseBB->getSinglePredecessor() != prev) {
           continue;
         }
 
@@ -8494,14 +8500,14 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
           auto I = dyn_cast<Instruction>(cur);
           if (!I)
             continue;
-          if (I->mayReadOrWriteMemory()) {
+          if (DT.dominates(I, br))
+            continue;
+          if (isa<PHINode>(I) || I->mayReadOrWriteMemory()) {
             legal = false;
             break;
           }
-          if (DT.dominates(I, PN))
-            continue;
-          for (size_t i = 0; i < I->getNumOperands(); i++)
-            todo.insert(I->getOperand(i));
+          for (size_t opIdx = 0; opIdx < I->getNumOperands(); opIdx++)
+            todo.insert(I->getOperand(opIdx));
           toMove.insert(I);
         }
         if (!legal)
@@ -8510,10 +8516,13 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
              iter++) {
           moveBeforeInst(*iter, br);
         }
-        auto sel = pushcse(B.CreateSelect(
-            getBranchCondition(br), PN->getIncomingValueForBlock(prev),
-            PN->getIncomingValueForBlock(br->getSuccessor(1)),
-            "tphisel." + cur->getName()));
+        Value *trueVal =
+            trueIsPrev ? PN->getIncomingValue(i) : PN->getIncomingValue(1 - i);
+        Value *falseVal =
+            trueIsPrev ? PN->getIncomingValue(1 - i) : PN->getIncomingValue(i);
+        auto sel =
+            pushcse(B.CreateSelect(getBranchCondition(br), trueVal, falseVal,
+                                   "tphisel." + cur->getName()));
 
         replaceAndErase(cur, sel);
         return "TPhiSel";
@@ -9845,10 +9854,11 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
     if (isConditionalBranch(B.getTerminator())) {
       auto br = B.getTerminator();
       for (int bidx = 0; bidx < 2; bidx++) {
-        auto uncond_br = br->getSuccessor(bidx)->getTerminator();
+        auto blk = br->getSuccessor(bidx);
+        auto merge = br->getSuccessor(1 - bidx);
+        auto uncond_br = blk->getTerminator();
         if (isUnconditionalBranch(uncond_br))
-          if (uncond_br->getSuccessor(0) == br->getSuccessor(1 - bidx)) {
-            auto blk = br->getSuccessor(bidx);
+          if (uncond_br->getSuccessor(0) == merge) {
             int countSparse = 0;
             for (auto &I : *blk) {
               if (auto CI = dyn_cast<CallInst>(&I)) {
@@ -9861,6 +9871,24 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
             }
             if (countSparse == 0)
               continue;
+            if (blk->getSinglePredecessor() != &B) {
+              legalToSparse = false;
+              EmitFailure("NoSparsification", br->getDebugLoc(), br, "F: ", F,
+                          "\nSparse block has multiple predecessors: ", *blk);
+              break;
+            }
+            for (auto &PN : merge->phis()) {
+              if (PN.getIncomingValueForBlock(blk) !=
+                  PN.getIncomingValueForBlock(&B)) {
+                legalToSparse = false;
+                EmitFailure(
+                    "NoSparsification", br->getDebugLoc(), br, "F: ", F,
+                    "\nSparse block feeds distinct PHI value in merge: ", PN);
+                break;
+              }
+            }
+            if (!legalToSparse)
+              break;
             if (countSparse > 1) {
               legalToSparse = false;
               EmitFailure(
@@ -10117,7 +10145,10 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
     assert(induct_idx != -1);
     assert(off_idx != -1);
 
-    auto L2 = LI.getLoopFor(F2->getEntryBlock().getSingleSuccessor());
+    DominatorTree DT2(*F2);
+    LoopInfo LI2(DT2);
+    auto *L2 = LI2.getLoopFor(F2->getEntryBlock().getSingleSuccessor());
+    assert(L2 && "Expected extracted loop in F2");
     auto new_idx = F2->getArg(induct_idx);
     auto L2Header = L2->getHeader();
     auto new_lidx = L2->getCanonicalInductionVariable();
@@ -10229,6 +10260,7 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
       }
       auto blk = en.value().first;
       auto term = blk->getTerminator();
+      term->getSuccessor(0)->removePredecessor(blk, /*KeepOneInputPHIs=*/true);
       IRBuilder<> B2(blk);
       B2.CreateRetVoid();
       term->eraseFromParent();
