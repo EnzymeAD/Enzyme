@@ -6336,7 +6336,10 @@ public:
           gradByVal[args.size()] = call.getParamByValType(i);
         }
 
-        if ((writeOnlyNoCapture && !replaceFunction) ||
+        // With runtime activity, the reverse pass of the callee compares the
+        // primal of an active pointer with its shadow.
+        if ((writeOnlyNoCapture && !replaceFunction &&
+             !(gutils->runtimeActivity && argTy == DIFFE_TYPE::DUP_ARG)) ||
             (readNoneNoCapture ||
              (argTy == DIFFE_TYPE::DUP_NONEED &&
               (writeOnlyNoCapture ||
