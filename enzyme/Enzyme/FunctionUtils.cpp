@@ -9543,10 +9543,10 @@ getSparseConditions(bool &legal, Value *val,
   if (auto I = dyn_cast<Instruction>(val)) {
     // Binary `and` is a bit-wise `umin`.
     if (I->getOpcode() == Instruction::And) {
-      auto lhs = getSparseConditions(legal, I->getOperand(0),
-                                     Constraints::all(), I, ctx);
-      auto rhs = getSparseConditions(legal, I->getOperand(1),
-                                     Constraints::all(), I, ctx);
+      auto lhs =
+          getSparseConditions(legal, I->getOperand(0), defaultFloat, I, ctx);
+      auto rhs =
+          getSparseConditions(legal, I->getOperand(1), defaultFloat, I, ctx);
       auto res = lhs->andB(rhs, ctx);
       assert(res);
       assert(ctx.seen.size() == 0);
@@ -9562,10 +9562,10 @@ getSparseConditions(bool &legal, Value *val,
 
     // Binary `or` is a bit-wise `umax`.
     if (I->getOpcode() == Instruction::Or) {
-      auto lhs = getSparseConditions(legal, I->getOperand(0),
-                                     Constraints::none(), I, ctx);
-      auto rhs = getSparseConditions(legal, I->getOperand(1),
-                                     Constraints::none(), I, ctx);
+      auto lhs =
+          getSparseConditions(legal, I->getOperand(0), defaultFloat, I, ctx);
+      auto rhs =
+          getSparseConditions(legal, I->getOperand(1), defaultFloat, I, ctx);
       auto res = lhs->orB(rhs, ctx);
       if (SparseDebug) {
         llvm::errs() << " getSparse(or, " << *I << "), lhs("
@@ -9694,7 +9694,7 @@ Constraints::InnerTy Constraints::make_compare(const SCEV *v, bool isEqual,
           ctx.loopToSolve->getHeader()->getParent())
         continue;
       auto parsedCond = getSparseConditions(legal, I->getOperand(0),
-                                            Constraints::none(), nullptr, ctx2);
+                                            Constraints::all(), nullptr, ctx2);
       bool dominates = ctx.DT.dominates(I, ctx.loopToSolve->getHeader());
       if (legal && dominates) {
         if (parsedCond->ty == Type::Compare && !parsedCond->Loop) {
