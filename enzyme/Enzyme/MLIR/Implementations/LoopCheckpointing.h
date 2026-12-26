@@ -308,18 +308,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return memref::LoadOp::create(b, loc, buf, ValueRange{slot});
   }
 
-  // Whether copyBlockWithoutTerminator also publishes the caller's seed
-  // mappings -- the values the copied block reads from above, mapped to popped
-  // caches or to the per-segment clone that replays them -- into
-  // gutils->originalToNewFn, alongside the values the block itself defines.
-  //
-  // The memref dialects need them published: a load's reverse rule looking up
-  // getNewFromOriginal() of a memref read from above must see the clone this
-  // replay writes through, not the caller's. Dialects whose outside refs are
-  // immutable values instead keep them private, so that the ops visited after
-  // the loop (in reverse order) still see the caller's own value.
-  static bool publishesCopiedSeeds() { return true; }
-
   // True when `v` is defined inside `b` (directly or in a nested region),
   // i.e. it is one of the values the copied block itself brings into being
   // rather than one of the caller's seeds.
@@ -334,6 +322,9 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     return false;
   }
 
+  /// While alive, maps the values the replayed `body` reads from above to what
+  /// the replay reads instead. The reverse rules of the ops of `body` look
+  /// these up, while the ops before the loop have to see the original mapping.
   struct ScopedSeedPublication {
     MGradientUtilsReverse *gutils;
     Block *body;
@@ -342,8 +333,6 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     ScopedSeedPublication(MGradientUtilsReverse *gutils, Block *body,
                           const IRMapping &mapping)
         : gutils(gutils), body(body) {
-      if (FinalClass::publishesCopiedSeeds())
-        return;
       for (auto [oldVal, newVal] : mapping.getValueMap()) {
         if (isDefinedInBlock(body, oldVal))
           continue;
@@ -371,7 +360,7 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     }
 
     for (auto [oldVal, newVal] : mapping.getValueMap())
-      if (FinalClass::publishesCopiedSeeds() || isDefinedInBlock(b, oldVal))
+      if (isDefinedInBlock(b, oldVal))
         gutils->originalToNewFn.map(oldVal, newVal);
 
     for (auto [oldBlock, newBlock] : mapping.getBlockMap()) {
@@ -529,14 +518,19 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     }
   };
 
+  /// Erases the terminator the builders of scf.for and affine.for add to the
+  /// body of `loop` when it carries no value, and returns `loop`.
+  template <typename LoopOp> static LoopOp withoutTerminator(LoopOp loop) {
+    if (!loop.getBody()->empty())
+      loop.getBody()->front().erase();
+    return loop;
+  }
+
   static ScaffoldLoop createScaffoldForLoop(OpBuilder &b, Location loc,
                                             Value lb, Value ub, Value step,
                                             ValueRange inits) {
-    auto loop = scf::ForOp::create(b, loc, lb, ub, step, inits);
-    // scf.for materializes a terminator of its own when nothing is carried;
-    // finalizeScaffoldLoop creates it in either case.
-    if (!loop.getBody()->empty())
-      loop.getBody()->front().erase();
+    auto loop =
+        withoutTerminator(scf::ForOp::create(b, loc, lb, ub, step, inits));
     return {loop, loop.getBody(), /*firstCarriedArg=*/1,
             /*firstCarriedResult=*/0};
   }
@@ -643,6 +637,24 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     }
 
     return buf;
+  }
+
+  /// Allocates the memory the reverse pass replays writes to `ref` in, with
+  /// unspecified contents. `buf` is the popped buffer of clones of `ref`.
+  static Value allocWorkingClone(OpBuilder &builder, Location loc, Value ref,
+                                 Value buf) {
+    auto type = dyn_cast<MemRefType>(ref.getType());
+    if (!type)
+      return cast<ClonableTypeInterface>(ref.getType())
+          .cloneValue(builder, ref);
+
+    // `ref` is not visible here if the reverse pass is in another region than
+    // the loop, so take the sizes from `buf`.
+    SmallVector<Value> sizes;
+    for (auto [i, size] : llvm::enumerate(type.getShape()))
+      if (ShapedType::isDynamic(size))
+        sizes.push_back(memref::DimOp::create(builder, loc, buf, i + 1));
+    return memref::AllocOp::create(builder, loc, type, sizes);
   }
 
   // Free each slot's clone, then the handle buffer itself. A loop is fine
@@ -1005,10 +1017,9 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
     // iteration whenever the remat placed finer checkpoints above it.
     SmallVector<Value> mutBufs, workClones;
     for (auto &&[r, ref] : llvm::enumerate(mutableRefs)) {
-      auto iface = cast<ClonableTypeInterface>(ref.getType());
       mutBufs.push_back(gutils->popCache(caches[layout.cloneBuf(r)], builder));
-      workClones.push_back(
-          iface.cloneValue(builder, gutils->getNewFromOriginal(ref)));
+      workClones.push_back(allocWorkingClone(
+          builder, loc, gutils->getNewFromOriginal(ref), mutBufs.back()));
       mapping.map(ref, workClones.back());
       if (layout.mutableActive[r])
         gutils->invertedPointers.map(
