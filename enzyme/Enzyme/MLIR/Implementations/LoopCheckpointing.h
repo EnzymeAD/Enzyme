@@ -323,8 +323,8 @@ template <typename FinalClass, typename OpName> struct LoopCheckpointing {
   }
 
   /// While alive, maps the values the replayed `body` reads from above to what
-  /// the replay reads instead. The reverse rules of the ops of `body` look these
-  /// up, while the ops before the loop have to see the original mapping.
+  /// the replay reads instead. The reverse rules of the ops of `body` look
+  /// these up, while the ops before the loop have to see the original mapping.
   struct ScopedSeedPublication {
     MGradientUtilsReverse *gutils;
     Block *body;
