@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "DeferVectorization.h"
 #include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
@@ -3191,11 +3192,9 @@ static unsigned EnzymeLicmMssaNoAccForPromotionCap() {
 #define EagerlyInvalidateAnalyses false
 #define RunNewGVN false
 #define EnableConstraintElimination true
-#define UseInlineAdvisor InliningAdvisorMode::Default
 #define EnableMemProfContextDisambiguation false
 // extern cl::opt<bool> EnableMatrix;
 #define EnableMatrix false
-#define EnableModuleInliner false
 } // namespace llvm
 
 void augmentPassBuilder(llvm::PassBuilder &PB) {
@@ -3284,6 +3283,11 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
       if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink)
         MPM.addPass(EnzymeThinLTOImportPass(
             EnzymeThinLTOImportPass::Step::RequestImports));
+      // The full LTO pre-link is the whole per-module pipeline, which would
+      // vectorize and unroll the loops before Enzyme sees them.
+      if (Phase == ThinOrFullLTOPhase::FullLTOPreLink)
+        MPM.addPass(EnzymeDeferVectorizationPass(
+            EnzymeDeferVectorizationPass::Step::Hold));
       return;
     }
 #endif
@@ -3321,7 +3325,8 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizerPM2)));
     MPM.addPass(GlobalOptPass());
   };
-  // TODO need for perf reasons to move Enzyme pass to the pre vectorization.
+  // OptimizerEarly follows the simplification pipeline and precedes the
+  // vectorizers and the unroller, which would multiply what Enzyme caches.
   PB.registerOptimizerEarlyEPCallback(loadPass);
 
   auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel, auto...) {
@@ -3496,16 +3501,30 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // nounwind and generally clean up exception handling overhead. It
     // isn't clear this is valuable as the inliner doesn't currently care
     // whether it is inlining an invoke or a call. Run the inliner now.
-    if (EnableModuleInliner) {
-      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(PB, Level),
-                                    UseInlineAdvisor,
-                                    ThinOrFullLTOPhase::FullLTOPostLink));
-    } else {
-      MPM.addPass(ModuleInlinerWrapperPass(
+    //
+    // The stock full LTO pipeline inlines without simplifying afterwards,
+    // because the per-module pre-link already did. Enzyme differentiates
+    // right after this point, so code inlined across modules here must be
+    // simplified first, as the ThinLTO backend does. Otherwise, e.g., a
+    // callee's load repeated in every case of a switch stays there after
+    // inlining into a loop (no unswitching, no hoisting of common
+    // instructions), and Enzyme caches each copy per iteration.
+    //
+    // Simplify at most at O2: at O3 the pipeline also fully unrolls loops
+    // with the aggressive threshold and unswitches non-trivially, which copy
+    // loop bodies that Enzyme would then cache. The pre-link deferred
+    // exactly that until after differentiation.
+    {
+      ModuleInlinerWrapperPass MIWP(
           getInlineParamsFromOptLevel(PB, Level),
           /* MandatoryFirst */ true,
           InlineContext{ThinOrFullLTOPhase::FullLTOPostLink,
-                        InlinePass::CGSCCInliner}));
+                        InlinePass::CGSCCInliner});
+      MIWP.getPM().addPass(createCGSCCToFunctionPassAdaptor(
+          PB.buildFunctionSimplificationPipeline(
+              Level == OptimizationLevel::O3 ? OptimizationLevel::O2 : Level,
+              ThinOrFullLTOPhase::FullLTOPostLink)));
+      MPM.addPass(std::move(MIWP));
     }
 
     // Perform context disambiguation after inlining, since that would
@@ -3582,6 +3601,10 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 
   auto loadLTO = [preLTOPass, loadPass](ModulePassManager &MPM,
                                         OptimizationLevel Level) {
+#if LLVM_VERSION_MAJOR >= 20
+    MPM.addPass(EnzymeDeferVectorizationPass(
+        EnzymeDeferVectorizationPass::Step::Release));
+#endif
     preLTOPass(MPM, Level);
     MPM.addPass(
         createModuleToPostOrderCGSCCPassAdaptor(PostOrderFunctionAttrsPass()));
@@ -3682,6 +3705,16 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         if (Name == "enzyme-thinlto-postlink") {
           MPM.addPass(EnzymeThinLTOImportPass(
               EnzymeThinLTOImportPass::Step::LocalizeImports));
+          return true;
+        }
+        if (Name == "enzyme-defer-vectorization") {
+          MPM.addPass(EnzymeDeferVectorizationPass(
+              EnzymeDeferVectorizationPass::Step::Hold));
+          return true;
+        }
+        if (Name == "enzyme-release-vectorization") {
+          MPM.addPass(EnzymeDeferVectorizationPass(
+              EnzymeDeferVectorizationPass::Step::Release));
           return true;
         }
         if (Name == "enzyme-thinlto-unpack") {
