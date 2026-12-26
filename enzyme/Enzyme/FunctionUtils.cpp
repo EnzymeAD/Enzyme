@@ -7182,6 +7182,24 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
             }
   }
 
+  // or (and a, x), (and b, x) -> and (or a, b), x
+  if (cur->getOpcode() == Instruction::Or) {
+    if (auto and1 = dyn_cast<Instruction>(cur->getOperand(0)))
+      if (auto and2 = dyn_cast<Instruction>(cur->getOperand(1)))
+        if (and1->getOpcode() == Instruction::And &&
+            and2->getOpcode() == Instruction::And) {
+          for (size_t i1 = 0; i1 < 2; i1++)
+            for (size_t i2 = 0; i2 < 2; i2++)
+              if (and1->getOperand(i1) == and2->getOperand(i2)) {
+                auto orv = pushcse(B.CreateOr(and1->getOperand(1 - i1),
+                                              and2->getOperand(1 - i2)));
+                auto res = pushcse(B.CreateAnd(orv, and1->getOperand(i1)));
+                replaceAndErase(cur, res);
+                return "OrAndFactor";
+              }
+        }
+  }
+
   // and ( (a +/- b) != c ), ( (d +/- b) != c )  -> and ( a != (c -/+ b) ), (
   // d != (c -/+ b) )
   //   also with or
