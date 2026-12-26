@@ -1410,7 +1410,7 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 Value *CacheUtility::computeIndexOfChunk(
     bool inForwardPass, IRBuilder<> &v,
     ArrayRef<std::pair<LoopContext, llvm::Value *>> containedloops,
-    const ValueToValueMapTy &available) {
+    const ValueToValueMapTy &available, const CacheShift *Shift) {
   // List of loop indices in chunk from innermost to outermost
   SmallVector<Value *, 3> indices;
   // List of cumulative indices in chunk from innermost to outermost
@@ -1438,6 +1438,13 @@ Value *CacheUtility::computeIndexOfChunk(
     if (idx.offset) {
       var = v.CreateAdd(var, lookupM(idx.offset, v), "", /*NUW*/ true,
                         /*NSW*/ true);
+    }
+    if (Shift) {
+      auto found = Shift->Loops.find(idx.header);
+      if (found != Shift->Loops.end() && found->second.first)
+        var = v.CreateAdd(var,
+                          ConstantInt::get(var->getType(), found->second.first),
+                          "", /*NUW*/ true, /*NSW*/ true);
     }
 
     indices.push_back(var);
@@ -1683,6 +1690,20 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
           add = RB->CreateSelect(RB->CreateICmpSLT(add, zero), zero, add);
         }
         limits[i] = add;
+      }
+
+      if (ctx.Shift) {
+        auto found = ctx.Shift->Loops.find(contexts[i].header);
+        if (found != ctx.Shift->Loops.end() && found->second.second) {
+          auto pad =
+              ConstantInt::get(limits[i]->getType(), found->second.second);
+          if (inForwardPass)
+            limits[i] = allocationBuilder.CreateAdd(limits[i], pad, "",
+                                                    /*NUW*/ true, /*NSW*/ true);
+          else
+            limits[i] =
+                RB->CreateAdd(limits[i], pad, "", /*NUW*/ true, /*NSW*/ true);
+        }
       }
     }
   }
@@ -1956,7 +1977,7 @@ Value *CacheUtility::getCachePointer(llvm::Type *T, bool inForwardPass,
 
     if (containedloops.size() > 0) {
       Value *idx = computeIndexOfChunk(inForwardPass, BuilderM, containedloops,
-                                       available);
+                                       available, ctx.Shift.get());
       if (EfficientBoolCache && isi1 && i == 0)
         idx = BuilderM.CreateLShr(
             idx, ConstantInt::get(Type::getInt64Ty(newFunc->getContext()), 3));
