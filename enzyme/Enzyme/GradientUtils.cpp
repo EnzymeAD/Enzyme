@@ -620,26 +620,57 @@ Value *GradientUtils::getOrInsertConditionalIndex(Value *val, LoopContext &lc,
   return red;
 }
 
-bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) const {
+bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) {
   if (!EnzymeInactiveDynamic)
     return false;
+  bool result = true;
   auto OL = OrigLI->getLoopFor(isOriginal(L->getHeader()));
   assert(OL);
   for (auto OB : OL->getBlocks()) {
     for (auto &OI : *OB) {
-      if (!isConstantInstruction(&OI))
-        return false;
+      if (!isConstantInstruction(&OI)) {
+        result = false;
+        break;
+      }
       if (auto SI = dyn_cast<StoreInst>(&OI)) {
-        if (!isConstantValue(SI->getPointerOperand()))
-          return false;
+        if (!isConstantValue(SI->getPointerOperand())) {
+          result = false;
+          break;
+        }
       }
       if (auto MTI = dyn_cast<MemTransferInst>(&OI)) {
-        if (!isConstantValue(MTI->getArgOperand(0)))
-          return false;
+        if (!isConstantValue(MTI->getArgOperand(0))) {
+          result = false;
+          break;
+        }
       }
     }
+    if (!result)
+      break;
   }
-  return true;
+  // The reverse pass of a loop assumed to have size one runs its body once,
+  // for the first iteration. A cache created inside a nested loop whose trip
+  // count is not computable outside this loop gets a chunk of its own per
+  // iteration of this loop, which that single pass would free only for the
+  // first iteration (reading an uninitialized slot if the nested loop was
+  // not entered then). Only assume size one if every nested loop has a limit
+  // computable before this loop, so that its cache shares this loop's chunk.
+  if (result) {
+    SmallVector<Loop *, 4> todo(L->getSubLoops().begin(),
+                                L->getSubLoops().end());
+    while (!todo.empty()) {
+      Loop *SL = todo.pop_back_val();
+      const SCEV *Limit = nullptr;
+      const SCEV *MaxIterations = nullptr;
+      std::tie(Limit, MaxIterations) = computeLoopLimit(SL);
+      if (Limit == SE.getCouldNotCompute() || !SE.isLoopInvariant(Limit, L)) {
+        result = false;
+        break;
+      }
+      todo.append(SL->getSubLoops().begin(), SL->getSubLoops().end());
+    }
+  }
+  return result;
 }
 
 DebugLoc GradientUtils::getNewFromOriginal(const DebugLoc L) const {
