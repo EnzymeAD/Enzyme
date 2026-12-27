@@ -1403,7 +1403,7 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
     else
       ss << "Illegal updateAnalysis after partial merge:"
          << analysis[Val].str();
-    ss << " new: " << Data.str() << "\n";
+    ss << " new: " << Data.str() << '\n';
     ss << "val: " << *Val;
     if (Origin)
       ss << " origin=" << *Origin;
