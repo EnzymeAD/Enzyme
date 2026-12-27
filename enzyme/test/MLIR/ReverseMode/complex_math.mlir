@@ -311,6 +311,7 @@ func.func @dneg(%x: complex<f64>, %dr: complex<f64>) -> complex<f64> {
 // CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
 // CHECK-NEXT:    %[[g:.+]] = complex.neg %[[cdr]] fastmath<fast> : complex<f64>
 // CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
 
 // -----
 func.func @conj(%x: complex<f64>) -> complex<f64> {
