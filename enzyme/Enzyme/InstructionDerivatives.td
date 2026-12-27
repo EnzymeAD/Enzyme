@@ -763,7 +763,8 @@ def : CallPattern<(Op $x),
                   >;
 
 def : CallPattern<(Op $x),
-                  ["sinpi", "sinpif", "sinpil", "cospi", "cospif", "cospil"],
+                  ["sinpi", "sinpif", "sinpil", "cospi", "cospif", "cospil",
+                   "__nv_sinpi", "__nv_sinpif", "__nv_cospi", "__nv_cospif"],
                   [
                   (
                    FMul (Pi $x), (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> (FAdd $x, (ConstantFP<"0.5"> $x))), (DiffeRet) )
