@@ -130,6 +130,21 @@ static bool isFreshAllocation(Value v) {
          v.getDefiningOp<enzyme::AllocaLikeInterface>();
 }
 
+/// Returns the enclosing function if `blockArg` is a leading entry-block
+/// argument of a `FunctionOpInterface`, or null for non-entry CFG block
+/// arguments and trailing entry-block attributions (e.g., `gpu.func` workgroup
+/// or private memory).
+static FunctionOpInterface getFunctionOfArgument(BlockArgument blockArg) {
+  if (!blockArg)
+    return nullptr;
+  Block *owner = blockArg.getOwner();
+  auto func = dyn_cast_if_present<FunctionOpInterface>(owner->getParentOp());
+  if (!func || !owner->isEntryBlock() ||
+      blockArg.getArgNumber() >= func.getNumArguments())
+    return nullptr;
+  return func;
+}
+
 bool mayAlias(Value v1, Value v2) {
   v1 = getBaseObject(v1);
   v2 = getBaseObject(v2);
@@ -169,12 +184,8 @@ bool mayAlias(Value v1, Value v2) {
   BlockArgument barg1 = dyn_cast<BlockArgument>(v1);
   BlockArgument barg2 = dyn_cast<BlockArgument>(v2);
 
-  FunctionOpInterface f1 =
-      barg1 ? dyn_cast<FunctionOpInterface>(barg1.getOwner()->getParentOp())
-            : nullptr;
-  FunctionOpInterface f2 =
-      barg2 ? dyn_cast<FunctionOpInterface>(barg2.getOwner()->getParentOp())
-            : nullptr;
+  FunctionOpInterface f1 = getFunctionOfArgument(barg1);
+  FunctionOpInterface f2 = getFunctionOfArgument(barg2);
 
   bool isNoAlias1 =
       f1 ? !!f1.getArgAttr(barg1.getArgNumber(),
