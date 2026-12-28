@@ -67,6 +67,289 @@ static bool differsFromShadowInReverse(const GradientUtils *gutils,
   return isa<AllocaInst>(base) || isAllocationCall(base, gutils->TLI);
 }
 
+static bool mayCarryPointer(const GradientUtils *gutils, const Value *V) {
+  Type *Ty = V->getType();
+  if (Ty->isVoidTy() || Ty->isFPOrFPVectorTy())
+    return false;
+  if (Ty->isIntOrIntVectorTy() &&
+      gutils->TR.query(const_cast<Value *>(V))[{-1}] == BaseType::Integer)
+    return false;
+  return true;
+}
+
+/// Whether a fresh allocation \p Alloc can reach \p Target (when non-null),
+/// \p AtInst (when \p Target is null), or escape. When \p FollowMemory is
+/// true, also follow pointers loaded from or stored into \p Alloc (transitive
+/// GC ownership).
+static bool allocationMayReachOrEscape(const GradientUtils *gutils,
+                                       const Value *Alloc, const Value *Target,
+                                       const Instruction *AtInst,
+                                       bool FollowMemory) {
+  SmallPtrSet<const Value *, 8> seen;
+  SmallPtrSet<const Instruction *, 4> internalStores;
+  SmallVector<const Value *, 8> todo = {Alloc};
+  while (!todo.empty()) {
+    const Value *V = todo.pop_back_val();
+    if (!seen.insert(V).second)
+      continue;
+    for (const User *U : V->users()) {
+      if (Target ? U == Target : U == AtInst)
+        return true;
+      auto *UI = dyn_cast<Instruction>(U);
+      if (!UI || isa<PtrToIntInst>(UI))
+        return true;
+      if (isPointerArithmeticInst(UI, /*includephi*/ true,
+                                  /*includebin*/ false) ||
+          isa<SelectInst, InsertValueInst, ExtractValueInst>(UI)) {
+        todo.push_back(UI);
+        continue;
+      }
+      if (isa<CmpInst, MemSetInst, ReturnInst>(UI))
+        continue;
+      if (auto *SI = dyn_cast<StoreInst>(UI)) {
+        if (SI->getValueOperand() == V) {
+          if (internalStores.count(SI))
+            continue;
+          return true;
+        }
+        if (FollowMemory) {
+          const Value *SV = SI->getValueOperand();
+          if (mayCarryPointer(gutils, SV)) {
+            if (Target && SV == Target)
+              return true;
+            auto svObjs =
+                getBaseObjects(const_cast<Value *>(SV), /*offsetAllowed=*/true);
+            for (Value *svObj : svObjs) {
+              if (isa<ConstantPointerNull, UndefValue, PoisonValue, AllocaInst,
+                      GlobalValue>(svObj))
+                continue;
+              if (Target && svObj == Target)
+                return true;
+              if (!isAllocationCall(svObj, gutils->TLI))
+                return true;
+              internalStores.insert(SI);
+              todo.push_back(svObj);
+            }
+          }
+        }
+        continue;
+      }
+      if (auto *MTI = dyn_cast<MemTransferInst>(UI)) {
+        if (MTI->getSource() == V)
+          return true;
+        continue;
+      }
+      if (auto *LI = dyn_cast<LoadInst>(UI)) {
+        if (FollowMemory && mayCarryPointer(gutils, LI))
+          todo.push_back(LI);
+        continue;
+      }
+      if (auto *CB = dyn_cast<CallBase>(UI)) {
+        StringRef name = getFuncNameFromCall(CB);
+        if (name == "llvm.julia.gc_preserve_begin" ||
+            isDeallocationCall(CB, gutils->TLI) || isJuliaWriteBarrier(name))
+          continue;
+        bool safeCall = !mayCarryPointer(gutils, CB);
+        bool onlyReads = CB->onlyReadsMemory();
+        if (safeCall) {
+          for (unsigned i = 0, e = CB->arg_size(); i < e; ++i) {
+            if (CB->getArgOperand(i) != V)
+              continue;
+            if (!isNoCapture(CB, i) ||
+                (FollowMemory && !onlyReads && !isWriteOnly(CB, i))) {
+              safeCall = false;
+              break;
+            }
+          }
+          for (unsigned i = CB->arg_size(), e = CB->getNumOperands(); i < e;
+               ++i) {
+            if (CB->getOperand(i) == V) {
+              safeCall = false;
+              break;
+            }
+          }
+        }
+        if (safeCall)
+          continue;
+        return true;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether GC-preserving \p Owner could keep the memory behind \p Ptr alive at
+/// \p AtInst. When \p Ptr is null, \p AtInst may access arbitrary memory.
+static bool mayPreserveOwnPointer(const GradientUtils *gutils,
+                                  const Value *Owner, const Value *Ptr,
+                                  const Instruction *AtInst) {
+  auto ownerObjs =
+      getBaseObjects(const_cast<Value *>(Owner), /*offsetAllowed=*/true);
+  if (!Ptr) {
+    for (Value *oObj : ownerObjs) {
+      if (isa<ConstantPointerNull, UndefValue, PoisonValue>(oObj))
+        continue;
+      if (!isAllocationCall(oObj, gutils->TLI) ||
+          allocationMayReachOrEscape(gutils, oObj, /*Target=*/nullptr, AtInst,
+                                     /*FollowMemory=*/true))
+        return true;
+    }
+    return false;
+  }
+
+  auto ptrObjs =
+      getBaseObjects(const_cast<Value *>(Ptr), /*offsetAllowed=*/true);
+  for (Value *pObj : ptrObjs) {
+    if (isa<ConstantPointerNull, UndefValue, PoisonValue, AllocaInst,
+            GlobalValue>(pObj))
+      continue;
+    bool pUnescapedAlloc =
+        isAllocationCall(pObj, gutils->TLI) &&
+        !allocationMayReachOrEscape(gutils, pObj, /*Target=*/nullptr,
+                                    /*AtInst=*/nullptr,
+                                    /*FollowMemory=*/false);
+    bool pIsTrackedArg = isa<Argument>(pObj) &&
+                         pObj->getType()->isPointerTy() &&
+                         pObj->getType()->getPointerAddressSpace() == 10;
+    for (Value *oObj : ownerObjs) {
+      if (isa<ConstantPointerNull, UndefValue, PoisonValue>(oObj))
+        continue;
+      if (oObj == pObj)
+        return true;
+      if (pUnescapedAlloc)
+        continue;
+      if (pIsTrackedArg && gutils->OrigAA && oObj->getType()->isPointerTy() &&
+          gutils->OrigAA->isNoAlias(MemoryLocation::getBeforeOrAfter(pObj),
+                                    MemoryLocation::getBeforeOrAfter(oObj)))
+        continue;
+      if (isAllocationCall(oObj, gutils->TLI) &&
+          !allocationMayReachOrEscape(gutils, oObj, pObj, AtInst,
+                                      /*FollowMemory=*/true))
+        continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool callOnlyAccessesArgMemory(const CallBase *CB) {
+  if (CB->onlyAccessesArgMemory() || CB->onlyAccessesInaccessibleMemOrArgMem())
+    return true;
+  for (unsigned i = 0, e = CB->getNumOperandBundles(); i < e; ++i) {
+    StringRef tag = CB->getOperandBundleAt(i).getTagName();
+    if (tag != "jl_roots" && tag != "gc-transition")
+      return false;
+  }
+  if (auto *F = getFunctionFromCall(CB))
+    if (F->getCallingConv() == CB->getCallingConv() &&
+        (F->onlyAccessesArgMemory() ||
+         F->onlyAccessesInaccessibleMemOrArgMem()))
+      return true;
+  return false;
+}
+
+static const Value *getDirectMemoryPointer(const Instruction *I) {
+  if (auto *LI = dyn_cast<LoadInst>(I))
+    return LI->getPointerOperand();
+  if (auto *SI = dyn_cast<StoreInst>(I))
+    return SI->getPointerOperand();
+  if (auto *RMW = dyn_cast<AtomicRMWInst>(I))
+    return RMW->getPointerOperand();
+  if (auto *CX = dyn_cast<AtomicCmpXchgInst>(I))
+    return CX->getPointerOperand();
+  if (auto *MSI = dyn_cast<MemSetInst>(I))
+    return MSI->getDest();
+  return nullptr;
+}
+
+static bool
+operandShadowUsedByInst(const GradientUtils *gutils, const Value *Op,
+                        const Instruction *I, DerivativeMode mode,
+                        const SmallPtrSetImpl<BasicBlock *> &oldUnreachable) {
+  if (gutils->isConstantValue(const_cast<Value *>(Op)))
+    return false;
+  bool recursiveUse = false;
+  return DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
+             gutils, Op, mode, I, oldUnreachable, QueryType::Shadow,
+             &recursiveUse) ||
+         recursiveUse;
+}
+
+static bool
+instNeedsPreservedShadow(const GradientUtils *gutils, const Instruction *I,
+                         const Value *Val, DerivativeMode mode,
+                         const SmallPtrSetImpl<BasicBlock *> &oldUnreachable) {
+  if (!I->mayReadOrWriteMemory() || isa<FenceInst>(I))
+    return false;
+  if (const Value *P = getDirectMemoryPointer(I))
+    return operandShadowUsedByInst(gutils, P, I, mode, oldUnreachable) &&
+           mayPreserveOwnPointer(gutils, Val, P, I);
+  if (auto *MTI = dyn_cast<MemTransferInst>(I)) {
+    const Value *Ptrs[2] = {MTI->getDest(), MTI->getSource()};
+    for (const Value *P : Ptrs)
+      if (operandShadowUsedByInst(gutils, P, I, mode, oldUnreachable) &&
+          mayPreserveOwnPointer(gutils, Val, P, I))
+        return true;
+    return false;
+  }
+  auto *CB = dyn_cast<CallBase>(I);
+  if (!CB)
+    return mayPreserveOwnPointer(gutils, Val, /*Ptr=*/nullptr, I);
+  StringRef name = getFuncNameFromCall(CB);
+  if (name == "llvm.julia.gc_preserve_begin" ||
+      name == "llvm.julia.gc_preserve_end")
+    return false;
+  if (isJuliaWriteBarrier(name) || callOnlyAccessesArgMemory(CB)) {
+    for (const Value *Op : CB->args()) {
+      if (!mayCarryPointer(gutils, Op) ||
+          !operandShadowUsedByInst(gutils, Op, I, mode, oldUnreachable))
+        continue;
+      const Value *P = Op->getType()->isPointerTy() ? Op : nullptr;
+      if (mayPreserveOwnPointer(gutils, Val, P, I))
+        return true;
+    }
+    return false;
+  }
+  bool hasNonConstArg = false;
+  for (const Value *Op : CB->args()) {
+    if (gutils->isConstantValue(const_cast<Value *>(Op)))
+      continue;
+    hasNonConstArg = true;
+    if (operandShadowUsedByInst(gutils, Op, I, mode, oldUnreachable))
+      return mayPreserveOwnPointer(gutils, Val, /*Ptr=*/nullptr, I);
+  }
+  if (!hasNonConstArg &&
+      !gutils->isConstantInstruction(const_cast<Instruction *>(I)))
+    return mayPreserveOwnPointer(gutils, Val, /*Ptr=*/nullptr, I);
+  return false;
+}
+
+/// Whether preserving the shadow of \p Val in \p Begin (a call to
+/// llvm.julia.gc_preserve_begin) is needed for a memory access covered by
+/// \p Begin in \p mode.
+static bool
+preserveNeedsShadow(const GradientUtils *gutils, const CallInst *Begin,
+                    const Value *Val, DerivativeMode mode,
+                    const SmallPtrSetImpl<BasicBlock *> &oldUnreachable) {
+  SmallPtrSet<const BasicBlock *, 4> seen;
+  SmallVector<const Instruction *, 4> todo = {Begin->getNextNode()};
+  while (!todo.empty()) {
+    for (const Instruction *I = todo.pop_back_val(); I; I = I->getNextNode()) {
+      if (I == Begin || is_contained(I->operand_values(), Begin))
+        break;
+      if (instNeedsPreservedShadow(gutils, I, Val, mode, oldUnreachable))
+        return true;
+      if (I->isTerminator())
+        for (const BasicBlock *Succ : successors(I))
+          if (!oldUnreachable.count(const_cast<BasicBlock *>(Succ)) &&
+              seen.insert(Succ).second)
+            todo.push_back(&Succ->front());
+    }
+  }
+  return false;
+}
+
 bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     const GradientUtils *gutils, const Value *val, DerivativeMode mode,
     const Instruction *user,
@@ -662,13 +945,25 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
     // Since adjoint of GC preserve is another preserve in reverse
     // we still need even if instruction is inactive
-    if (!shadow)
-      if (funcName == "llvm.julia.gc_preserve_begin") {
+    if (funcName == "llvm.julia.gc_preserve_begin") {
+      if (!shadow) {
         if (EnzymePrintDiffUse)
           llvm::errs() << " Need direct primal of " << *val
-                       << " in reverse from gc " << *CI << "\n";
+                       << " in reverse from gc " << *CI << '\n';
         return true;
       }
+      // What it covers may go through a pointer into the value without using
+      // the value, like the data pointer of a Julia MemoryRef, whose memory
+      // only the preserve uses. Its derivative then goes through the same
+      // pointer into the shadow.
+      if (!gutils->isConstantValue(const_cast<Value *>(val)) &&
+          preserveNeedsShadow(gutils, CI, val, mode, oldUnreachable)) {
+        if (EnzymePrintDiffUse)
+          llvm::errs() << " Need: shadow of " << *val << " in reverse from gc "
+                       << *CI << '\n';
+        return true;
+      }
+    }
 
     if (isJuliaWriteBarrier(funcName)) {
       // Use in a write barrier requires the shadow in the forward, even
