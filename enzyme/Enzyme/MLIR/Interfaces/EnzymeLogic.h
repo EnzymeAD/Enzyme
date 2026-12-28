@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace mlir {
@@ -310,6 +311,12 @@ public:
   std::map<MForwardCacheKey, FunctionOpInterface> ForwardCachedFunctions;
   std::map<MReverseCacheKey, FunctionOpInterface> ReverseCachedFunctions;
 
+  /// Split rules derived by CreateSplitModeDiff, keyed by function, argument
+  /// activities, return activities, width and strong zero.
+  using SplitRuleCacheKey = std::tuple<Operation *, std::vector<DIFFE_TYPE>,
+                                       std::vector<DIFFE_TYPE>, size_t, bool>;
+  std::map<SplitRuleCacheKey, FlatSymbolRefAttr> splitRuleCache;
+
   // solver may be null, in which case the older inductive hypothesis activity
   // analysis will be used.
   std::unique_ptr<DataFlowSolver> solver;
@@ -334,6 +341,14 @@ public:
                     std::vector<bool> overwritten_args, void *augmented,
                     bool omp, llvm::StringRef postpasses, bool verifyPostPasses,
                     bool strongZero, bool markReadonly);
+
+  FlatSymbolRefAttr
+  CreateSplitModeDiff(FunctionOpInterface fn, std::vector<DIFFE_TYPE> retType,
+                      std::vector<DIFFE_TYPE> constants,
+                      MTypeAnalysis &typeAnalysis, ArrayRef<bool> returnPrimals,
+                      ArrayRef<bool> returnShadows, DerivativeMode mode,
+                      size_t width, bool omp, llvm::StringRef postpasses,
+                      bool verifyPostPasses, bool strongZero);
 
   void
   initializeShadowValues(SmallVector<mlir::Block *> &dominatorToposortBlocks,

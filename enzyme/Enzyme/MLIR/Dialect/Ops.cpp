@@ -13,6 +13,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/FunctionImplementation.h"
 #include "mlir/Interfaces/MemorySlotInterfaces.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -679,6 +680,330 @@ LogicalResult BatchOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (!global)
     return emitOpError("'")
            << getFn() << "' does not reference a valid global funcOp";
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// AutoDiffSplitModePrimalOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AutoDiffSplitModePrimalOp::verifySymbolUses(
+    SymbolTableCollection &symbolTable) {
+  auto global =
+      symbolTable.lookupNearestSymbolFrom<func::FuncOp>(*this, getFnAttr());
+  if (!global)
+    return emitOpError("'")
+           << getFn() << "' does not reference a valid global funcOp";
+
+  auto argActivity = getActivity();
+  auto retActivity = getRetActivity();
+
+  auto calleeFunctionType = global.getFunctionType();
+
+  bool anyError = false;
+
+  int argIdx = 0;
+  for (auto [inType, act] :
+       llvm::zip_equal(calleeFunctionType.getInputs(), argActivity)) {
+    auto iattr = cast<ActivityAttr>(act);
+    auto val = iattr.getValue();
+
+    if (argIdx >= getNumOperands()) {
+      anyError = true;
+      break;
+    }
+
+    if (val == Activity::enzyme_const || val == Activity::enzyme_active) {
+      Type argType = getOperand(argIdx).getType();
+
+      if (argType != inType) {
+        anyError = true;
+        break;
+      }
+
+      argIdx++;
+      continue;
+    }
+
+    if (val == Activity::enzyme_dup) {
+      Type argType = getOperand(argIdx).getType();
+      Type argShadowType =
+          cast<AutoDiffTypeInterface>(argType).getShadowType(/*width=*/1);
+
+      if (argType != inType || argIdx >= getNumOperands() - 1 ||
+          getOperand(argIdx + 1).getType() != argShadowType) {
+        anyError = true;
+        break;
+      }
+
+      argIdx += 2;
+      continue;
+    }
+
+    return emitError() << "unsupported activity " << val;
+  }
+
+  if (anyError) {
+    return emitError()
+           << "invalid arguments provided for function type and activity.";
+  }
+
+  int resIdx = 0;
+  for (auto [outType, act] :
+       llvm::zip_equal(calleeFunctionType.getResults(), retActivity)) {
+    auto iattr = cast<ActivityAttr>(act);
+    auto val = iattr.getValue();
+
+    if (val == Activity::enzyme_constnoneed ||
+        val == Activity::enzyme_activenoneed)
+      continue;
+
+    if (resIdx >= getNumResults() - 1) {
+      anyError = true;
+      break;
+    }
+
+    if (val == Activity::enzyme_active || val == Activity::enzyme_const) {
+      Type resType = getResult(resIdx).getType();
+
+      if (outType != resType) {
+        anyError = true;
+        break;
+      }
+
+      resIdx++;
+      continue;
+    }
+
+    return emitError() << "unsupported activity " << val;
+  }
+
+  if (anyError) {
+    return emitError() << "invalid return types provided for function type and "
+                          "return activities.";
+  }
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// AutoDiffSplitModeReverseOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AutoDiffSplitModeReverseOp::verifySymbolUses(
+    SymbolTableCollection &symbolTable) {
+  auto global =
+      symbolTable.lookupNearestSymbolFrom<func::FuncOp>(*this, getFnAttr());
+  if (!global)
+    return emitOpError("'")
+           << getFn() << "' does not reference a valid global funcOp";
+
+  auto argActivity = getActivity();
+  auto retActivity = getRetActivity();
+
+  auto calleeFunctionType = global.getFunctionType();
+
+  bool anyError = false;
+
+  int argIdx = 0;
+  for (auto [outType, act] :
+       llvm::zip_equal(calleeFunctionType.getResults(), retActivity)) {
+    auto iattr = cast<ActivityAttr>(act);
+    auto val = iattr.getValue();
+
+    if (argIdx >= getNumOperands() - 1) {
+      anyError = true;
+      break;
+    }
+
+    if (val == Activity::enzyme_dup || val == Activity::enzyme_dupnoneed ||
+        val == Activity::enzyme_const || val == Activity::enzyme_constnoneed)
+      continue;
+
+    if (val == Activity::enzyme_active ||
+        val == Activity::enzyme_activenoneed) {
+      Type outShadowType =
+          cast<AutoDiffTypeInterface>(outType).getShadowType(/*width=*/1);
+      Type argType = getOperand(argIdx).getType();
+
+      if (outShadowType != argType) {
+        anyError = true;
+        break;
+      }
+
+      argIdx++;
+      continue;
+    }
+
+    return emitError() << "unsupported activity " << val;
+  }
+
+  if (anyError) {
+    return emitError() << "invalid operand types for retActivity.";
+  }
+
+  int resIdx = 0;
+  for (auto [inType, act] :
+       llvm::zip_equal(calleeFunctionType.getInputs(), argActivity)) {
+    auto iattr = cast<ActivityAttr>(act);
+    auto val = iattr.getValue();
+
+    if (val == Activity::enzyme_const || val == Activity::enzyme_dup ||
+        val == Activity::enzyme_dupnoneed)
+      continue;
+
+    if (val == Activity::enzyme_active) {
+      Type inShadowType =
+          cast<AutoDiffTypeInterface>(inType).getShadowType(/*width=*/1);
+      Type resType = getResult(resIdx).getType();
+
+      if (inShadowType != resType) {
+        anyError = true;
+        break;
+      }
+
+      resIdx++;
+      continue;
+    }
+
+    return emitError() << "unsupported activity " << val;
+  }
+
+  if (anyError) {
+    return emitError() << "invalid return types provided for function type and "
+                          "return activities.";
+  }
+
+  return success();
+}
+
+static ParseResult parseAugmentedFn(OpAsmParser &parser,
+                                    OperationState &result) {
+  SmallVector<Type> argTys, resTys;
+  SmallVector<DictionaryAttr> resAttrs;
+
+  bool isVariadic = false;
+  SmallVector<OpAsmParser::Argument> arguments;
+  if (failed(function_interface_impl::parseFunctionSignatureWithArguments(
+          parser, /*allowVariadic*/ false, arguments, isVariadic, resTys,
+          resAttrs)))
+    return failure();
+
+  auto *body = result.addRegion();
+  if (failed(
+          parser.parseRegion(*body, arguments, /*enableNameShadowing*/ false)))
+    return failure();
+
+  result.addAttribute(
+      "function_type",
+      TypeAttr::get(FunctionType::get(result.getContext(), argTys, resTys)));
+
+  return success();
+}
+
+static void printAugmentedFn(OpAsmPrinter &p, FunctionType fnType,
+                             Region &body) {
+  p << ' ';
+
+  call_interface_impl::printFunctionSignature(
+      p, fnType.getInputs(), /*argAttrs*/ nullptr, /*isVariadic*/ false,
+      fnType.getResults(), /*resultAttrs*/ nullptr, &body,
+      /*printEmptyResult*/ false);
+
+  p << ' ';
+  p.printRegion(body, /*printEntryBlockArgs*/ false,
+                /*printBlockTerminators*/ true);
+}
+
+//===----------------------------------------------------------------------===//
+// SplitRuleOp
+//===----------------------------------------------------------------------===//
+
+llvm::LogicalResult SplitRuleOp::activityMatch(
+    llvm::ArrayRef<enzyme::Activity> argActivity,
+    llvm::ArrayRef<enzyme::Activity> retActivity) {
+  auto selfArgActivity = getActivity();
+  auto selfRetActivity = getRetActivity();
+
+  if (selfArgActivity.size() != argActivity.size() ||
+      selfRetActivity.size() != retActivity.size())
+    return failure();
+
+  for (auto [attr, act] : llvm::zip_equal(selfArgActivity, argActivity)) {
+    auto iattr = cast<ActivityAttr>(attr);
+    auto val = iattr.getValue();
+
+    if (val == Activity::enzyme_const && act != Activity::enzyme_const)
+      return failure();
+  }
+
+  for (auto [attr, act] : llvm::zip_equal(selfRetActivity, retActivity)) {
+    auto iattr = cast<ActivityAttr>(attr);
+    auto val = iattr.getValue();
+
+    if (val == Activity::enzyme_const && act != Activity::enzyme_const)
+      return failure();
+  }
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// SplitRuleAugmentedPrimalOp
+//===----------------------------------------------------------------------===//
+
+mlir::ParseResult
+SplitRuleAugmentedPrimalOp::parse(OpAsmParser &parser,
+                                          OperationState &result) {
+  return parseAugmentedFn(parser, result);
+}
+
+void SplitRuleAugmentedPrimalOp::print(OpAsmPrinter &p) {
+  printAugmentedFn(p, getFunctionType(), getBody());
+}
+
+//===----------------------------------------------------------------------===//
+// SplitRuleReverseOp
+//===----------------------------------------------------------------------===//
+
+mlir::ParseResult SplitRuleReverseOp::parse(OpAsmParser &parser,
+                                                    OperationState &result) {
+  return parseAugmentedFn(parser, result);
+}
+
+void SplitRuleReverseOp::print(OpAsmPrinter &p) {
+  printAugmentedFn(p, getFunctionType(), getBody());
+}
+
+//===----------------------------------------------------------------------===//
+// CallAugmentedPrimalOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+CallAugmentedPrimalOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto global =
+      symbolTable.lookupNearestSymbolFrom<enzyme::SplitRuleOp>(
+          *this, getFnAttr());
+  if (!global)
+    return emitOpError("'")
+           << getFn() << "' does not reference a valid split rule";
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// CallReverseOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+CallReverseOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto global =
+      symbolTable.lookupNearestSymbolFrom<enzyme::SplitRuleOp>(
+          *this, getFnAttr());
+  if (!global)
+    return emitOpError("'")
+           << getFn() << "' does not reference a valid split rule";
 
   return success();
 }
