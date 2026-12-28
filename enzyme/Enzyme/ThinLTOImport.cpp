@@ -506,6 +506,9 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
     Changed |= keepShadowDefinitions(M);
     Changed |= recordGlobalTypes(M);
     break;
+  case Step::KeepShadows:
+    Changed = keepShadowDefinitions(M);
+    break;
   case Step::RequestImports:
     Changed = requestImports(M);
     break;

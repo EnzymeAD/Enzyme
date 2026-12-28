@@ -3505,4 +3505,8 @@ const llvm::SCEV *evaluateAtIterationWithoutExt(const llvm::SCEVAddRecExpr *AR,
 /// their value. Returns nullptr otherwise.
 llvm::Constant *getInitializedGlobalShadowInit(llvm::GlobalVariable &GV);
 
+/// Makes the variables named `<name>_shadow` that the program declares or
+/// defines the shadows of its globals `<name>`. Returns whether any were.
+bool pairGlobalsWithNamedShadows(llvm::Module &M);
+
 #endif // ENZYME_UTILS_H
