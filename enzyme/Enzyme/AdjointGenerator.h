@@ -6336,7 +6336,10 @@ public:
           gradByVal[args.size()] = call.getParamByValType(i);
         }
 
-        if ((writeOnlyNoCapture && !replaceFunction) ||
+        // With runtime activity, the reverse pass of the callee compares the
+        // primal of an active pointer with its shadow.
+        if ((writeOnlyNoCapture && !replaceFunction &&
+             !(gutils->runtimeActivity && argTy == DIFFE_TYPE::DUP_ARG)) ||
             (readNoneNoCapture ||
              (argTy == DIFFE_TYPE::DUP_NONEED &&
               (writeOnlyNoCapture ||
@@ -6966,6 +6969,7 @@ public:
                     cast<PointerType>(tape->getType())->getAddressSpace()));
             auto truetape =
                 BuilderZ.CreateLoad(fnandtapetype->tapeType, tapep, "tapeld");
+            truetape->setAlignment(getHeapTapeAlignment(truetape->getAlign()));
             truetape->setMetadata("enzyme_mustcache",
                                   MDNode::get(truetape->getContext(), {}));
             if (fnandtapetype->tapeTrueType)
@@ -7134,6 +7138,7 @@ public:
                        deferredTapeType,
                        cast<PointerType>(ntape->getType())->getAddressSpace()));
         auto truetape = Builder2.CreateLoad(deferredTapeType, tapep, "tapeld");
+        truetape->setAlignment(getHeapTapeAlignment(truetape->getAlign()));
         if (subdata->tapeTrueType)
           truetape->setMetadata("enzyme_truetype", subdata->tapeTrueType);
         if (shouldFree())

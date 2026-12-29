@@ -53,6 +53,20 @@ StringMap<std::function<bool(const CallInst *, const GradientUtils *,
                              const Value *, bool, DerivativeMode, bool &)>>
     customDiffUseHandlers;
 
+/// With runtime activity, the reverse pass compares the pointer of a floating
+/// point store or load with its shadow, unless the pointer is into an
+/// allocation of this function, which always differs from its shadow (see
+/// visitCommonStore and addToInvertedPtrDiffe).
+static bool differsFromShadowInReverse(const GradientUtils *gutils,
+                                       const Value *ptr, DerivativeMode mode) {
+  if (mode != DerivativeMode::ReverseModePrimal &&
+      mode != DerivativeMode::ReverseModeGradient &&
+      mode != DerivativeMode::ReverseModeCombined)
+    return false;
+  auto base = getBaseObject(ptr);
+  return isa<AllocaInst>(base) || isAllocationCall(base, gutils->TLI);
+}
+
 bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
     const GradientUtils *gutils, const Value *val, DerivativeMode mode,
     const Instruction *user,
@@ -124,7 +138,8 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
       }
 
       // And runtime activity updates
-      if (gutils->runtimeActivity && SI->getPointerOperand() == val) {
+      if (gutils->runtimeActivity && SI->getPointerOperand() == val &&
+          !differsFromShadowInReverse(gutils, val, mode)) {
         auto &DL = gutils->newFunc->getParent()->getDataLayout();
         auto ET = SI->getValueOperand()->getType();
         auto storeSize = (DL.getTypeSizeInBits(ET) + 7) / 8;
@@ -138,7 +153,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
             vd = defaultTypeTreeForLLVM(ET, const_cast<StoreInst *>(SI));
           }
         }
-        bool hasFloat = true;
+        bool hasFloat = false;
         for (ssize_t i = -1; i < (ssize_t)storeSize; ++i) {
           if (vd[{(int)i}].isFloat()) {
             hasFloat = true;
@@ -217,7 +232,8 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
 
   if (!shadow)
     if (auto LI = dyn_cast<LoadInst>(user)) {
-      if (gutils->runtimeActivity) {
+      if (gutils->runtimeActivity &&
+          !differsFromShadowInReverse(gutils, LI->getPointerOperand(), mode)) {
         auto vd = TR.queryOrTrueType(const_cast<llvm::Instruction *>(user));
         if (!vd.isKnown()) {
           auto ET = LI->getType();
@@ -230,7 +246,7 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         }
         auto &DL = gutils->newFunc->getParent()->getDataLayout();
         auto LoadSize = (DL.getTypeSizeInBits(LI->getType()) + 1) / 8;
-        bool hasFloat = true;
+        bool hasFloat = false;
         for (ssize_t i = -1; i < (ssize_t)LoadSize; ++i) {
           if (vd[{(int)i}].isFloat()) {
             hasFloat = true;
@@ -715,9 +731,12 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
       }
     }
 
-    // Don't need the primal argument if it is write only and not captured
+    // Don't need the primal argument if it is write only and not captured,
+    // unless the callee compares it with its shadow for runtime activity.
     if (!shadow)
-      if (writeOnlyNoCapture) {
+      if (writeOnlyNoCapture &&
+          !(gutils->runtimeActivity &&
+            !gutils->isConstantValue(const_cast<Value *>(val)))) {
         if (EnzymePrintDiffUse)
           llvm::errs() << " No Need: primal of " << *val
                        << " per write-only no-capture use in " << *CI << "\n";

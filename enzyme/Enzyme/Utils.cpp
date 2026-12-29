@@ -115,6 +115,11 @@ llvm::cl::opt<int> EnzymeMaxTapeFields(
     cl::desc("Keep a subcall tape with more scalar fields than this in heap "
              "memory and pass it by pointer, instead of returning it by value "
              "(-1: never)"));
+
+llvm::cl::opt<bool> EnzymeArgMemTypeDisambig(
+    "enzyme-argmem-type-disambig", cl::init(true), cl::Hidden,
+    cl::desc("Use type analysis to disambiguate argmem-only call writes from "
+             "loads of disjoint scalar or pointer types"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -7129,6 +7134,34 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
   return true;
 }
 
+static bool hasOnlyNonWritingOperandBundles(const llvm::CallBase *call) {
+  unsigned numBundles = call->getNumOperandBundles();
+  for (unsigned i = 0; i < numBundles; ++i) {
+    llvm::StringRef tag = call->getOperandBundleAt(i).getTagName();
+    if (tag != "jl_roots" && tag != "gc-transition")
+      return false;
+  }
+  return true;
+}
+
+static bool pointerTargetDisjointFromType(const TypeTree &argTT,
+                                          ConcreteType readCT) {
+  ConcreteType allOff = argTT[{-1, -1}];
+  if (allOff == BaseType::Unknown || allOff == BaseType::Anything ||
+      allOff == BaseType::Pointer || allOff == readCT)
+    return false;
+  for (const auto &pair : argTT.getMapping()) {
+    if (pair.first.size() < 2)
+      continue;
+    if (pair.first.size() > 2)
+      return false;
+    if (pair.second == BaseType::Unknown || pair.second == BaseType::Anything ||
+        pair.second == BaseType::Pointer || pair.second == readCT)
+      return false;
+  }
+  return true;
+}
+
 static bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                                  llvm::TargetLibraryInfo &TLI,
                                  const llvm::MemoryLocation *maybeReaderLoc,
@@ -7157,27 +7190,58 @@ static bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
       return false;
 
     bool onlyArgOrLocalWrites = isLocalReadOnlyOrThrow(call);
-    if (!onlyArgOrLocalWrites && !call->hasOperandBundles()) {
+    bool writesArgMem = onlyArgOrLocalWrites;
+    bool writesInaccessibleMem = false;
+    if (!onlyArgOrLocalWrites && hasOnlyNonWritingOperandBundles(call)) {
       auto F2 = getFunctionFromCall(call);
       if (!F2 || F2->getCallingConv() == call->getCallingConv()) {
 #if LLVM_VERSION_MAJOR >= 16
         auto allowed = MemoryEffects::readOnly() |
                        MemoryEffects::argMemOnly(ModRefInfo::ModRef) |
                        MemoryEffects::inaccessibleMemOnly(ModRefInfo::ModRef);
-        onlyArgOrLocalWrites =
-            (call->getMemoryEffects() & allowed) == call->getMemoryEffects();
+        MemoryEffects eff = call->getAttributes().getMemoryEffects();
+        if (F2)
+          eff &= F2->getMemoryEffects();
+        onlyArgOrLocalWrites = (eff & allowed) == eff;
+        writesArgMem = isModSet(eff.getModRef(MemoryEffects::Location::ArgMem));
+        writesInaccessibleMem =
+            isModSet(eff.getModRef(MemoryEffects::Location::InaccessibleMem));
 #else
-        onlyArgOrLocalWrites = call->onlyAccessesArgMemory() ||
-                               call->onlyAccessesInaccessibleMemory() ||
-                               call->onlyAccessesInaccessibleMemOrArgMem();
+        auto attrs = call->getAttributes();
+        bool readOnly = attrs.hasFnAttr(Attribute::ReadOnly) ||
+                        attrs.hasFnAttr(Attribute::ReadNone) ||
+                        (F2 && F2->onlyReadsMemory());
+        bool argMemOnly = attrs.hasFnAttr(Attribute::ArgMemOnly) ||
+                          (F2 && F2->onlyAccessesArgMemory());
+        bool inaccMemOnly = attrs.hasFnAttr(Attribute::InaccessibleMemOnly) ||
+                            (F2 && F2->onlyAccessesInaccessibleMemory());
+        bool inaccOrArg =
+            attrs.hasFnAttr(Attribute::InaccessibleMemOrArgMemOnly) ||
+            (F2 && F2->onlyAccessesInaccessibleMemOrArgMem());
+        onlyArgOrLocalWrites =
+            readOnly || argMemOnly || inaccMemOnly || inaccOrArg;
+        writesArgMem = !readOnly && !inaccMemOnly;
+        writesInaccessibleMem = !readOnly && !argMemOnly;
 #endif
       }
     }
     if (onlyArgOrLocalWrites) {
+      if (!writesArgMem &&
+          (!isa_and_nonnull<CallBase>(maybeReader) || !writesInaccessibleMem))
+        return false;
+      ConcreteType readCT(BaseType::Unknown);
+      if (EnzymeArgMemTypeDisambig && TR) {
+        if (auto li = dyn_cast_or_null<LoadInst>(maybeReader))
+          readCT = TR->query(li)[{-1}];
+      }
+      bool hasReadCT =
+          readCT != BaseType::Unknown && readCT != BaseType::Anything;
       bool mayWrite = false;
       for (unsigned i = 0; i < call->arg_size(); ++i) {
         auto arg = call->getArgOperand(i);
         if (!arg->getType()->isPointerTy() || isReadOnly(call, i))
+          continue;
+        if (hasReadCT && pointerTargetDisjointFromType(TR->query(arg), readCT))
           continue;
         auto loc = MemoryLocation::getForArgument(call, i, TLI);
         if (isRefSet(getModRefInfo(AA, maybeReader, maybeReaderLoc, loc.Ptr,

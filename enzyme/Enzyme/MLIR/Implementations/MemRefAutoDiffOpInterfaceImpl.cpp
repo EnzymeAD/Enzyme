@@ -348,7 +348,7 @@ public:
 
     for (auto [i, sz] : llvm::enumerate(MT.getShape())) {
       if (sz == ShapedType::kDynamic) {
-        dynSizes.push_back(memref::DimOp::create(builder, loc, base, i));
+        dynSizes.push_back(memref::DimOp::create(builder, loc, multiel, i + 1));
       }
     }
 
@@ -389,7 +389,10 @@ public:
     }
 
     Value alloc = memref::AllocOp::create(
-        builder, loc, MemRefType::get(shape, MT.getElementType()), dynSizes);
+        builder, loc,
+        MemRefType::get(shape, MT.getElementType(), MemRefLayoutAttrInterface(),
+                        MT.getMemorySpace()),
+        dynSizes);
 
     return alloc;
   }
