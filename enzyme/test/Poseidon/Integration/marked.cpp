@@ -1,4 +1,3 @@
-// REQUIRES: clangenzyme
 // RUN: %clang %O0TBAA %s -S -emit-llvm -o - %newLoadClangEnzyme | FileCheck %s
 
 __attribute__((poseidon_optimize)) double square(double x) { return x * x; }

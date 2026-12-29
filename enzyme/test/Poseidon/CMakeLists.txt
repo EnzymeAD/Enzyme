@@ -1,5 +1,5 @@
 if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
-  list(APPEND ENZYME_TEST_DEPS ClangEnzyme-${LLVM_VERSION_MAJOR})
+  add_subdirectory(Integration)
 endif()
 
 # Run regression and unit tests
@@ -10,6 +10,8 @@ add_lit_testsuite(
   DEPENDS
   ${ENZYME_TEST_DEPS}
   ARGS
-  -v)
+  -v
+  --filter-out
+  Integration/)
 
 set_target_properties(check-poseidon PROPERTIES FOLDER "Tests")

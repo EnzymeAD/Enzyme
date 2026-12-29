@@ -59,3 +59,6 @@ jobs:
 
     - name: check-poseidon
       run: cmake --build build --target check-poseidon
+
+    - name: check-poseidon-integration
+      run: cmake --build build --target check-poseidon-integration
