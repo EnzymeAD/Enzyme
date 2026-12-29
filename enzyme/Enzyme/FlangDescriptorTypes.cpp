@@ -58,8 +58,8 @@ static bool collectFields(Type *Ty, uint64_t Offset, MDNode *Member,
     const StructLayout *Layout = DL.getStructLayout(ST);
     for (unsigned I = 0, E = ST->getNumElements(); I != E; ++I)
       if (!collectFields(ST->getElementType(I),
-                         Offset + Layout->getElementOffset(I).getFixedValue(),
-                         Member, DL, Fields))
+                         Offset + (uint64_t)Layout->getElementOffset(I), Member,
+                         DL, Fields))
         return false;
     return true;
   }
