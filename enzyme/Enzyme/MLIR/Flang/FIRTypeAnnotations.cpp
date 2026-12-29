@@ -45,7 +45,8 @@
 //     `"enzyme_type"` attribute on the argument), which follows from the
 //     declared type alone. Not the type of the data it describes, which may
 //     be part of a larger object of other types.
-//   - Loads and stores of REAL and COMPLEX values: the type of the bytes they
+//   - Loads and stores of REAL and COMPLEX values, and of INTEGER and LOGICAL
+//     ones narrower than a pointer: the type of the bytes they
 //     access (`enzyme.truetype`, translated to `!enzyme_truetype`). This
 //     types the element accesses of memory that has no layout above, e.g.
 //     explicit-shape dummy arrays and members of mixed or large COMMON
@@ -817,7 +818,14 @@ struct FIRTypeAnnotationsPass
     auto accessType = [&](Type ty) -> enzyme::TypeTreeAttr {
       if (auto ct = dyn_cast<mlir::ComplexType>(ty))
         ty = ct.getElementType();
-      if (!isa<FloatType>(ty))
+      // INTEGER and LOGICAL only if narrower than a pointer: a wider INTEGER
+      // may hold an address (TYPE(C_PTR), a Cray pointer).
+      bool isNarrowInteger = false;
+      if (auto it = dyn_cast<IntegerType>(ty))
+        isNarrowInteger = it.getWidth() >= 8 && it.getWidth() < 64;
+      else if (auto lt = dyn_cast<fir::LogicalType>(ty))
+        isNarrowInteger = lt.getFKind() < 8;
+      if (!isa<FloatType>(ty) && !isNarrowInteger)
         return {};
       std::optional<std::pair<MConcreteType, int64_t>> t = scalarType(ty, dl);
       if (!t)

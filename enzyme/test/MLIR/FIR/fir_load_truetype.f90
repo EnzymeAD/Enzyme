@@ -3,8 +3,9 @@
 ! analysis reads off the load. It types element accesses of memory that has no
 ! layout of its own: explicit-shape dummy arrays, and members of a COMMON
 ! block of mixed types. Once SimplifyCFG sinks the two stores of the IF into
-! one, the phi of the stored values is typed through these loads. Loads of
-! other types are left alone. Where LLVM rewrites a load with another type,
+! one, the phi of the stored values is typed through these loads. So does a
+! load of an INTEGER or LOGICAL that is narrower than a pointer; an INTEGER(8)
+! may hold an address and is left alone, as are loads of other types. Where LLVM rewrites a load with another type,
 ! it drops the metadata, as InstCombine does when it splits the COMPLEX load
 ! at -O2 (so the COMPLEX load is checked at -O0).
 !
@@ -18,10 +19,14 @@
 ! CHECK: phi double
 ! CHECK: load float, ptr {{.*}}, align 4, {{.*}}!enzyme_truetype ![[FLT:[0-9]+]]
 ! CHECK-LABEL: define i32 @ival_(
-! CHECK-NOT: enzyme_truetype
+! CHECK: load i32, ptr %{{[0-9]+}}, align 4, {{.*}}!enzyme_truetype ![[INT:[0-9]+]]
 ! CHECK: ret i32
+! CHECK-LABEL: define i64 @lval_(
+! CHECK-NOT: load i64{{.*}}enzyme_truetype
+! CHECK: ret i64
 ! CHECK-DAG: ![[DBL]] = !{!"Float@double", i64 0}
 ! CHECK-DAG: ![[FLT]] = !{!"Float@float", i64 0}
+! CHECK-DAG: ![[INT]] = !{!"Integer", i64 0}
 
 ! O0-LABEL: define void @cplx_(
 ! O0: load { double, double }, ptr %{{[0-9]+}}, align 8, {{.*}}!enzyme_truetype ![[ODBL:[0-9]+]]
@@ -67,3 +72,13 @@ integer function ival(m, n)
   integer, intent(in) :: m(n)
   ival = m(n)
 end function ival
+
+! allow(procedure-not-in-module)
+function lval(m, n)
+  use, intrinsic :: iso_fortran_env, only: int64
+  implicit none
+  integer, intent(in) :: n
+  integer(int64), intent(in) :: m(n)
+  integer(int64) :: lval
+  lval = m(n)
+end function lval
