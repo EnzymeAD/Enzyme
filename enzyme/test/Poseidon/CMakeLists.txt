@@ -1,4 +1,5 @@
 add_subdirectory(Core)
+add_subdirectory(Model)
 add_subdirectory(Sites)
 if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
   list(APPEND ENZYME_TEST_DEPS ClangEnzyme-${LLVM_VERSION_MAJOR})
