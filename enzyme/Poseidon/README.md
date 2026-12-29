@@ -37,6 +37,12 @@ ninja -C build
 ninja -C build check-poseidon
 ```
 
+With an LLVM that has no clang, or with `-DENZYME_CLANG=OFF`, Poseidon runs in
+`opt` and `lld`; the drivers, the `poseidon_optimize` attribute and the CMake
+package need clang. The `clang++` of that LLVM also compiles the profilers and
+the library calls, so a build without the program optimizes from a recorded
+profile and records none.
+
 The build adds Poseidon to Enzyme's plugins, and installs the drivers
 `poseidon-clang` and `poseidon-clang++`, the tools `poseidon-calibrate`,
 `poseidon-kappa` and `poseidon-explain`, the header `poseidon/poseidon.h`, the
