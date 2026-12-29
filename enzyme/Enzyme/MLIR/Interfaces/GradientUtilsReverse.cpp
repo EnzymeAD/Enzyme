@@ -49,10 +49,12 @@ bool MGradientUtilsReverse::shadowClearElidable(
   if (deadShadowArgs.empty() || mode != DerivativeMode::ReverseModeCombined)
     return false;
 
-  // Restrict the proof to one straight-line execution. A second store to
-  // the same cell (including another loop iteration) may need the zero.
+  // An early return can skip the store. A second execution, however, may
+  // need the zero from the first pullback. Exclude nested regions and any
+  // path from a successor back to the store's block.
   Region &body = oldFunc.getFunctionBody();
-  if (!body.hasOneBlock() || store->getBlock() != &body.front())
+  Block *block = store->getBlock();
+  if (block->getParent() != &body || block->isReachable(block))
     return false;
 
   // Trace a single use chain from the original argument to this store.
