@@ -1,5 +1,5 @@
-; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %newLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify)" -enzyme-preopt=false -S | FileCheck %s; fi
-; RUN: if [ %llvmver -ge 15 ]; then sed 's/\[3 x double\] zero/[2 x double] zero/' %s | not %opt %newLoadEnzyme -passes="enzyme" -enzyme-preopt=false -S -o /dev/null 2>&1 | FileCheck %s --check-prefix=SMALL; fi
+; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify)" -enzyme-preopt=false -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 15 ]; then sed 's/\[3 x double\] zero/[2 x double] zero/' %s | not %opt %OPnewLoadEnzyme -passes="enzyme" -enzyme-preopt=false -S -o /dev/null 2>&1 | FileCheck %s --check-prefix=SMALL; fi
 
 ; The lanes of a shadow that the program defines are consecutive copies of the
 ; global.

@@ -1,4 +1,4 @@
-; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %newLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify)" -enzyme-preopt=false -enzyme-globals-default-inactive -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme,function(mem2reg,instsimplify)" -enzyme-preopt=false -enzyme-globals-default-inactive -S | FileCheck %s; fi
 
 ; A variable of the program named <name>_shadow is the shadow of its global
 ; <name>, whose uses are then active.
