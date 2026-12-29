@@ -403,7 +403,8 @@ void enzyme::BackwardActivityAnnotationAnalysis::processCallToSummarizedFunc(
 
 template <typename KeyT, typename ElementT>
 void printMapOfSetsLattice(
-    const DenseMap<KeyT, enzyme::SetLattice<ElementT>> map, raw_ostream &os) {
+    const llvm::MapVector<KeyT, enzyme::SetLattice<ElementT>> &map,
+    raw_ostream &os) {
   if (map.empty()) {
     os << "<empty>\n";
     return;
@@ -546,7 +547,7 @@ void enzyme::DenseActivityAnnotationAnalysis::processCopy(
 // TODO: rename from pointsto
 static void deserializePointsTo(
     ArrayAttr summaryAttr,
-    DenseMap<DistinctAttr, enzyme::ValueOriginSet> &summaryMap) {
+    llvm::MapVector<DistinctAttr, enzyme::ValueOriginSet> &summaryMap) {
   // TODO: investigate better encodings for the value origin summary
   for (auto pair : summaryAttr.getAsRange<ArrayAttr>()) {
     assert(pair.size() == 2 &&
@@ -562,8 +563,7 @@ static void deserializePointsTo(
       }
     } else {
       auto pointsTo = cast<ArrayAttr>(pair[1]).getAsRange<enzyme::OriginAttr>();
-      (void)pointsToSet.insert(
-          DenseSet<enzyme::OriginAttr>(pointsTo.begin(), pointsTo.end()));
+      (void)pointsToSet.insertRange(pointsTo);
     }
 
     summaryMap.insert({pointer, pointsToSet});
@@ -583,7 +583,7 @@ void enzyme::DenseActivityAnnotationAnalysis::visitCallControlFlowTransfer(
             call, symbol.getLeafReference())) {
       if (auto summaryAttr = callee->getAttrOfType<ArrayAttr>(
               EnzymeDialect::getDenseActivityAnnotationAttrName())) {
-        DenseMap<DistinctAttr, ValueOriginSet> summary;
+        llvm::MapVector<DistinctAttr, ValueOriginSet> summary;
         deserializePointsTo(summaryAttr, summary);
         return processCallToSummarizedFunc(call, summary, before, after);
       }
@@ -592,7 +592,8 @@ void enzyme::DenseActivityAnnotationAnalysis::visitCallControlFlowTransfer(
 }
 
 void enzyme::DenseActivityAnnotationAnalysis::processCallToSummarizedFunc(
-    CallOpInterface call, const DenseMap<DistinctAttr, ValueOriginSet> &summary,
+    CallOpInterface call,
+    const llvm::MapVector<DistinctAttr, ValueOriginSet> &summary,
     const ForwardOriginsMap &before, ForwardOriginsMap *after) {
   ChangeResult changed = ChangeResult::NoChange;
   ProgramPoint *point = getProgramPointAfter(call);
@@ -690,7 +691,7 @@ void enzyme::DenseBackwardActivityAnnotationAnalysis::
             call, symbol.getLeafReference())) {
       if (auto summaryAttr = callee->getAttrOfType<ArrayAttr>(
               EnzymeDialect::getDenseActivityAnnotationAttrName())) {
-        DenseMap<DistinctAttr, ValueOriginSet> summary;
+        llvm::MapVector<DistinctAttr, ValueOriginSet> summary;
         deserializePointsTo(summaryAttr, summary);
         return processCallToSummarizedFunc(call, summary, after, before);
       }
@@ -790,7 +791,7 @@ LogicalResult enzyme::DenseBackwardActivityAnnotationAnalysis::visitOperation(
 void enzyme::DenseBackwardActivityAnnotationAnalysis::
     processCallToSummarizedFunc(
         CallOpInterface call,
-        const DenseMap<DistinctAttr, ValueOriginSet> &summary,
+        const llvm::MapVector<DistinctAttr, ValueOriginSet> &summary,
         const BackwardOriginsMap &after, BackwardOriginsMap *before) {
   ChangeResult changed = ChangeResult::NoChange;
   ProgramPoint *pointBefore = getProgramPointBefore(call);

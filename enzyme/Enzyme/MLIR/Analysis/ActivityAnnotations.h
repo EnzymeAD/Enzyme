@@ -33,7 +33,7 @@ public:
 
   ChangeResult join(const AbstractSparseLattice &other) override;
 
-  const DenseSet<OriginAttr> &getOrigins() const {
+  const ValueOriginSet::SetType &getOrigins() const {
     return elements.getElements();
   }
 
@@ -57,7 +57,7 @@ public:
     return elements.join(otherValueOrigins->elements);
   }
 
-  const DenseSet<OriginAttr> &getOrigins() const {
+  const ValueOriginSet::SetType &getOrigins() const {
     return elements.getElements();
   }
 
@@ -192,7 +192,7 @@ public:
 private:
   void processCallToSummarizedFunc(
       CallOpInterface call,
-      const DenseMap<DistinctAttr, ValueOriginSet> &summary,
+      const llvm::MapVector<DistinctAttr, ValueOriginSet> &summary,
       const ForwardOriginsMap &before, ForwardOriginsMap *after);
 
   void processCopy(Operation *op, Value copySource, Value copyDest,
@@ -219,7 +219,7 @@ public:
 private:
   void processCallToSummarizedFunc(
       CallOpInterface call,
-      const DenseMap<DistinctAttr, ValueOriginSet> &summary,
+      const llvm::MapVector<DistinctAttr, ValueOriginSet> &summary,
       const BackwardOriginsMap &after, BackwardOriginsMap *before);
 
   void processCopy(Operation *op, Value copySource, Value copyDest,
