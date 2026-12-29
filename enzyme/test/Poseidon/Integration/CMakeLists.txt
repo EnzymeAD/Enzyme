@@ -5,7 +5,6 @@ add_lit_testsuite(
   ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS
   ${ENZYME_TEST_DEPS}
-  ClangEnzyme-${LLVM_VERSION_MAJOR}
   ARGS
   -v)
 
