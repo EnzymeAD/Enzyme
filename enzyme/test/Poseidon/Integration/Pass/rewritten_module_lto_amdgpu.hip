@@ -35,7 +35,7 @@
 // Under full and thin offload LTO every function no rewrite reaches is in the
 // code object as compiled without a profile, in order; under a tolerance no
 // rewrite meets, the whole object is. Without the unprofiled site both halves
-// print nothing. Profile of `site`: Integration/rewritten_module_as_written.cu.
+// print nothing. Profile of `site`: Integration/Pass/rewritten_module_as_written.cu.
 
 #include <hip/hip_runtime.h>
 

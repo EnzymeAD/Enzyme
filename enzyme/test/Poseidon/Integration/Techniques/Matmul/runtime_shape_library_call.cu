@@ -23,7 +23,7 @@
 // RUN: %if amdgpu-registered-target && rocm %{ sed "s/^CanonicalHash = .*/CanonicalHash = a50e224382c8e679/" %{prof} > %t/hipguard/%{hipkernel} %}
 // RUN: %if amdgpu-registered-target && rocm %{ not %clang -x hip --offload-arch=gfx942 --rocm-path=%rocm_path --cuda-device-only --no-gpu-bundle-output -cuid=0 -O2 -c %loadClangEnzyme -Xclang -mllvm -Xclang -poseidon-profile-use=%t/hipguard -Xclang -mllvm -Xclang -poseidon-cache=%t/cguard -Xclang -mllvm -Xclang -poseidon-compilation-id=gfx942 -Xclang -mllvm -Xclang -poseidon-print -Xclang -mllvm -Xclang -poseidon-enable-algebraic=0 -DGUARD %s -o %t/kguard.co 2>&1 | FileCheck --check-prefix=HIP-GUARD --implicit-check-not='recognized GEMM' %s %}
 
-// The reduce of Integration/annotated_lambda_host_gemm.hip, a product of
+// The reduce of Integration/Techniques/Matmul/annotated_lambda_host_gemm.hip, a product of
 // run-time extents, compiled as CUDA and as HIP with the CUDA build's profile
 // (Inputs/host_gemm_hip): its pricing (COLS), its AMDGPU recognition (HIP), and
 // the stores and 16-bit dimensions a library call refuses.

@@ -10,7 +10,7 @@ tests check, and those of the tests that need a device, which do not run,
 follow the fixture that carried them. Only the hash is rewritten: a form change
 that renumbers slots leaves a failing test, whose fixture has to be recorded
 again from its program.
-No fixture carries the hash that Integration/deferred_jvp_call_site.cu checks:
+No fixture carries the hash that Integration/Sites/deferred_jvp_call_site.cu checks:
 update it by hand.
 
   update_profile_hashes.py --build <build dir> [test path ...]

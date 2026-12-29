@@ -11,7 +11,7 @@
 #include <cstdlib>
 #include <cuda_runtime.h>
 
-#include "../Inputs/device_tensor.h"
+#include "../../Inputs/device_tensor.h"
 
 #define CK(x)                                                                  \
   do {                                                                         \

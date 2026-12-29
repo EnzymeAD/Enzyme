@@ -5,7 +5,7 @@
 // RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -ffp-contract=on -S -emit-llvm %loadClangEnzyme %s -o %t/plain.ll
 // Every site left alone (no profile): the module is the one as written, up to
 // the order of its declarations.
-// RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -S -emit-llvm %loadClangEnzyme -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-early-prune %s -o %t/none.ll
+// RUN: %poseidon_clangxx -x cuda --cuda-gpu-arch=%gpu_arch --cuda-device-only -O2 -S -emit-llvm %loadClangEnzyme -poseidon-profile-use=%S/../../Inputs/unrelated_site_profile -poseidon-early-prune %s -o %t/none.ll
 // RUN: %{rest} %t/plain.ll > %t/plain.rest
 // RUN: %{rest} %t/none.ll > %t/none.rest
 // RUN: diff %t/plain.rest %t/none.rest
