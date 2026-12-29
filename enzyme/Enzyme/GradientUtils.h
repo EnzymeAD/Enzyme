@@ -118,19 +118,35 @@ struct InvertedPointerConfig : llvm::ValueMapConfig<const llvm::Value *> {
   static void onDelete(ExtraData gutils, const llvm::Value *old);
 };
 
-class InvertedPointerVH final : public llvm::CallbackVH {
+class InvertedPointerVH final : private llvm::CallbackVH {
+  // Up to LLVM 20, linking a module (IRMover::move) calls
+  // LLVMContextImpl::dropTriviallyDeadConstantArrays, which destroys every
+  // ConstantArray without uses, also one that a value handle refers to. A
+  // ConstantArray is therefore not tracked by this handle, but held as its
+  // type and elements, and rebuilt on demand.
+  llvm::ArrayType *arrayTy = nullptr;
+  std::vector<InvertedPointerVH> arrayElems;
+
+  void setVal(llvm::Value *V);
+  llvm::Value *getValPtr() const;
+
 public:
   GradientUtils *gutils;
   InvertedPointerVH(GradientUtils *gutils) : gutils(gutils) {}
   InvertedPointerVH(GradientUtils *gutils, llvm::Value *V)
       : InvertedPointerVH(gutils) {
-    setValPtr(V);
+    setVal(V);
   }
   void deleted() override final;
 
   void allUsesReplacedWith(llvm::Value *new_value) override final {
-    setValPtr(new_value);
+    setVal(new_value);
   }
+
+  operator llvm::Value *() const { return getValPtr(); }
+  llvm::Value *operator->() const { return getValPtr(); }
+  llvm::Value &operator*() const { return *getValPtr(); }
+
   virtual ~InvertedPointerVH() {}
 };
 

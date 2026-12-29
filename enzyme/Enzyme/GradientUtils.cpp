@@ -9873,6 +9873,28 @@ void GradientUtils::forceAugmentedReturns() {
   }
 }
 
+void InvertedPointerVH::setVal(llvm::Value *V) {
+  arrayTy = nullptr;
+  arrayElems.clear();
+  if (auto *CA = llvm::dyn_cast_or_null<llvm::ConstantArray>(V)) {
+    arrayTy = CA->getType();
+    arrayElems.reserve(CA->getNumOperands());
+    for (llvm::Use &Op : CA->operands())
+      arrayElems.emplace_back(gutils, Op.get());
+    V = nullptr;
+  }
+  llvm::CallbackVH::setValPtr(V);
+}
+
+llvm::Value *InvertedPointerVH::getValPtr() const {
+  if (!arrayTy)
+    return llvm::CallbackVH::getValPtr();
+  llvm::SmallVector<llvm::Constant *, 4> elems;
+  for (const InvertedPointerVH &elem : arrayElems)
+    elems.push_back(llvm::cast<llvm::Constant>(elem.getValPtr()));
+  return llvm::ConstantArray::get(arrayTy, elems);
+}
+
 void InvertedPointerVH::deleted() {
   llvm::errs() << *gutils->oldFunc << "\n";
   llvm::errs() << *gutils->newFunc << "\n";
