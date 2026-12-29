@@ -1342,7 +1342,13 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
       getConstantAnalysis(cast<Constant>(Val), *this, analysis);
   }
 
-  TypeTree prev = analysis[Val];
+  // The stored tree before the merge, for printing only. Copying it costs an
+  // allocation per entry on every update, so it is kept only under
+  // EnzymePrintType; the illegal-merge message below prints the tree after the
+  // (partial, in place) merge otherwise.
+  TypeTree prev;
+  if (EnzymePrintType)
+    prev = analysis[Val];
 
   auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
   auto RegSize = (DL.getTypeSizeInBits(Val->getType()) + 7) / 8;
@@ -1392,8 +1398,12 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
       llvm::errs() << *fntypeinfo.Function << "\n";
       dump(ss);
     }
-    ss << "Illegal updateAnalysis prev:" << prev.str() << " new: " << Data.str()
-       << "\n";
+    if (EnzymePrintType)
+      ss << "Illegal updateAnalysis prev:" << prev.str();
+    else
+      ss << "Illegal updateAnalysis after partial merge:"
+         << analysis[Val].str();
+    ss << " new: " << Data.str() << '\n';
     ss << "val: " << *Val;
     if (Origin)
       ss << " origin=" << *Origin;
