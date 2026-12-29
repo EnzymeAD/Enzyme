@@ -67,6 +67,13 @@ public:
   /// an error saying why when the box cannot be sampled. Drawn on the first
   /// call; the points live as long as the samples.
   llvm::Expected<llvm::ArrayRef<Point>> points();
+  /// For each value the inputs are computed from, a point of the box with it at
+  /// each end of its profiled range, unless a few draws of the others find
+  /// none. The profiling run reached both ends, and a uniform draw of a wide
+  /// range comes near neither. points() has succeeded.
+  llvm::ArrayRef<Point> ends();
+  /// `node` at every one of ends(), computed and kept as reference() is.
+  const Reference &endReference(const FPNode *node);
   /// `node` at every one of points(), which has succeeded. A reference that
   /// does not settle within 1024 bits counts as NaN, and is reported once, with
   /// a count, as a warning at the subgraph's first output. Computed on the
@@ -107,9 +114,10 @@ private:
   const llvm::DenseMap<llvm::Value *, FPNode *> &valueToNodeMap;
   bool sampled = false;
   llvm::SmallVector<Point, 4> base;
+  std::optional<llvm::SmallVector<Point, 0>> rangeEnds;
   /// Why points() has none.
   std::optional<std::string> unsampled;
-  std::unordered_map<const FPNode *, Reference> references;
+  std::unordered_map<const FPNode *, Reference> references, endReferences;
   /// rounds[r - 1] holds round r; a deque, as a round's points are read while
   /// later rounds are drawn.
   std::deque<llvm::SmallVector<Point, 4>> rounds;

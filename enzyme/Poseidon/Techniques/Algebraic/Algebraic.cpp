@@ -883,6 +883,8 @@ struct ElementPricing {
   // mean error there, in `moment`, its subgraph's.
   const FPNode *orig = nullptr;
   const SubgraphSamples::Reference *ref = nullptr;
+  // The original at the ends of the profiled ranges.
+  const SubgraphSamples::Reference *endRef = nullptr;
   double origCost = 0.0;
   ErrorMoment moment = ErrorMoment::First;
   const std::string *exprForLog = nullptr;
@@ -914,7 +916,8 @@ struct ElementPricing {
 
 // The element on the samples every candidate is priced on.
 static void priceOnPoints(const Options &O, ElementPricing &E,
-                          ArrayRef<SubgraphSamples::Point> points) {
+                          ArrayRef<SubgraphSamples::Point> points,
+                          ArrayRef<SubgraphSamples::Point> ends) {
   const size_t n = points.size();
   SmallVector<double, 0> values(n);
   SmallVector<SmallVector<RegimeArm, 4>, 0> arms(E.ifNodes.empty() ? 0 : n);
@@ -961,6 +964,16 @@ static void priceOnPoints(const Options &O, ElementPricing &E,
           st.origSum += origError;
           ++st.count;
         }
+    }
+  }
+  for (size_t i = 0; i < ends.size() && !E.discard; ++i) {
+    FPEvaluator ev;
+    ev.evaluateNode(E.node, ends[i]);
+    if (std::isfinite(E.endRef->gold[i]) &&
+        !std::isfinite(ev.getResult(E.node))) {
+      E.discard = true;
+      E.why = "it returns a non-finite value at an end of a profiled range "
+              "where the exact result is finite";
     }
   }
   if (!E.discard) {
@@ -1308,6 +1321,7 @@ RewriteAccuracy::prepare(const AlgebraicCandidate &candidate) const {
     E.node = element;
     E.orig = rootSamples[k].node;
     E.ref = rootSamples[k].ref;
+    E.endRef = &samples.endReference(rootSamples[k].node);
     E.origCost = rootSamples[k].error;
     E.moment = RU.subgraph->moment();
     E.exprForLog = &candidate.expr;
@@ -1383,8 +1397,9 @@ void RewriteAccuracy::price() {
   for (CandidatePricing &P : pricings)
     for (ElementPricing &E : P.elements)
       allElements.push_back(&E);
+  ArrayRef<SubgraphSamples::Point> ends = samples.ends();
   forEachIndex(O.Model.Threads, allElements.size(), [&](size_t i) {
-    priceOnPoints(O, *allElements[i], sampledPoints);
+    priceOnPoints(O, *allElements[i], sampledPoints, ends);
   });
   searchArms(O, samples, allElements);
   for (ElementPricing *E : allElements) {

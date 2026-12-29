@@ -562,10 +562,17 @@ static Error priceAccuracy(const Options &O, PrecisionUnit &PU, FPGraph &G) {
       PU.perOutputInitialAccCost[node] = part;
   }
 
+  ArrayRef<SubgraphSamples::Point> ends = samples.ends();
+  SmallVector<const SubgraphSamples::Reference *, 4> endRefs;
+  for (const FPNode *node : nodes)
+    endRefs.push_back(&samples.endReference(node));
   SmallVector<CandidateErrors, 0> scored(PU.candidates.size());
   forEachIndex(O.Model.Threads, PU.candidates.size(), [&](size_t c) {
     scored[c] =
         scoreCandidate(PU.candidates[c], outputs, refs, sampledPoints, moment);
+    scored[c].nonFinite |=
+        scoreCandidate(PU.candidates[c], outputs, endRefs, ends, moment)
+            .nonFinite;
   });
 
   SmallVector<PrecisionCandidate, 4> kept;
@@ -1915,14 +1922,17 @@ Expected<std::string> PrecisionUnit::priceAlone(PrecisionCandidate &cand) {
   if (!points)
     return "its subgraph cannot be priced: " + toString(points.takeError());
   SmallVector<FPNode *, 4> outputs;
-  SmallVector<const SubgraphSamples::Reference *, 4> refs;
+  SmallVector<const SubgraphSamples::Reference *, 4> refs, endRefs;
   for (Instruction *output : subgraph->outputs) {
     outputs.push_back(G.valueToNodeMap.lookup(output));
     refs.push_back(&samples.reference(outputs.back()));
+    endRefs.push_back(&samples.endReference(outputs.back()));
   }
-  why = takeErrors(
-      O, *this, G, outputs,
-      scoreCandidate(cand, outputs, refs, *points, subgraph->moment()), cand);
+  const ErrorMoment moment = subgraph->moment();
+  CandidateErrors errors = scoreCandidate(cand, outputs, refs, *points, moment);
+  errors.nonFinite |=
+      scoreCandidate(cand, outputs, endRefs, samples.ends(), moment).nonFinite;
+  why = takeErrors(O, *this, G, outputs, errors, cand);
   cand.accuracyCost *= site().scaleFactor;
   for (auto &[node, part] : cand.perOutputAccCost)
     part *= site().scaleFactor;

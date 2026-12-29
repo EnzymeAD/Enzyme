@@ -44,6 +44,8 @@ static constexpr double kSmallestSeparation = 1e-18;
 static constexpr double kCancellationFraction = 0.5;
 static constexpr size_t kJointDrawFactor = 64;
 static constexpr size_t kMinJointSamples = 32;
+// Draws of the other values for a point with one value at an end of its range.
+static constexpr size_t kEndDraws = 64;
 // Draws and exact references are evaluated concurrently in tasks of this many.
 static constexpr size_t kDrawsPerTask = 64;
 static constexpr size_t kReferencesPerTask = 8;
@@ -160,6 +162,9 @@ public:
   // Points with independent leaves until `target` are kept.
   void drawIndependent(size_t target,
                        SmallVectorImpl<SubgraphSamples::Point> &out);
+
+  // A point with each leaf at each end of its range, where a draw finds one.
+  void drawEnds(SmallVectorImpl<SubgraphSamples::Point> &out);
 
   const Box &leafRanges() const { return leafBox; }
   size_t numLeaves() const { return leafBox.size(); }
@@ -362,6 +367,24 @@ void JointSampler::drawIndependent(
   }
 }
 
+void JointSampler::drawEnds(SmallVectorImpl<SubgraphSamples::Point> &out) {
+  SmallVector<double, 8> results;
+  for (const auto &[atEnd, ends] : leafBox)
+    for (double end : ends)
+      for (size_t draw = 0; draw < kEndDraws; ++draw) {
+        SubgraphSamples::Point leafPoint, point;
+        for (const auto &[leaf, range] : leafBox)
+          leafPoint.insert(
+              {leaf, leaf == atEnd ? end
+                                   : asValueOf(*leaf, uniformReal(gen, range[0],
+                                                                  range[1]))});
+        if (evaluate(leafPoint, point, results)) {
+          out.push_back(std::move(point));
+          break;
+        }
+      }
+}
+
 // -poseidon-num-samples points in the profiled box of `inputs`, the share
 // kCancellationFraction of them near the coincidences `plan` names when it is
 // active; an error saying why when the box holds too few.
@@ -492,6 +515,24 @@ SubgraphSamples::reference(const FPNode *node) {
   ArrayRef<Point> at = cantFail(points());
   fillReferences(node, at, to_vector<0>(seq<size_t>(0, at.size())), R);
   return R;
+}
+
+ArrayRef<SubgraphSamples::Point> SubgraphSamples::ends() {
+  if (!rangeEnds) {
+    JointSampler sampler(O, valueToNodeMap, /*seedOffset=*/0);
+    cantFail(sampler.collectBoxes(subgraph.inputs.getArrayRef()));
+    sampler.drawEnds(rangeEnds.emplace());
+  }
+  return *rangeEnds;
+}
+
+const SubgraphSamples::Reference &
+SubgraphSamples::endReference(const FPNode *node) {
+  auto [it, fresh] = endReferences.try_emplace(node);
+  if (fresh)
+    fillReferences(node, ends(), to_vector<0>(seq<size_t>(0, ends().size())),
+                   it->second);
+  return it->second;
 }
 
 ArrayRef<SubgraphSamples::Point> SubgraphSamples::round(unsigned round) {
