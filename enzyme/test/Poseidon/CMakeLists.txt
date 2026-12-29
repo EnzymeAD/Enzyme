@@ -8,29 +8,33 @@ set(_generator ${CMAKE_CURRENT_SOURCE_DIR}/Inputs/make_cost_models.py)
 set(_platform ${POSEIDON_SOURCE_DIR}/tools/calibrate/herbie_platform.py)
 # The CPU a host compile names when it names none, as clang passes it to cc1:
 # the tests that compile for the host price from a model filed under it.
-execute_process(
-  COMMAND
-    ${LLVM_TOOLS_BINARY_DIR}/clang
-    "-###"
-    -c
-    -x
-    c
-    /dev/null
-    -o
-    /dev/null
-  ERROR_VARIABLE _host_jobs OUTPUT_QUIET)
-if(NOT _host_jobs MATCHES "\"-target-cpu\" \"([^\"]+)\"")
-  message(
-    FATAL_ERROR
-      "Poseidon tests: ${LLVM_TOOLS_BINARY_DIR}/clang names no -target-cpu "
-      "for a host compile, so no host cost model can be filed under it")
+set(_host_model "")
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  execute_process(
+    COMMAND
+      ${LLVM_TOOLS_BINARY_DIR}/clang
+      "-###"
+      -c
+      -x
+      c
+      /dev/null
+      -o
+      /dev/null
+    ERROR_VARIABLE _host_jobs OUTPUT_QUIET)
+  if(NOT _host_jobs MATCHES "\"-target-cpu\" \"([^\"]+)\"")
+    message(
+      FATAL_ERROR
+        "Poseidon tests: ${LLVM_TOOLS_BINARY_DIR}/clang names no -target-cpu "
+        "for a host compile, so no host cost model can be filed under it")
+  endif()
+  set(POSEIDON_TEST_HOST_CPU ${CMAKE_MATCH_1})
+  set(_host_model cpu_host)
 endif()
-set(POSEIDON_TEST_HOST_CPU ${CMAKE_MATCH_1})
 set(_outputs "")
 foreach(
   _model
   cpu_native
-  cpu_host
+  ${_host_model}
   cpu_foreign
   cpu_noarch
   cpu_missing
@@ -128,16 +132,10 @@ set(POSEIDON_TEST_PROGRAMS
     poseidon-test-expansion-match poseidon-test-model)
 add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
 
-# LLDEnzyme for Package/find.cpp, which installs all of Enzyme's plugins.
+# LLDEnzyme for the tests that run a whole pipeline in opt.
 set(POSEIDON_TEST_DEPS
-    poseidon-clang
-    poseidon-calibrate
-    poseidon-kappa
-    poseidon-test-cost-models
-    poseidon-test-programs
-    ClangEnzyme-${LLVM_VERSION_MAJOR}
-    LLDEnzyme-${LLVM_VERSION_MAJOR}
-    ${ENZYME_TEST_DEPS})
+    poseidon-calibrate poseidon-kappa poseidon-test-cost-models
+    poseidon-test-programs LLDEnzyme-${LLVM_VERSION_MAJOR} ${ENZYME_TEST_DEPS})
 if(TARGET poseidon_gemm_cuda)
   list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda)
 endif()
@@ -147,13 +145,16 @@ endif()
 if(TARGET herbie)
   list(APPEND POSEIDON_TEST_DEPS herbie)
 endif()
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  list(APPEND POSEIDON_TEST_DEPS poseidon-clang
+       ClangEnzyme-${LLVM_VERSION_MAJOR})
+  add_subdirectory(Integration)
+endif()
 
 # What the tests read besides the compiler, for a tool that runs part of the
 # suite (utils/update_profile_hashes.py).
 add_custom_target(poseidon-test-deps DEPENDS ${POSEIDON_TEST_DEPS})
 
-# check-poseidon needs no device; the tests under Integration/ compile and
-# launch CUDA kernels and have their own target.
 add_lit_testsuite(
   check-poseidon
   "Running Poseidon regression tests"
@@ -161,9 +162,5 @@ add_lit_testsuite(
   DEPENDS
   ${POSEIDON_TEST_DEPS}
   ARGS
-  -v
-  --filter-out
-  "Integration/")
+  -v)
 set_target_properties(check-poseidon PROPERTIES FOLDER "Tests")
-
-add_subdirectory(Integration)

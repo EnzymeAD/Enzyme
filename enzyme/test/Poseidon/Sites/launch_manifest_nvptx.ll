@@ -1,4 +1,4 @@
-; REQUIRES: x86_64-linux
+; REQUIRES: host-runtime, x86_64-linux
 ; DEFINE: %{dev} = %S/../Inputs/stale_cache/matmul_device.ll
 ; DEFINE: %{pass} = %newLoadEnzyme -passes="poseidon,poseidon-finalize"
 ; DEFINE: %{flags} = -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune \
@@ -19,19 +19,30 @@
 ; RUN: cat %t/write/c/launches_*.json | FileCheck --check-prefix=WRITE-FULL %s
 ; RUN: %opt %{dev} %{pass} -poseidon-enable-matmul=false %{flags} -poseidon-cache=%t/write/c -poseidon-compilation-id=u -poseidon-print 2>&1 | FileCheck --check-prefix=WRITE-NONE %s
 ; RUN: cat %t/write/c/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
-; RUN: %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/write/c -mllvm -poseidon-compilation-id=u -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/write/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/write/c -poseidon-compilation-id=u -S -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 ; RUN: grep -v __poseidon_fp_optimize %{dev} > %t/write/siteless.ll
 ; RUN: %opt %t/write/siteless.ll %{pass} -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-cache=%t/write/fresh -S -o /dev/null
 ; RUN: cat %t/write/fresh/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
 ; RUN: %opt %t/write/siteless.ll %{pass} -poseidon-profile-generate -poseidon-cache=%t/write/freshgen -S -o /dev/null
 ; RUN: cat %t/write/freshgen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s
-; RUN: %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/write/none -mllvm -poseidon-compilation-id=u -S -emit-llvm -o %t/write/use.ll 2> %t/write/use.err
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/write/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/write/none -poseidon-compilation-id=u -S -o %t/write/use.ll 2> %t/write/use.err
 ; RUN: count 0 < %t/write/use.err
 ; RUN: FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/use.ll
-; RUN: %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/write/none -mllvm -poseidon-print -mllvm -poseidon-compilation-id=u -S -emit-llvm -o %t/write/gen.ll 2> %t/write/gen.err
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/write/host.ll -poseidon-profile-generate -poseidon-cache=%t/write/none -poseidon-print -poseidon-compilation-id=u -S -o %t/write/gen.ll 2> %t/write/gen.err
 ; RUN: count 0 < %t/write/gen.err
 ; RUN: FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/gen.ll
 ; RUN: not ls %t/write/none
+
+; One launch stub serves the kernel on every processor the unit is compiled for,
+; so its device halves have to hand over the same launches. They hand them over
+; in a directory both halves know.
+; RUN: %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/write/two -poseidon-compilation-id=u
+; RUN: sed 's/"sm_120"/"sm_90"/' %t/write/siteless.ll | %opt %{pass} -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-cache=%t/write/two -poseidon-compilation-id=u -disable-output
+; RUN: not %opt %loadPipeline -passes="default<O0>" %t/write/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-cache=%t/write/two -poseidon-compilation-id=u -disable-output 2>&1 | FileCheck --check-prefix=DIFFER %s
+; RUN: not %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache= 2>&1 | FileCheck --check-prefix=NOWHERE %s
+
+; DIFFER: error: Poseidon: the device code of this unit takes other launches on sm_{{90|120}} than on sm_{{90|120}} ({{.*}}/two/launches_tcec_matmul.cu_{{[0-9A-F]+}}.json and {{.*}}/two/launches_tcec_matmul.cu_{{[0-9A-F]+}}.json), and one host half launches both; compile for one GPU architecture, and remove the manifest of another an earlier compile left{{$}}
+; NOWHERE: error: Poseidon: this device compile hands the launches of its sites to its host half, and -poseidon-cache= names no directory to keep them in; pass -poseidon-launch-dir=<dir> to both halves{{$}}
 
 ; WRITE-FILES: {{^}}launches_tcec_matmul.cu_{{[0-9A-F]+}}.json{{$}}
 
@@ -70,7 +81,7 @@
 ; RUN: %if cuda-toolkit %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-GEN %s %}
 ; RUN: %if cuda-toolkit %{ %opt %t/write/plain.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o /dev/null %}
 ; RUN: %if cuda-toolkit %{ cat %t/write/gen/launches_*.json | FileCheck --check-prefix=WRITE-EMPTY %s %}
-; RUN: %if cuda-toolkit %{ %clang -O0 -Wno-override-module -x ir --target=x86_64-unknown-linux-gnu %t/write/host.ll %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/write/gen -S -emit-llvm -o %t/write/gen-after.ll %}
+; RUN: %if cuda-toolkit %{ %opt %loadPipeline -passes="default<O0>" %t/write/host.ll -poseidon-profile-generate -poseidon-cache=%t/write/gen -S -o %t/write/gen-after.ll %}
 ; RUN: %if cuda-toolkit %{ FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s < %t/write/gen-after.ll %}
 
 ; WRITE-GEN:      "library calls": [],
@@ -87,23 +98,23 @@
 ; RUN: sed '/^target triple/a @__hip_cuid_0123abcd = global i8 0' %t/unit/host.ll > %t/unit/host_cuid.ll
 ; RUN: sed '/^target triple/a @__hip_cuid_89abcdef = global i8 0' %t/unit/host.ll > %t/unit/host_other_cuid.ll
 ; RUN: %opt %{dev} %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unit/options -poseidon-print 2>&1 | FileCheck --check-prefix=UNIT-WROTE %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-enable-algebraic=false -mllvm -poseidon-enable-precision=false -mllvm -poseidon-enable-matmul -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-tau=1e-12 -mllvm -poseidon-cache=%t/unit/options -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %t/unit/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-enable-algebraic=false -mllvm -poseidon-enable-precision=false -mllvm -poseidon-enable-matmul -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -mllvm -poseidon-tau=1e-7 -mllvm -poseidon-cache=%t/unit/options -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-tau=1e-12 -poseidon-cache=%t/unit/options -S -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-enable-algebraic=false -poseidon-enable-precision=false -poseidon-enable-matmul -poseidon-cost-model=%cost_models/cm_sm_120_synthetic_library.csv -poseidon-tau=1e-7 -poseidon-cache=%t/unit/options -S -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 ; RUN: %opt %t/unit/dev_cuid.ll %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unit/cuid -poseidon-print 2>&1 | FileCheck --check-prefix=UNIT-WROTE %s
 ; RUN: cat %t/unit/cuid/launches_*.json | FileCheck --check-prefix=UNIT-CUID %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/host_cuid.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/cuid -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %t/unit/host_other_cuid.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/cuid -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host_cuid.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/cuid -S -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host_other_cuid.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/cuid -S -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 ; RUN: %opt %t/unit/dev_cuid.ll %{pass} -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unit/named -poseidon-compilation-id=u -poseidon-print 2>&1 | FileCheck --check-prefix=UNIT-WROTE %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/host_other_cuid.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/named -mllvm -poseidon-compilation-id=u -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %t/unit/host_cuid.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/named -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host_other_cuid.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/named -poseidon-compilation-id=u -S -poseidon-print -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host_cuid.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/named -S -o - 2>&1 | FileCheck --check-prefix=LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 
 ; A descriptor applies to the host compile of its source and unit only, not
 ; to another source whose kernel has the same mangled name or to another unit.
 ; RUN: sed 's/ozaki_stub\.cu/other_matmul.cu/g' %S/../Inputs/library_call/ozaki_stub_host.ll > %t/unit/other.ll
 ; RUN: %opt %{dev} %newLoadEnzyme -passes="poseidon,poseidon-finalize,function(mem2reg,instsimplify,simplifycfg)" -poseidon-enable-matmul %{flags} -poseidon-cache=%t/unit/same -poseidon-compilation-id=u
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/same -mllvm -poseidon-compilation-id=u -mllvm -poseidon-print -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/other.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/same -mllvm -poseidon-compilation-id=u -S -emit-llvm -o - 2>&1 | FileCheck --check-prefixes=OTHER,LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/unit/host.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/matmul_site_profile -mllvm -poseidon-early-prune -mllvm -poseidon-cache=%t/unit/same -mllvm -poseidon-compilation-id=v -S -emit-llvm -o - 2>&1 | FileCheck --check-prefixes=OTHERUNIT,LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/same -poseidon-compilation-id=u -poseidon-print -S -o - 2>&1 | FileCheck --check-prefix=UNIT-LIBRARY-CALL %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/other.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/same -poseidon-compilation-id=u -S -o - 2>&1 | FileCheck --check-prefixes=OTHER,LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/unit/host.ll -poseidon-profile-use=%S/../Inputs/matmul_site_profile -poseidon-early-prune -poseidon-cache=%t/unit/same -poseidon-compilation-id=v -S -o - 2>&1 | FileCheck --check-prefixes=OTHERUNIT,LAUNCH --implicit-check-not=__poseidon_ozakiii_dgemm --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 
 ; UNIT-WROTE: [poseidon] wrote descriptor for _Z13matmul_kernelPKdS0_PdS1_: C=arg2 A=arg0 B=arg1 16x16x16 nm=12 (standalone)
 

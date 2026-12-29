@@ -11,12 +11,21 @@ endif()
 if(NOT ENZYME_ENABLE_PLUGINS)
   message(FATAL_ERROR "ENZYME_POSEIDON needs ENZYME_ENABLE_PLUGINS")
 endif()
-# The driver runs the clang of LLVM_DIR and parses command lines with its
-# driver library, and the device profilers and HIP runtimes are compiled by it.
-if(NOT Clang_FOUND OR NOT EXISTS ${LLVM_TOOLS_BINARY_DIR}/clang++)
+# The clang++ of LLVM_DIR, which ENZYME_CLANG=OFF does not hide, compiles the
+# runtimes the plugins carry as bitcode, and every HIP source.
+set(POSEIDON_HAS_CLANGXX OFF CACHE INTERNAL "Whether LLVM_DIR has a clang++")
+if(EXISTS ${LLVM_TOOLS_BINARY_DIR}/clang++)
+  set(POSEIDON_HAS_CLANGXX ON CACHE INTERNAL "Whether LLVM_DIR has a clang++")
+elseif(Clang_FOUND OR POSEIDON_ROCM_PATH)
   message(
     FATAL_ERROR
-      "ENZYME_POSEIDON needs the clang of LLVM_DIR (${LLVM_TOOLS_BINARY_DIR}/clang++ and its CMake package); build LLVM with clang")
+      "ENZYME_CLANG and POSEIDON_ROCM_PATH need the clang of LLVM_DIR "
+      "(${LLVM_TOOLS_BINARY_DIR}/clang++); build LLVM with clang")
+else()
+  message(
+    STATUS
+      "Poseidon: no profilers and no library calls, which "
+      "${LLVM_TOOLS_BINARY_DIR}/clang++ would compile")
 endif()
 
 # Where the sources and the build are, for the subdirectories and the tests.
@@ -230,11 +239,6 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${ENZYME_BINARY_DIR}/Enzyme)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/bin)
 set(LLVM_RUNTIME_OUTPUT_INTDIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
 
-# The tools link LLVM and clang's driver library as LLVM's own tools do
-# (add_llvm_executable, clang_target_link_libraries): the shared libraries
-# where LLVM and clang were built to link them.
-include(${CLANG_CMAKE_DIR}/AddClang.cmake)
-
 # --- The passes
 
 file(
@@ -252,6 +256,9 @@ file(
   Support/*.cpp
   Targets/*.cpp
   Techniques/*.cpp)
+if(NOT Clang_FOUND)
+  list(REMOVE_ITEM POSEIDON_SRC Pass/Clang.cpp)
+endif()
 add_library(PoseidonObjects OBJECT ${POSEIDON_SRC})
 set_target_properties(PoseidonObjects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 llvm_update_compile_flags(PoseidonObjects)
@@ -359,8 +366,11 @@ set_source_files_properties(
 
 # find_package(Poseidon CONFIG) from this build tree (Poseidon_DIR is this
 # directory) and from an installation. The configuration lays out each tree's
-# files and the plugin of the same build, and defines the interface targets
-# (cmake/PoseidonConfig.cmake.in).
+# files and the clang plugin of the same build, and defines the interface
+# targets (cmake/PoseidonConfig.cmake.in).
+if(NOT Clang_FOUND)
+  return()
+endif()
 set(POSEIDON_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/Poseidon)
 
 include(CMakePackageConfigHelpers)

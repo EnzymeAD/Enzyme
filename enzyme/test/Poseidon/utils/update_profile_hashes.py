@@ -6,15 +6,16 @@ Gives every fixture, and every hash a test writes into a copy of one, a hash
 of its own, runs the suite of a build, and replaces each by the one the
 "recorded against a different canonical form" failures report for it, until a
 run reports no new one; then lists the tests that still fail. The hashes the
-tests check, and those of the integration tests, follow the fixture that
-carried them. Only the hash is rewritten: a form change that renumbers slots
-leaves a failing test, whose fixture has to be recorded again from its program.
+tests check, and those of the tests that need a device, which do not run,
+follow the fixture that carried them. Only the hash is rewritten: a form change
+that renumbers slots leaves a failing test, whose fixture has to be recorded
+again from its program.
 No fixture carries the hash that Integration/deferred_jvp_call_site.cu checks:
 update it by hand.
 
   update_profile_hashes.py --build <build dir> [test path ...]
 
-Test paths are relative to test/Poseidon (default: all but Integration).
+The build needs clang. Test paths are relative to test/Poseidon (default: all).
 """
 import argparse
 import os
@@ -52,8 +53,7 @@ def separate(test_root):
     for path in sorted(files(test_root, lambda n: n.endswith(
             TEST_SUFFIXES + (".fpprofile",)))):
         text = open(path).read()
-        if ("Integration" in os.path.relpath(path, test_root) or
-                "different canonical form" in text):
+        if "different canonical form" in text:
             continue
         new = RECORDED.sub(own, text)
         if new != text:
@@ -62,12 +62,13 @@ def separate(test_root):
 
 
 def run_lit(lit, build_root, tests):
-    cmd = [sys.executable, lit, "-v", "--filter-out", "Integration/"]
+    # lit cuts what a command prints at 10 KB by default.
+    cmd = [sys.executable, lit, "-v", "-D", "output_limit=%d" % (1 << 30)]
     cmd += [os.path.join(build_root, t) for t in tests] or [build_root]
     # A test that pipes a compile's errors into FileCheck reports them only in
     # FileCheck's input dump, which FileCheck otherwise leaves out when its
     # checks pass and the compile's exit status fails the test.
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES="",
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="",
                FILECHECK_OPTS="-dump-input=always")
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, env=env).stdout

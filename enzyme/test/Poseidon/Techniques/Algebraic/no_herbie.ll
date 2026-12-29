@@ -2,15 +2,14 @@
 ; DEFINE:   -poseidon-enable-precision=false -poseidon-cost-model=%cost_models/cm_cpu_native.csv
 ; RUN: rm -rf %t && mkdir %t && printf 'log\nnone\n' > %t/answers
 ; RUN: %opt < %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{flags} -poseidon-herbie-binary=%t/no-herbie -poseidon-cache=%t/c -pass-remarks-missed=poseidon -disable-output 2>&1 | FileCheck --check-prefix=DEFAULT --implicit-check-not="no algebraic rewrites" --implicit-check-not=warning: --implicit-check-not=error: %s
-; RUN: %clang -O1 -x ir --target=x86_64-unknown-linux-gnu %s %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../../Inputs/joint_profiles -mllvm -poseidon-early-prune -mllvm -poseidon-enable-precision=false -mllvm -poseidon-cost-model=%cost_models/cm_cpu_native.csv -mllvm -poseidon-herbie-binary=%t/no-herbie -mllvm -poseidon-cache=%t/c -Rpass-missed=poseidon -S -emit-llvm -o /dev/null 2>&1 | FileCheck --check-prefix=DEFAULT --implicit-check-not="no algebraic rewrites" --implicit-check-not=warning: --implicit-check-not=error: %s
 ; RUN: not %opt < %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{flags} -poseidon-herbie-binary=%t/no-herbie -poseidon-cache=%t/c -poseidon-strict-mode -disable-output 2>&1 | FileCheck --check-prefix=STRICT %s
 ; RUN: env FAKE_HERBIE_DIR=%t %opt < %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{flags} -poseidon-herbie-binary=%S/../../Inputs/fake-herbie.sh -poseidon-herbie-processes=1 -poseidon-cache=%t/fake -pass-remarks-missed=poseidon -disable-output 2>&1 | FileCheck --check-prefix=HERBIE --implicit-check-not="no algebraic rewrites" %s
 
 ; Algebraic rewriting left to its default is on when a Herbie can run; with
-; none, one missed-optimization remark at the first site says so, under opt and
-; clang alike, no warning or error; under -poseidon-strict-mode it is an error.
+; none, one missed-optimization remark at the first site says so, no warning or
+; error; under -poseidon-strict-mode it is an error.
 
-; DEFAULT: remark: {{.*}}Poseidon proposes no algebraic rewrites: there is no Herbie at {{.*}}/no-herbie{{( \[-Rpass-missed=poseidon\])?$}}
+; DEFAULT: remark: {{.*}}Poseidon proposes no algebraic rewrites: there is no Herbie at {{.*}}/no-herbie{{$}}
 
 ; STRICT: error: {{.*}}Poseidon: no Herbie answer for subgraph 0 of preprocess_tester_a is cached in {{.*}}, and there is no Herbie at {{.*}}/no-herbie to compute it; copy here the -poseidon-cache directory of a compile that ran Herbie, or turn algebraic rewriting off with -poseidon-enable-algebraic=0{{$}}
 

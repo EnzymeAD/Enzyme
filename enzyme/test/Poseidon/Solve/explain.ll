@@ -98,8 +98,6 @@
 
 ; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %opt < %t/remarks.ll %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-use=%S/../Inputs/explain/cancellation -poseidon-early-prune -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -poseidon-herbie-threads=1 -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache=%t/cache -poseidon-tau=1e-6 -pass-remarks=poseidon -pass-remarks-missed=poseidon -pass-remarks-analysis=poseidon -poseidon-explain=%t/explain -disable-output 2>&1 | FileCheck --check-prefix=REMARK %s
 ; RUN: FileCheck --check-prefix=RJSON %s < %t/explain/tester.explain.json
-; RUN: rm -rf %t/cache
-; RUN: env FAKE_HERBIE_DIR=%S/../Inputs/explain %clang -O0 -x ir -c %t/remarks.ll -o /dev/null %loadClangEnzyme -mllvm -poseidon-profile-use=%S/../Inputs/explain/cancellation -mllvm -poseidon-early-prune -mllvm -poseidon-herbie-binary=%S/../Inputs/fake-herbie.sh -mllvm -poseidon-herbie-threads=1 -mllvm -poseidon-cost-model=%cost_models/cm_cpu_native.csv -mllvm -poseidon-cache=%t/cache -mllvm -poseidon-tau=1e-6 -Rpass=poseidon 2>&1 | FileCheck --check-prefix=RPASS %s
 
 ; A scalar and an array core price the output, and the baseline counts its error
 ; once: the series, which has nearly none, meets a tight target.
@@ -112,10 +110,6 @@
 ; REMARK: cancellation.c:4:37: Poseidon profile of (1.0 - cos(x[i])) / (x[i] * x[i]): x[i] in [1e-08, 0.0001]; 1024 executions
 ; REMARK: cancellation.c:4:37: Poseidon rewrote (1.0 - cos(x[i])) / (x[i] * x[i]) as 0.5 (series approximation of (1.0 - cos(x[i])) / (x[i] * x[i]), valid on the profiled range x[i] in [1e-08, 0.0001]); modelled error {{.*}} -> {{.*}}, cost {{[0-9]+}} -> 0 (-100%) [A0_1]
 ; REMARK: cancellation.c:4:37: Poseidon {{did not select|rejected}} the algebraic rewrite A0_0 to fma(-0.041666666666666664, x[i] * x[i], 0.5)
-
-; RPASS-NOT: Poseidon profile
-; RPASS: cancellation.c:4:37: Poseidon rewrote (1.0 - cos(x[i])) / (x[i] * x[i]) as 0.5 {{.*}}[-Rpass=poseidon]
-; RPASS-NOT: Poseidon rejected
 
 ; RJSON: "function": {
 ; RJSON: "name": "tester"

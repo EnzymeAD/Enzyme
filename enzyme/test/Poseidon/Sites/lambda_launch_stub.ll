@@ -1,17 +1,18 @@
-; DEFINE: %{clang} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %loadClangEnzyme -mllvm -poseidon-cache=%t -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o -
+; REQUIRES: host-runtime
+; DEFINE: %{opt} = %opt %loadPipeline -passes="default<O0>" -poseidon-cache=%t -poseidon-compilation-id=fixture -S -o -
 ; DEFINE: %{cuda} = -DPOP=__cudaPopCallConfiguration -DLAUNCHFN=cudaLaunchKernel -DHANDLE=_ZL25__device_stub__CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ -DKERNEL=_ZL10CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT___intern__0123abcd
 ; DEFINE: %{hip} = -DPOP=__hipPopCallConfiguration -DLAUNCHFN=hipLaunchKernel -DHANDLE=_ZL10CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ -DKERNEL=_ZL10CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_.intern.0123abcd
 ; RUN: rm -rf %t && split-file %s %t && cp %S/Inputs/lambda_stub/launches_*.json %S/Inputs/lambda_stub_hip/launches_*.json %t/
 ; RUN: sed -e 's/lambda_stub\.cu/lambda_stub.hip/' -e 's/__cudaPop/__hipPop/g' -e 's/cudaLaunchKernel(ptr noundef @_ZL25__device_stub__/hipLaunchKernel(ptr noundef @_ZL10/' -e 's/@cudaLaunchKernel(/@hipLaunchKernel(/' -e '/^%%struct.dim3/a @_ZL10CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_ = internal constant ptr @_ZL25__device_stub__CuKernel2DIZ6reduceiiiPdS0_S0_EUliE_EviT_, align 8' %t/cuda.ll > %t/hip.ll
 ; RUN: sed 's/@hipLaunchKernel(/@hipLaunchKernel_spt(/' %t/hip.ll > %t/spt.ll
-; RUN: %{clang} %t/cuda.ll -mllvm -poseidon-profile-generate -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=GEN %{cuda} --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
-; RUN: %{clang} %t/cuda.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=USE %{cuda} --implicit-check-not='call {{.*}}@cudaLaunchKernel(' --implicit-check-not='call void @__poseidon_ozakiii_dgemm' %s
-; RUN: %{clang} %t/hip.ll -mllvm -poseidon-profile-generate -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=GEN %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' %s
-; RUN: %{clang} %t/hip.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_hip -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=USE %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' --implicit-check-not='call void @__poseidon_ozakiii_dgemm' %s
-; RUN: %{clang} %t/spt.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_hip 2>&1 | FileCheck --check-prefix=SPT %s
+; RUN: %{opt} %t/cuda.ll -poseidon-profile-generate -poseidon-print 2>&1 | FileCheck --check-prefix=GEN %{cuda} --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %{opt} %t/cuda.ll -poseidon-profile-use=%S/Inputs/lambda_stub -poseidon-print 2>&1 | FileCheck --check-prefix=USE %{cuda} --implicit-check-not='call {{.*}}@cudaLaunchKernel(' --implicit-check-not='call void @__poseidon_ozakiii_dgemm' %s
+; RUN: %{opt} %t/hip.ll -poseidon-profile-generate -poseidon-print 2>&1 | FileCheck --check-prefix=GEN %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' %s
+; RUN: %{opt} %t/hip.ll -poseidon-profile-use=%S/Inputs/lambda_stub_hip -poseidon-print 2>&1 | FileCheck --check-prefix=USE %{hip} --implicit-check-not='call {{.*}}@hipLaunchKernel(' --implicit-check-not='call void @__poseidon_ozakiii_dgemm' %s
+; RUN: %{opt} %t/spt.ll -poseidon-profile-use=%S/Inputs/lambda_stub_hip 2>&1 | FileCheck --check-prefix=SPT %s
 ; RUN: mkdir %t/const && cp %S/Inputs/lambda_stub_constant/launches_*.json %t/const/
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu %loadClangEnzyme -mllvm -poseidon-cache=%t/const -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o - %t/cuda.ll -mllvm -poseidon-profile-use=%S/Inputs/lambda_stub_constant -mllvm -poseidon-print 2>&1 | FileCheck --check-prefix=CONST %{cuda} %s
-; RUN: not %{clang} %t/refused.ll -mllvm -poseidon-profile-generate 2>&1 | FileCheck --check-prefix=REFUSED %s
+; RUN: %{opt} -poseidon-cache=%t/const %t/cuda.ll -poseidon-profile-use=%S/Inputs/lambda_stub_constant -poseidon-print 2>&1 | FileCheck --check-prefix=CONST %{cuda} %s
+; RUN: not %{opt} %t/refused.ll -poseidon-profile-generate 2>&1 | FileCheck --check-prefix=REFUSED %s
 
 ; The CUDA and the HIP launch stub of a kernel that takes a lambda by value:
 ; host IR (clang -x cuda --cuda-host-only -O0) of CuKernel2D<<<ne, dim3(1, nd, 1)>>>(ne, body),

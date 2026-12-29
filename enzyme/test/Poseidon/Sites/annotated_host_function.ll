@@ -1,4 +1,4 @@
-; REQUIRES: x86_64-linux
+; REQUIRES: host-runtime, x86_64-linux
 ; RUN: rm -rf %t && mkdir %t
 ; RUN: %opt %s %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize,globaldce" -enzyme-preopt=false -poseidon-profile-generate -poseidon-cache=%t/gen -poseidon-print -S -o %t/gen.ll 2>&1 | FileCheck --check-prefix=GEN-ERR %s
 ; RUN: FileCheck --check-prefix=GEN %s < %t/gen.ll

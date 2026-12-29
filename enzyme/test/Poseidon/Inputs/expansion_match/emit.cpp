@@ -1,6 +1,6 @@
-// An opt pass plugin for Techniques/Precision/expansion_identity.cpp,
-// expansion_fast_flags.cpp and integer_conversions.cpp, calling the Enzyme
-// plugin it is loaded after.
+// An opt pass plugin for Techniques/Precision/expansion_phi.ll and, under
+// Integration/, expansion_identity.cpp, expansion_fast_flags.cpp and
+// integer_conversions.cpp, calling the Enzyme plugin it is loaded after.
 // expansion-match-raw writes raw-component functions p<n>_<op> for n = 2, 3, 4
 // through the emitters and boundary converters; expansion-match-model also
 // writes FP64/FP32 functions of single operations and random chains, evaluates

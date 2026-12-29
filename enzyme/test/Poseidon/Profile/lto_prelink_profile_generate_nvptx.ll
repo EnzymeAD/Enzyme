@@ -1,23 +1,23 @@
 ; REQUIRES: cuda-toolkit
+; DEFINE: %{opt} = %opt %loadPipeline -poseidon-profile-generate -poseidon-cache=%t/c -S %s
 ; RUN: rm -rf %t && mkdir %t
-; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/full -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
-; RUN: env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto=thin -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
-; RUN: %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -flto -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/prelink -mllvm -enzyme-lto-prelink=1 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s
-; RUN: %if thinlto-o0-postlink %{ env TMPDIR=%t %python %S/../Inputs/shell.py status %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o /dev/null | FileCheck --check-prefix=DEFERRED --implicit-check-not=REPRODUCER --implicit-check-not="exit code" --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s %} \
-; RUN: %else %{ %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O0 -flto=thin -x ir %s %loadClangEnzyme -mllvm -poseidon-profile-generate -mllvm -poseidon-cache=%t/thin0 -S -emit-llvm -o - 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s %}
+; RUN: not %{opt} -passes="lto-pre-link<O2>" -o /dev/null 2>&1 | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: %s
+; RUN: not %{opt} -passes="thinlto-pre-link<O2>" -o /dev/null 2>&1 | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: %s
+; RUN: %{opt} -passes="lto-pre-link<O2>" -enzyme-lto-prelink=1 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s
+; RUN: %if thinlto-o0-postlink %{ not %{opt} -passes="thinlto-pre-link<O0>" -o /dev/null 2>&1 | FileCheck --check-prefix=DEFERRED --implicit-check-not=error: %s %} \
+; RUN: %else %{ %{opt} -passes="thinlto-pre-link<O0>" 2>&1 | FileCheck --check-prefix=LOWERED --implicit-check-not=__enzyme_autodiff %s %}
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" -poseidon-profile-generate -poseidon-cache=%t/byname -S -o /dev/null 2>&1 | FileCheck --check-prefix=BYNAME %s
 ; Profile generation in an LTO pre-link compile (every HIP device compile):
 ; Enzyme defers the probes' requests to the post-link run (full LTO; ThinLTO
 ; above O0, and from LLVM 24 at O0 too), which loads no plugin, unless
-; -enzyme-lto-prelink; without it the compile stops with a configuration error
-; (exit status 1, no crash). Run by pipeline name, the pass asks for Enzyme's.
+; -enzyme-lto-prelink; without it the compile stops with a configuration error.
+; Run by pipeline name, the pass asks for Enzyme's.
 ; DEFERRED: {{^}}error: Poseidon: profile generation emitted a derivative request that nothing lowered, which Enzyme leaves to the post-link run of an LTO pre-link compile; pass -mllvm -enzyme-lto-prelink=1 (for HIP, -Xclang -mllvm -Xclang -enzyme-lto-prelink=1){{$}}
-; DEFERRED-NEXT: {{^}}1 error generated.{{$}}
-; DEFERRED-NEXT: exit status 1
 ; The kernel calls the derivative with each pointer's shadow next to it, and the
 ; derivative carries the probes.
 ; LOWERED-LABEL: define ptx_kernel void @fms_kernel(
 ; LOWERED-SAME: ptr {{[^,]*}}[[A:%[0-9]+]], ptr {{[^,]*}}[[B:%[0-9]+]], ptr {{[^,]*}}[[C:%[0-9]+]], ptr {{[^,]*}}[[DA:%[0-9]+]], ptr {{[^,]*}}[[DB:%[0-9]+]], ptr {{[^,]*}}[[DC:%[0-9]+]])
+; LOWERED-NEXT: entry:
 ; LOWERED-NEXT: call {{.*}}void @diffepreprocess_fms_kernel_poseidon_body(ptr [[A]], ptr [[DA]], ptr [[B]], ptr [[DB]], ptr [[C]], ptr [[DC]])
 ; LOWERED-NEXT: ret void
 ; LOWERED: define {{.*}}@diffepreprocess_fms_kernel_poseidon_body(

@@ -1,6 +1,6 @@
-; REQUIRES: x86_64-linux
-; DEFINE: %{host} = %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %loadClangEnzyme -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm \
-; DEFINE:   -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=layout -S -emit-llvm -o -
+; REQUIRES: host-runtime, x86_64-linux
+; DEFINE: %{host} = %opt %loadPipeline -passes="default<O0>" -poseidon-profile-use=%t/prof -poseidon-early-prune \
+; DEFINE:   -poseidon-cache=%t/c -poseidon-compilation-id=layout -S -o -
 ; DEFINE: %{refused} = _Z([0-9]+(tri|short|offset|shifted|fused)_kernel|13matmul_kernfc|8unmapped)
 ; RUN: rm -rf %t && mkdir -p %t/prof
 ; RUN: cp %S/../../Inputs/matmul_site_profile/matmul_body.fpprofile %t/prof/tri_body.fpprofile

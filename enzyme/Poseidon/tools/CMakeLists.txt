@@ -7,48 +7,54 @@ include(Herbie)
 
 # --- poseidon-clang
 
-# One binary, two names: the C or the C++ clang, chosen from argv[0].
-set(LLVM_LINK_COMPONENTS Option Support TargetParser)
-add_llvm_executable(poseidon-clang driver/poseidon-clang.cpp)
-target_include_directories(
-  poseidon-clang
-  PRIVATE ${POSEIDON_INCLUDE_DIR} ${POSEIDON_SOURCE_DIR})
-target_compile_definitions(
-  poseidon-clang
-  PRIVATE
-    POSEIDON_DRIVER_CLANG="${LLVM_TOOLS_BINARY_DIR}/clang"
-    POSEIDON_DRIVER_CLANGXX="${LLVM_TOOLS_BINARY_DIR}/clang++"
-    POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:ClangEnzyme-${LLVM_VERSION_MAJOR}>"
-    POSEIDON_DRIVER_INCLUDE="${POSEIDON_INCLUDE_DIR}"
-    POSEIDON_DRIVER_BINDIR="$<TARGET_FILE_DIR:poseidon-clang>"
-    POSEIDON_DRIVER_INSTALL_INCLUDEDIR="${CMAKE_INSTALL_INCLUDEDIR}"
-    POSEIDON_DRIVER_PROFILER_CUDA=$<BOOL:${POSEIDON_HAS_CUDA}>
-    POSEIDON_DRIVER_PROFILER_HIP=$<BOOL:${POSEIDON_HAS_HIP}>
-    POSEIDON_DRIVER_CUDA_ROOT="${POSEIDON_CUDA_ROOT}"
-    POSEIDON_DRIVER_ROCM_ROOT="${POSEIDON_ROCM_PATH}")
-clang_target_link_libraries(poseidon-clang PRIVATE clangDriver)
-# Enzyme takes zlib out of LLVMSupport's interface for its table generator;
-# clang's driver library compresses offload bundles with it. Named here, zlib
-# precedes LLVMSupport on the link line, where a linker told to keep only the
-# libraries needed so far (GNU ld under gcc's defaults) would drop it.
-if(LLVM_ENABLE_ZLIB AND NOT LLVM_LINK_LLVM_DYLIB)
-  target_link_libraries(poseidon-clang PRIVATE ZLIB::ZLIB)
-  target_link_options(poseidon-clang PRIVATE LINKER:--no-as-needed)
+if(Clang_FOUND)
+  # The driver links LLVM and clang's driver library as clang's own tools do:
+  # the shared libraries where LLVM and clang were built to link them.
+  include(${CLANG_CMAKE_DIR}/AddClang.cmake)
+
+  # One binary, two names: the C or the C++ clang, chosen from argv[0].
+  set(LLVM_LINK_COMPONENTS Option Support TargetParser)
+  add_llvm_executable(poseidon-clang driver/poseidon-clang.cpp)
+  target_include_directories(
+    poseidon-clang
+    PRIVATE ${POSEIDON_INCLUDE_DIR} ${POSEIDON_SOURCE_DIR})
+  target_compile_definitions(
+    poseidon-clang
+    PRIVATE
+      POSEIDON_DRIVER_CLANG="${LLVM_TOOLS_BINARY_DIR}/clang"
+      POSEIDON_DRIVER_CLANGXX="${LLVM_TOOLS_BINARY_DIR}/clang++"
+      POSEIDON_DRIVER_PLUGIN="$<TARGET_FILE:ClangEnzyme-${LLVM_VERSION_MAJOR}>"
+      POSEIDON_DRIVER_INCLUDE="${POSEIDON_INCLUDE_DIR}"
+      POSEIDON_DRIVER_BINDIR="$<TARGET_FILE_DIR:poseidon-clang>"
+      POSEIDON_DRIVER_INSTALL_INCLUDEDIR="${CMAKE_INSTALL_INCLUDEDIR}"
+      POSEIDON_DRIVER_PROFILER_CUDA=$<BOOL:${POSEIDON_HAS_CUDA}>
+      POSEIDON_DRIVER_PROFILER_HIP=$<BOOL:${POSEIDON_HAS_HIP}>
+      POSEIDON_DRIVER_CUDA_ROOT="${POSEIDON_CUDA_ROOT}"
+      POSEIDON_DRIVER_ROCM_ROOT="${POSEIDON_ROCM_PATH}")
+  clang_target_link_libraries(poseidon-clang PRIVATE clangDriver)
+  # Enzyme takes zlib out of LLVMSupport's interface for its table generator;
+  # clang's driver library compresses offload bundles with it. Named here, zlib
+  # precedes LLVMSupport on the link line, where a linker told to keep only the
+  # libraries needed so far (GNU ld under gcc's defaults) would drop it.
+  if(LLVM_ENABLE_ZLIB AND NOT LLVM_LINK_LLVM_DYLIB)
+    target_link_libraries(poseidon-clang PRIVATE ZLIB::ZLIB)
+    target_link_options(poseidon-clang PRIVATE LINKER:--no-as-needed)
+  endif()
+  add_dependencies(poseidon-clang ClangEnzyme-${LLVM_VERSION_MAJOR})
+  add_custom_command(
+    TARGET poseidon-clang
+    POST_BUILD
+    COMMAND
+      ${CMAKE_COMMAND} -E create_symlink poseidon-clang
+      $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++)
+  install(
+    TARGETS poseidon-clang
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT poseidon-clang)
+  install(
+    FILES $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT poseidon-clang)
 endif()
-add_dependencies(poseidon-clang ClangEnzyme-${LLVM_VERSION_MAJOR})
-add_custom_command(
-  TARGET poseidon-clang
-  POST_BUILD
-  COMMAND
-    ${CMAKE_COMMAND} -E create_symlink poseidon-clang
-    $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++)
-install(
-  TARGETS poseidon-clang
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT poseidon-clang)
-install(
-  FILES $<TARGET_FILE_DIR:poseidon-clang>/poseidon-clang++
-  DESTINATION ${CMAKE_INSTALL_BINDIR}
-  COMPONENT poseidon-clang)
 
 # --- poseidon-calibrate
 
@@ -85,8 +91,12 @@ if(POSEIDON_HAS_CUDA)
     TARGETS poseidon-calibrate-ops-cuda poseidon-calibrate-stream-cuda
     poseidon-calibrate-library-cuda
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT poseidon-calibrate)
-  list(APPEND _calibrate_gpu_tools poseidon-clang poseidon-calibrate-ops-cuda
+  list(APPEND _calibrate_gpu_tools poseidon-calibrate-ops-cuda
        poseidon-calibrate-stream-cuda poseidon-calibrate-library-cuda)
+  # It compiles the harness of the in-kernel measurements.
+  if(TARGET poseidon-clang)
+    list(APPEND _calibrate_gpu_tools poseidon-clang)
+  endif()
 endif()
 # poseidon_add_hip_tool(<name> <source> [<library>...])
 # The program <name> compiled from <source> as HIP by the plugin's clang and

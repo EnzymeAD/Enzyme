@@ -11,6 +11,7 @@
 #include "HostRuntime.h"
 
 #include "Diagnostics.h"
+#include "Sites/Markers.h"
 #include "Targets/OffloadRuntime.h"
 #include "Targets/Target.h"
 
@@ -31,6 +32,7 @@
 #include "llvm/TargetParser/Triple.h"
 
 #include <dlfcn.h>
+#include <initializer_list>
 #include <memory>
 
 using namespace llvm;
@@ -39,9 +41,11 @@ namespace poseidon {
 
 namespace {
 
+#ifdef POSEIDON_HOST_RUNTIME
 #include "HostProfiler.inc"
 #include "HostShadows.inc"
 #include "LibraryCalls.inc"
+#endif
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
 #include "DeviceProfilerHostCUDA.inc"
 #endif
@@ -60,17 +64,19 @@ struct Part {
 };
 
 /// A part comes before those it calls.
-constexpr Part kParts[] = {
+constexpr std::initializer_list<Part> kParts = {
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_CUDA
     {kDeviceProfilerHostCUDA, true, OffloadRuntime::CUDA},
 #endif
 #ifdef POSEIDON_DEVICE_PROFILER_HOST_HIP
     {kDeviceProfilerHostHIP, true, OffloadRuntime::HIP},
 #endif
+#ifdef POSEIDON_HOST_RUNTIME
     {kHostShadows, true},
     {kHostProfiler, true},
     {kLibraryCalls, false, OffloadRuntime::CUDA, "libposeidon_gemm_cuda.so"},
     {kLibraryCalls, false, OffloadRuntime::HIP, "libposeidon_gemm_hip.so"},
+#endif
 };
 
 } // namespace
@@ -139,6 +145,17 @@ static void makeGroup(Module &L) {
 Error linkHostRuntime(Module &M, bool profileGenerate) {
   if (Target::of(M).isDevice())
     return Error::success();
+  // A plain compile leaves __poseidon_metric declared, as a weak symbol. A
+  // marker's declaration outlives its calls.
+  if (kParts.size() == 0 && any_of(M, [](const Function &F) {
+        return F.isDeclaration() && !F.hasExternalWeakLinkage() &&
+               F.getName().starts_with("__poseidon_") &&
+               !isMarkerCall(F.getName());
+      }))
+    return userError(
+        "this build of Poseidon has no host runtime, so it cannot profile host "
+        "code or replace a launch by a library call; configure it with an LLVM "
+        "that has clang");
   const OffloadRuntime Runtime = offloadRuntimeOf(M);
   for (const Part &P : kParts) {
     if ((P.Profiles && !profileGenerate) ||

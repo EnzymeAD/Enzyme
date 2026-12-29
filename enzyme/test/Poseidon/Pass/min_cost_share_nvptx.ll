@@ -4,7 +4,7 @@
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=true -poseidon-precision-expansions=true \
 ; DEFINE:   -poseidon-precision-tier-step=100 -poseidon-precision-three-tier=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cost-budget=-1e-9 -poseidon-print
-; RUN: rm -rf %t && mkdir %t %t/tmp %t/stale %t/prof
+; RUN: rm -rf %t && mkdir %t %t/stale %t/prof
 ; RUN: cp %S/../Inputs/expansion_two_components/fms_body.fpprofile %t/prof/hot_kernel.fpprofile
 ; RUN: cp %S/Inputs/min_cost_share/cold_kernel.fpprofile %t/prof/
 ; RUN: %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{use} -poseidon-cache=%t/filter -poseidon-explain=%t/filter/ex -S 2>&1 | tee %t/filter.log | FileCheck --implicit-check-not="Optimizing preprocess_cold_kernel_poseidon_body" %s
@@ -14,8 +14,6 @@
 ; RUN: sed -i 's/^CanonicalHash = .*/CanonicalHash = 0123456789abcdef/' %t/stale/cold_kernel.fpprofile
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon,poseidon-finalize" %{use} -poseidon-profile-use=%t/stale -poseidon-early-prune -poseidon-cache=%t/stale -S -o /dev/null 2>&1 | FileCheck --check-prefix=STALE %s
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon" "-poseidon-kernels=(" -poseidon-profile-use=%t/prof -poseidon-early-prune -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -poseidon-cache= -S -o /dev/null 2>&1 | FileCheck --check-prefix=BADREGEX %s
-; RUN: not env TMPDIR=%t/tmp %clang --target=nvptx64-nvidia-cuda -march=sm_120 -O2 -c -x ir %s %loadClangEnzyme -mllvm "-poseidon-kernels=(" -mllvm -poseidon-profile-use=%t/prof -mllvm -poseidon-early-prune -mllvm -poseidon-cost-model=%cost_models/cm_sm_120_synthetic.csv -mllvm -poseidon-cache= -o %t/tmp/k.o 2>&1 | FileCheck --check-prefix=BADREGEX --implicit-check-not="error in backend" --implicit-check-not="Stack dump" --implicit-check-not=PLEASE %s
-; RUN: ls %t/tmp | count 0
 
 ; Two kernels reached by -poseidon-kernels: cold_kernel (0.026% of the
 ; profiled FP cost) is left as written unless -poseidon-min-cost-share=0.

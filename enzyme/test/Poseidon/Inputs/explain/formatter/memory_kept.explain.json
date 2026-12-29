@@ -1,0 +1,7 @@
+{"schema": "poseidon-explain/1",
+ "function": {"name": "shortpoly(int, double const*, double*)", "symbol": "_Z9shortpolyiPKdPd"},
+ "target": {"cost_model": "cm_sm_120_synthetic_stream.csv", "selector": "dp", "tau": 1e-06, "tau_from": "flag"},
+ "result": {"applied": [], "cost_after": 1, "cost_before": 1, "modelled_rel_error": 7.965018429799085e-18, "modelled_rel_error_as_written": 7.965018429799085e-18,
+  "reason": "the selected frontier point is not faster than the code as written once the memory traffic is priced", "status": "as_written",
+  "time": {"arithmetic_as_written": 4194304, "arithmetic_selected": 532480, "band": 0.05, "combined_as_written": 8388608, "combined_selected": 8388608,
+   "inside_band": false, "memory": 8388608, "modelled_speedup": 1, "pnorm": 64, "taken": false}}}

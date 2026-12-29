@@ -2,11 +2,11 @@
 ; DEFINE:   -poseidon-enable-algebraic=false -poseidon-enable-precision=false \
 ; DEFINE:   -poseidon-cost-model=%cost_models/cm_cpu_native.csv -poseidon-cache= -S
 ; DEFINE: %{fma} = %S/../Inputs/fma_site_profile/tester.fpprofile
-; RUN: rm -rf %t && split-file %s %t && mkdir -p %t/empty %t/metric_only %t/never_executed %t/site_id %t/truncated %t/cut %t/kappa_twice %t/field %t/dropped %t/squares %t/mixed %t/traffic %t/traffic_width %t/traffic_array %t/traffic_twice
+; RUN: rm -rf %t && split-file %s %t && mkdir -p %t/empty %t/metric_only %t/never_executed %t/site_id %t/truncated %t/cut %t/kappa_twice %t/kappa_unmeasured %t/field %t/dropped %t/squares %t/mixed %t/traffic %t/traffic_width %t/traffic_array %t/traffic_twice
 ; RUN: echo "qoi 1" > %t/metric_only/metric.txt
 ; RUN: sed 's/^  %mul = fmul fast double %add, %z$/  %extra = fmul fast double %add, %add\n  %mul = fmul fast double %extra, %z/' %t/tester.ll > %t/drift.ll
 ; RUN: printf 'SiteId = 0\nCanonicalHash = f623d3d085ae29d4\nExecuted = 0\n\n' > %t/never_executed/tester.fpprofile
-; RUN: %opt < %t/tester.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck %s --check-prefix=GEN
+; RUN: %if host-runtime %{ %opt < %t/tester.ll %newLoadEnzyme -passes="poseidon,enzyme,poseidon-finalize" -enzyme-preopt=false -poseidon-profile-generate -S | FileCheck %s --check-prefix=GEN %}
 ; RUN: %{opt} < %t/tester.ll -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune -poseidon-print 2>&1 | FileCheck %s --check-prefix=MATCH --implicit-check-not=error: --implicit-check-not=CanonicalHash
 ; RUN: not %{opt} < %t/drift.ll -poseidon-profile-use=%S/../Inputs/fma_site_profile -poseidon-early-prune 2>&1 | FileCheck %s --check-prefix=DRIFT
 ; RUN: sed '1i SiteId = 2147483648' %{fma} > %t/site_id/tester.fpprofile
@@ -18,6 +18,8 @@
 ; RUN: sed -e '1i Records = 2' -e '/^1$/,$d' %{fma} > %t/cut/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/cut 2>&1 | FileCheck --check-prefix=CUT %s
 ; RUN: sed '1i Kappa = 1.0\nKappa = 2.0' %{fma} > %t/kappa_twice/tester.fpprofile
+; RUN: sed '1i KappaMark = unmeasured' %{fma} > %t/kappa_unmeasured/tester.fpprofile
+; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/kappa_unmeasured 2>&1 | FileCheck --check-prefix=KAPPA-UNMEASURED %s
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/kappa_twice 2>&1 | FileCheck --check-prefix=KAPPA-TWICE %s
 ; RUN: sed '0,/Exec = 100/s//Exec = many/' %{fma} > %t/field/tester.fpprofile
 ; RUN: not %{opt} < %t/tester.ll -o /dev/null -poseidon-profile-use=%t/field 2>&1 | FileCheck --check-prefix=FIELD %s
@@ -43,6 +45,7 @@
 ; RUN: FileCheck --check-prefix=LEFT %s < %t/never.ll
 ; RUN: %{opt} < %t/tester.ll -poseidon-profile-use=%t/never_executed -poseidon-strict-mode -o /dev/null 2>&1 | count 0
 ; RUN: not %{opt} < %t/drift.ll -poseidon-profile-use=%t/never_executed -o /dev/null 2>&1 | FileCheck --check-prefix=DRIFT %s
+; RUN: not %{opt} < %t/tester.ll -poseidon-profile-use=%t/missing -o /dev/null 2>&1 | FileCheck --check-prefix=NODIR %s
 ; RUN: not %{opt} < %t/tester.ll -poseidon-profile-use=%t/empty -o /dev/null 2>&1 | FileCheck --check-prefix=EMPTY %s
 ; RUN: not %{opt} < %t/tester.ll -poseidon-profile-use=%t/metric_only -o /dev/null 2>&1 | FileCheck --check-prefix=METRIC %s
 ; RUN: %{opt} < %t/tester.ll -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -pass-remarks-missed=poseidon -poseidon-explain=%t/absent -o %t/absent.ll 2>&1 | tee %t/absent.err | FileCheck --check-prefix=ABSENT %s
@@ -95,6 +98,7 @@
 ; ENTRIES: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}entries/tester.fpprofile:{{[0-9]+}}: the profile does not say how often its site was entered: it has neither Entries, of a host site, nor LaunchCount and MaxBlockDims, of a device site; re-run profile generation
 ; TRUNCATED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}truncated/tester.fpprofile:21: the record of slot 1 ends before its Operand[1] line; re-run profile generation
 ; CUT: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}cut/tester.fpprofile:13: the profile holds 1 of the 2 records it was written with; re-run profile generation{{$}}
+; KAPPA-UNMEASURED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: the profiling run declared a metric with poseidon_metric and did not measure the condition number of preprocess_tester against it ({{.*}}kappa_unmeasured/tester.fpprofile); run the profiling build again under 'poseidon-kappa -- <program> [args...]', or with POSEIDON_KAPPA=0 to solve each site against its own target{{$}}
 ; KAPPA-TWICE: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}kappa_twice/tester.fpprofile:2: Kappa is recorded twice; re-run profile generation{{$}}
 ; FIELD: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}field/tester.fpprofile:9: Exec many is not a number; re-run profile generation
 ; DROPPED: error: {{.*}}preprocess_tester{{.*}}: Poseidon: {{.*}}dropped/tester.fpprofile:6: expected the SumSens line of slot 0; re-run profile generation
@@ -125,6 +129,7 @@
 ; ABSENT-JSON: preprocess_tester: unprofiled; the profiled program did not contain this site
 ; STRICT: error: <unknown>:0:0: in function test_opt {{.*}}: Poseidon: no profile of tester at {{.*}}unrelated_site_profile/tester.fpprofile: the profiled program did not contain this site (it was annotated after the profiling run, is in a translation unit the profiled program did not link, or was renamed), and -poseidon-strict-mode does not leave a site unchanged
 ; OUT-NEVER: [poseidon] tester: the profiling run instrumented this site and never executed it ({{.*}}never_executed/tester.fpprofile); left unchanged
+; NODIR: error: <unknown>:0:0: in function {{.*}}: Poseidon: the profile directory {{.*}}/missing (-poseidon-profile-use) does not exist; run the program built with -poseidon-profile-generate first, or pass the directory it wrote{{$}}
 ; OUT-NODIR: error: <unknown>:0:0: in function test_opt {{.*}}: Poseidon: the profile directory {{.*}}/missing (-poseidon-output-profiles) does not exist; run the program built with -poseidon-profile-generate first, or pass the directory it wrote
 ; OUT-EMPTY: error: <unknown>:0:0: in function test_opt {{.*}}: Poseidon: the profile directory {{.*}}/empty (-poseidon-output-profiles) holds no .fpprofile file; run the program built with -poseidon-profile-generate first, or pass the directory it wrote
 ; OUT-ABSENT: warning: <unknown>:0:0: in function test_opt {{.*}}: Poseidon: no profile at {{.*}}unrelated_site_profile/tester.fpprofile: the profiled program did not contain this site (it was annotated after the profiling run, is in a translation unit the profiled program did not link, or was renamed); leaving the site unchanged

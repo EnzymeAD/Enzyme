@@ -175,8 +175,8 @@ public:
     return std::nullopt;
 #else
     return "this build of Poseidon has no NVPTX device profiler, so it cannot "
-           "profile CUDA device code; configure it where CMake finds a CUDA "
-           "compiler";
+           "profile CUDA device code; configure it with an LLVM that has "
+           "clang, where CMake finds a CUDA compiler";
 #endif
   }
 };

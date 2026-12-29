@@ -243,6 +243,7 @@ if (int(config.llvm_ver) >= 24 and os.path.exists(flang)
 # What the build has for the Poseidon tests, set in enzyme/Poseidon and read in
 # Poseidon/lit.local.cfg. They are unsupported without ENZYME_POSEIDON.
 config.poseidon_enabled = "@ENZYME_POSEIDON_ENABLED@" == "1"
+config.poseidon_has_clangxx = "@POSEIDON_HAS_CLANGXX@"
 config.poseidon_has_cuda = "@POSEIDON_HAS_CUDA@"
 config.poseidon_has_hip = "@POSEIDON_HAS_HIP@"
 config.poseidon_has_tcec = "@POSEIDON_HAS_TCEC@"

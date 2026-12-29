@@ -1,3 +1,4 @@
+; REQUIRES: host-runtime
 ; RUN: not %opt %s %newLoadEnzyme -passes="poseidon-finalize" -poseidon-profile-generate -disable-output 2>&1 | FileCheck %s
 ; RUN: %opt %s %newLoadEnzyme -passes="poseidon-finalize" -S | FileCheck --check-prefix=PLAIN %s
 

@@ -1,7 +1,7 @@
-; REQUIRES: x86_64-linux
-; DEFINE: %{bad} = %clang -O0 -x ir -mllvm -poseidon-cache=%t/bad -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -o /dev/null %loadClangEnzyme
+; REQUIRES: host-runtime, x86_64-linux
+; DEFINE: %{bad} = %opt %loadPipeline -passes="default<O0>" -poseidon-cache=%t/bad -poseidon-compilation-id=fixture -S -o /dev/null
 ; RUN: rm -rf %t && split-file %s %t && mkdir %t/c %t/bad && cp %S/Inputs/launch_stub_cache/launches_*.json %t/c/
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %t/hoststub.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/hoststub.ll -poseidon-profile-use=%S/Inputs/launch_stub_cache -poseidon-cache=%t/c -poseidon-compilation-id=fixture -S -poseidon-print -o - 2>&1 | FileCheck --implicit-check-not='call {{.*}}@cudaLaunchKernel(' %s
 
 ; Host launches replaced by library calls reading their operands from the
 ; launch's argument array, from the descriptors of Inputs/launch_stub_cache (a
@@ -43,7 +43,7 @@
 
 ; A kernel whose name ends in the site's is another kernel.
 ; RUN: sed 's/_Z26__device_stub__gemm_kernel/_Z28__device_stub__mygemm_kernel/g' %t/hoststub.ll > %t/other.ll
-; RUN: %clang -O0 -x ir %t/other.ll %loadClangEnzyme -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache -mllvm -poseidon-cache=%t/c -mllvm -poseidon-compilation-id=fixture -S -emit-llvm -mllvm -poseidon-print -o - 2>&1 | FileCheck --check-prefix=OTHER %s
+; RUN: %opt %loadPipeline -passes="default<O0>" %t/other.ll -poseidon-profile-use=%S/Inputs/launch_stub_cache -poseidon-cache=%t/c -poseidon-compilation-id=fixture -S -poseidon-print -o - 2>&1 | FileCheck --check-prefix=OTHER %s
 ; OTHER-NOT: replaced the launch in stub _Z28
 ; OTHER: replaced the launch in stub _Z31
 ; OTHER: call {{.*}}@cudaLaunchKernel(ptr {{.*}}@_Z28__device_stub__mygemm_kernelPKdS0_Pd,
@@ -52,15 +52,15 @@
 ; naming the manifest and the descriptor.
 ; RUN: cp %S/Inputs/launch_stub_cache/launches_*.json %S/Inputs/lambda_stub/launches_*.json %t/bad/
 ; RUN: sed -i 's/ 0 0 0 0 rd [^"]*"/ 0 0 0"/' %t/bad/launches_hoststub.cu_*.json
-; RUN: not %{bad} %t/empty.ll -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=SHORT -DCACHE=%t/bad %s
+; RUN: not %{bad} %t/empty.ll -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=SHORT -DCACHE=%t/bad %s
 ; RUN: cp %S/Inputs/launch_stub_cache/launches_*.json %t/bad/
 ; RUN: sed -i 's/2 0 1 1 3 0 0 0 1 rd/2 0 1 1 99 0 0 0 1 rd/' %t/bad/launches_hoststub.cu_*.json
-; RUN: not %{bad} %t/empty.ll -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=MODULI -DCACHE=%t/bad %s
+; RUN: not %{bad} %t/empty.ll -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=MODULI -DCACHE=%t/bad %s
 ; RUN: sed 's/hoststub\.cu/lambda_stub.cu/' %t/empty.ll > %t/lambda.ll
 ; RUN: sed -i 's/ off 16 40 64"/ off 16 40"/' %t/bad/launches_lambda_stub.cu_*.json
-; RUN: not %{bad} %t/lambda.ll -mllvm -poseidon-profile-generate 2>&1 | FileCheck --check-prefix=OFFSETS -DCACHE=%t/bad %s
+; RUN: not %{bad} %t/lambda.ll -poseidon-profile-generate 2>&1 | FileCheck --check-prefix=OFFSETS -DCACHE=%t/bad %s
 ; RUN: sed -i 's/"_Z11gemm_kernelPKdS0_Pd [^"]*"/7/' %t/bad/launches_hoststub.cu_*.json
-; RUN: not %{bad} %t/empty.ll -mllvm -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=NOTSTRING -DCACHE=%t/bad %s
+; RUN: not %{bad} %t/empty.ll -poseidon-profile-use=%S/Inputs/launch_stub_cache 2>&1 | FileCheck --check-prefix=NOTSTRING -DCACHE=%t/bad %s
 
 ; SHORT: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds the library calls descriptor '_Z11gemm_kernelPKdS0_Pd 2 0 1 1 1 0 0 0', which does not parse (it ends before its scheme); remove the -poseidon-cache directory and compile the unit again{{$}}
 ; MODULI: {{^}}error: Poseidon: the launch manifest [[CACHE]]/launches_hoststub.cu_{{[0-9A-F]+}}.json holds the library calls descriptor '_Z16gemm_tall_kernelPKdS0_Pdi 2 0 1 1 99 0 0 0 1 rd 0 1 128 0 1 512 0 1 256 0 1 256 0 1 512 0 1 512 0.000000e+00', which does not parse (its modulus field 99 is above 14); remove the -poseidon-cache directory and compile the unit again{{$}}

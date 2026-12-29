@@ -1,8 +1,8 @@
 ; A compile whose every site is left alone emits the module as written, the
 ; order of each value's uses (a block's predecessors) included.
 ; RUN: rm -rf %t && mkdir %t
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %s -S -emit-llvm -o %t/plain.ll
-; RUN: %clang -O0 -x ir --target=x86_64-unknown-linux-gnu -fno-discard-value-names %s %loadClangEnzyme -mllvm -enzyme-enable=0 -mllvm -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -mllvm -poseidon-cache=%t/c -S -emit-llvm -o %t/use.ll
+; RUN: %opt -passes="default<O0>" %s -S -o %t/plain.ll
+; RUN: %opt %loadPipeline -passes="default<O0>" %s -enzyme-enable=0 -poseidon-profile-use=%S/../Inputs/unrelated_site_profile -poseidon-cache=%t/c -S -o %t/use.ll
 ; RUN: grep -v -e llvm.metadata -e '^$' %t/plain.ll > %t/plain.cmp
 ; RUN: grep -v -e llvm.metadata -e '^$' %t/use.ll > %t/use.cmp
 ; RUN: diff %t/plain.cmp %t/use.cmp

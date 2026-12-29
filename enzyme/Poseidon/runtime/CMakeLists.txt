@@ -22,8 +22,11 @@ set(POSEIDON_RUNTIME_HEADERS ${POSEIDON_RUNTIME_HEADERS} PARENT_SCOPE)
 # <source> as bitcode the plugin carries and links into the modules it
 # compiles: compiled by COMPILE and embedded as the array k<name> of
 # <name>.inc, which the plugin source <consumer> includes, compiled with
-# DEFINES.
+# DEFINES. Does nothing without a clang++.
 function(poseidon_embed_runtime name source consumer)
+  if(NOT POSEIDON_HAS_CLANGXX)
+    return()
+  endif()
   cmake_parse_arguments(PARSE_ARGV 3 _arg "" "" "COMPILE;DEFINES")
   set(_src ${CMAKE_CURRENT_SOURCE_DIR}/${source})
   set(_bc ${POSEIDON_BINARY_DIR}/${name}.bc)
@@ -77,8 +80,13 @@ set(_host_compile
     -fno-exceptions
     -fno-rtti)
 poseidon_embed_runtime(
-  HostProfiler profile/Profiler.cpp
-  ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp COMPILE ${_host_compile})
+  HostProfiler
+  profile/Profiler.cpp
+  ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
+  COMPILE
+  ${_host_compile}
+  DEFINES
+  POSEIDON_HOST_RUNTIME=1)
 poseidon_embed_runtime(
   HostShadows profile/Shadows.cpp ${POSEIDON_SOURCE_DIR}/Support/HostRuntime.cpp
   COMPILE ${_host_compile} -fno-builtin)
