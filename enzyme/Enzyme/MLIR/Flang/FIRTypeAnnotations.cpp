@@ -37,6 +37,10 @@
 //     (`flang_enzyme.local_types`), and the pass sets that as the bindc_name
 //     of each listed alloca. The translation of the attribute hands each
 //     entry to the translation of `enzyme.type` on the alloca of that name.
+//   - Derived types: the layout of module variables and of scalar dummy
+//     arguments of a derived type of at most -enzyme-max-type-offset bytes,
+//     component by component. This types, e.g., the INTEGER switches among
+//     the REAL parameters of a configuration object.
 //   - Dummy arguments passed by descriptor: the layout of the descriptor (an
 //     `"enzyme_type"` attribute on the argument), which follows from the
 //     declared type alone. Not the type of the data it describes, which may
@@ -370,6 +374,8 @@ static constexpr int kDescExtra = offsetof(CFI_cdesc_t, extra);
 static constexpr int kDescDims = offsetof(CFI_cdesc_t, dim);
 static constexpr int kDescDimFieldSize = sizeof(CFI_index_t);
 static constexpr int kDescDimFields = sizeof(CFI_dim_t) / sizeof(CFI_index_t);
+// The addendum that follows the dims if the data is of derived type.
+static constexpr int kDescAddendum = sizeof(void *) + sizeof(int64_t);
 
 /// The type tree of a pointer to a descriptor of FIR type `box`: its base
 /// address a Pointer, the other fields of the header Integer, and so the
@@ -392,6 +398,152 @@ static enzyme::TypeTreeAttr descriptorType(fir::BaseBoxType box) {
         desc.insert({(int)(kDescDims + kDescDimFieldSize * i)},
                     BaseType::Integer);
   return enzyme::getTypeTreeAttr(box.getContext(), pointerTo(desc));
+}
+
+//===----------------------------------------------------------------------===//
+// Derived types
+//===----------------------------------------------------------------------===//
+
+/// The size and alignment in memory of a value of type `ty`, if recordLayout
+/// handles it. flang lays a derived type out as a non-packed LLVM struct of
+/// its components, so each is aligned naturally. A descriptor component is a
+/// CFI_cdesc_t with its dims, followed for data of derived type by the
+/// addendum: a pointer to the type descriptor and one length parameter.
+static std::optional<std::pair<int64_t, int64_t>>
+memSizeAlign(Type ty, const DataLayout &dl) {
+  if (auto ct = dyn_cast<mlir::ComplexType>(ty)) {
+    auto part = scalarType(ct.getElementType(), dl);
+    if (!part)
+      return std::nullopt;
+    return std::make_pair(2 * part->second, part->second);
+  }
+  if (auto ch = dyn_cast<fir::CharacterType>(ty)) {
+    if (!ch.hasConstantLen())
+      return std::nullopt;
+    return std::make_pair((int64_t)ch.getLen() * ch.getFKind(),
+                          (int64_t)ch.getFKind());
+  }
+  if (auto seq = dyn_cast<fir::SequenceType>(ty)) {
+    if (seq.hasDynamicExtents() || seq.hasUnknownShape())
+      return std::nullopt;
+    auto ele = memSizeAlign(seq.getEleTy(), dl);
+    if (!ele)
+      return std::nullopt;
+    int64_t n = ele->first;
+    for (int64_t e : seq.getShape())
+      n *= e;
+    return std::make_pair(n, ele->second);
+  }
+  if (auto box = dyn_cast<fir::BaseBoxType>(ty)) {
+    if (isa<fir::ClassType>(box))
+      return std::nullopt;
+    Type ele = fir::unwrapPassByRefType(box.getEleTy());
+    int64_t rank = 0;
+    if (auto seq = dyn_cast<fir::SequenceType>(ele)) {
+      if (seq.hasUnknownShape())
+        return std::nullopt;
+      rank = seq.getDimension();
+      ele = seq.getEleTy();
+    }
+    if (isa<NoneType>(ele))
+      return std::nullopt;
+    int64_t size = kDescDims + (int64_t)sizeof(CFI_dim_t) * rank +
+                   (isa<fir::RecordType>(ele) ? kDescAddendum : 0);
+    return std::make_pair(size, (int64_t)alignof(CFI_cdesc_t));
+  }
+  if (auto rec = dyn_cast<fir::RecordType>(ty)) {
+    if (rec.getNumLenParams() != 0)
+      return std::nullopt;
+    int64_t off = 0, align = 1;
+    for (auto &[name, comp] : rec.getTypeList()) {
+      auto m = memSizeAlign(comp, dl);
+      if (!m)
+        return std::nullopt;
+      off = llvm::alignTo(off, m->second) + m->first;
+      align = std::max(align, m->second);
+    }
+    return std::make_pair((int64_t)llvm::alignTo(off, align), align);
+  }
+  auto s = scalarType(ty, dl);
+  if (!s)
+    return std::nullopt;
+  return std::make_pair(s->second, s->second);
+}
+
+/// Add the types of a value of type `ty` at `offset` to `layout`, as addLayout
+/// does, also of derived types (their components) and descriptors (their
+/// fields). An Integer is typed at every byte: a load of an INTEGER that is
+/// typed at its first byte alone does not give a type to, e.g., a phi of it
+/// with a constant.
+static bool recordLayout(Type ty, int64_t offset, const DataLayout &dl,
+                         std::map<int64_t, MConcreteType> &layout,
+                         int64_t &budget) {
+  const MConcreteType integer(BaseType::Integer), pointer(BaseType::Pointer);
+  auto m = memSizeAlign(ty, dl);
+  if (!m)
+    return false;
+  auto integers = [&](int64_t begin, int64_t end) {
+    for (int64_t off = begin; off < end; ++off)
+      layout.insert_or_assign(offset + off, integer);
+    budget -= end - begin;
+  };
+  if (auto box = dyn_cast<fir::BaseBoxType>(ty)) {
+    Type ele =
+        fir::unwrapSequenceType(fir::unwrapPassByRefType(box.getEleTy()));
+    bool addendum = isa<fir::RecordType>(ele);
+    int64_t dimsEnd = m->first - (addendum ? kDescAddendum : 0);
+    layout.insert_or_assign(offset + kDescBaseAddr, pointer);
+    integers(kDescElemLen, dimsEnd);
+    if (addendum) {
+      layout.insert_or_assign(offset + dimsEnd, pointer);
+      integers(dimsEnd + (int64_t)sizeof(void *), m->first);
+    }
+    return budget >= 0;
+  }
+  if (auto rec = dyn_cast<fir::RecordType>(ty)) {
+    int64_t off = 0;
+    for (auto &[name, comp] : rec.getTypeList()) {
+      auto c = memSizeAlign(comp, dl);
+      off = llvm::alignTo(off, c->second);
+      if (!recordLayout(comp, offset + off, dl, layout, budget))
+        return false;
+      off += c->first;
+    }
+    return true;
+  }
+  if (auto seq = dyn_cast<fir::SequenceType>(ty)) {
+    int64_t size = memSizeAlign(seq.getEleTy(), dl)->first;
+    if (size <= 0)
+      return false;
+    for (int64_t off = 0; off < m->first; off += size)
+      if (!recordLayout(seq.getEleTy(), offset + off, dl, layout, budget))
+        return false;
+    return true;
+  }
+  if (std::optional<MConcreteType> t = uniformType(ty, dl);
+      t && *t == integer) {
+    integers(0, m->first);
+    return budget >= 0;
+  }
+  return addLayout(ty, offset, dl, layout, budget);
+}
+
+/// The types of the components of a derived type, or an array of it, by
+/// offset. Only if all of it fits in Enzyme's type offsets (see maxTypeOffset).
+static std::optional<MTypeTree> recordType(Type ty, const DataLayout &dl) {
+  auto m = memSizeAlign(ty, dl);
+  if (!m || m->first > maxTypeOffset())
+    return std::nullopt;
+  std::map<int64_t, MConcreteType> layout;
+  int64_t budget = kLayoutBudget;
+  if (!recordLayout(ty, 0, dl, layout, budget))
+    return std::nullopt;
+  MTypeTree tree;
+  for (auto &[off, t] : layout)
+    tree.insert({(int)off}, t);
+  if (!tree.isKnown())
+    return std::nullopt;
+  return tree;
 }
 
 static llvm::cl::opt<bool>
@@ -525,6 +677,12 @@ struct FIRTypeAnnotationsPass
     for (auto global : module.getOps<fir::GlobalOp>()) {
       if (layouts.count(global))
         continue;
+      if (isa<fir::RecordType>(fir::unwrapSequenceType(global.getType()))) {
+        if (std::optional<MTypeTree> data = recordType(global.getType(), dl))
+          global->setAttr(enzyme::EnzymeDialect::getTypeTreeAttrName(),
+                          enzyme::getTypeTreeAttr(ctx, pointerTo(*data)));
+        continue;
+      }
       std::optional<MConcreteType> t = uniformType(global.getType(), dl);
       if (!t)
         continue;
@@ -538,7 +696,7 @@ struct FIRTypeAnnotationsPass
                       enzyme::getTypeTreeAttr(ctx, pointerTo(everywhere(*t))));
     }
 
-    // Dummy arguments passed by descriptor (assumed-shape, ALLOCATABLE and
+    // Dummy arguments. Passed by descriptor (assumed-shape, ALLOCATABLE and
     // POINTER dummies): the layout of the descriptor. Without it, Enzyme
     // cannot type the bounds and strides that index the data (e.g. the
     // `mul nsw` of a stride in an assumed-shape loop at -O1). Module
@@ -546,15 +704,39 @@ struct FIRTypeAnnotationsPass
     // so that units agree; an external procedure only where it is defined,
     // since a declaration may have been made up from the actual arguments of
     // a call through an implicit interface.
+    //
+    // A scalar dummy of derived type, by reference or by a (POINTER or
+    // ALLOCATABLE) descriptor, also has the layout of its components: the
+    // actual argument is an object of that type. It may be a component of a
+    // larger object, so nothing is said about what follows it.
+    auto argumentType = [&](Type ty) -> enzyme::TypeTreeAttr {
+      Type pointee = fir::unwrapRefType(ty);
+      if (auto box = dyn_cast<fir::BaseBoxType>(pointee)) {
+        Type ele = fir::unwrapPassByRefType(box.getEleTy());
+        if (isa<fir::ClassType>(box) || !isa<fir::RecordType>(ele))
+          return descriptorType(box);
+        std::optional<MTypeTree> desc = recordType(box, dl);
+        if (!desc)
+          return descriptorType(box);
+        if (std::optional<MTypeTree> data = recordType(ele, dl))
+          for (const auto &[path, t] : data->getMapping())
+            desc->insert({kDescBaseAddr, path[0]}, t);
+        return enzyme::getTypeTreeAttr(ctx, pointerTo(*desc));
+      }
+      if (pointee != ty && isa<fir::RecordType>(pointee))
+        if (std::optional<MTypeTree> data = recordType(pointee, dl))
+          return enzyme::getTypeTreeAttr(ctx, pointerTo(*data));
+      return {};
+    };
     for (auto fn : module.getOps<func::FuncOp>()) {
       if (fn.isDeclaration() &&
           fir::NameUniquer::deconstruct(fn.getSymName()).second.modules.empty())
         continue;
       for (auto [i, ty] : llvm::enumerate(fn.getFunctionType().getInputs()))
-        if (auto box = dyn_cast<fir::BaseBoxType>(fir::unwrapRefType(ty)))
-          if (!fn.getArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName()))
+        if (!fn.getArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName()))
+          if (enzyme::TypeTreeAttr type = argumentType(ty))
             fn.setArgAttr(i, enzyme::EnzymeDialect::getTypeTreeAttrName(),
-                          descriptorType(box));
+                          type);
     }
 
     // Local variables: CHARACTER data (copied with untyped memcpys), and
