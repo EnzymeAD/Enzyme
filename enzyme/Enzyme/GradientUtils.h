@@ -159,6 +159,9 @@ public:
   llvm::ValueMap<const llvm::CallInst *,
                  llvm::SmallPtrSet<const llvm::CallInst *, 1>>
       allocationsWithGuaranteedFree;
+  /// Insertion order of keys in allocationsWithGuaranteedFree for deterministic
+  /// iteration.
+  llvm::SmallVector<llvm::WeakTrackingVH, 4> allocationsWithGuaranteedFreeOrder;
 
   /// Frees which can always be eliminated as the post dominate
   /// an allocation (which will itself be freed).
@@ -317,6 +320,9 @@ public:
   };
 
   llvm::ValueMap<llvm::Value *, Rematerializer> rematerializableAllocations;
+  /// Insertion order of keys in rematerializableAllocations for deterministic
+  /// iteration.
+  llvm::SmallVector<llvm::WeakTrackingVH, 4> rematerializableAllocationsOrder;
   llvm::SmallPtrSet<llvm::Value *, 4> allocationsToBeRematerialized;
 
   /// Allocations which are cached in their entirety, but whose contents are

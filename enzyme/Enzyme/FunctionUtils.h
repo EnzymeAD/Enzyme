@@ -126,8 +126,9 @@ public:
 
 class GradientUtils;
 
+template <typename ExitBlockSetT>
 static inline void getExitBlocks(
-    const llvm::Loop *L, llvm::SmallPtrSetImpl<llvm::BasicBlock *> &ExitBlocks,
+    const llvm::Loop *L, ExitBlockSetT &ExitBlocks,
     const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &GuaranteedUnreachable) {
   llvm::SmallVector<llvm::BasicBlock *, 8> PotentialExitBlocks;
   L->getExitBlocks(PotentialExitBlocks);
@@ -138,9 +139,9 @@ static inline void getExitBlocks(
   }
 }
 
+template <typename ExitBlockSetT>
 static inline llvm::SmallVector<llvm::BasicBlock *, 3>
-getLatches(const llvm::Loop *L,
-           const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &ExitBlocks) {
+getLatches(const llvm::Loop *L, const ExitBlockSetT &ExitBlocks) {
   llvm::BasicBlock *Preheader = L->getLoopPreheader();
   if (!Preheader) {
     llvm::errs() << *L->getHeader()->getParent() << "\n";

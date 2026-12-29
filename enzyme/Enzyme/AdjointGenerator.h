@@ -263,18 +263,24 @@ public:
   /// shadow arguments that must not be written.
   void shadowStoreSchedule(llvm::Instruction &I, llvm::Value *orig_ptr,
                            bool &forwardsShadow, bool &backwardsShadow) {
-    backwardsShadow = false;
-    forwardsShadow = true;
+    bool matched = false;
+    bool anyForwards = false;
+    bool anyBackwards = false;
     for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&I)) {
-        backwardsShadow = true;
-        forwardsShadow = pair.second.primalInitialize;
+        matched = true;
+        bool entryForwards = pair.second.primalInitialize;
+        bool entryBackwards = true;
         if (auto inst = llvm::dyn_cast<llvm::Instruction>(pair.first))
-          if (!forwardsShadow && pair.second.LI &&
+          if (!entryForwards && pair.second.LI &&
               pair.second.LI->contains(inst->getParent()))
-            backwardsShadow = false;
+            entryBackwards = false;
+        anyForwards |= entryForwards;
+        anyBackwards |= entryBackwards;
       }
     }
+    forwardsShadow = matched ? anyForwards : true;
+    backwardsShadow = matched ? anyBackwards : false;
 
     if (auto arg = llvm::dyn_cast<llvm::Argument>(getBaseObject(orig_ptr))) {
       unsigned argNo = arg->getArgNo();

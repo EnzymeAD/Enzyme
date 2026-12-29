@@ -30,13 +30,19 @@ template <typename T, unsigned SmallSize> class ScopedPtrSet {
   ScopedPtrSet *Parent = nullptr;
   llvm::SmallVector<ScopedPtrSet *, 2> Children;
   llvm::SmallPtrSet<T, SmallSize> Local;
+  llvm::SmallVector<T, SmallSize> LocalOrder;
   llvm::SmallPtrSet<T, 2> Erased;
+  llvm::SmallVector<T, 2> ErasedOrder;
 
 public:
   ScopedPtrSet() = default;
 
-  template <typename Iter>
-  ScopedPtrSet(Iter Begin, Iter End) : Local(Begin, End) {}
+  template <typename Iter> ScopedPtrSet(Iter Begin, Iter End) {
+    for (auto It = Begin; It != End; ++It) {
+      if (Local.insert(*It).second)
+        LocalOrder.push_back(*It);
+    }
+  }
 
   explicit ScopedPtrSet(ScopedPtrSet &P) : Parent(&P) {
     P.Children.push_back(this);
@@ -75,12 +81,12 @@ public:
     if (count(Val))
       return false;
     for (ScopedPtrSet *C : Children) {
-      if (!C->Local.count(Val))
-        C->Erased.insert(Val);
+      if (!C->Local.count(Val) && C->Erased.insert(Val).second)
+        C->ErasedOrder.push_back(Val);
     }
     Erased.erase(Val);
-    if (!Parent || !Parent->count(Val))
-      Local.insert(Val);
+    if ((!Parent || !Parent->count(Val)) && Local.insert(Val).second)
+      LocalOrder.push_back(Val);
     return true;
   }
 
@@ -88,38 +94,39 @@ public:
     if (!count(Val))
       return false;
     for (ScopedPtrSet *C : Children) {
-      if (!C->Erased.count(Val) && !C->Local.count(Val))
-        C->Local.insert(Val);
+      if (!C->Erased.count(Val) && !C->Local.count(Val) &&
+          C->Local.insert(Val).second)
+        C->LocalOrder.push_back(Val);
     }
     Local.erase(Val);
-    if (Parent && Parent->count(Val))
-      Erased.insert(Val);
+    if (Parent && Parent->count(Val) && Erased.insert(Val).second)
+      ErasedOrder.push_back(Val);
     return true;
   }
 
-  void collectDiffFrom(const ScopedPtrSet &Src,
-                       llvm::SmallPtrSetImpl<T> &Out) const {
+  template <typename OutSetTy>
+  void collectDiffFrom(const ScopedPtrSet &Src, OutSetTy &Out) const {
     if (&Src == this)
       return;
     if (Src.Parent == this) {
-      for (T Val : Src.Local)
-        if (!count(Val))
+      for (T Val : Src.LocalOrder)
+        if (Src.Local.count(Val) && !count(Val))
           Out.insert(Val);
       return;
     }
     if (Src.Parent && Src.Parent == Parent) {
-      for (T Val : Src.Local)
-        if (!count(Val))
+      for (T Val : Src.LocalOrder)
+        if (Src.Local.count(Val) && !count(Val))
           Out.insert(Val);
-      for (T Val : Erased)
-        if (Src.count(Val))
+      for (T Val : ErasedOrder)
+        if (Erased.count(Val) && Src.count(Val))
           Out.insert(Val);
       return;
     }
     for (const ScopedPtrSet *Cur = &Src; Cur && Cur != this;
          Cur = Cur->Parent) {
-      for (T Val : Cur->Local) {
-        if (Src.count(Val) && !count(Val))
+      for (T Val : Cur->LocalOrder) {
+        if (Cur->Local.count(Val) && Src.count(Val) && !count(Val))
           Out.insert(Val);
       }
     }

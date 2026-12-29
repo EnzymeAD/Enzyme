@@ -1909,6 +1909,28 @@ void TypeAnalyzer::considerTBAA() {
   }
 }
 
+static void applyHypothesisUpdates(TypeAnalyzer &TA,
+                                   const TypeAnalyzer &tmpAnalysis,
+                                   PHINode *phi) {
+  SmallPtrSet<Value *, 16> updated;
+  for (Argument &Arg : TA.fntypeinfo.Function->args()) {
+    auto it = tmpAnalysis.analysis.find(&Arg);
+    if (it != tmpAnalysis.analysis.end() && updated.insert(&Arg).second)
+      TA.updateAnalysis(it->first, it->second, phi);
+  }
+  for (BasicBlock &BB : *TA.fntypeinfo.Function) {
+    for (Instruction &I : BB) {
+      auto it = tmpAnalysis.analysis.find(&I);
+      if (it != tmpAnalysis.analysis.end() && updated.insert(&I).second)
+        TA.updateAnalysis(it->first, it->second, phi);
+    }
+  }
+  for (const auto &pair : tmpAnalysis.analysis) {
+    if (!updated.count(pair.first))
+      TA.updateAnalysis(pair.first, pair.second, phi);
+  }
+}
+
 void TypeAnalyzer::runPHIHypotheses() {
   if (PHIRecur)
     return;
@@ -1943,9 +1965,7 @@ void TypeAnalyzer::runPHIHypotheses() {
               if (Result == TypeTree(BaseType::Integer).Only(-1, phi) ||
                   Result == TypeTree(BaseType::Anything).Only(-1, phi)) {
                 updateAnalysis(phi, Result, phi);
-                for (auto &pair : tmpAnalysis.analysis) {
-                  updateAnalysis(pair.first, pair.second, phi);
-                }
+                applyHypothesisUpdates(*this, tmpAnalysis, phi);
                 Changed = true;
               }
             }
@@ -1976,9 +1996,7 @@ void TypeAnalyzer::runPHIHypotheses() {
                       TypeTree(phi->getType()->getScalarType()).Only(-1, phi) ||
                   Result == TypeTree(BaseType::Anything).Only(-1, phi)) {
                 updateAnalysis(phi, Result, phi);
-                for (auto &pair : tmpAnalysis.analysis) {
-                  updateAnalysis(pair.first, pair.second, phi);
-                }
+                applyHypothesisUpdates(*this, tmpAnalysis, phi);
                 Changed = true;
               }
             }

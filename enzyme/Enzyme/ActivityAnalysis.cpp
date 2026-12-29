@@ -26,9 +26,12 @@
 //===----------------------------------------------------------------------===//
 #include <cstdint>
 #include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #include <llvm/Config/llvm-config.h>
-#include <memory>
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
@@ -179,15 +182,22 @@ const llvm::StringMap<size_t> MPIInactiveCommAllocators = {
 
 /// Cache if a file is loaded with inactive demangled function names.
 struct {
-  bool cached = false;
+  struct CacheEntry {
+    SmallVector<StringRef, 128> functionNames;
+    SmallVector<std::unique_ptr<MemoryBuffer>, 8> contents;
+  };
 
-  SmallVector<StringRef, 128> functionNames;
-  SmallVector<std::unique_ptr<MemoryBuffer>, 8> contents;
+  std::mutex lock;
+  std::map<std::vector<std::string>, std::unique_ptr<CacheEntry>> entries;
 
   ArrayRef<StringRef> CreateOrUse(ArrayRef<std::string> files) {
-    if (cached)
-      return functionNames;
+    std::lock_guard<std::mutex> guard(lock);
+    std::vector<std::string> key(files.begin(), files.end());
+    auto &entry = entries[key];
+    if (entry)
+      return entry->functionNames;
 
+    auto newEntry = std::make_unique<CacheEntry>();
     for (StringRef s : files) {
       if (s.empty())
         continue;
@@ -213,16 +223,16 @@ struct {
       for (StringRef line : lines) {
         line = line.trim();
         if (!line.empty())
-          functionNames.push_back(line);
+          newEntry->functionNames.push_back(line);
       }
 
       // Keep the buffer alive because functionNames contains StringRefs
       // pointing into this buffer.
-      contents.push_back(std::move(content));
+      newEntry->contents.push_back(std::move(content));
     }
 
-    cached = true;
-    return functionNames;
+    entry = std::move(newEntry);
+    return entry->functionNames;
   }
 } InactiveFileCache;
 
@@ -4045,10 +4055,10 @@ void ActivityAnalyzer::InsertConstantInstruction(TypeResults const &TR,
                                                  llvm::Instruction *I) {
   ConstantInstructions.insert(I);
   auto found = ReEvaluateValueIfInactiveInst.find(I);
-  if (found == ReEvaluateValueIfInactiveInst.end())
+  if (found == ReEvaluateValueIfInactiveInst.end() || found->second.empty())
     return;
-  auto set = std::move(ReEvaluateValueIfInactiveInst[I]);
-  ReEvaluateValueIfInactiveInst.erase(I);
+  auto set = std::move(found->second);
+  found->second.clear();
   for (auto toeval : set) {
     if (AssumedActiveValues.count(toeval)) {
       ReEvaluateValueIfInactiveInst[I].insert(toeval);
@@ -4078,9 +4088,10 @@ void ActivityAnalyzer::InsertConstantValue(TypeResults const &TR,
     auto V = InsertConstValueRecursionHandlerTmp.back();
     InsertConstValueRecursionHandlerTmp.pop_back();
     auto found = ReEvaluateValueIfInactiveValue.find(V);
-    if (found != ReEvaluateValueIfInactiveValue.end()) {
-      auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
-      ReEvaluateValueIfInactiveValue.erase(V);
+    if (found != ReEvaluateValueIfInactiveValue.end() &&
+        !found->second.empty()) {
+      auto set = std::move(found->second);
+      found->second.clear();
       for (auto toeval : set) {
         if (AssumedActiveValues.count(toeval)) {
           ReEvaluateValueIfInactiveValue[V].insert(toeval);
@@ -4096,9 +4107,10 @@ void ActivityAnalyzer::InsertConstantValue(TypeResults const &TR,
       }
     }
     auto found2 = ReEvaluateInstIfInactiveValue.find(V);
-    if (found2 != ReEvaluateInstIfInactiveValue.end()) {
-      auto set = std::move(ReEvaluateInstIfInactiveValue[V]);
-      ReEvaluateInstIfInactiveValue.erase(V);
+    if (found2 != ReEvaluateInstIfInactiveValue.end() &&
+        !found2->second.empty()) {
+      auto set = std::move(found2->second);
+      found2->second.clear();
       for (auto toeval : set) {
         if (!ActiveInstructions.count(toeval))
           continue;

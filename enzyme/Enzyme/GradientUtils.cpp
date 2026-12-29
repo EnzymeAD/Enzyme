@@ -709,12 +709,99 @@ BasicBlock *GradientUtils::getNewFromOriginal(const BasicBlock *newinst) const {
   return cast<BasicBlock>(getNewFromOriginal((Value *)newinst));
 }
 
+static int compareBasicBlocksInFunction(const BasicBlock *BA,
+                                        const BasicBlock *BB) {
+  if (BA == BB)
+    return 0;
+  if (!BA || !BB)
+    return BA ? 1 : -1;
+  const Function *FA = BA->getParent();
+  const Function *FB = BB->getParent();
+  if (FA != FB) {
+    if (!FA || !FB)
+      return FA ? 1 : -1;
+    if (int cmp = FA->getName().compare(FB->getName()))
+      return cmp;
+  }
+  if (FA) {
+    for (const BasicBlock &Blk : *FA) {
+      if (&Blk == BA)
+        return -1;
+      if (&Blk == BB)
+        return 1;
+    }
+  }
+  return BA->getName().compare(BB->getName());
+}
+
+static bool compareIRValues(const Value *A, const Value *B) {
+  if (A == B)
+    return false;
+  if (!A || !B)
+    return A < B;
+  if (A->getValueID() != B->getValueID())
+    return A->getValueID() < B->getValueID();
+  if (auto *ArgA = dyn_cast<Argument>(A)) {
+    auto *ArgB = cast<Argument>(B);
+    if (ArgA->getParent() != ArgB->getParent()) {
+      const Function *FA = ArgA->getParent();
+      const Function *FB = ArgB->getParent();
+      if (!FA || !FB)
+        return FB != nullptr;
+      if (int cmp = FA->getName().compare(FB->getName()))
+        return cmp < 0;
+    }
+    return ArgA->getArgNo() < ArgB->getArgNo();
+  }
+  if (auto *IA = dyn_cast<Instruction>(A)) {
+    auto *IB = cast<Instruction>(B);
+    if (IA->getParent() == IB->getParent())
+      return IA->comesBefore(IB);
+    return compareBasicBlocksInFunction(IA->getParent(), IB->getParent()) < 0;
+  }
+  if (auto *BA = dyn_cast<BasicBlock>(A))
+    return compareBasicBlocksInFunction(BA, cast<BasicBlock>(B)) < 0;
+  if (auto *GA = dyn_cast<GlobalValue>(A))
+    return GA->getName() < cast<GlobalValue>(B)->getName();
+  if (auto *CA = dyn_cast<ConstantInt>(A)) {
+    auto *CB = cast<ConstantInt>(B);
+    if (CA->getBitWidth() != CB->getBitWidth())
+      return CA->getBitWidth() < CB->getBitWidth();
+    return CA->getValue().ult(CB->getValue());
+  }
+  return A->getName() < B->getName();
+}
+
+static bool compareValuePairByFirst(const std::pair<Value *, Value *> &LHS,
+                                    const std::pair<Value *, Value *> &RHS) {
+  return compareIRValues(LHS.first, RHS.first);
+}
+
 Value *GradientUtils::hasUninverted(const Value *inverted) const {
+  SmallVector<Value *, 2> matches;
   for (auto v : invertedPointers) {
     if (v.second == inverted)
-      return const_cast<Value *>(v.first);
+      matches.push_back(const_cast<Value *>(v.first));
   }
-  return nullptr;
+  if (matches.empty())
+    return nullptr;
+  if (matches.size() == 1)
+    return matches[0];
+  // Prefer non-cast originating values (e.g. a LoadInst over a no-op BitCast
+  // sharing the same inverted value under opaque pointers), breaking remaining
+  // ties by IR position in oldFunc.
+  auto *best = matches[0];
+  for (Value *cand : ArrayRef<Value *>(matches).drop_front()) {
+    bool bestIsCast = isa<CastInst>(best);
+    bool candIsCast = isa<CastInst>(cand);
+    if (bestIsCast != candIsCast) {
+      if (bestIsCast)
+        best = cand;
+    } else if (compareIRValues(cand, best)) {
+      best = cand;
+    }
+  }
+  return best;
 }
 
 bool GradientUtils::isPlaceholderForNonPHI(const PHINode *PN) const {
@@ -913,13 +1000,18 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
               auto placeholder = BuilderM.CreatePHI(
                   val->getType(), 0, val->getName() + "_krcLFUreplacement");
               unwrappedLoads[placeholder] = inst;
-              SmallVector<Metadata *, 1> avail;
+              SmallVector<std::pair<Value *, Value *>, 4> availPairs;
               for (auto pair : available)
                 if (pair.second)
-                  avail.push_back(MDNode::get(
-                      placeholder->getContext(),
-                      {ValueAsMetadata::get(const_cast<Value *>(pair.first)),
-                       ValueAsMetadata::get(pair.second)}));
+                  availPairs.emplace_back(const_cast<Value *>(pair.first),
+                                          pair.second);
+              llvm::sort(availPairs, compareValuePairByFirst);
+              SmallVector<Metadata *, 1> avail;
+              for (auto &pair : availPairs)
+                avail.push_back(
+                    MDNode::get(placeholder->getContext(),
+                                {ValueAsMetadata::get(pair.first),
+                                 ValueAsMetadata::get(pair.second)}));
               placeholder->setMetadata(
                   "enzyme_available",
                   MDNode::get(placeholder->getContext(), avail));
@@ -971,14 +1063,18 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
                         val->getType(), 0,
                         val->getName() + "_krcAFUWLreplacement");
                     unwrappedLoads[placeholder] = inst;
-                    SmallVector<Metadata *, 1> avail;
+                    SmallVector<std::pair<Value *, Value *>, 4> availPairs;
                     for (auto pair : available)
                       if (pair.second)
-                        avail.push_back(
-                            MDNode::get(placeholder->getContext(),
-                                        {ValueAsMetadata::get(
-                                             const_cast<Value *>(pair.first)),
-                                         ValueAsMetadata::get(pair.second)}));
+                        availPairs.emplace_back(const_cast<Value *>(pair.first),
+                                                pair.second);
+                    llvm::sort(availPairs, compareValuePairByFirst);
+                    SmallVector<Metadata *, 1> avail;
+                    for (auto &pair : availPairs)
+                      avail.push_back(
+                          MDNode::get(placeholder->getContext(),
+                                      {ValueAsMetadata::get(pair.first),
+                                       ValueAsMetadata::get(pair.second)}));
                     placeholder->setMetadata(
                         "enzyme_available",
                         MDNode::get(placeholder->getContext(), avail));
@@ -1787,6 +1883,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
     std::map<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
              std::set<BasicBlock *>>
         done;
+    SmallSetVector<BasicBlock *, 8> blocks;
     {
       std::deque<std::tuple<
           std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
@@ -1814,6 +1911,7 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
         if (done[edge].count(target))
           continue;
         done[edge].insert(target);
+        blocks.insert(block);
 
         if (DT.dominates(block, phi->getParent()))
           continue;
@@ -1832,12 +1930,6 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
                   std::make_pair(Pred, block), target));
         }
       }
-    }
-
-    std::set<BasicBlock *> blocks;
-    for (auto pair : done) {
-      const auto &edge = pair.first;
-      blocks.insert(edge.first);
     }
 
     BasicBlock *oldB = BuilderM.GetInsertBlock();
@@ -7743,8 +7835,17 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
       auto orig_liobj = getBaseObject(origInst->getPointerOperand());
 
       if (scopeMap.find(inst) == scopeMap.end()) {
+        // All matching loads dominate `li` and are therefore totally ordered by
+        // dominance; pick the closest dominating load deterministically.
+        LoadInst *bestLi2 = nullptr;
+        Value *bestL2Var = nullptr;
+        Value *bestIteration = nullptr;
         for (auto pair : scopeMap) {
           if (auto li2 = dyn_cast<LoadInst>(const_cast<Value *>(pair.first))) {
+            if (bestLi2 && (!DT.dominates(bestLi2, li2) ||
+                            (DT.dominates(li2, bestLi2) &&
+                             !compareIRValues(li2, bestLi2))))
+              continue;
 
             auto li2obj = getBaseObject(li2->getPointerOperand());
 
@@ -7809,20 +7910,26 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       // The cache of li2 is indexed by the induction variable
                       // of li2's loop. If li is in another loop, read li2 at
                       // the current iteration of li's loop.
+                      Value *iteration = nullptr;
                       if (l1.var != l2.var) {
-                        Value *iteration = available.lookup(l1.var);
+                        iteration = available.lookup(l1.var);
                         if (!iteration)
                           continue;
-                        available[l2.var] = iteration;
                       }
-                      inst = li2;
-                      break;
+                      bestLi2 = li2;
+                      bestL2Var = (l1.var != l2.var) ? &*l2.var : nullptr;
+                      bestIteration = iteration;
                     }
                   }
                 }
               }
             }
           }
+        }
+        if (bestLi2) {
+          if (bestL2Var)
+            available[bestL2Var] = bestIteration;
+          inst = bestLi2;
         }
 
         auto scev1 = OrigSE->getSCEV(origInst->getPointerOperand());
@@ -8307,12 +8414,38 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                     available[pair.first] = pair.second;
                 }
 
-                // Sort so that later instructions do not dominate earlier
-                // instructions.
-                llvm::stable_sort(InsertedInstructions,
-                                  [this](Instruction *A, Instruction *B) {
-                                    return OrigDT->dominates(A, B);
-                                  });
+                // Order by dominator-tree DFS preorder and in-block order:
+                // this is a strict total order consistent with dominance and
+                // eliminates the pointer-hash order from
+                // SCEVExpander::getAllInsertedInstructions().
+                OrigDT->updateDFSNumbers();
+                DenseMap<BasicBlock *, unsigned> blockOrder;
+                unsigned bbIdx = 0;
+                for (BasicBlock &BB : *oldFunc)
+                  blockOrder[&BB] = bbIdx++;
+                struct DominatorDFSComparator {
+                  DominatorTree *DT;
+                  const DenseMap<BasicBlock *, unsigned> &BlockOrder;
+                  bool operator()(const Instruction *A,
+                                  const Instruction *B) const {
+                    if (A == B)
+                      return false;
+                    const BasicBlock *BBA = A->getParent();
+                    const BasicBlock *BBB = B->getParent();
+                    if (BBA == BBB)
+                      return A->comesBefore(B);
+                    auto *NA = DT->getNode(const_cast<BasicBlock *>(BBA));
+                    auto *NB = DT->getNode(const_cast<BasicBlock *>(BBB));
+                    if (NA && NB)
+                      return NA->getDFSNumIn() < NB->getDFSNumIn();
+                    if (bool(NA) != bool(NB))
+                      return bool(NA);
+                    return BlockOrder.lookup(const_cast<BasicBlock *>(BBA)) <
+                           BlockOrder.lookup(const_cast<BasicBlock *>(BBB));
+                  }
+                };
+                llvm::sort(InsertedInstructions,
+                           DominatorDFSComparator{OrigDT, blockOrder});
                 bool needsPHI = false;
                 for (auto a : InsertedInstructions) {
                   // If the expander inserted a phi, the start is only
@@ -9617,6 +9750,43 @@ void GradientUtils::eraseFictiousPHIs() {
     phis.emplace_back(pair.first, pair.second);
   fictiousPHIs.clear();
 
+  DenseMap<BasicBlock *, unsigned> bbOrder;
+  unsigned bbIdx = 0;
+  for (BasicBlock &BB : *newFunc)
+    bbOrder[&BB] = bbIdx++;
+  struct PHIBBComparator {
+    const DenseMap<BasicBlock *, unsigned> &BBOrder;
+    bool operator()(const std::pair<PHINode *, Value *> &LHS,
+                    const std::pair<PHINode *, Value *> &RHS) const {
+      PHINode *A = LHS.first;
+      PHINode *B = RHS.first;
+      if (A == B)
+        return false;
+      if (A->getParent() == B->getParent())
+        return A->comesBefore(B);
+      return BBOrder.lookup(A->getParent()) < BBOrder.lookup(B->getParent());
+    }
+  };
+  llvm::sort(phis, PHIBBComparator{bbOrder});
+
+  // Erase dead fictitious PHIs to a fixpoint first so chains of fictitious
+  // PHIs do not fail depending on erasure order.
+  SmallVector<std::pair<PHINode *, Value *>, 4> remaining;
+  bool progress = true;
+  while (progress) {
+    progress = false;
+    remaining.clear();
+    for (auto &pair : phis) {
+      if (pair.first->getNumUses() == 0) {
+        erase(pair.first);
+        progress = true;
+      } else {
+        remaining.push_back(pair);
+      }
+    }
+    phis.swap(remaining);
+  }
+
   for (auto pair : phis) {
     auto pp = pair.first;
     if (pp->getNumUses() != 0) {
@@ -10132,7 +10302,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   CallInst *nonRepeatableWritingCall = nullptr;
   SmallVector<Instruction *, 1> shadowPointerLoads;
 
-  std::set<std::pair<Instruction *, Value *>> seen;
+  SetVector<std::pair<Instruction *, Value *>> seen;
   SmallVector<std::pair<Instruction *, Value *>, 1> todo;
   for (auto U : V->users())
     if (auto I = dyn_cast<Instruction>(U))
@@ -10489,6 +10659,8 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       }
     }
   }
+  if (rematerializableAllocations.find(V) == rematerializableAllocations.end())
+    rematerializableAllocationsOrder.push_back(V);
   rematerializableAllocations[V] = Rematerializer(
       loads, loadLikeCalls, stores, frees, outer, nonRepeatableWritingCall);
 }
@@ -10706,8 +10878,16 @@ int GradientUtils::getIndex(
   return it->second;
 }
 
+static void recordGuaranteedFree(GradientUtils &G, CallInst *alloc,
+                                 CallInst *freeCall) {
+  if (G.allocationsWithGuaranteedFree.find(alloc) ==
+      G.allocationsWithGuaranteedFree.end())
+    G.allocationsWithGuaranteedFreeOrder.push_back(alloc);
+  G.allocationsWithGuaranteedFree[alloc].insert(freeCall);
+}
+
 void GradientUtils::computeGuaranteedFrees() {
-  SmallPtrSet<CallInst *, 2> allocsToPromote;
+  SmallSetVector<CallInst *, 2> allocsToPromote;
 
   DenseMap<Metadata *, SmallVector<CallInst *>> cache_frees;
   for (auto &BB : *oldFunc) {
@@ -10755,7 +10935,7 @@ void GradientUtils::computeGuaranteedFrees() {
             }
 
             if (hasPDFree) {
-              allocationsWithGuaranteedFree[dc].insert(CI);
+              recordGuaranteedFree(*this, dc, CI);
             }
           }
         }
@@ -10768,7 +10948,7 @@ void GradientUtils::computeGuaranteedFrees() {
                       ->getValue())
                   ->isOne()) {
             for (auto otherCI : cache_frees[id]) {
-              allocationsWithGuaranteedFree[CI].insert(otherCI);
+              recordGuaranteedFree(*this, CI, otherCI);
             }
           }
         }
@@ -10776,7 +10956,7 @@ void GradientUtils::computeGuaranteedFrees() {
       if (isAllocationFunction(funcName, TLI)) {
         allocsToPromote.insert(CI);
         if (hasMetadata(CI, "enzyme_fromstack")) {
-          allocationsWithGuaranteedFree[CI].insert(CI);
+          recordGuaranteedFree(*this, CI, CI);
         }
         // TODO: special case object managed by the GC as it is automatically
         // freed.
@@ -11342,18 +11522,54 @@ BasicBlock *GradientUtils::restoreLoopCachedAllocations(LoopContext &lc,
 
 void GradientUtils::replaceAndRemoveUnwrapCacheFor(llvm::Value *A,
                                                    llvm::Value *B) {
-  SmallVector<Instruction *, 1> toErase;
+  DenseMap<BasicBlock *, unsigned> bbOrder;
+  unsigned bbIdx = 0;
+  for (BasicBlock &BB : *newFunc)
+    bbOrder[&BB] = bbIdx++;
+  struct BBOrderComparator {
+    const DenseMap<BasicBlock *, unsigned> &BBOrder;
+    bool operator()(BasicBlock *LHS, BasicBlock *RHS) const {
+      if (LHS == RHS)
+        return false;
+      auto itL = BBOrder.find(LHS);
+      auto itR = BBOrder.find(RHS);
+      if (itL != BBOrder.end() && itR != BBOrder.end())
+        return itL->second < itR->second;
+      if ((itL != BBOrder.end()) != (itR != BBOrder.end()))
+        return itL != BBOrder.end();
+      return LHS->getName() < RHS->getName();
+    }
+    bool operator()(const std::pair<BasicBlock *, Value *> &LHS,
+                    const std::pair<BasicBlock *, Value *> &RHS) const {
+      return (*this)(LHS.first, RHS.first);
+    }
+  };
+  BBOrderComparator bbLess{bbOrder};
+
+  SmallVector<BasicBlock *, 4> cacheBlocks;
   for (auto &pair : unwrap_cache) {
-    auto found = pair.second.find(A);
-    if (found != pair.second.end()) {
-      for (auto &p : found->second) {
+    if (pair.second.find(A) != pair.second.end())
+      cacheBlocks.push_back(pair.first);
+  }
+  llvm::sort(cacheBlocks, bbLess);
+
+  SmallVector<Instruction *, 1> toErase;
+  for (BasicBlock *cacheBB : cacheBlocks) {
+    auto &innerMap = unwrap_cache[cacheBB];
+    auto found = innerMap.find(A);
+    if (found != innerMap.end()) {
+      SmallVector<std::pair<BasicBlock *, Value *>, 4> entries;
+      for (auto &p : found->second)
+        entries.emplace_back(p.first, p.second);
+      llvm::sort(entries, bbLess);
+      for (auto &p : entries) {
         Value *pre = p.second;
         replaceAWithB(pre, B);
         if (auto I = dyn_cast<Instruction>(pre)) {
           toErase.push_back(I);
         }
       }
-      pair.second.erase(A);
+      innerMap.erase(A);
     }
   }
   for (auto I : toErase) {

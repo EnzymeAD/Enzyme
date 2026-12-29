@@ -3410,19 +3410,24 @@ bool AdjointGenerator::handleKnownCallDerivatives(
       if (isJuliaWriteBarrier(funcName)) {
         std::map<UsageKey, bool> Seen =
             gutils->populateSeenFromKnownRecompute();
-        bool backwardsShadow = false;
-        bool forwardsShadow = true;
+        bool matched = false;
+        bool anyForwards = false;
+        bool anyBackwards = false;
         for (const auto &pair : gutils->backwardsOnlyShadows) {
           if (pair.second.stores.count(&call)) {
-            backwardsShadow = true;
-            forwardsShadow = pair.second.primalInitialize;
+            matched = true;
+            bool entryForwards = pair.second.primalInitialize;
+            bool entryBackwards = true;
             if (auto inst = dyn_cast<Instruction>(pair.first))
-              if (!forwardsShadow && pair.second.LI &&
+              if (!entryForwards && pair.second.LI &&
                   pair.second.LI->contains(inst->getParent()))
-                backwardsShadow = false;
-            break;
+                entryBackwards = false;
+            anyForwards |= entryForwards;
+            anyBackwards |= entryBackwards;
           }
         }
+        bool forwardsShadow = matched ? anyForwards : true;
+        bool backwardsShadow = matched ? anyBackwards : false;
 
         if (Mode == DerivativeMode::ForwardMode ||
             Mode == DerivativeMode::ForwardModeError ||
@@ -4479,18 +4484,24 @@ bool AdjointGenerator::handleKnownCallDerivatives(
     IRBuilder<> BuilderZ(&call);
     getForwardBuilder(BuilderZ);
 
-    bool backwardsShadow = false;
-    bool forwardsShadow = true;
+    bool matched = false;
+    bool anyForwards = false;
+    bool anyBackwards = false;
     for (const auto &pair : gutils->backwardsOnlyShadows) {
       if (pair.second.stores.count(&call)) {
-        backwardsShadow = true;
-        forwardsShadow = pair.second.primalInitialize;
+        matched = true;
+        bool entryForwards = pair.second.primalInitialize;
+        bool entryBackwards = true;
         if (auto inst = dyn_cast<Instruction>(pair.first))
-          if (!forwardsShadow && pair.second.LI &&
+          if (!entryForwards && pair.second.LI &&
               pair.second.LI->contains(inst->getParent()))
-            backwardsShadow = false;
+            entryBackwards = false;
+        anyForwards |= entryForwards;
+        anyBackwards |= entryBackwards;
       }
     }
+    bool forwardsShadow = matched ? anyForwards : true;
+    bool backwardsShadow = matched ? anyBackwards : false;
 
     bool forceErase =
         !((Mode == DerivativeMode::ReverseModePrimal && forwardsShadow) ||

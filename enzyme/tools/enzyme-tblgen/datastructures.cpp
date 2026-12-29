@@ -408,11 +408,11 @@ void fillRelatedLenghts(
 
 void fillArgUserMap(ArrayRef<Rule> rules, ArrayRef<std::string> nameVec,
                     ArrayRef<size_t> activeArgs,
-                    DenseMap<size_t, DenseSet<size_t>> &argUsers) {
+                    DenseMap<size_t, SmallSetVector<size_t, 4>> &argUsers) {
 
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto name = nameVec[i];
-    DenseSet<size_t> set{};
+    SmallSetVector<size_t, 4> set{};
     for (auto &&rule : enumerate(rules)) {
       auto nameMap = rule.value().getArgNameMap();
       if (nameMap.count(name) == 1) {
@@ -479,7 +479,8 @@ SmallVector<size_t, 3> TGPattern::getRelatedLengthArgs(size_t arg,
 
 bool TGPattern::isBLASLevel2or3() const { return BLASLevel2or3; }
 
-const DenseMap<size_t, DenseSet<size_t>> &TGPattern::getArgUsers() const {
+const DenseMap<size_t, SmallSetVector<size_t, 4>> &
+TGPattern::getArgUsers() const {
   return argUsers;
 }
 
