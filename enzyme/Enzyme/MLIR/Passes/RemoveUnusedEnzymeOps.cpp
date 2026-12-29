@@ -673,26 +673,47 @@ LogicalResult PostOrderWalkDriver::processWorklist() {
 struct RemoveUnusedEnzymeOpsPass
     : public enzyme::impl::RemoveUnusedEnzymeOpsPassBase<
           RemoveUnusedEnzymeOpsPass> {
-  void runOnOperation() override {
-    auto op = getOperation();
-
-    applyPatterns(op);
-
-    annotateRegionOpsInLoops(op);
-    bool failed = false;
-    op->walk([&](FunctionOpInterface func) {
-      PostOrderWalkDriver driver(func);
-      driver.initializeWorklist();
-      failed |= driver.processWorklist().failed();
-    });
-
-    if (failed) {
-      signalPassFailure();
-      return;
-    }
-
-    applyPatterns(op);
-  }
+  void runOnOperation() override;
 };
 
 } // end anonymous namespace
+
+/// Returns interrupt if `op` is an Enzyme op handled by
+/// RemoveUnusedEnzymeOpsPass.
+static WalkResult checkRemovableEnzymeOp(Operation *op) {
+  if (isa<enzyme::InitOp, enzyme::PushOp, enzyme::PopOp, enzyme::GetOp,
+          enzyme::SetOp, enzyme::IgnoreDerivativesOp>(op))
+    return WalkResult::interrupt();
+  return WalkResult::advance();
+}
+
+/// Returns true if `root` contains any Enzyme op handled by
+/// RemoveUnusedEnzymeOpsPass.
+static bool hasRemovableEnzymeOps(Operation *root) {
+  return root->walk(checkRemovableEnzymeOp).wasInterrupted();
+}
+
+void RemoveUnusedEnzymeOpsPass::runOnOperation() {
+  Operation *op = getOperation();
+  if (!hasRemovableEnzymeOps(op)) {
+    markAllAnalysesPreserved();
+    return;
+  }
+
+  applyPatterns(op);
+
+  annotateRegionOpsInLoops(op);
+  bool failed = false;
+  op->walk([&](FunctionOpInterface func) {
+    PostOrderWalkDriver driver(func);
+    driver.initializeWorklist();
+    failed |= driver.processWorklist().failed();
+  });
+
+  if (failed) {
+    signalPassFailure();
+    return;
+  }
+
+  applyPatterns(op);
+}
