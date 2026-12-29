@@ -134,6 +134,8 @@ define void @caller(ptr %p, ptr %dp, ptr %q, ptr %dq, i64 %n) {
 
 ; CHECK-LABEL: define internal void @diffepartial(
 ; CHECK:        %truetape = load { ptr, double }, ptr %tapeArg, align 8, !enzyme_mustcache !{{[0-9]+$}}
+; CHECK:        extractvalue { ptr, double } %truetape, 0{{$}}
+; CHECK:        extractvalue { ptr, double } %truetape, 1, !enzyme_truetype ![[DBL]]
 
 ; CHECK-LABEL: define internal ptr @augmented_padded(
 ; CHECK:        store i8 %b, ptr %{{.+}}, !enzyme_truetype ![[INT]]
@@ -141,6 +143,8 @@ define void @caller(ptr %p, ptr %dp, ptr %q, ptr %dq, i64 %n) {
 
 ; CHECK-LABEL: define internal void @diffepadded(
 ; CHECK:        %truetape = load { i8, double }, ptr %tapeArg, align 8, !enzyme_mustcache !{{[0-9]+$}}
+; CHECK:        extractvalue { i8, double } %truetape, 0, !enzyme_truetype ![[INT]]
+; CHECK:        extractvalue { i8, double } %truetape, 1, !enzyme_truetype ![[DBL]]
 
 ; CHECK-LABEL: define internal ptr @augmented_loop(
 ; CHECK:        store ptr %{{.+}}, ptr %{{[^,]+}}, align 8{{$}}
