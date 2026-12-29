@@ -1171,11 +1171,17 @@ void enzyme::serializeSummaries(
               ArrayAttr::get(ctx, serializedReturnOperandOrigins));
 }
 
-void enzyme::removeSummaries(Operation *op) {
-  op->removeAttr(EnzymeDialect::getAliasSummaryAttrName());
-  op->removeAttr(EnzymeDialect::getPointerSummaryAttrName());
-  op->removeAttr(EnzymeDialect::getDenseActivityAnnotationAttrName());
-  op->removeAttr(EnzymeDialect::getSparseActivityAnnotationAttrName());
+bool enzyme::removeSummaries(Operation *op) {
+  bool removed = false;
+  removed |= static_cast<bool>(
+      op->removeAttr(EnzymeDialect::getAliasSummaryAttrName()));
+  removed |= static_cast<bool>(
+      op->removeAttr(EnzymeDialect::getPointerSummaryAttrName()));
+  removed |= static_cast<bool>(
+      op->removeAttr(EnzymeDialect::getDenseActivityAnnotationAttrName()));
+  removed |= static_cast<bool>(
+      op->removeAttr(EnzymeDialect::getSparseActivityAnnotationAttrName()));
+  return removed;
 }
 
 LogicalResult
