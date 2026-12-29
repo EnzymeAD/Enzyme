@@ -2340,15 +2340,7 @@ void ReadOnlyOrThrowDetector::addReadOnlyOrThrowAttributes() {
 // on Julia 1.10. These are recognized by name, as Enzyme.jl may not have
 // registered them as allocation functions.
 bool ReadOnlyOrThrowDetector::isJuliaMemoryAllocation(Value *V) {
-  auto CB = dyn_cast<CallBase>(V);
-  if (!CB)
-    return false;
-  auto name = getFuncNameFromCall(CB);
-  return name == "jl_alloc_genericmemory" ||
-         name == "ijl_alloc_genericmemory" ||
-         name == "jl_alloc_genericmemory_unchecked" ||
-         name == "ijl_alloc_genericmemory_unchecked" ||
-         name == "julia.gc_alloc_memory";
+  return ::isJuliaMemoryAllocation(V);
 }
 bool ReadOnlyOrThrowDetector::isJuliaArrayAllocation(Value *V) {
   auto CB = dyn_cast<CallBase>(V);
