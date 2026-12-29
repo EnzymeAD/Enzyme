@@ -14,6 +14,7 @@
 #include "Interfaces/GradientUtilsReverse.h"
 #include "PassDetails.h"
 #include "Passes/Passes.h"
+#include "Passes/RemovalUtils.h"
 
 #include "Dialect/LLVMExt/LLVMExt.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -242,7 +243,7 @@ struct DifferentiatePass
       for (auto act : CI.getActivity()) {
         if (call_idx >= CI.getInputs().size()) {
           llvm::errs() << "Too few arguments to autodiff op"
-                       << "CI: " << CI << "\n";
+                       << " CI: " << CI << "\n";
           return failure();
         }
         mlir::Value res = CI.getInputs()[call_idx];
@@ -374,6 +375,174 @@ struct DifferentiatePass
     return success();
   }
 
+  LogicalResult
+  HandleSplitModeAutoDiff(MEnzymeLogic &logic,
+                          SymbolTableCollection &symbolTable,
+                          enzyme::AutoDiffSplitModePrimalOp primalOp) {
+    auto tape = primalOp.getTape();
+
+    auto *symbolOp =
+        symbolTable.lookupNearestSymbolFrom(primalOp, primalOp.getFnAttr());
+    // The op's verifier checked that `fn` names a function.
+    auto fn = cast<FunctionOpInterface>(symbolOp);
+    if (primalOp.getActivity().size() != fn.getNumArguments()) {
+      llvm::errs() << "Incorrect number of argument activities on autodiff op"
+                   << " CI: " << primalOp << ", expected "
+                   << fn.getNumArguments() << " found "
+                   << primalOp.getActivity().size() << '\n';
+      return failure();
+    }
+    if (primalOp.getRetActivity().size() != fn.getNumResults()) {
+      llvm::errs() << "Incorrect number of result activities on autodiff op"
+                   << " CI: " << primalOp << ", expected " << fn.getNumResults()
+                   << " found " << primalOp.getRetActivity().size() << '\n';
+      return failure();
+    }
+
+    std::vector<DIFFE_TYPE> argActivities;
+    SmallVector<mlir::Value, 2> args;
+
+    size_t callIdx = 0;
+    {
+      for (auto act : primalOp.getActivity()) {
+        if (callIdx >= primalOp.getInputs().size()) {
+          llvm::errs() << "Too few arguments to autodiff op"
+                       << " CI: " << primalOp << "\n";
+          return failure();
+        }
+        mlir::Value res = primalOp.getInputs()[callIdx];
+        ++callIdx;
+
+        auto iattr = cast<mlir::enzyme::ActivityAttr>(act);
+        auto val = iattr.getValue();
+        DIFFE_TYPE ty;
+        switch (val) {
+        case mlir::enzyme::Activity::enzyme_active:
+          ty = DIFFE_TYPE::OUT_DIFF;
+          break;
+        case mlir::enzyme::Activity::enzyme_dup:
+          ty = DIFFE_TYPE::DUP_ARG;
+          break;
+        case mlir::enzyme::Activity::enzyme_const:
+          ty = DIFFE_TYPE::CONSTANT;
+          break;
+        case mlir::enzyme::Activity::enzyme_dupnoneed:
+          ty = DIFFE_TYPE::DUP_NONEED;
+          break;
+        case mlir::enzyme::Activity::enzyme_activenoneed:
+        case mlir::enzyme::Activity::enzyme_constnoneed:
+          return primalOp.emitError()
+                 << "unsupported argument activity " << iattr;
+        }
+        argActivities.push_back(ty);
+        args.push_back(res);
+      }
+    }
+
+    bool omp = false;
+    auto mode = DerivativeMode::ReverseModeCombined;
+    std::vector<DIFFE_TYPE> retType;
+    SmallVector<bool> returnPrimals;
+    SmallVector<bool> returnShadows;
+
+    // Add the return gradient
+    for (auto act : primalOp.getRetActivity()) {
+      auto iattr = cast<mlir::enzyme::ActivityAttr>(act);
+      auto val = iattr.getValue();
+      DIFFE_TYPE ty;
+      bool primalNeeded = true;
+      switch (val) {
+      case mlir::enzyme::Activity::enzyme_active:
+        ty = DIFFE_TYPE::OUT_DIFF;
+        break;
+      case mlir::enzyme::Activity::enzyme_dup:
+        ty = DIFFE_TYPE::DUP_ARG;
+        break;
+      case mlir::enzyme::Activity::enzyme_const:
+        ty = DIFFE_TYPE::CONSTANT;
+        break;
+      case mlir::enzyme::Activity::enzyme_dupnoneed:
+        ty = DIFFE_TYPE::DUP_NONEED;
+        primalNeeded = false;
+        break;
+      case mlir::enzyme::Activity::enzyme_activenoneed:
+        ty = DIFFE_TYPE::OUT_DIFF;
+        primalNeeded = false;
+        break;
+      case mlir::enzyme::Activity::enzyme_constnoneed:
+        ty = DIFFE_TYPE::CONSTANT;
+        primalNeeded = false;
+        break;
+      }
+      retType.push_back(ty);
+      returnPrimals.push_back(primalNeeded);
+      returnShadows.push_back(false);
+    }
+
+    MTypeAnalysis typeAnalysis;
+    enzyme::SplitRuleOp rule = logic.CreateSplitModeDiff(
+        fn, retType, argActivities, typeAnalysis, returnPrimals, returnShadows,
+        mode, primalOp.getWidth(), omp, postpasses, verifyPostPasses,
+        primalOp.getStrongZero());
+    if (!rule)
+      return failure();
+    FlatSymbolRefAttr ruleSet =
+        FlatSymbolRefAttr::get(rule.getRuleSet().getSymNameAttr());
+
+    OpBuilder builder(primalOp);
+    auto primalCall = enzyme::CallAugmentedPrimalOp::create(
+        builder, primalOp.getLoc(), primalOp->getResultTypes(), ruleSet,
+        rule.getRuleNameAttr(), primalOp.getOperands());
+    for (auto [oldRes, newRes] :
+         llvm::zip_equal(primalOp->getResults(), primalCall.getResults())) {
+      oldRes.replaceAllUsesWith(newRes);
+    }
+
+    primalOp->erase();
+
+    SetVector<Operation *> toDelete;
+
+    tape = primalCall.getTape();
+
+    SmallVector<Value, 2> tapeWorklist = {tape};
+    while (!tapeWorklist.empty()) {
+      tape = tapeWorklist.back();
+      tapeWorklist.pop_back();
+      for (auto tapeUser : tape.getUsers()) {
+        if (auto revCall =
+                dyn_cast<enzyme::AutoDiffSplitModeReverseOp>(tapeUser)) {
+
+          OpBuilder builder(revCall);
+          auto newRevCall = enzyme::CallReverseOp::create(
+              builder, revCall.getLoc(), revCall.getResultTypes(), ruleSet,
+              rule.getRuleNameAttr(), revCall.getInputs(), tape);
+          revCall.replaceAllUsesWith(newRevCall.getResults());
+
+          toDelete.insert(revCall);
+        } else if (auto pushOp = dyn_cast<enzyme::PushOp>(tapeUser)) {
+          assert(pushOp.getValue() == tape && "the tape must be pushed");
+
+          CacheInfo info(pushOp.getCache());
+
+          tapeWorklist.push_back(info.popOp.getResult());
+        } else {
+          tapeUser->emitError()
+              << "todo: support tape going through this operation";
+          return failure();
+        }
+      }
+    }
+
+    auto worklist = toDelete.takeVector();
+    while (!worklist.empty()) {
+      Operation *op = worklist.back();
+      op->erase();
+      worklist.pop_back();
+    }
+
+    return success();
+  }
+
   void lowerEnzymeCalls(MEnzymeLogic &Logic, SymbolTableCollection &symbolTable,
                         FunctionOpInterface op) {
     {
@@ -414,6 +583,31 @@ struct DifferentiatePass
       for (auto T : toLower) {
         if (auto F = dyn_cast<enzyme::AutoDiffOp>(T)) {
           auto res = HandleAutoDiffReverse(Logic, symbolTable, F);
+          if (!res.succeeded()) {
+            signalPassFailure();
+            return;
+          }
+        } else {
+          llvm_unreachable("Illegal type");
+        }
+      }
+    }
+
+    {
+      SmallVector<Operation *> toLower;
+      op->walk([&](enzyme::AutoDiffSplitModePrimalOp dop) {
+        auto *symbolOp =
+            symbolTable.lookupNearestSymbolFrom(dop, dop.getFnAttr());
+        auto callableOp = cast<FunctionOpInterface>(symbolOp);
+
+        lowerEnzymeCalls(Logic, symbolTable, callableOp);
+        toLower.push_back(dop);
+      });
+
+      for (Operation *lowerOp : toLower) {
+        if (auto primalOp =
+                dyn_cast<enzyme::AutoDiffSplitModePrimalOp>(lowerOp)) {
+          auto res = HandleSplitModeAutoDiff(Logic, symbolTable, primalOp);
           if (!res.succeeded()) {
             signalPassFailure();
             return;
