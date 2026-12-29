@@ -300,6 +300,14 @@ def OutlineEnzymeFromRegionPass : Pass<"outline-enzyme-regions"> {
   ];
 }
 
+def LowerEnzymeSplitRulesToFuncPass : Pass<"lower-enzyme-split-rules-to-func"> {
+  let summary = "Lower enzyme split rules";
+  let dependentDialects = [
+    "func::FuncDialect",
+    "enzyme::EnzymeDialect"
+  ];
+}
+
 def HoistEnzymeFromRegionPass : Pass<"hoist-enzyme-regions"> {
   let summary = "Hoist independent primal ops out of autodiff_region.";
   let dependentDialects = [
