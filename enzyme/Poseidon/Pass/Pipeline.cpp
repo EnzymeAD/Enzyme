@@ -10,6 +10,7 @@
 
 #include "PassUtils.h"
 #include "Sites/Annotations.h"
+#include "Sites/CallSites.h"
 #include "Utils.h"
 
 using namespace llvm;
@@ -30,7 +31,13 @@ public:
                         "this function is marked poseidon_optimize, but "
                         "Poseidon does not optimize anything yet; it is left "
                         "as written");
-    return PreservedAnalyses::all();
+    SmallVector<CallBase *> Calls = poseidon::lowerMarkedCalls(M);
+    for (CallBase *CB : Calls)
+      EmitWarningAlways("PoseidonNotOptimized", *CB,
+                        "this call is marked __poseidon_optimize, but "
+                        "Poseidon does not optimize anything yet; it is left "
+                        "as written");
+    return Calls.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
   }
 
   static bool isRequired() { return true; }
