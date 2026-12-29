@@ -16,6 +16,10 @@
 
 #include "CApi.h"
 #include "llvm-c/Core.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Instruction.h"
+#include "llvm/IR/Module.h"
 
 /// Custom augmented forward handler for `__enzyme_test_arg_shadow(ptr %p)`.
 /// Forwards the shadow of `%p` as the call's shadow return, exercising
@@ -109,6 +113,49 @@ static uint8_t forwardArgShadowFwd(LLVMBuilderRef builder, LLVMValueRef call,
   return 1;
 }
 
+/// Custom augmented forward handler for
+/// `__enzyme_test_const_array_shadow(ptr %g)`. In vector mode, returns the
+/// `ConstantArray` `[%g, ..., %g]` as the shadow of the call.
+static uint8_t forwardConstArrayShadow(LLVMBuilderRef builder,
+                                       LLVMValueRef call, GradientUtils *gutils,
+                                       LLVMValueRef *normalReturn,
+                                       LLVMValueRef *shadowReturn,
+                                       LLVMValueRef *tape) {
+  (void)builder;
+  (void)normalReturn;
+  (void)tape;
+  if (shadowReturn) {
+    auto *C = llvm::unwrap<llvm::Constant>(LLVMGetOperand(call, 0));
+    llvm::SmallVector<llvm::Constant *, 4> elems(
+        EnzymeGradientUtilsGetWidth(gutils), C);
+    *shadowReturn = llvm::wrap(llvm::ConstantArray::get(
+        llvm::ArrayType::get(C->getType(), elems.size()), elems));
+  }
+  return 0;
+}
+
+/// Custom augmented forward handler for `__enzyme_test_drop_const_arrays()`.
+/// Destroys every `ConstantArray` without uses, as linking a module does up to
+/// LLVM 20. LLVM 21 removed this, so there the handler does nothing.
+static uint8_t forwardDropConstArrays(LLVMBuilderRef builder, LLVMValueRef call,
+                                      GradientUtils *gutils,
+                                      LLVMValueRef *normalReturn,
+                                      LLVMValueRef *shadowReturn,
+                                      LLVMValueRef *tape) {
+  (void)builder;
+  (void)call;
+  (void)gutils;
+  (void)normalReturn;
+  (void)shadowReturn;
+  (void)tape;
+#if LLVM_VERSION_MAJOR < 21
+  llvm::unwrap<llvm::Instruction>(call)
+      ->getModule()
+      ->dropTriviallyDeadConstantArrays();
+#endif
+  return 0;
+}
+
 namespace {
 struct RegisterTestCallHandlers {
   RegisterTestCallHandlers() {
@@ -120,6 +167,10 @@ struct RegisterTestCallHandlers {
                               reverseNoOp);
     EnzymeRegisterFwdCallHandler("__enzyme_test_fwd_arg_shadow",
                                  forwardArgShadowFwd);
+    EnzymeRegisterCallHandler("__enzyme_test_const_array_shadow",
+                              forwardConstArrayShadow, reverseNoOp);
+    EnzymeRegisterCallHandler("__enzyme_test_drop_const_arrays",
+                              forwardDropConstArrays, reverseNoOp);
   }
 };
 } // namespace
