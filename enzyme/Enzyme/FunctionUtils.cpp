@@ -7182,6 +7182,24 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
             }
   }
 
+  // or (and a, x), (and b, x) -> and (or a, b), x
+  if (cur->getOpcode() == Instruction::Or) {
+    if (auto and1 = dyn_cast<Instruction>(cur->getOperand(0)))
+      if (auto and2 = dyn_cast<Instruction>(cur->getOperand(1)))
+        if (and1->getOpcode() == Instruction::And &&
+            and2->getOpcode() == Instruction::And) {
+          for (size_t i1 = 0; i1 < 2; i1++)
+            for (size_t i2 = 0; i2 < 2; i2++)
+              if (and1->getOperand(i1) == and2->getOperand(i2)) {
+                auto orv = pushcse(B.CreateOr(and1->getOperand(1 - i1),
+                                              and2->getOperand(1 - i2)));
+                auto res = pushcse(B.CreateAnd(orv, and1->getOperand(i1)));
+                replaceAndErase(cur, res);
+                return "OrAndFactor";
+              }
+        }
+  }
+
   // and ( (a +/- b) != c ), ( (d +/- b) != c )  -> and ( a != (c -/+ b) ), (
   // d != (c -/+ b) )
   //   also with or
@@ -9551,10 +9569,10 @@ getSparseConditions(bool &legal, Value *val,
   if (auto I = dyn_cast<Instruction>(val)) {
     // Binary `and` is a bit-wise `umin`.
     if (I->getOpcode() == Instruction::And) {
-      auto lhs = getSparseConditions(legal, I->getOperand(0),
-                                     Constraints::all(), I, ctx);
-      auto rhs = getSparseConditions(legal, I->getOperand(1),
-                                     Constraints::all(), I, ctx);
+      auto lhs =
+          getSparseConditions(legal, I->getOperand(0), defaultFloat, I, ctx);
+      auto rhs =
+          getSparseConditions(legal, I->getOperand(1), defaultFloat, I, ctx);
       auto res = lhs->andB(rhs, ctx);
       assert(res);
       assert(ctx.seen.size() == 0);
@@ -9570,10 +9588,10 @@ getSparseConditions(bool &legal, Value *val,
 
     // Binary `or` is a bit-wise `umax`.
     if (I->getOpcode() == Instruction::Or) {
-      auto lhs = getSparseConditions(legal, I->getOperand(0),
-                                     Constraints::none(), I, ctx);
-      auto rhs = getSparseConditions(legal, I->getOperand(1),
-                                     Constraints::none(), I, ctx);
+      auto lhs =
+          getSparseConditions(legal, I->getOperand(0), defaultFloat, I, ctx);
+      auto rhs =
+          getSparseConditions(legal, I->getOperand(1), defaultFloat, I, ctx);
       auto res = lhs->orB(rhs, ctx);
       if (SparseDebug) {
         llvm::errs() << " getSparse(or, " << *I << "), lhs("
@@ -9702,7 +9720,7 @@ Constraints::InnerTy Constraints::make_compare(const SCEV *v, bool isEqual,
           ctx.loopToSolve->getHeader()->getParent())
         continue;
       auto parsedCond = getSparseConditions(legal, I->getOperand(0),
-                                            Constraints::none(), nullptr, ctx2);
+                                            Constraints::all(), nullptr, ctx2);
       bool dominates = ctx.DT.dominates(I, ctx.loopToSolve->getHeader());
       if (legal && dominates) {
         if (parsedCond->ty == Type::Compare && !parsedCond->Loop) {
@@ -10304,10 +10322,205 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
   lowerSparsePlaceholders(F);
 }
 
+static bool isSparseAccumulateStore(const Function *F) {
+  if (F->arg_size() < 1)
+    return false;
+  if (F->hasFnAttribute("enzyme_sparse_accumulate"))
+    return true;
+  if (F->isDeclaration())
+    return false;
+  const Argument *ValArg = F->getArg(0);
+  bool foundAccum = false;
+  for (const auto &BB : *F) {
+    for (const auto &I : BB) {
+      if (const auto *CB = dyn_cast<CallBase>(&I)) {
+        Function *Callee = CB->getCalledFunction();
+        if (isDebugFunction(Callee))
+          continue;
+        if (Callee && Callee->hasFnAttribute("enzyme_sparse_accumulate")) {
+          if (!llvm::is_contained(CB->args(), ValArg))
+            return false;
+          foundAccum = true;
+          continue;
+        }
+        if (isReadOnly(CB))
+          continue;
+        return false;
+      }
+      if (I.mayWriteToMemory())
+        return false;
+    }
+  }
+  if (!foundAccum)
+    return false;
+  for (const User *U : ValArg->users()) {
+    if (const auto *CB = dyn_cast<CallBase>(U)) {
+      Function *Callee = CB->getCalledFunction();
+      if ((Callee && Callee->hasFnAttribute("enzyme_sparse_accumulate")) ||
+          isDebugFunction(Callee))
+        continue;
+      return false;
+    }
+    if (const auto *FC = dyn_cast<FCmpInst>(U)) {
+      auto Pred = FC->getPredicate();
+      if (Pred == FCmpInst::FCMP_OEQ || Pred == FCmpInst::FCMP_UEQ ||
+          Pred == FCmpInst::FCMP_ONE || Pred == FCmpInst::FCMP_UNE) {
+        const Value *Other = (FC->getOperand(0) == ValArg) ? FC->getOperand(1)
+                                                           : FC->getOperand(0);
+        if (const auto *CF = dyn_cast<ConstantFP>(Other))
+          if (CF->isZero())
+            continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+static bool isInvariantToDenseAddr(Value *Ptr, const Loop *L,
+                                   const CallBase *CI) {
+  while (Ptr != CI) {
+    if (auto *GEP = dyn_cast<GetElementPtrInst>(Ptr)) {
+      for (Value *Idx : GEP->indices())
+        if (!L->isLoopInvariant(Idx))
+          return false;
+      Ptr = GEP->getPointerOperand();
+    } else if (auto *Cast = dyn_cast<CastInst>(Ptr)) {
+      Ptr = Cast->getOperand(0);
+    } else {
+      return false;
+    }
+  }
+  return L->isLoopInvariant(CI);
+}
+
+// Rewrite unconditional loop-invariant reduction stores into an accumulating
+// sparse todense pointer (`store (acc +/- delta), p` where `acc` starts at 0)
+// to store only the per-iteration delta, avoiding re-accumulating the running
+// prefix sum on every iteration.
+static void rewriteInvariantAccumulateStores(CallBase *CI, Function *F) {
+  SmallVector<std::pair<Instruction *, Value *>, 8> worklist;
+  SmallPtrSet<Instruction *, 8> visited;
+  SmallVector<StoreInst *, 4> stores;
+  SmallVector<Instruction *, 4> otherUses;
+
+  for (User *U : CI->users())
+    if (auto *I = dyn_cast<Instruction>(U))
+      worklist.push_back(std::make_pair(I, CI));
+
+  while (!worklist.empty()) {
+    auto [U, Val] = worklist.pop_back_val();
+    if (isa<CastInst>(U) || isa<GetElementPtrInst>(U) || isa<SelectInst>(U)) {
+      if (!visited.insert(U).second)
+        continue;
+      for (User *Next : U->users())
+        if (auto *NI = dyn_cast<Instruction>(Next))
+          worklist.push_back(std::make_pair(NI, U));
+      continue;
+    }
+    if (auto *SI = dyn_cast<StoreInst>(U)) {
+      if (SI->getPointerOperand() == Val) {
+        if (auto *BO = dyn_cast<BinaryOperator>(SI->getValueOperand()))
+          if (BO->getOpcode() == Instruction::FAdd ||
+              BO->getOpcode() == Instruction::FSub) {
+            stores.push_back(SI);
+            continue;
+          }
+      }
+    }
+    otherUses.push_back(U);
+  }
+
+  if (stores.empty())
+    return;
+
+  DominatorTree DT(*F);
+  LoopInfo LI(DT);
+
+  for (StoreInst *SI : stores) {
+    auto *BO = cast<BinaryOperator>(SI->getValueOperand());
+
+    BasicBlock *BB = SI->getParent();
+    Loop *L = LI.getLoopFor(BB);
+    if (!L || LI.getLoopFor(BO->getParent()) != L)
+      continue;
+    BasicBlock *Header = L->getHeader();
+    BasicBlock *PH = L->getLoopPreheader();
+    BasicBlock *Latch = L->getLoopLatch();
+    if (!PH || !Latch)
+      continue;
+    if (!isInvariantToDenseAddr(SI->getPointerOperand(), L, CI))
+      continue;
+
+    bool hasConflict = false;
+    for (Instruction *Other : otherUses) {
+      if (L->contains(Other)) {
+        hasConflict = true;
+        break;
+      }
+    }
+    if (!hasConflict) {
+      for (StoreInst *OtherSI : stores) {
+        if (OtherSI != SI && L->contains(OtherSI)) {
+          hasConflict = true;
+          break;
+        }
+      }
+    }
+    if (hasConflict)
+      continue;
+
+    if (BB != Header) {
+      if (BB != Latch)
+        continue;
+      bool latchLoopsInternally = false;
+      for (BasicBlock *Succ : successors(Latch)) {
+        if (L->contains(Succ) && Succ != Header) {
+          latchLoopsInternally = true;
+          break;
+        }
+      }
+      if (latchLoopsInternally)
+        continue;
+    }
+
+    Value *Delta = nullptr;
+    bool isSub = BO->getOpcode() == Instruction::FSub;
+    int maxIdx = isSub ? 1 : 2;
+    for (int i = 0; i < maxIdx; i++) {
+      auto *Cand = dyn_cast<PHINode>(BO->getOperand(i));
+      if (!Cand || Cand->getParent() != Header ||
+          Cand->getNumIncomingValues() != 2)
+        continue;
+      int PHIdx = Cand->getBasicBlockIndex(PH);
+      int LatchIdx = Cand->getBasicBlockIndex(Latch);
+      if (PHIdx < 0 || LatchIdx < 0)
+        continue;
+      auto *InitCF = dyn_cast<ConstantFP>(Cand->getIncomingValue(PHIdx));
+      if (!InitCF || !InitCF->isZero())
+        continue;
+      if (Cand->getIncomingValue(LatchIdx) != BO)
+        continue;
+      Delta = BO->getOperand(1 - i);
+      break;
+    }
+    if (!Delta)
+      continue;
+
+    if (isSub) {
+      IRBuilder<> NegB(SI);
+      Delta = NegB.CreateFNegFMF(Delta, BO);
+    }
+    SI->setOperand(0, Delta);
+  }
+}
+
 void replaceToDense(llvm::CallBase *CI, bool replaceAll, llvm::Function *F,
                     const llvm::DataLayout &DL) {
   auto load_fn = cast<Function>(getBaseObject(CI->getArgOperand(0)));
   auto store_fn = cast<Function>(getBaseObject(CI->getArgOperand(1)));
+  if (isSparseAccumulateStore(store_fn))
+    rewriteInvariantAccumulateStores(CI, F);
   size_t argstart = 2;
   size_t num_args = CI->arg_size();
   SmallVector<std::pair<Instruction *, Value *>, 1> users;

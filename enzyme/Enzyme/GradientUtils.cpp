@@ -633,8 +633,8 @@ bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) const {
         if (!isConstantValue(SI->getPointerOperand()))
           return false;
       }
-      if (auto MTI = dyn_cast<MemTransferInst>(&OI)) {
-        if (!isConstantValue(MTI->getArgOperand(0)))
+      if (auto MI = dyn_cast<MemIntrinsic>(&OI)) {
+        if (!isConstantValue(MI->getRawDest()))
           return false;
       }
     }

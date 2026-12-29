@@ -134,10 +134,12 @@ run:
 
 ; CHECK: define internal ptr @augmented_big(ptr {{.*}}%x, ptr {{.*}}%"x'")
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %malloccall = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
-; CHECK: ret ptr %malloccall
+; CHECK-NEXT: %[[mem:malloccall|tapemem]] = {{(tail )?}}call {{.*}}ptr @malloc(i64 {{[0-9]+}})
+; CHECK: store <640 x double> %a, ptr %[[mem]], align 8
+; CHECK: store <640 x double> %b, ptr %{{.+}}, align 8
+; CHECK: ret ptr %[[mem]]
 
 ; CHECK: define internal void @diffebig(ptr {{.*}}%x, ptr {{.*}}%"x'", ptr noalias {{(nocapture|captures\(none\))}} dereferenceable(16384) %tapeArg)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg
+; CHECK-NEXT: %truetape = load { <640 x double>, <640 x double> }, ptr %tapeArg, align 8
 ; CHECK-NEXT: {{(tail )?}}call void @free(ptr nonnull %tapeArg)

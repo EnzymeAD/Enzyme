@@ -83,3 +83,90 @@ func.func @affine_load_does_not_capture(%x: f64, %dx: f64) -> f64 {
   memref.dealloc %buffer : memref<1xf64>
   return %result : f64
 }
+
+// -----
+
+// A non-entry block argument can alias a fresh allocation passed through a
+// predecessor branch and must not be treated as a function argument.
+// CHECK-LABEL: func.func @non_entry_block_arg_aliasing_alloc(
+// CHECK-SAME: %{{.*}}: f64, %{{.*}}: f64, %{{.*}}: i1, %[[OTHER:.*]]: memref<f64>)
+// CHECK: %[[ALLOC:.*]] = memref.alloc()
+// CHECK: cf.cond_br %{{.*}}, ^[[BB1:.*]](%[[ALLOC]] : memref<f64>), ^[[BB1]](%[[OTHER]] : memref<f64>)
+// CHECK: ^[[BB1]](%[[B0:.*]]: memref<f64>):
+// CHECK-NOT: memref.load
+// CHECK: enzyme.autodiff_region
+// CHECK: memref.store %{{.*}}, %[[ALLOC]][]
+// CHECK-NEXT: %[[LOAD:.*]] = memref.load %[[B0]][]
+// CHECK-NEXT: enzyme.yield %[[LOAD]]
+func.func @non_entry_block_arg_aliasing_alloc(%x: f64, %dx: f64, %cond: i1, %other: memref<f64>) -> f64 {
+  %alloc = memref.alloc() : memref<f64>
+  cf.cond_br %cond, ^bb1(%alloc : memref<f64>), ^bb1(%other : memref<f64>)
+^bb1(%b0: memref<f64>):
+  %result = enzyme.autodiff_region(%x, %dx) {
+  ^bb0(%active: f64):
+    memref.store %active, %alloc[] : memref<f64>
+    %value = memref.load %b0[] : memref<f64>
+    enzyme.yield %value : f64
+  } <{activity = [#enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]}> : (f64, f64) -> f64
+  memref.dealloc %alloc : memref<f64>
+  return %result : f64
+}
+
+// -----
+
+// A non-entry block argument with argNumber >= func.getNumArguments() must not
+// crash getArgAttr inside oputils::mayAlias.
+// CHECK-LABEL: func.func @non_entry_block_arg_oob_index(
+// CHECK: %[[A:.*]] = memref.alloc()
+// CHECK: %[[B:.*]] = memref.alloc()
+// CHECK: %[[C:.*]] = memref.alloc()
+// CHECK: cf.cond_br %{{.*}}, ^[[BB1:.*]](%[[A]], %[[B]], %[[C]] : memref<f64>, memref<f64>, memref<f64>), ^[[BB1]](%[[B]], %[[C]], %[[A]] : memref<f64>, memref<f64>, memref<f64>)
+// CHECK: ^[[BB1]](%{{.*}}: memref<f64>, %{{.*}}: memref<f64>, %[[B2:.*]]: memref<f64>):
+// CHECK-NOT: memref.load
+// CHECK: enzyme.autodiff_region
+// CHECK: memref.store %{{.*}}, %[[A]][]
+// CHECK-NEXT: %[[LOAD:.*]] = memref.load %[[B2]][]
+// CHECK-NEXT: enzyme.yield %[[LOAD]]
+func.func @non_entry_block_arg_oob_index(%x: f64, %cond: i1) -> (f64, memref<f64>, memref<f64>) {
+  %a = memref.alloc() : memref<f64>
+  %b = memref.alloc() : memref<f64>
+  %c = memref.alloc() : memref<f64>
+  cf.cond_br %cond,
+    ^bb1(%a, %b, %c : memref<f64>, memref<f64>, memref<f64>),
+    ^bb1(%b, %c, %a : memref<f64>, memref<f64>, memref<f64>)
+^bb1(%b0: memref<f64>, %b1: memref<f64>, %b2: memref<f64>):
+  %result = enzyme.autodiff_region(%x, %x) {
+  ^bb0(%active: f64):
+    memref.store %active, %a[] : memref<f64>
+    %value = memref.load %b2[] : memref<f64>
+    enzyme.yield %value : f64
+  } <{activity = [#enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]}> : (f64, f64) -> f64
+  return %result, %b0, %b1 : f64, memref<f64>, memref<f64>
+}
+
+// -----
+
+// Trailing entry-block arguments of gpu.func (workgroup attributions) have
+// argNumber >= func.getNumArguments() and must not crash getArgAttr.
+// CHECK-LABEL: gpu.func @gpu_func_workgroup_attribution(
+// CHECK-SAME: %{{.*}}: f64, %{{.*}}: f64, %[[OUT:.*]]: memref<f64>) workgroup(%[[SMEM:.*]] : memref<f64, 3>) kernel
+// CHECK-NOT: memref.load
+// CHECK: enzyme.autodiff_region
+// CHECK: memref.store %{{.*}}, %[[SMEM]][]
+// CHECK-NEXT: %[[LOAD:.*]] = memref.load %[[OUT]][]
+// CHECK: arith.addf %{{.*}}, %[[LOAD]]
+// CHECK: enzyme.yield
+gpu.module @mod {
+  gpu.func @gpu_func_workgroup_attribution(%x: f64, %dx: f64, %out: memref<f64>)
+      workgroup(%smem: memref<f64, 3>) kernel {
+    %result = enzyme.autodiff_region(%x, %dx) {
+    ^bb0(%active: f64):
+      memref.store %active, %smem[] : memref<f64, 3>
+      %value = memref.load %out[] : memref<f64>
+      %sum = arith.addf %active, %value : f64
+      enzyme.yield %sum : f64
+    } <{activity = [#enzyme.activity<enzyme_active>], ret_activity = [#enzyme.activity<enzyme_activenoneed>]}> : (f64, f64) -> f64
+    memref.store %result, %out[] : memref<f64>
+    gpu.return
+  }
+}

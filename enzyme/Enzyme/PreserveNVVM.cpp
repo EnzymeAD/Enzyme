@@ -1167,7 +1167,7 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
   StringMap<std::pair<std::string, std::string>> Implements;
   for (std::string T : {"", "f"}) {
     // CUDA
-    // sincos, sinpi, cospi, sincospi, cyl_bessel_i1
+    // sincos, sincospi, cyl_bessel_i1
     for (std::string name :
          {"sin",        "cos",     "tan",       "log2",   "exp",    "exp2",
           "exp10",      "cosh",    "sinh",      "tanh",   "atan2",  "atan",
@@ -1180,7 +1180,7 @@ bool preserveNVVM(bool Begin, Module &M, bool PreserveCustomRuleLinkage) {
           "modf",       "fmod",    "remainder", "remquo", "powi",   "tgamma",
           "round",      "fdim",    "ilogb",     "logb",   "isinf",  "pow",
           "sqrt",       "rsqrt",   "finite",    "fabs",   "fmax",   "fmin",
-          "copysign"}) {
+          "copysign",   "sinpi",   "cospi"}) {
       std::string nvname = "__nv_" + name;
       std::string llname = "llvm." + name + ".";
       std::string mathname = name;
