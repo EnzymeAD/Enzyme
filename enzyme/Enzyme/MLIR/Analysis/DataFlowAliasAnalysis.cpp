@@ -64,9 +64,9 @@ static ChangeResult mergeSets(DenseSet<T> &dest, const DenseSet<T> &src) {
   return dest.size() == oldSize ? ChangeResult::NoChange : ChangeResult::Change;
 }
 
-static void
-deserializePointsTo(ArrayAttr summaryAttr,
-                    DenseMap<DistinctAttr, enzyme::AliasClassSet> &summaryMap) {
+static void deserializePointsTo(
+    ArrayAttr summaryAttr,
+    llvm::MapVector<DistinctAttr, enzyme::AliasClassSet> &summaryMap) {
   for (auto pair : summaryAttr.getAsRange<ArrayAttr>()) {
     assert(pair.size() == 2 &&
            "Expected summary to be in [[key, value]] format");
@@ -82,10 +82,7 @@ deserializePointsTo(ArrayAttr summaryAttr,
       }
     } else {
       auto pointsTo = cast<ArrayAttr>(pair[1]).getAsRange<DistinctAttr>();
-      // TODO: see if there's a nice way to convert the AliasClassSet::insert
-      // method to accept this interator rather than constructing a DenseSet
-      (void)pointsToSet.insert(
-          DenseSet<DistinctAttr>(pointsTo.begin(), pointsTo.end()));
+      (void)pointsToSet.insertRange(pointsTo);
     }
     summaryMap.insert({pointer, pointsToSet});
   }
@@ -151,7 +148,7 @@ enzyme::PointsToSets::addSetsFrom(const AliasClassSet &destClasses,
               else if (srcState == AliasClassSet::State::Defined) {
                 auto it = map.find(src);
                 if (it != map.end())
-                  srcClasses = &it->getSecond();
+                  srcClasses = &it->second;
               }
               return joinPotentiallyMissing(dest, *srcClasses);
             });
@@ -187,7 +184,7 @@ ChangeResult enzyme::PointsToSets::markAllExceptPointToUnknown(
   (void)destClasses.foreachElement(
       [&](DistinctAttr dest, AliasClassSet::State state) {
         if (state == AliasClassSet::State::Defined)
-          assert(map.contains(dest) && "unknown dest cannot be preserved");
+          assert(map.count(dest) && "unknown dest cannot be preserved");
         return ChangeResult::NoChange;
       });
 #endif // NDEBUG
@@ -423,7 +420,7 @@ getFunctionOtherModRef(FunctionOpInterface func) {
 
 void enzyme::PointsToPointerAnalysis::processCallToSummarizedFunc(
     CallOpInterface call,
-    const DenseMap<DistinctAttr, enzyme::AliasClassSet> &summary,
+    const llvm::MapVector<DistinctAttr, enzyme::AliasClassSet> &summary,
     PointsToSets *after) {
   StringRef calleeName = cast<SymbolRefAttr>(call.getCallableForCallee())
                              .getLeafReference()
@@ -537,7 +534,7 @@ void enzyme::PointsToPointerAnalysis::visitCallControlFlowTransfer(
             call, symbol.getLeafReference())) {
       if (auto summaryAttr = callee->getAttrOfType<ArrayAttr>(
               EnzymeDialect::getPointerSummaryAttrName())) {
-        DenseMap<DistinctAttr, AliasClassSet> summary;
+        llvm::MapVector<DistinctAttr, AliasClassSet> summary;
         deserializePointsTo(summaryAttr, summary);
         return processCallToSummarizedFunc(call, summary, after);
       }
@@ -669,9 +666,11 @@ void enzyme::PointsToPointerAnalysis::visitCallControlFlowTransfer(
           (void)resultWithoutNonWritableOperands.markUnknown();
         } else if (!destClasses->isUndefined() &&
                    !nonWritableOperandClasses.isUndefined()) {
-          DenseSet<DistinctAttr> nonOperandClasses =
-              llvm::set_difference(destClasses->getAliasClasses(),
-                                   nonWritableOperandClasses.getElements());
+          AliasClassSet::SetType nonOperandClasses;
+          for (DistinctAttr ac : destClasses->getAliasClasses()) {
+            if (!nonWritableOperandClasses.getElements().contains(ac))
+              nonOperandClasses.insert(ac);
+          }
           (void)resultWithoutNonWritableOperands.insert(nonOperandClasses);
         } else {
           (void)resultWithoutNonWritableOperands.join(
@@ -956,14 +955,15 @@ void enzyme::AliasAnalysis::createImplicitArgDereference(
                                                  pseudoClass.getArgNumber(),
                                                  pseudoClass.getDepth() + 1);
     DistinctAttr derefClass =
-        originalClasses.getOriginalClass(readResult, pseudoDeref);
+        originalClasses.getOriginalClassForReferenced(readResult, pseudoDeref);
     propagateIfChanged(result, result->join(AliasClassLattice::single(
                                    readResult, derefClass)));
-    // The read source points to the dereferenced class
+    // Attach the dereferenced class to the specific source class being
+    // dereferenced so sibling aliased arguments keep their own classes.
     auto *pointsToState = getOrCreate<PointsToSets>(
         getProgramPointBefore(&parent.getCallableRegion()->front()));
     propagateIfChanged(pointsToState,
-                       pointsToState->insert(source->getAliasClassesObject(),
+                       pointsToState->insert(AliasClassSet(srcClass),
                                              AliasClassSet(derefClass)));
   }
 }

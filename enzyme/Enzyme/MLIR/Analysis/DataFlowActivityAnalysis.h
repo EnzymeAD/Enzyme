@@ -34,6 +34,7 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/MapVector.h"
 
 #include "DataFlowAliasAnalysis.h"
 #include "Dialect/Ops.h"
@@ -246,7 +247,7 @@ protected:
   ChangeResult merge(const AbstractDenseLattice &lattice);
 
 private:
-  DenseMap<DistinctAttr, MemoryActivityState> activityStates;
+  llvm::MapVector<DistinctAttr, MemoryActivityState> activityStates;
   MemoryActivityState otherMemoryActivity;
 };
 

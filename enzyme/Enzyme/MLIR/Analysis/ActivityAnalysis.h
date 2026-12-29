@@ -6,6 +6,8 @@
 #include "Analysis/ActivityAnnotations.h"
 #include "mlir/IR/Block.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 
 namespace mlir {
 
@@ -104,7 +106,7 @@ private:
   /// Intermediate pointers which are created by inactive instructions
   /// but are marked as active values to inductively determine their
   /// activity.
-  llvm::SmallPtrSet<Value, 1> DeducingPointers;
+  llvm::SmallSetVector<Value, 1> deducingPointers;
 
 public:
   /// Construct the analyzer from the a previous set of constant and active
@@ -136,11 +138,12 @@ public:
   bool isReadOnly(Operation *val);
 
 private:
-  DenseMap<Operation *, llvm::SmallPtrSet<Value, 4>>
-      ReEvaluateValueIfInactiveOp;
-  DenseMap<Value, llvm::SmallPtrSet<Value, 4>> ReEvaluateValueIfInactiveValue;
-  DenseMap<Value, llvm::SmallPtrSet<Operation *, 4>>
-      ReEvaluateOpIfInactiveValue;
+  llvm::MapVector<Operation *, llvm::SmallSetVector<Value, 4>>
+      reEvaluateValueIfInactiveOp;
+  llvm::MapVector<Value, llvm::SmallSetVector<Value, 4>>
+      reEvaluateValueIfInactiveValue;
+  llvm::MapVector<Value, llvm::SmallSetVector<Operation *, 4>>
+      reEvaluateOpIfInactiveValue;
 
   void InsertConstantOperation(MTypeResults const &TR, Operation *op);
   void InsertConstantValue(MTypeResults const &TR, Value V);
@@ -163,17 +166,23 @@ private:
   /// Import known constants from an existing analyzer
   void insertConstantsFrom(MTypeResults const &TR,
                            ActivityAnalyzer &Hypothesis) {
-    llvm::SmallPtrSet<Operation *, 8> NewConstOps;
+    llvm::SmallSetVector<Operation *, 8> newConstOps;
     ConstantOperations.collectDiffFrom(Hypothesis.ConstantOperations,
-                                       NewConstOps);
-    for (Operation *I : NewConstOps) {
-      InsertConstantOperation(TR, I);
-    }
-    llvm::SmallPtrSet<Value, 8> NewConstVals;
-    ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, NewConstVals);
-    for (Value V : NewConstVals) {
-      InsertConstantValue(TR, V);
-    }
+                                       newConstOps);
+    llvm::SmallSetVector<Value, 8> newConstVals;
+    ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, newConstVals);
+
+    // Record every imported constant before re-evaluating dependents so peer
+    // constants are visible regardless of re-evaluation order.
+    for (Operation *op : newConstOps)
+      ConstantOperations.insert(op);
+    for (Value val : newConstVals)
+      ConstantValues.insert(val);
+
+    for (Operation *op : newConstOps)
+      InsertConstantOperation(TR, op);
+    for (Value val : newConstVals)
+      InsertConstantValue(TR, val);
   }
 
   /// Import known data from an existing analyzer
@@ -184,40 +193,46 @@ private:
     // if that is already recorded as active. In the other order, a value the
     // hypothesis found active is recorded as active after the constant it was
     // waiting on has been imported, and is never re-evaluated.
-    llvm::SmallPtrSet<Operation *, 8> NewActiveOps;
-    ActiveOperations.collectDiffFrom(Hypothesis.ActiveOperations, NewActiveOps);
-    for (Operation *I : NewActiveOps) {
-      bool inserted = ActiveOperations.insert(I);
+    llvm::SmallSetVector<Operation *, 8> newActiveOps;
+    ActiveOperations.collectDiffFrom(Hypothesis.ActiveOperations, newActiveOps);
+    for (Operation *op : newActiveOps) {
+      bool inserted = ActiveOperations.insert(op);
       if (inserted && directions == 3) {
-        ReEvaluateOpIfInactiveValue[Orig].insert(I);
+        reEvaluateOpIfInactiveValue[Orig].insert(op);
       }
     }
-    llvm::SmallPtrSet<Value, 8> NewActiveVals;
-    ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, NewActiveVals);
-    for (Value V : NewActiveVals) {
-      bool inserted = ActiveValues.insert(V);
+    llvm::SmallSetVector<Value, 8> newActiveVals;
+    ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, newActiveVals);
+    for (Value val : newActiveVals) {
+      bool inserted = ActiveValues.insert(val);
       if (inserted && directions == 3) {
-        ReEvaluateValueIfInactiveValue[Orig].insert(V);
+        reEvaluateValueIfInactiveValue[Orig].insert(val);
       }
     }
     insertConstantsFrom(TR, Hypothesis);
 
-    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveOp) {
-      ReEvaluateValueIfInactiveOp[pair.first].insert(pair.second.begin(),
+    for (auto &pair : Hypothesis.reEvaluateValueIfInactiveOp) {
+      if (pair.second.empty())
+        continue;
+      reEvaluateValueIfInactiveOp[pair.first].insert(pair.second.begin(),
                                                      pair.second.end());
       if (ConstantOperations.count(pair.first)) {
         InsertConstantOperation(TR, pair.first);
       }
     }
-    for (auto &pair : Hypothesis.ReEvaluateOpIfInactiveValue) {
-      ReEvaluateOpIfInactiveValue[pair.first].insert(pair.second.begin(),
+    for (auto &pair : Hypothesis.reEvaluateOpIfInactiveValue) {
+      if (pair.second.empty())
+        continue;
+      reEvaluateOpIfInactiveValue[pair.first].insert(pair.second.begin(),
                                                      pair.second.end());
       if (ConstantValues.count(pair.first)) {
         InsertConstantValue(TR, pair.first);
       }
     }
-    for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveValue) {
-      ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
+    for (auto &pair : Hypothesis.reEvaluateValueIfInactiveValue) {
+      if (pair.second.empty())
+        continue;
+      reEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
                                                         pair.second.end());
       if (ConstantValues.count(pair.first)) {
         InsertConstantValue(TR, pair.first);
@@ -269,16 +284,12 @@ public:
                                        bool outside = false);
 
 private:
-  /// StoredOrReturnedCache acts as an inductive cache of results for
+  /// storedOrReturnedCache acts as an inductive cache of results for
   /// isValueActivelyStoredOrReturned
-  std::map<std::pair<bool, Value>, bool> StoredOrReturnedCache;
+  llvm::DenseMap<std::pair<char, Value>, bool> storedOrReturnedCache;
 };
 
 } // namespace enzyme
-
-inline bool operator<(const Value &lhs, const Value &rhs) {
-  return lhs.getAsOpaquePointer() < rhs.getAsOpaquePointer();
-}
 } // namespace mlir
 
 #endif // ENZYME_MLIR_ANALYSIS_ACTIVITYANALYSIS_H

@@ -69,6 +69,18 @@ public:
     return aliasClass;
   }
 
+  /// Returns a unique distinct attribute keyed on both `value` and
+  /// `referenced`, allowing one loaded value to materialize separate implicit
+  /// dereference classes for each aliased source argument.
+  DistinctAttr getOriginalClassForReferenced(Value value,
+                                             Attribute referenced) {
+    assert(referenced && "expected non-null referenced attribute");
+    DistinctAttr &aliasClass = referencedClasses[{value, referenced}];
+    if (!aliasClass)
+      aliasClass = DistinctAttr::create(referenced);
+    return aliasClass;
+  }
+
   DistinctAttr getSameOriginalClass(ValueRange values, StringRef debugLabel) {
     if (values.empty())
       return nullptr;
@@ -94,6 +106,7 @@ public:
 
 private:
   DenseMap<Value, DistinctAttr> originalClasses;
+  DenseMap<std::pair<Value, Attribute>, DistinctAttr> referencedClasses;
 };
 
 //===----------------------------------------------------------------------===//
@@ -187,7 +200,7 @@ public:
 
   void processCallToSummarizedFunc(
       CallOpInterface call,
-      const DenseMap<DistinctAttr, AliasClassSet> &summary,
+      const llvm::MapVector<DistinctAttr, AliasClassSet> &summary,
       PointsToSets *after);
 
 private:
@@ -216,7 +229,7 @@ public:
     return AliasClassLattice(point, AliasClassSet(value));
   }
 
-  const DenseSet<DistinctAttr> &getAliasClasses() const {
+  const AliasClassSet::SetType &getAliasClasses() const {
     return elements.getElements();
   }
 
