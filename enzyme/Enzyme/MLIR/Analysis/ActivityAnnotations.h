@@ -265,7 +265,7 @@ void serializeSummaries(
     const enzyme::ForwardOriginsMap &forwardOriginsMap,
     ArrayRef<enzyme::ForwardOriginsLattice> returnOperandOrigins,
     ArrayRef<enzyme::AliasClassLattice> returnAliasClasses);
-void removeSummaries(Operation *op);
+bool removeSummaries(Operation *op);
 
 void runActivityAnnotations(
     FunctionOpInterface callee, ArrayRef<enzyme::Activity> argActivities = {},
