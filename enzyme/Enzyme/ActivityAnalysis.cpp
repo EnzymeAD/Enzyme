@@ -4045,10 +4045,10 @@ void ActivityAnalyzer::InsertConstantInstruction(TypeResults const &TR,
                                                  llvm::Instruction *I) {
   ConstantInstructions.insert(I);
   auto found = ReEvaluateValueIfInactiveInst.find(I);
-  if (found == ReEvaluateValueIfInactiveInst.end())
+  if (found == ReEvaluateValueIfInactiveInst.end() || found->second.empty())
     return;
-  auto set = std::move(ReEvaluateValueIfInactiveInst[I]);
-  ReEvaluateValueIfInactiveInst.erase(I);
+  auto set = std::move(found->second);
+  found->second.clear();
   for (auto toeval : set) {
     if (AssumedActiveValues.count(toeval)) {
       ReEvaluateValueIfInactiveInst[I].insert(toeval);
@@ -4078,9 +4078,10 @@ void ActivityAnalyzer::InsertConstantValue(TypeResults const &TR,
     auto V = InsertConstValueRecursionHandlerTmp.back();
     InsertConstValueRecursionHandlerTmp.pop_back();
     auto found = ReEvaluateValueIfInactiveValue.find(V);
-    if (found != ReEvaluateValueIfInactiveValue.end()) {
-      auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
-      ReEvaluateValueIfInactiveValue.erase(V);
+    if (found != ReEvaluateValueIfInactiveValue.end() &&
+        !found->second.empty()) {
+      auto set = std::move(found->second);
+      found->second.clear();
       for (auto toeval : set) {
         if (AssumedActiveValues.count(toeval)) {
           ReEvaluateValueIfInactiveValue[V].insert(toeval);
@@ -4096,9 +4097,10 @@ void ActivityAnalyzer::InsertConstantValue(TypeResults const &TR,
       }
     }
     auto found2 = ReEvaluateInstIfInactiveValue.find(V);
-    if (found2 != ReEvaluateInstIfInactiveValue.end()) {
-      auto set = std::move(ReEvaluateInstIfInactiveValue[V]);
-      ReEvaluateInstIfInactiveValue.erase(V);
+    if (found2 != ReEvaluateInstIfInactiveValue.end() &&
+        !found2->second.empty()) {
+      auto set = std::move(found2->second);
+      found2->second.clear();
       for (auto toeval : set) {
         if (!ActiveInstructions.count(toeval))
           continue;

@@ -44,6 +44,8 @@
 
 #include "llvm/Support/CommandLine.h"
 
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -146,12 +148,12 @@ public:
   bool isConstantValue(TypeResults const &TR, llvm::Value *val);
 
 private:
-  llvm::DenseMap<llvm::Instruction *, llvm::SmallPtrSet<llvm::Value *, 4>>
+  llvm::MapVector<llvm::Instruction *, llvm::SmallSetVector<llvm::Value *, 4>>
       ReEvaluateValueIfInactiveInst;
-  llvm::DenseMap<llvm::Value *, llvm::SmallPtrSet<llvm::Value *, 4>>
+  llvm::MapVector<llvm::Value *, llvm::SmallSetVector<llvm::Value *, 4>>
       ReEvaluateValueIfInactiveValue;
 
-  llvm::DenseMap<llvm::Value *, llvm::SmallPtrSet<llvm::Instruction *, 4>>
+  llvm::MapVector<llvm::Value *, llvm::SmallSetVector<llvm::Instruction *, 4>>
       ReEvaluateInstIfInactiveValue;
 
   void InsertConstantInstruction(TypeResults const &TR, llvm::Instruction *I);
@@ -178,17 +180,23 @@ private:
   /// Import known constants from an existing analyzer
   void insertConstantsFrom(TypeResults const &TR,
                            ActivityAnalyzer &Hypothesis) {
-    llvm::SmallPtrSet<llvm::Instruction *, 8> NewConstInsts;
+    llvm::SmallSetVector<llvm::Instruction *, 8> NewConstInsts;
     ConstantInstructions.collectDiffFrom(Hypothesis.ConstantInstructions,
                                          NewConstInsts);
-    for (auto *I : NewConstInsts) {
-      InsertConstantInstruction(TR, I);
-    }
-    llvm::SmallPtrSet<llvm::Value *, 8> NewConstVals;
+    llvm::SmallSetVector<llvm::Value *, 8> NewConstVals;
     ConstantValues.collectDiffFrom(Hypothesis.ConstantValues, NewConstVals);
-    for (auto *V : NewConstVals) {
+
+    // Record every imported constant before re-evaluating dependents so peer
+    // constants are visible regardless of re-evaluation order.
+    for (auto *I : NewConstInsts)
+      ConstantInstructions.insert(I);
+    for (auto *V : NewConstVals)
+      ConstantValues.insert(V);
+
+    for (auto *I : NewConstInsts)
+      InsertConstantInstruction(TR, I);
+    for (auto *V : NewConstVals)
       InsertConstantValue(TR, V);
-    }
   }
 
   /// Import known data from an existing analyzer
@@ -199,7 +207,7 @@ private:
     // if that is already recorded as active. In the other order, a value the
     // hypothesis found active is recorded as active after the constant it was
     // waiting on has been imported, and is never re-evaluated.
-    llvm::SmallPtrSet<llvm::Instruction *, 8> NewActiveInsts;
+    llvm::SmallSetVector<llvm::Instruction *, 8> NewActiveInsts;
     ActiveInstructions.collectDiffFrom(Hypothesis.ActiveInstructions,
                                        NewActiveInsts);
     for (auto *I : NewActiveInsts) {
@@ -210,7 +218,7 @@ private:
           ReEvaluateInstIfInactiveValue[Orig2].insert(I);
       }
     }
-    llvm::SmallPtrSet<llvm::Value *, 8> NewActiveVals;
+    llvm::SmallSetVector<llvm::Value *, 8> NewActiveVals;
     ActiveValues.collectDiffFrom(Hypothesis.ActiveValues, NewActiveVals);
     for (auto *V : NewActiveVals) {
       bool inserted = ActiveValues.insert(V);
@@ -223,6 +231,8 @@ private:
     insertConstantsFrom(TR, Hypothesis);
 
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveInst) {
+      if (pair.second.empty())
+        continue;
       ReEvaluateValueIfInactiveInst[pair.first].insert(pair.second.begin(),
                                                        pair.second.end());
       if (ConstantInstructions.count(pair.first)) {
@@ -230,6 +240,8 @@ private:
       }
     }
     for (auto &pair : Hypothesis.ReEvaluateInstIfInactiveValue) {
+      if (pair.second.empty())
+        continue;
       ReEvaluateInstIfInactiveValue[pair.first].insert(pair.second.begin(),
                                                        pair.second.end());
       if (ConstantValues.count(pair.first)) {
@@ -237,6 +249,8 @@ private:
       }
     }
     for (auto &pair : Hypothesis.ReEvaluateValueIfInactiveValue) {
+      if (pair.second.empty())
+        continue;
       ReEvaluateValueIfInactiveValue[pair.first].insert(pair.second.begin(),
                                                         pair.second.end());
       if (ConstantValues.count(pair.first)) {
