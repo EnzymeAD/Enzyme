@@ -92,6 +92,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 
 #include "CApi.h"
+#include "FlangDescriptorTypes.h"
 #include "ThinLTOImport.h"
 using namespace llvm;
 #ifdef DEBUG_TYPE
@@ -3332,6 +3333,11 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // that requires a functionpass, and we have a modulepass.
   // PB.registerVectorizerStartEPCallback(loadPass);
   PB.registerPipelineStartEPCallback(loadNVVM);
+  // This extension point comes before any optimization of flang's output.
+  PB.registerPipelineStartEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel, auto...) {
+        MPM.addPass(FlangDescriptorTypesPass());
+      });
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
 #if LLVM_VERSION_MAJOR >= 20
@@ -3699,6 +3705,10 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
           return true;
         }
 #endif
+        if (Name == "enzyme-flang-descriptor-types") {
+          MPM.addPass(FlangDescriptorTypesPass());
+          return true;
+        }
         if (Name == "print-type-analysis") {
           MPM.addPass(TypeAnalysisPrinterNewPM());
           return true;
