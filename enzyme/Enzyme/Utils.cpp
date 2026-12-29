@@ -1325,9 +1325,10 @@ void ErrorIfRuntimeInactive(llvm::IRBuilder<> &B, llvm::Value *primal,
   Module &M = *B.GetInsertBlock()->getParent()->getParent();
   std::string name = "__enzyme_runtimeinactiveerr";
   if (CustomRuntimeInactiveError) {
-    static int count = 0;
+    unsigned count = 0;
+    while (M.getFunction(name + std::to_string(count)))
+      ++count;
     name += std::to_string(count);
-    count++;
   }
   FunctionType *FT = FunctionType::get(Type::getVoidTy(M.getContext()),
                                        {getInt8PtrTy(M.getContext()),

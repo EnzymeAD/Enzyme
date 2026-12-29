@@ -40,6 +40,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Instructions.h"
@@ -93,8 +94,8 @@ struct LoopContext {
   /// An overriding allocation limit size.
   AssertingReplacingVH allocLimit;
 
-  /// All blocks this loop exits too
-  llvm::SmallPtrSet<llvm::BasicBlock *, 8> exitBlocks;
+  /// All blocks this loop exits to, in deterministic discovery order.
+  llvm::SmallSetVector<llvm::BasicBlock *, 8> exitBlocks;
 
   /// Parent loop of this loop
   llvm::Loop *parent;
