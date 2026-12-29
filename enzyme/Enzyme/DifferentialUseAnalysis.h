@@ -637,9 +637,15 @@ forEachDifferentialUser(llvm::function_ref<void(llvm::Value *)> f,
                         bool useCheck = false) {
   for (auto V2 : V->users()) {
     if (auto Inst = llvm::dyn_cast<llvm::Instruction>(V2)) {
-      for (const auto &pair : gutils->rematerializableAllocations) {
-        if (pair.second.stores.count(Inst)) {
-          f(llvm::cast<llvm::Instruction>(pair.first));
+      for (const llvm::WeakTrackingVH &VH :
+           gutils->rematerializableAllocationsOrder) {
+        llvm::Value *Alloc = VH;
+        if (!Alloc)
+          continue;
+        auto found = gutils->rematerializableAllocations.find(Alloc);
+        if (found != gutils->rematerializableAllocations.end() &&
+            found->second.stores.count(Inst)) {
+          f(llvm::cast<llvm::Instruction>(Alloc));
         }
       }
       f(Inst);
