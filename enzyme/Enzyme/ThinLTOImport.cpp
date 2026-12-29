@@ -257,6 +257,23 @@ static bool keepShadowDefinitions(Module &M) {
   return true;
 }
 
+/// Pairs globals with the shadows the program defines by name before the full
+/// LTO link optimizes the module. Global SRA splits an internalized aggregate
+/// (e.g. the descriptor of a Fortran POINTER x into x.0, ...) into new globals
+/// that have neither its name nor its !enzyme_shadow, so the paired globals
+/// are kept whole. The derivatives through such a global would otherwise be
+/// lost without a diagnostic.
+static bool pairShadowsBeforeLTO(Module &M) {
+  if (!pairGlobalsWithNamedShadows(M))
+    return false;
+  SmallVector<GlobalValue *, 4> Paired;
+  for (GlobalVariable &GV : M.globals())
+    if (hasMetadata(&GV, "enzyme_shadow") && !GV.isDeclaration())
+      Paired.push_back(&GV);
+  appendToCompilerUsed(M, Paired);
+  return true;
+}
+
 /// Named metadata that pairs interposable global definitions with their
 /// !enzyme_type.
 static constexpr const char *GlobalTypesName = "enzyme.thinlto.global_types";
@@ -508,6 +525,9 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
     break;
   case Step::KeepShadows:
     Changed = keepShadowDefinitions(M);
+    break;
+  case Step::PairShadows:
+    Changed = pairShadowsBeforeLTO(M);
     break;
   case Step::RequestImports:
     Changed = requestImports(M);

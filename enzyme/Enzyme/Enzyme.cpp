@@ -3341,6 +3341,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
 #if LLVM_VERSION_MAJOR >= 20
+  PB.registerFullLinkTimeOptimizationEarlyEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel, auto...) {
+        if (EnzymeEnable)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::PairShadows));
+      });
   // ThinLTO post-link pipelines do not invoke PipelineStart or
   // FullLinkTimeOptimizationEarly callbacks. The import has to run after
   // PreserveNVVM, which loadNVVM registered first on this extension point.

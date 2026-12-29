@@ -55,6 +55,10 @@ public:
     /// Early in a full LTO pre-link: marks the shadows the program defines by
     /// name, so the link still tells them from static variables.
     KeepShadows,
+    /// First in a full LTO link, whose internalization already ran: pairs the
+    /// globals with the shadows the program defines by name while they are
+    /// still whole, and keeps the globals so until Enzyme runs.
+    PairShadows,
     /// At the end of the pre-link.
     RequestImports,
     /// Early in the post-link.
