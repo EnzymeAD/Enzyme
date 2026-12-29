@@ -13,7 +13,43 @@
 #include "Sites/CallSites.h"
 #include "Utils.h"
 
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/CallingConv.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Regex.h"
+
+#include <string>
+
 using namespace llvm;
+
+static cl::opt<std::string> PoseidonKernels(
+    "poseidon-kernels", cl::init(""), cl::Hidden, cl::value_desc("regex"),
+    cl::desc("Optimize the GPU kernels whose names match this regular "
+             "expression, as if they were marked poseidon_optimize"));
+
+/// Returns the kernels defined in `M` that -poseidon-kernels selects.
+static SmallVector<Function *> getSelectedKernels(Module &M) {
+  SmallVector<Function *> Kernels;
+  if (PoseidonKernels.empty())
+    return Kernels;
+  Regex Pattern(PoseidonKernels);
+  std::string Message;
+  if (!Pattern.isValid(Message)) {
+    EmitFailure("InvalidRegex", M, "invalid regular expression '",
+                PoseidonKernels, "' in -poseidon-kernels: ", Message);
+    return Kernels;
+  }
+  for (Function &F : M) {
+    bool IsKernel = F.getCallingConv() == CallingConv::PTX_Kernel ||
+                    F.getCallingConv() == CallingConv::AMDGPU_KERNEL;
+    if (IsKernel && !F.isDeclaration() && Pattern.match(F.getName()))
+      Kernels.push_back(&F);
+  }
+  return Kernels;
+}
 
 class PoseidonNewPM final : public PassParent<PoseidonNewPM> {
   friend PassParent<PoseidonNewPM>;
@@ -26,11 +62,18 @@ public:
   PoseidonNewPM() {}
 
   Result run(Module &M, ModuleAnalysisManager &MAM) {
-    for (Function *F : poseidon::getMarkedFunctions(M))
+    SetVector<Function *> Functions = poseidon::getMarkedFunctions(M);
+    for (Function *F : Functions)
       EmitWarningAlways("PoseidonNotOptimized", *F,
                         "this function is marked poseidon_optimize, but "
                         "Poseidon does not optimize anything yet; it is left "
                         "as written");
+    for (Function *F : getSelectedKernels(M))
+      if (Functions.insert(F))
+        EmitWarningAlways("PoseidonNotOptimized", *F,
+                          "this kernel is selected by -poseidon-kernels, but "
+                          "Poseidon does not optimize anything yet; it is left "
+                          "as written");
     SmallVector<CallBase *> Calls = poseidon::lowerMarkedCalls(M);
     for (CallBase *CB : Calls)
       EmitWarningAlways("PoseidonNotOptimized", *CB,
