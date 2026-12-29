@@ -52,6 +52,9 @@ public:
   enum class Step {
     /// Early in the pre-link, before unused declarations are dropped.
     PackRegistry,
+    /// Early in a full LTO pre-link: marks the shadows the program defines by
+    /// name, so the link still tells them from static variables.
+    KeepShadows,
     /// At the end of the pre-link.
     RequestImports,
     /// Early in the post-link.

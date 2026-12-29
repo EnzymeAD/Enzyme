@@ -1571,9 +1571,11 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
       }
 
       // If this is a global local to this translation unit with inactive
-      // initializer and no active uses, it is definitionally inactive
+      // initializer and no active uses, it is definitionally inactive. The
+      // program may seed or read an existing shadow outside of this function.
       bool usedJustInThisModule =
-          GI->hasInternalLinkage() || GI->hasPrivateLinkage();
+          (GI->hasInternalLinkage() || GI->hasPrivateLinkage()) &&
+          !hasMetadata(GI, "enzyme_shadow");
 
       if (EnzymePrintActivity)
         llvm::errs() << "pre attempting(" << (int)directions
