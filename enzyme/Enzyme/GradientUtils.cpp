@@ -6525,7 +6525,7 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
         std::string s;
         llvm::raw_string_ostream ss(s);
         ss << "shadow global " << SG->getName() << " is too small for " << width
-           << " copies of " << arg->getName() << "\n";
+           << " copies of " << arg->getName() << '\n';
         if (Value *res = EmitNoShadowError(ss.str(), *arg,
                                            BuilderM.getCurrentDebugLocation(),
                                            this, BuilderM, "InvertGlobal"))
