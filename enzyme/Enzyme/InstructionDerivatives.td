@@ -99,6 +99,7 @@ def ICmpEQ : Inst<"ICmpEQ">;
 def FCmpUEQ : Inst<"FCmpUEQ">;
 def FCmpOEQ : Inst<"FCmpOEQ">;
 def FCmpOLT : Inst<"FCmpOLT">;
+def FCmpOLE : Inst<"FCmpOLE">;
 
 class Call<dag mnemonic, list<Attribute> _fnattrs=[]> : Inst<"Call"> {
   dag func = mnemonic;
@@ -224,8 +225,8 @@ class PrependArgTypesFunc<string name_, list<string> pretys_> {
   list<string> pretys = pretys_;
 }
 
-// Set return to arg[0]
-// Same argument types
+// Derive parameter types from the Call arguments and return type from arg[0],
+// preserving function-level attributes only.
 class ArgAsRetTypesFunc<string name_> {
   string name = name_;
 }
@@ -296,6 +297,7 @@ class ConstantCFP<string rval, string ival> : Operation</*primal*/0, /*shadow*/0
   string rvalue = rval;
   string ivalue = ival;
 }
+def CPi : ConstantCFP<"3.14159265358979323846264338327950288", "0">;
 class ConstantInt<int value_, int bitwidth_=0> : Operation</*primal*/0, /*shadow*/0> {
   int value = value_;
   int bitwidth=bitwidth_;
@@ -680,13 +682,125 @@ def : CallPattern<(Op $x),
                   >;
 
 def : CallPattern<(Op $x, $y),
-                  ["xlogy_jl"],
+                  ["xlogy_jl", "xlogy_jlf"],
                   [
                     (FMul (Intrinsic<"log"> $y), (DiffeRet)),
                     (Select (FCmpOEQ $x, (ConstantFP<"0"> $x)),
                         (ConstantFP<"0"> $x),
                         (FMul (FDiv $x, $y), (DiffeRet))
                     )
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, $y),
+                  ["xlog1py_jl"],
+                  [
+                    (FMul (Call<(ArgAsRetTypesFunc<"log1p">), [ReadNone,NoUnwind]> $y), (DiffeRet)),
+                    (Select (FCmpOEQ $x, (ConstantFP<"0"> $x)),
+                        (ConstantFP<"0"> $x),
+                        (FMul (FDiv $x, (FAdd $y, (ConstantFP<"1.0"> $y))), (DiffeRet))
+                    )
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, $y),
+                  ["xlog1py_jlf"],
+                  [
+                    (FMul (Call<(ArgAsRetTypesFunc<"log1pf">), [ReadNone,NoUnwind]> $y), (DiffeRet)),
+                    (Select (FCmpOEQ $x, (ConstantFP<"0"> $x)),
+                        (ConstantFP<"0"> $x),
+                        (FMul (FDiv $x, (FAdd $y, (ConstantFP<"1.0"> $y))), (DiffeRet))
+                    )
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, $y),
+                  ["xexpy_jl", "xexpy_jlf"],
+                  [
+                    (FMul (Intrinsic<"exp"> $y), (DiffeRet)),
+                    (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y), (DiffeRet))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x),
+                  ["xlogx_jl", "xlogx_jlf"],
+                  [
+                    (FMul (FAdd (Intrinsic<"log"> $x), (ConstantFP<"1.0"> $x)), (DiffeRet))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x),
+                  ["logistic_jl", "logistic_jlf"],
+                  [
+                    (FMul (FMul (Call<(SameFunc), [ReadNone,NoUnwind]> $x), (Call<(SameFunc), [ReadNone,NoUnwind]> (FNeg $x))), (DiffeRet))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, $y),
+                  ["logaddexp_jl", "logaddexp_jlf"],
+                  [
+                    (FMul (Intrinsic<"exp"> (FSub $x, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y))), (DiffeRet)),
+                    (FMul (Intrinsic<"exp"> (FSub $y, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y))), (DiffeRet))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $x, $y),
+                  ["logsubexp_jl", "logsubexp_jlf"],
+                  [
+                    (FMul (Select (FCmpOLE $y, $x),
+                        (Intrinsic<"exp"> (FSub $x, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y))):$ex,
+                        (FNeg $ex)), (DiffeRet)),
+                    (FMul (Select (FCmpOLE $y, $x),
+                        (FNeg (Intrinsic<"exp"> (FSub $y, (Call<(SameFunc), [ReadNone,NoUnwind]> $x, $y))):$ey),
+                        $ey), (DiffeRet))
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $a, $x, $ind),
+                  ["gamma_inc_jl"],
+                  [
+                    (ArrayRet
+                      (FMul (Call<(ArgAsRetTypesFunc<"gamma_inc_da">), [ReadNone,NoUnwind]> $a, $x):$da, (DiffeRet)),
+                      (FNeg (FMul $da, (DiffeRet)))
+                    ),
+                    (ArrayRet
+                      (FMul (Call<(ArgAsRetTypesFunc<"gamma_inc_dx">), [ReadNone,NoUnwind]> $a, $x):$dx, (DiffeRet)),
+                      (FNeg (FMul $dx, (DiffeRet)))
+                    ),
+                    (InactiveArg)
+                  ],
+                  (ForwardFromSummedReverse),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $a, $x, $ind),
+                  ["gamma_inc_jlf"],
+                  [
+                    (ArrayRet
+                      (FMul (Call<(ArgAsRetTypesFunc<"gamma_inc_daf">), [ReadNone,NoUnwind]> $a, $x):$da, (DiffeRet)),
+                      (FNeg (FMul $da, (DiffeRet)))
+                    ),
+                    (ArrayRet
+                      (FMul (Call<(ArgAsRetTypesFunc<"gamma_inc_dxf">), [ReadNone,NoUnwind]> $a, $x):$dx, (DiffeRet)),
+                      (FNeg (FMul $dx, (DiffeRet)))
+                    ),
+                    (InactiveArg)
                   ],
                   (ForwardFromSummedReverse),
                   [ReadNone, NoUnwind]
@@ -854,6 +968,43 @@ def : CallPattern<(Op $n, $z),
                     (CFMul (DiffeRet), (Conj (CFMul (ConstantCFP<"0.5", "0"> $z), (CFSub (Call<(SameFunc), [ReadNone,NoUnwind]> (FSub $n, (ConstantFP<"1"> $n)), $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (FAdd $n, (ConstantFP<"1"> $n)), $z)))))
                   ],
                   (CFMul (Shadow $z), (CFMul (ConstantCFP<"0.5", "0"> $z), (CFSub (Call<(SameFunc), [ReadNone,NoUnwind]> (FSub $n, (ConstantFP<"1"> $n)), $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (FAdd $n, (ConstantFP<"1"> $n)), $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $n, $z),
+                  ["cmplx_kn"],
+                  [
+                    (AssertingInactiveArg),
+                    // Reverse mode needs to return the conjugate
+                    (CFMul (DiffeRet), (Conj (CFMul (ConstantCFP<"-0.5", "0"> $z), (CFAdd (Call<(SameFunc), [ReadNone,NoUnwind]> (FSub $n, (ConstantFP<"1"> $n)), $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (FAdd $n, (ConstantFP<"1"> $n)), $z)))))
+                  ],
+                  (CFMul (Shadow $z), (CFMul (ConstantCFP<"-0.5", "0"> $z), (CFAdd (Call<(SameFunc), [ReadNone,NoUnwind]> (FSub $n, (ConstantFP<"1"> $n)), $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (FAdd $n, (ConstantFP<"1"> $n)), $z)))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $z),
+                  ["cmplx_sinpi", "cmplx_cospi"],
+                  [
+                    // Reverse mode needs to return the conjugate
+                    (CFMul (DiffeRet), (Conj (CFMul (CPi $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (CFAdd $z, (ConstantCFP<"0.5", "0"> $z))))))
+                  ],
+                  (CFMul (Shadow $z), (CFMul (CPi $z), (Call<(SameFunc), [ReadNone,NoUnwind]> (CFAdd $z, (ConstantCFP<"0.5", "0"> $z))))),
+                  [ReadNone, NoUnwind]
+                  >;
+
+def : CallPattern<(Op $z),
+                  ["cmplx_sincospi"],
+                  [
+                    // Reverse mode needs to return the conjugate
+                    (CFMul (CPi $z), (CFSub
+                      (CFMul (DiffeRetIndex<[0]>), (Conj (ExtractValue<[1]> (Call<(SameFunc), [ReadNone,NoUnwind]> $z):$callset))),
+                      (CFMul (DiffeRetIndex<[1]>), (Conj (ExtractValue<[0]> $callset)))
+                    ))
+                  ],
+                  (RetMultiReturnRet
+                    (CFMul (CPi $z), (CFMul (ExtractValue<[1]> (Call<(SameFunc), [ReadNone,NoUnwind]> $z):$callset), (Shadow $z))),
+                    (CFNeg (CFMul (CPi $z), (CFMul (ExtractValue<[0]> $callset), (Shadow $z))))
+                  ),
                   [ReadNone, NoUnwind]
                   >;
 

@@ -80,9 +80,58 @@ static cl::opt<ActionType>
            cl::values(clEnumValN(CallDerivatives, "gen-call-derivatives",
                                  "Generate call derivative")));
 
+static void emitFnOnlyDeclAttrs(const Twine &curIndent, raw_ostream &os,
+                                StringRef attrsVar, const ListInit *fnattrs) {
+  os << curIndent << "auto " << attrsVar
+     << " = AttributeList::get(called->getContext(), "
+        "AttributeList::FunctionIndex, "
+        "called->getAttributes().getFnAttrs())\n";
+  os << curIndent
+     << "    .removeFnAttribute(called->getContext(), "
+        "\"enzymejl_needs_restoration\")\n";
+  os << curIndent
+     << "    .removeFnAttribute(called->getContext(), \"enzyme_math\")\n";
+  os << curIndent
+     << "    .removeFnAttribute(called->getContext(), "
+        "\"enzyme_shouldrecompute\")\n";
+  os << curIndent
+     << "    .removeFnAttribute(called->getContext(), "
+        "\"enzyme_preserve_primal\")\n";
+  os << curIndent
+     << "    .removeFnAttribute(called->getContext(), Attribute::NoInline);\n";
+  if (!fnattrs)
+    return;
+  for (auto *attr : *fnattrs) {
+    auto attrName = cast<DefInit>(attr)->getDef()->getValueAsString("name");
+    if (attrName == "ReadNone" || attrName == "ReadOnly" ||
+        attrName == "WriteOnly") {
+      StringRef me =
+          attrName == "ReadNone"
+              ? "MemoryEffects::none()"
+              : (attrName == "ReadOnly" ? "MemoryEffects::readOnly()"
+                                        : "MemoryEffects::writeOnly()");
+      os << "#if LLVM_VERSION_MAJOR >= 16\n";
+      os << curIndent << attrsVar << " = " << attrsVar
+         << ".addFnAttribute(called->getContext(), "
+            "Attribute::getWithMemoryEffects(called->getContext(), "
+         << me << "));\n";
+      os << "#else\n";
+      os << curIndent << attrsVar << " = " << attrsVar
+         << ".addFnAttribute(called->getContext(), Attribute::" << attrName
+         << ");\n";
+      os << "#endif\n";
+    } else {
+      os << curIndent << attrsVar << " = " << attrsVar
+         << ".addFnAttribute(called->getContext(), Attribute::" << attrName
+         << ");\n";
+    }
+  }
+}
+
 void getFunction(const Twine &curIndent, raw_ostream &os, StringRef callval,
                  StringRef FT, StringRef cconv, const Init *func,
-                 StringRef origName) {
+                 StringRef origName, const Twine &argPattern,
+                 ArrayRef<bool> vectorValued, const ListInit *fnattrs) {
   if (auto resultRoot = dyn_cast<DagInit>(func)) {
     auto opName = resultRoot->getOperator()->getAsString();
     auto Def = cast<DefInit>(resultRoot->getOperator())->getDef();
@@ -120,6 +169,7 @@ void getFunction(const Twine &curIndent, raw_ostream &os, StringRef callval,
           os << ", ";
         os << "Type::get" << cast<StringInit>(pre)->getValue()
            << "Ty(gutils->oldFunc->getContext())";
+        seen = true;
       }
       os << "};\n";
       os << curIndent << FT << "_args.append(" << FT
@@ -127,31 +177,41 @@ void getFunction(const Twine &curIndent, raw_ostream &os, StringRef callval,
       os << curIndent << "auto " << FT << " = FunctionType::get(" << FT
          << "_old->getReturnType(), " << FT << "_args, " << FT
          << "_old->isVarArg());\n";
+      std::string attrsVar = (FT + "_attrs").str();
+      emitFnOnlyDeclAttrs(curIndent, os, attrsVar, fnattrs);
       os << curIndent << "auto " << callval
          << " = gutils->oldFunc->getParent()->getOrInsertFunction(";
       os << Def->getValueInit("name")->getAsString();
-      os << ", " << FT
-         << ", called->getAttributes().removeFnAttribute(called->getContext(), "
-            "\"enzymejl_needs_restoration\").removeFnAttribute("
-            "called->getContext(), \"enzyme_math\")).getCallee();\n";
+      os << ", " << FT << ", " << attrsVar << ").getCallee();\n";
       os << curIndent << "auto " << cconv << " = cast<CallInst>(&" << origName
          << ")->getCallingConv();\n";
       return;
     }
     if (opName == "ArgAsRetTypesFunc" ||
         Def->isSubClassOf("ArgAsRetTypesFunc")) {
-      os << curIndent << "auto " << FT << "_old = cast<CallInst>(&" << origName
-         << ")->getFunctionType();\n";
+      assert(!vectorValued.empty() &&
+             "ArgAsRetTypesFunc requires at least 1 argument");
+      os << curIndent << "SmallVector<llvm::Type *, " << vectorValued.size()
+         << "> " << FT << "_args = {";
+      for (size_t i = 0; i < vectorValued.size(); i++) {
+        if (i > 0)
+          os << ", ";
+        if (vectorValued[i])
+          os << "(gutils->getWidth() == 1 ? " << argPattern << '_' << i
+             << "->getType() : getSubType(" << argPattern << '_' << i
+             << "->getType(), -1))";
+        else
+          os << argPattern << '_' << i << "->getType()";
+      }
+      os << "};\n";
       os << curIndent << "auto " << FT << " = FunctionType::get(" << FT
-         << "_old->params()[0], " << FT << "_old->params(), " << FT
-         << "_old->isVarArg());\n";
+         << "_args[0], " << FT << "_args, false);\n";
+      std::string attrsVar = (FT + "_attrs").str();
+      emitFnOnlyDeclAttrs(curIndent, os, attrsVar, fnattrs);
       os << curIndent << "auto " << callval
          << " = gutils->oldFunc->getParent()->getOrInsertFunction(";
       os << Def->getValueInit("name")->getAsString();
-      os << ", " << FT
-         << ", called->getAttributes().removeFnAttribute(called->getContext(), "
-            "\"enzymejl_needs_restoration\").removeFnAttribute("
-            "called->getContext(), \"enzyme_math\")).getCallee();\n";
+      os << ", " << FT << ", " << attrsVar << ").getCallee();\n";
       os << curIndent << "auto " << cconv << " = cast<CallInst>(&" << origName
          << ")->getCallingConv();\n";
       return;
@@ -1093,7 +1153,9 @@ bool handle(const Twine &curIndent, const Twine &argPattern, raw_ostream &os,
 
       if (isCall) {
         getFunction(curIndent + INDENT, os, "callval", "FT", "cconv",
-                    Def->getValueInit("func"), origName);
+                    Def->getValueInit("func"), origName, argPattern,
+                    vectorValued,
+                    cast<ListInit>(Def->getValueAsListInit("fnattrs")));
       }
 
       if (anyVector && intrinsic != MLIRDerivatives) {
