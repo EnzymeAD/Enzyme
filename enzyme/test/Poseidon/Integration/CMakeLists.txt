@@ -1,3 +1,5 @@
+add_subdirectory(Sites)
+
 # Run regression and unit tests
 add_lit_testsuite(
   check-poseidon-integration
