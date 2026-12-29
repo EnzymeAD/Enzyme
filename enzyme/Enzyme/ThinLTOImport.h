@@ -55,6 +55,9 @@ public:
     /// Early in a full LTO pre-link: marks the shadows the program defines by
     /// name, so the link still tells them from static variables.
     KeepShadows,
+    /// Early in a full LTO link: keeps the globals with a shadow of the program
+    /// whole until Enzyme runs.
+    KeepShadowedGlobals,
     /// At the end of the pre-link.
     RequestImports,
     /// Early in the post-link.
@@ -73,6 +76,11 @@ public:
   explicit EnzymeThinLTOImportPass(Step S) : S(S) {}
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &);
 };
+
+/// Lets optimizations change the globals again that the pre-Enzyme steps of
+/// EnzymeThinLTOImportPass kept whole for their shadows. Returns whether there
+/// were any.
+bool releaseShadowedGlobals(llvm::Module &M);
 
 #endif // LLVM_VERSION_MAJOR >= 20
 
