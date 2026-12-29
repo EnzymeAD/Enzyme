@@ -404,7 +404,7 @@ public:
               llvm::ValueToValueMapTy(),
           bool tryLegalityCheck = true, llvm::BasicBlock *scope = nullptr) = 0;
 
-  virtual bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) const = 0;
+  virtual bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) = 0;
 
   /// If an allocation is requested to be freed, this subclass will be called to
   /// chose how and where to free it. It is by default not implemented, falling

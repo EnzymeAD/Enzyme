@@ -620,11 +620,28 @@ Value *GradientUtils::getOrInsertConditionalIndex(Value *val, LoopContext &lc,
   return red;
 }
 
-bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) const {
+bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) {
   if (!EnzymeInactiveDynamic)
     return false;
   auto OL = OrigLI->getLoopFor(isOriginal(L->getHeader()));
   assert(OL);
+  // A dynamic loop containing a dynamic or non-loop-invariant subloop may
+  // allocate nested caches per outer iteration and free them inside the
+  // subloop preheader's reverse block indexed by this loop's reverse counter.
+  // Assuming size one would only run reverse iteration 0, leaking allocations
+  // from later iterations and freeing uninitialized slots if iteration 0 did
+  // not enter the subloop.
+  SmallVector<Loop *, 4> SubLoops(L->getSubLoops().begin(),
+                                  L->getSubLoops().end());
+  while (!SubLoops.empty()) {
+    Loop *SL = SubLoops.pop_back_val();
+    const SCEV *Limit = nullptr;
+    const SCEV *MaxIterations = nullptr;
+    std::tie(Limit, MaxIterations) = computeLoopLimit(SL);
+    if (Limit == SE.getCouldNotCompute() || !SE.isLoopInvariant(Limit, L))
+      return false;
+    SubLoops.append(SL->getSubLoops().begin(), SL->getSubLoops().end());
+  }
   for (auto OB : OL->getBlocks()) {
     for (auto &OI : *OB) {
       if (!isConstantInstruction(&OI))
