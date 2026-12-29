@@ -817,7 +817,9 @@ def apply_edits(src, edits, notes):
 
 def rewritten_source(path, docs, args):
     """The source `path` before and after the applied rewrites of `docs`."""
-    if not path or not os.path.exists(path):
+    if not path:
+        fail("the explanation names no source file: compile with -g, or name it with --source")
+    if not os.path.exists(path):
         fail("source file %s not found (--source)" % path)
     src = Source(path)
     ast = site_ast(src, docs, args)

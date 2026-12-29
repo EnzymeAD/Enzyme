@@ -21,6 +21,8 @@
 // RUN: printf '{"schema": ' > %t/cut.explain.json
 // RUN: not %poseidon_explain %t/cut.explain.json 2>&1 | FileCheck --check-prefix=BADJSON --implicit-check-not=Traceback %s
 // RUN: not %poseidon_explain %t/missing.explain.json 2>&1 | FileCheck --check-prefix=MISSING --implicit-check-not=Traceback %s
+// RUN: sed 's|"file": "[^"]*"|"file": ""|g' %t/formatter/rotation.explain.json > %t/no_debug_info.explain.json
+// RUN: not %poseidon_explain %t/no_debug_info.explain.json --format diff --clang %clang 2>&1 | FileCheck --check-prefix=NOFILE %s
 
 // REPORT: Poseidon site kernel(double const*, double*, int)  [_Z6kernelPKdPdi]
 // REPORT-NEXT: called at formatter.cpp:26:3
@@ -103,6 +105,8 @@
 // BADJSON: poseidon-explain: {{.*}}cut.explain.json is not JSON: {{.+}}
 
 // MISSING: poseidon-explain: cannot read {{.*}}missing.explain.json: No such file or directory
+
+// NOFILE: poseidon-explain: the explanation names no source file: compile with -g, or name it with --source
 
 //--- formatter.cpp
 // Poseidon profiles the call wrapped in __poseidon_fp_optimize, then rewrites

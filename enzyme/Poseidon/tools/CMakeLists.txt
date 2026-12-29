@@ -188,6 +188,9 @@ target_include_directories(
 install(
   TARGETS poseidon-kappa
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT poseidon-kappa)
+configure_file(
+  explain/poseidon-explain ${POSEIDON_BINARY_DIR}/bin/poseidon-explain
+  COPYONLY)
 install(
   PROGRAMS explain/poseidon-explain
   DESTINATION ${CMAKE_INSTALL_BINDIR}

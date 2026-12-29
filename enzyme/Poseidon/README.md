@@ -60,11 +60,11 @@ double s = __poseidon_optimize<double>((void *)energy, poseidon_tau, 1e-6, x, n)
 ```
 
 A site is a function with the attribute `poseidon_optimize` (a host or device
-function, a kernel or a lambda), or one call of a function made through
-`__poseidon_optimize`. The attribute comes with Enzyme's clang plugin; C++ also
-spells it `[[poseidon::optimize]]` and, with an accuracy target,
-`[[poseidon_optimize(1e-10)]]`. The program declares `__poseidon_optimize` as
-it does `__enzyme_autodiff`; in C, as
+function, a kernel, or a lambda that a kernel runs), or one call of a function
+made through `__poseidon_optimize`. The attribute comes with Enzyme's clang
+plugin; C++ also spells it `[[poseidon::optimize]]` and, with an accuracy
+target, `[[poseidon_optimize(1e-10)]]`. The program declares
+`__poseidon_optimize` as it does `__enzyme_autodiff`; in C, as
 `double __poseidon_optimize(void *, ...);`. The attribute's argument and
 `poseidon_tau`, which may also follow the arguments, give a site an accuracy
 target of its own, a constant. The older names `__poseidon_fp_optimize` and
@@ -168,8 +168,8 @@ is used. A value whose lines the profile does not record stops the compile.
 its solve changed, considered and rejected, at source locations.
 `poseidon-explain <dir>` prints it as a report, and with `--format source` or
 `diff` as the source with the applied rewrites in it, placed through the AST of
-the clang `poseidon-clang++` runs (`--clang` names another). `-Rpass=poseidon`
-reports the decisions as compiler remarks.
+the clang `poseidon-clang++` runs (`--clang` names another). Compile with `-g`
+for the locations. `-Rpass=poseidon` reports the decisions as compiler remarks.
 
 `poseidon-clang -poseidon-help` lists the common flags, and
 `poseidon-clang -mllvm -help-hidden -c -x c /dev/null` every `-poseidon-<flag>`.
