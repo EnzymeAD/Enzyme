@@ -47,13 +47,16 @@ GEMM runtimes and a CMake package.
 ### 1. Mark the code to optimize
 
 ```c++
+// Every call of a function, without and with an accuracy target of its own.
 __attribute__((poseidon_optimize)) void step(const double *x, double *y, int n) { ... }
 __attribute__((poseidon_optimize(1e-10))) __global__ void force(const double *p, double *f) { ... }
 
+// One call, without and with an accuracy target of its own.
 extern int poseidon_tau;
 template <typename R, typename... T> R __poseidon_optimize(void *, T...);
 
-double r = __poseidon_optimize<double>((void *)energy, poseidon_tau, 1e-6, x, n);
+double r = __poseidon_optimize<double>((void *)energy, x, n);
+double s = __poseidon_optimize<double>((void *)energy, poseidon_tau, 1e-6, x, n);
 ```
 
 A site is a function with the attribute `poseidon_optimize` (a host or device
