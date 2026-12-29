@@ -36,6 +36,8 @@
 #include "llvm/Support/Compiler.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -554,12 +556,12 @@ static inline bool is_value_needed_in_reverse(
 struct Node {
   llvm::Value *V;
   bool outgoing;
-  Node(llvm::Value *V, bool outgoing) : V(V), outgoing(outgoing){};
-  bool operator<(const Node N) const {
-    if (V < N.V)
-      return true;
-    return !(N.V < V) && outgoing < N.outgoing;
+  Node() : V(nullptr), outgoing(false) {}
+  Node(llvm::Value *V, bool outgoing) : V(V), outgoing(outgoing) {}
+  bool operator==(const Node N) const {
+    return V == N.V && outgoing == N.outgoing;
   }
+  bool operator!=(const Node N) const { return !(*this == N); }
   void dump() {
     if (V)
       llvm::errs() << "[" << *V << ", " << (int)outgoing << "]\n";
@@ -568,15 +570,38 @@ struct Node {
   }
 };
 
-using Graph = std::map<Node, std::set<Node>>;
+}; // namespace DifferentialUseAnalysis
 
-void dump(std::map<Node, std::set<Node>> &G);
+namespace llvm {
+template <> struct DenseMapInfo<DifferentialUseAnalysis::Node> {
+  using Node = DifferentialUseAnalysis::Node;
+  static llvm::Value *getSentinel(uintptr_t Val) {
+    Val <<= PointerLikeTypeTraits<llvm::Value *>::NumLowBitsAvailable;
+    return reinterpret_cast<llvm::Value *>(Val);
+  }
+  static Node getEmptyKey() { return Node(getSentinel(~uintptr_t(0)), false); }
+  static Node getTombstoneKey() {
+    return Node(getSentinel(~uintptr_t(1)), false);
+  }
+  static unsigned getHashValue(const Node &N) {
+    return DenseMapInfo<std::pair<llvm::Value *, char>>::getHashValue(
+        {N.V, static_cast<char>(N.outgoing)});
+  }
+  static bool isEqual(const Node &LHS, const Node &RHS) { return LHS == RHS; }
+};
+} // namespace llvm
+
+namespace DifferentialUseAnalysis {
+
+using NodeSet = llvm::SmallSetVector<Node, 2>;
+using Graph = llvm::MapVector<Node, NodeSet>;
+
+void dump(Graph &G);
 
 /* Returns true if there is a path from source 's' to sink 't' in
  residual graph. Also fills parent[] to store the path */
-void bfs(const std::map<Node, std::set<Node>> &G,
-         const llvm::SetVector<llvm::Value *> &Recompute,
-         std::map<Node, Node> &parent);
+void bfs(const Graph &G, const llvm::SetVector<llvm::Value *> &Recompute,
+         llvm::DenseMap<Node, Node> &parent);
 
 // Return 1 if next is better
 // 0 if equal
