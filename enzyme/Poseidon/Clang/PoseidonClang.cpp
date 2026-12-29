@@ -21,6 +21,8 @@
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaDiagnostic.h"
 
+#include "llvm/Config/llvm-config.h"
+
 using namespace clang;
 
 namespace {
