@@ -149,6 +149,8 @@ if len("@ENZYME_BINARY_DIR@") == 0:
 
 config.substitutions.append(('%loadClangEnzyme', oldPM if int(config.llvm_ver) < 15 else newPM))
 config.substitutions.append(('%newLoadClangEnzyme', newPM))
+if os.path.exists('@ENZYME_BINARY_DIR@/Enzyme/ClangEnzyme-' + config.llvm_ver + config.llvm_shlib_ext):
+  config.available_features.add('clangenzyme')
 
 # LLDEnzyme, the plugin meant for opt/lld. Unlike LLVMEnzyme it is built with
 # ENZYME_RUNPASS, so it registers the pass builder extension points and can be
