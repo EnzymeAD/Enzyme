@@ -994,13 +994,11 @@ OldAllocationSize(Value *Ptr, CallInst *Loc, Function *NewF, IntegerType *T,
       }
     }
 
-    EmitFailure("DynamicReallocSize", Loc->getDebugLoc(), Loc,
-                "could not statically determine size of realloc ", *Loc,
-                " - because of - ", *next.first);
-    return AI;
-
     std::string allocName;
-    switch (llvm::Triple(NewF->getParent()->getTargetTriple()).getOS()) {
+    Module *M = NewF->getParent();
+    LLVMContext &Ctx = NewF->getContext();
+    switch (
+        llvm::Triple(llvm::Triple::normalize(M->getTargetTriple())).getOS()) {
     case llvm::Triple::Linux:
     case llvm::Triple::FreeBSD:
     case llvm::Triple::NetBSD:
@@ -1022,26 +1020,52 @@ OldAllocationSize(Value *Ptr, CallInst *Loc, Function *NewF, IntegerType *T,
       break;
 
     default:
-      llvm_unreachable("unknown reallocation for OS");
+      EmitFailure("DynamicReallocSize", Loc->getDebugLoc(), Loc,
+                  "could not statically determine size of realloc ", *Loc,
+                  " - because of - ", *next.first);
+      return AI;
     }
 
     AttributeList list;
-    list = list.addFnAttribute(NewF->getContext(), Attribute::ReadOnly);
-    list = list.addParamAttribute(NewF->getContext(), 0, Attribute::ReadNone);
-    list = addFunctionNoCapture(NewF->getContext(), list, 0);
-    auto allocSize = NewF->getParent()->getOrInsertFunction(
-        allocName,
-        FunctionType::get(
-            IntegerType::get(NewF->getContext(), 8 * sizeof(size_t)),
-            {getInt8PtrTy(NewF->getContext())}, /*isVarArg*/ false),
+#if LLVM_VERSION_MAJOR >= 16
+    list = list.addFnAttribute(
+        Ctx, Attribute::getWithMemoryEffects(Ctx, MemoryEffects::readOnly()));
+#else
+    list = list.addFnAttribute(Ctx, Attribute::ReadOnly);
+#endif
+    list = list.addFnAttribute(Ctx, Attribute::NoUnwind);
+    list = list.addFnAttribute(Ctx, Attribute::WillReturn);
+    list = addFunctionNoCapture(Ctx, list, 0);
+    Type *SizeTTy =
+        IntegerType::get(Ctx, M->getDataLayout().getIndexSizeInBits(0));
+    Type *BPTy = getInt8PtrTy(Ctx);
+    auto allocSize = M->getOrInsertFunction(
+        allocName, FunctionType::get(SizeTTy, {BPTy}, /*isVarArg*/ false),
         list);
 
-    B.SetInsertPoint(Loc);
-    Value *sz = B.CreateZExtOrTrunc(B.CreateCall(allocSize, {Ptr}), T);
-    B.CreateStore(sz, AI);
-    return AI;
+    BasicBlock *origBB = Loc->getParent();
+    BasicBlock *afterBB = origBB->splitBasicBlock(Loc, "realloc.size.cont");
+    BasicBlock *nonNullBB =
+        BasicBlock::Create(Ctx, "realloc.size.nonnull", NewF, afterBB);
+    origBB->getTerminator()->eraseFromParent();
 
-    llvm_unreachable("DynamicReallocSize");
+    B.SetInsertPoint(origBB);
+    Value *castPtr = B.CreateBitCast(Ptr, BPTy);
+    Value *isNull = B.CreateICmpEQ(
+        castPtr, ConstantPointerNull::get(cast<PointerType>(BPTy)));
+    B.CreateCondBr(isNull, afterBB, nonNullBB);
+
+    B.SetInsertPoint(nonNullBB);
+    Value *callSz = B.CreateCall(allocSize, {castPtr});
+    Value *sz = B.CreateZExtOrTrunc(callSz, T);
+    B.CreateBr(afterBB);
+
+    B.SetInsertPoint(&*afterBB->begin());
+    PHINode *szPhi = B.CreatePHI(T, 2, "realloc.oldsize");
+    szPhi->addIncoming(ConstantInt::get(T, 0), origBB);
+    szPhi->addIncoming(sz, nonNullBB);
+    B.CreateStore(szPhi, AI);
+    return AI;
   }
   return AI;
 }
