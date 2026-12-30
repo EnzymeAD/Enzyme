@@ -1093,7 +1093,9 @@ void EnzymeCloneFunctionDISubprogramInto(LLVMValueRef NF, LLVMValueRef F) {
 }
 
 void EnzymeReplaceFunctionImplementation(LLVMModuleRef M) {
-  ReplaceFunctionImplementation(*unwrap(M));
+  auto *Mod = unwrap(M);
+  ReplaceFunctionImplementation(*Mod);
+  DeduplicateEnzymeMath(*Mod);
 }
 
 void EnzymeDetectReadonlyOrThrow(LLVMModuleRef M) {
