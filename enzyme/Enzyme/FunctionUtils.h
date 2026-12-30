@@ -81,6 +81,12 @@ class PassBuilder;
 
 llvm::PassBuilder makePassBuilder(llvm::LLVMContext &Ctx);
 
+/// Collect loads of the data pointer out of a flang scalar polymorphic
+/// (class) descriptor passed as argument Arg.
+void collectDescriptorDataPointerLoads(
+    llvm::Argument *Arg, llvm::SmallVectorImpl<llvm::LoadInst *> &Loads);
+bool isPolymorphicDescriptorArg(llvm::Argument *Arg);
+
 class PreProcessCache {
 public:
   PreProcessCache();
