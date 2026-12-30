@@ -477,42 +477,40 @@ static Operation *getFunctionFromCall(CallOpInterface iface) {
 
 constexpr bool EnzymePrintActivity = false;
 
-static bool isReadOnly(Operation *op) {
-  bool hasRecursiveEffects = op->hasTrait<OpTrait::HasRecursiveMemoryEffects>();
-  if (hasRecursiveEffects) {
-    for (Region &region : op->getRegions()) {
-      for (auto &block : region) {
-        for (auto &nestedOp : block)
-          if (!isReadOnly(&nestedOp))
-            return false;
-      }
-    }
-    return true;
-  }
-
-  // If the op has memory effects, try to characterize them to see if the op
-  // is trivially dead here.
-  if (auto effectInterface = dyn_cast<MemoryEffectOpInterface>(op)) {
-    // Check to see if this op either has no effects, or only allocates/reads
-    // memory.
-    SmallVector<MemoryEffects::EffectInstance, 1> effects;
-    effectInterface.getEffects(effects);
-    if (!llvm::all_of(effects, [](const MemoryEffects::EffectInstance &it) {
-          return isa<MemoryEffects::Read>(it.getEffect());
-        })) {
-      return false;
-    }
-    return true;
-  }
-  return false;
-}
-
 bool mlir::enzyme::ActivityAnalyzer::isReadOnly(Operation *val) {
   auto find = readOnlyCache.find(val);
-  if (find != readOnlyCache.end()) {
+  if (find != readOnlyCache.end())
     return find->second;
+
+  bool res = false;
+  if (val->hasTrait<OpTrait::HasRecursiveMemoryEffects>()) {
+    res = true;
+    for (Region &region : val->getRegions()) {
+      for (Block &block : region) {
+        for (Operation &nestedOp : block) {
+          if (!isReadOnly(&nestedOp)) {
+            res = false;
+            break;
+          }
+        }
+        if (!res)
+          break;
+      }
+      if (!res)
+        break;
+    }
+  } else if (auto effectInterface = dyn_cast<MemoryEffectOpInterface>(val)) {
+    SmallVector<MemoryEffects::EffectInstance, 1> effects;
+    effectInterface.getEffects(effects);
+    res = true;
+    for (const MemoryEffects::EffectInstance &effect : effects) {
+      if (!isa<MemoryEffects::Read>(effect.getEffect())) {
+        res = false;
+        break;
+      }
+    }
   }
-  auto res = ::isReadOnly(val);
+
   readOnlyCache[val] = res;
   return res;
 }
