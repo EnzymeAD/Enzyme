@@ -4193,6 +4193,69 @@ public:
                            isVolatile);
   }
 
+  /// A memtransfer may write integer or pointer data through a pointer that
+  /// activity analysis considers constant, at a constant offset into an
+  /// allocation that is itself active, e.g. Julia copying the bits fields of
+  /// an immutable struct into a stack slot whose shadow is later handed, whole,
+  /// to a custom rule. The shadow allocation then never receives those bytes
+  /// and is left zero-initialized there. Perform the same copy into the
+  /// shadow allocation, so that the shadow is well formed. Floating point data
+  /// is left alone: copied through a constant pointer, its derivative is zero,
+  /// which the shadow already holds.
+  void mirrorConstantCopyIntoShadowAllocation(
+      llvm::Intrinsic::ID ID, llvm::MaybeAlign srcAlign,
+      llvm::MaybeAlign dstAlign, llvm::CallInst &MTI, llvm::Value *orig_dst,
+      llvm::Value *orig_src, llvm::Value *new_size, llvm::Value *isVolatile) {
+    using namespace llvm;
+    if (Mode != DerivativeMode::ReverseModePrimal &&
+        Mode != DerivativeMode::ReverseModeCombined &&
+        Mode != DerivativeMode::ForwardMode)
+      return;
+    auto size = dyn_cast<ConstantInt>(new_size);
+    if (!size || size->isZero())
+      return;
+    auto &DL = gutils->oldFunc->getParent()->getDataLayout();
+    APInt offset(DL.getIndexTypeSizeInBits(orig_dst->getType()), 0);
+    Value *base = orig_dst->stripAndAccumulateConstantOffsets(
+        DL, offset, /*AllowNonInbounds*/ true);
+    if (offset.isNegative())
+      return;
+    if (!isa<AllocaInst>(base) && !isAllocationCall(base, gutils->TLI))
+      return;
+    if (gutils->isConstantValue(base))
+      return;
+
+    TypeTree vd;
+    if (auto MD = hasMetadata(&MTI, "enzyme_truetype"))
+      vd = TypeTree::fromTrueTypeMD(MD, size->getLimitedValue(), DL);
+    else
+      vd = TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(
+          DL, 0, size->getLimitedValue(), 0);
+    if (vd.getMapping().empty())
+      return;
+    for (auto &pair : vd.getMapping())
+      if (pair.second.isFloat() || !pair.second.isKnown())
+        return;
+
+    IRBuilder<> BuilderZ(gutils->getNewFromOriginal(&MTI));
+    auto volatileCI = dyn_cast<ConstantInt>(isVolatile);
+    bool volatile_ = volatileCI && !volatileCI->isZero();
+    Value *shadow_base = gutils->invertPointerM(base, BuilderZ);
+    Value *shadow_src = gutils->isConstantValue(orig_src)
+                            ? nullptr
+                            : gutils->invertPointerM(orig_src, BuilderZ);
+    auto rule = [&](Value *sbase, Value *ssrc) {
+      Value *dst = BuilderZ.CreateConstInBoundsGEP1_64(
+          Type::getInt8Ty(MTI.getContext()), sbase, offset.getZExtValue());
+      Value *src = ssrc ? ssrc : gutils->getNewFromOriginal(orig_src);
+      if (ID == Intrinsic::memmove)
+        BuilderZ.CreateMemMove(dst, dstAlign, src, srcAlign, size, volatile_);
+      else
+        BuilderZ.CreateMemCpy(dst, dstAlign, src, srcAlign, size, volatile_);
+    };
+    gutils->applyChainRule(BuilderZ, rule, shadow_base, shadow_src);
+  }
+
   void visitMemTransferCommon(llvm::Intrinsic::ID ID, llvm::MaybeAlign srcAlign,
                               llvm::MaybeAlign dstAlign, llvm::CallInst &MTI,
                               llvm::Value *orig_dst, llvm::Value *orig_src,
@@ -4200,6 +4263,9 @@ public:
     using namespace llvm;
 
     if (gutils->isConstantValue(MTI.getOperand(0))) {
+      mirrorConstantCopyIntoShadowAllocation(ID, srcAlign, dstAlign, MTI,
+                                             orig_dst, orig_src, new_size,
+                                             isVolatile);
       eraseIfUnused(MTI);
       return;
     }
