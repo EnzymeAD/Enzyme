@@ -383,8 +383,9 @@ static void gemvTests() {
 
 			assert(foundCalls.size() > 2);
 			auto A_cache = (double*)foundCalls[0].pout_arg1;
-			cblas_dlacpy(layout, '\0', M, N, A, lda, A_cache, M);
-			inputs[4] = BlasInfo(A_cache, layout, M, N, M);
+			int ldAcache = (layout == CblasRowMajor) ? N : M;
+			cblas_dlacpy(layout, '\0', M, N, A, lda, A_cache, ldAcache);
+			inputs[4] = BlasInfo(A_cache, layout, M, N, ldAcache);
 			auto B_cache = (double*)foundCalls[1].pout_arg1;
 			cblas_dcopy(trans ? M : N, B, incB, B_cache, 1);
 			inputs[5] = BlasInfo(B_cache, trans ? M : N, 1);
@@ -401,7 +402,7 @@ static void gemvTests() {
 							lda);
 
             // dB = alpha * trans(A) * dC + dB
-            cblas_dgemv(layout, (char)transpose(transA), M, N, alpha, A_cache, M, dC, incC, 1.0, dB, incB); 
+            cblas_dgemv(layout, (char)transpose(transA), M, N, alpha, A_cache, ldAcache, dC, incC, 1.0, dB, incB); 
 
             // dY = beta * dY
             cblas_dscal(trans ? N : M, beta, dC, incC);
@@ -756,11 +757,15 @@ static void gemmTests() {
 
 			assert(foundCalls.size() > 2);
 			auto A_cache = (double*)foundCalls[0].pout_arg1;
-			cblas_dlacpy(layout, '\0', (!transA_bool) ? M : K, (!transA_bool) ? K : M, A, lda, A_cache, (!transA_bool) ? M : K);
-			inputs[4] = BlasInfo(A_cache, layout, (!transA_bool) ? M : K, (!transA_bool) ? K : M, (!transA_bool) ? M : K);
+			int rA = (!transA_bool) ? M : K, cA = (!transA_bool) ? K : M;
+			int ldAcache = (layout == CblasRowMajor) ? cA : rA;
+			cblas_dlacpy(layout, '\0', rA, cA, A, lda, A_cache, ldAcache);
+			inputs[4] = BlasInfo(A_cache, layout, rA, cA, ldAcache);
 			auto B_cache = (double*)foundCalls[1].pout_arg1;
-			cblas_dlacpy(layout, '\0', (!transB_bool) ? K : N, (!transB_bool) ? N : K, B, incB, B_cache, (!transB_bool) ? K : N);
-			inputs[5] = BlasInfo(B_cache, layout, (!transB_bool) ? K : N, (!transB_bool) ? N : K, (!transB_bool) ? K : N);
+			int rB = (!transB_bool) ? K : N, cB = (!transB_bool) ? N : K;
+			int ldBcache = (layout == CblasRowMajor) ? cB : rB;
+			cblas_dlacpy(layout, '\0', rB, cB, B, incB, B_cache, ldBcache);
+			inputs[5] = BlasInfo(B_cache, layout, rB, cB, ldBcache);
 
         ow_dgemm(layout, (char)transA, (char)transB, M, N, K, alpha, A, lda, B, incB, beta, C, incC);
 
@@ -775,9 +780,9 @@ static void gemmTests() {
                     N,
                     alpha,
                     transA_bool ? B_cache : dC,
-                    transA_bool ? ( (!transB_bool) ? K : N )  : incC,
+                    transA_bool ? ldBcache : incC,
                     transA_bool ? dC : B_cache,
-                    transA_bool ? incC : ( (!transB_bool) ? K : N),
+                    transA_bool ? incC : ldBcache,
                     1.0, dA, lda);
         
         // dB = 
@@ -789,9 +794,9 @@ static void gemmTests() {
                     M,
                     alpha,
                     transB_bool ? dC : A_cache,
-                    transB_bool ? incC : ( (!transA_bool) ? M : K),
+                    transB_bool ? incC : ldAcache,
                     transB_bool ? A_cache : dC,
-                    transB_bool ? ( (!transA_bool) ? M : K) : incC,
+                    transB_bool ? ldAcache : incC,
                     1.0, dB, incB);
        
         expectMatScal(layout, M, N, beta, dC, incC);
@@ -1735,9 +1740,10 @@ static void trtrsTests() {
 
             assert(foundCalls[2].type == CallType::LACPY);
             double *cacheB = (double *)foundCalls[2].pout_arg1;
-            inputs[5] = BlasInfo(cacheB, (char)layout, N, Nrhs, N);
+            int ldBcache = (layout == CblasRowMajor) ? Nrhs : N;
+            inputs[5] = BlasInfo(cacheB, (char)layout, N, Nrhs, ldBcache);
             assert(inputs[5].ty == ValueType::Matrix);
-            cblas_dlacpy(layout, '\0', N, Nrhs, B, incB, cacheB, N);
+            cblas_dlacpy(layout, '\0', N, Nrhs, B, incB, cacheB, ldBcache);
             cblas_dscal(1, 0.0, A, lda);
 
             inDerivative = true;
@@ -1748,7 +1754,7 @@ static void trtrsTests() {
                         Nrhs, 1.0, cacheA, N, dB, incB);
 
             expectTriRankK(layout, /*left=*/true, uplo, (char)transA, diag, N,
-                           Nrhs, -1.0, dB, incB, cacheB, N, dA, lda, 6,
+                           Nrhs, -1.0, dB, incB, cacheB, ldBcache, dA, lda, 6,
                            &inputs[3]);
 
             checkTest(Test);
@@ -1928,7 +1934,8 @@ static void trsmTests() {
 
               assert(foundCalls[2].type == CallType::LACPY);
               double *cacheB = (double *)foundCalls[2].pout_arg1;
-              cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, M);
+              int ldBcache = rowMajor ? N : M;
+              cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, ldBcache);
 
               cblas_dscal(1, 0.0, A, lda);
 
@@ -1940,7 +1947,7 @@ static void trsmTests() {
                           N, 1.0, cacheA, K, dB, incB);
 
               expectTriRankK(layout, left, uplo, (char)transA, diag, M, N, -1.0,
-                             dB, incB, cacheB, M, dA, lda, 6, nullptr);
+                             dB, incB, cacheB, ldBcache, dA, lda, 6, nullptr);
 
               for (int j = 0; j < outer; j++)
                 cblas_dscal(inner, alpha, &dB[j * incB], 1);
@@ -2095,9 +2102,10 @@ static void symmTests() {
             cblas_dlacpy(layout, '\0', is_left(side) ? M : N, is_left(side) ? M : N, A, lda, cacheA, is_left(side) ? M : N);
             
             double *cacheB = (double *)foundCalls[1].pout_arg1;
-            inputs[5] = BlasInfo(cacheB, layout, M, N, M);
+            int ldBcache = (layout == CblasRowMajor) ? N : M;
+            inputs[5] = BlasInfo(cacheB, layout, M, N, ldBcache);
             assert(inputs[5].ty == ValueType::Matrix);
-            cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, M);
+            cblas_dlacpy(layout, '\0', M, N, B, incB, cacheB, ldBcache);
 
             ow_symm(layout, side, uplo, M, N, alpha, A, lda, B, incB, beta, C, incC);
 
@@ -2120,7 +2128,7 @@ static void symmTests() {
                           is_left(side) ? N : M,
                           alpha,
                           cacheB,
-                          M,
+                          ldBcache,
                           dC,
                           incC,
                           1.0,

@@ -2972,6 +2972,45 @@ void callScalarZero(llvm::IRBuilder<> &B, BlasInfo blas,
                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                     llvm::Value *cond = nullptr);
 
+/// Compute `y += alpha * op(A) * conj(x)` for complex matrices/vectors.
+/// \p args are [layout/handle,] trans, m, n, alpha, A, lda, x, incx, y, incy.
+void callConjGemv(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `gemv` adjoint w.r.t. `A`.
+/// \p args are [layout/handle,] transa, m, n, alpha, x, incx, dy, incy, dA,
+/// ldda.
+void callGemvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `gemv` adjoint w.r.t. `x`.
+/// \p args are [layout/handle,] transa, m, n, alpha, A, lda, dy, incy, dx,
+/// incx.
+void callGemvRevX(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `gemm` adjoint w.r.t. `A` (isArgA) or `B` (!isArgA).
+/// \p args are [layout/handle,] transa, transb, m, n, k, alpha, other, ldother,
+/// dC, lddc, dOut, ldout.
+void callGemmRevImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     bool isArgA, llvm::Value *cond = nullptr);
+
 static inline bool isKnownFalse(llvm::Value *V) {
   auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
   return CI && CI->isZero();
@@ -3031,7 +3070,7 @@ llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
                                   llvm::Value *arg_ld, llvm::Value *dim_1,
                                   llvm::Value *dim_2, bool cacheMat, bool byRef,
-                                  bool cublas);
+                                  bool cublas, llvm::Value *layout = nullptr);
 
 template <typename T>
 static inline void append(llvm::SmallVectorImpl<T> &vec) {}
@@ -3050,6 +3089,8 @@ static inline llvm::SmallVector<llvm::Value *, 1> concat_values(T &&...t) {
 
 llvm::Value *is_normal(llvm::IRBuilder<> &B, llvm::Value *trans, bool byRef,
                        bool cublas);
+llvm::Value *is_conj_trans(llvm::IRBuilder<> &B, llvm::Value *trans, bool byRef,
+                           bool cublas);
 llvm::Value *is_left(llvm::IRBuilder<> &B, llvm::Value *side, bool byRef,
                      bool cublas);
 llvm::Value *is_lower(llvm::IRBuilder<> &B, llvm::Value *uplo, bool byRef,
