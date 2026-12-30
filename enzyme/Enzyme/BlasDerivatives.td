@@ -8,10 +8,12 @@ class BLASType<int _n, bit _active> {
 }
 
 // scalar types
-def len   : BLASType<1, 0>; // num of elements
-def hbw   : BLASType<1, 0>; // half matrix-bandwith}
-def bw    : BLASType<1, 0>; // matrix-bandwith}
-def fp    : BLASType<1, 1>;  // floating point
+def len     : BLASType<1, 0>; // num of elements
+def hbw     : BLASType<1, 0>; // half matrix-bandwith}
+def bw      : BLASType<1, 0>; // matrix-bandwith}
+def fp      : BLASType<1, 1>; // floating point (complex for c/z)
+def real_fp : BLASType<1, 1>; // real floating point even for complex c/z
+def fp_out  : BLASType<1, 1>; // mutable single-element fp output pointer
 
 // packed array of size ( n * (n  + 1) / 2 )
 class ap<list<string> _args> : BLASType<1, 1> {
@@ -53,6 +55,15 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   bit reverseRuleOrder = 0;
   // Set to 1 once the reverse-mode rules handle complex types (c/z).
   bit supportsComplexReverse = 0;
+  // Scalar the routine returns (through a trailing pointer under cuBLAS v2):
+  // [fp] for dot/dotu/dotc, [real_fp] for nrm2/asum (real even for c/z).
+  list<BLASType> ret = [];
+  // Name of the routine in the BLAS library, if it is not the record name
+  // (rscal is {cs,zd}scal, trmm_oop is the cuBLAS trmm).
+  string symbol = "";
+  // Type letters of the c and z symbols, when they also spell the real type
+  // (scnrm2/dznrm2, csscal/zdscal).
+  list<string> complexLetters = ["c", "z"];
 }
 
 
@@ -69,7 +80,22 @@ def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
 def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
+def BRealFDivOrZero : Binop<"FDivOrZero", ["realFpType", "realFpType"]>;
 def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
+
+def BlasConj : MagicInst;
+def ToComplex : MagicInst;
+
+// Vector inner product: lowers to BlasCall<"dot"> on real types, and to
+// callDotC / callRealDotC on complex types (avoiding the Fortran zdotc_ ABI
+// hazard).
+class BlasDot<bit _isConj, bit _realPart> {
+  bit isConj = _isConj;
+  bit realPart = _realPart;
+}
+class DotC<string _tmp=""> : BlasDot<1, 0> { string unused = _tmp; }
+class DotU<string _tmp=""> : BlasDot<0, 0> { string unused = _tmp; }
+class RealDotC<string _tmp=""> : BlasDot<1, 1> { string unused = _tmp; }
 
 def side_to_trans : MagicInst;
 
@@ -157,9 +183,13 @@ class FrobInnerProd<string _tmp> {
 // alsoUpdates lists additional primal arguments whose shadows the helper
 // updates in place, so their later standalone reverse rules are skipped when
 // this rule's target argument is active.
-class BlasHelper<string _fn, list<string> _alsoUpdates = []> {
+// consts are extra C++ arguments passed after bundles (and before cond in
+// forward mode).
+class BlasHelper<string _fn, list<string> _alsoUpdates = [],
+                 list<string> _consts = []> {
   string fn = _fn;
   list<string> alsoUpdates = _alsoUpdates;
+  list<string> consts = _consts;
 }
 
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y):
@@ -178,6 +208,29 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
 // y = beta * y for the n elements of y. Unlike scal, this clears y without
 // reading it if beta is zero, and scales it if its increment is negative.
 class VecScal<string _tmp> : BlasHelper<"callVecScal"> {
+  string unused = _tmp;
+}
+
+// (ConjAxpy $n, alpha, x, y):
+// y += alpha * conj(x) for complex vectors.
+class ConjAxpy<string _tmp> : BlasHelper<"callConjAxpy"> {
+  string unused = _tmp;
+}
+
+// (DotSubAddU/C $n, x, y, accum, res):
+// Writes *res = dot(x, y) if accum == 0, else *res += dot(x, y).
+class DotSubAddU<string _tmp>
+    : BlasHelper<"callDotSubAddImpl", [], ["/*isConj=*/false"]> {
+  string unused = _tmp;
+}
+class DotSubAddC<string _tmp>
+    : BlasHelper<"callDotSubAddImpl", [], ["/*isConj=*/true"]> {
+  string unused = _tmp;
+}
+
+// (ScalarZero res):
+// Clears a single scalar output slot *res = 0.
+class ScalarZero<string _tmp> : BlasHelper<"callScalarZero"> {
   string unused = _tmp;
 }
 
@@ -307,14 +360,26 @@ class PotrfRev<string _tmp> : BlasHelper<"callPotrfRev"> {
 // x *= alpha
 // FWD: x2 = x * alpha, -> fwd is dx2 = dx * alpha + x * dalpha
 // Lv 1 \wo rotations
+let supportsComplexReverse = 1 in
 def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
                   ["x"],[len, fp, vinc<["n"]>],
                   [
                   // dot must precede scal, because scal modifies (Shadow $x)
-                  (BlasCall<"dot"> $n, input<"x">, (Shadow $x)),
-                  (BlasCall<"scal"> $n, $alpha, (Shadow $x))
+                  (DotC<""> $n, input<"x">, (Shadow $x)),
+                  (BlasCall<"scal"> $n, (BlasConj $alpha), (Shadow $x))
                   ],
                   (Seq<[], []> (BlasCall<"scal"> $n, $alpha, (Shadow $x)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $x)))
+                  >;
+
+// x *= alpha with real alpha and complex x (csscal / zdscal)
+let supportsComplexReverse = 1, symbol = "scal", complexLetters = ["cs", "zd"] in
+def rscal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
+                  ["x"],[len, real_fp, vinc<["n"]>],
+                  [
+                  (RealDotC<""> $n, input<"x">, (Shadow $x)),
+                  (BlasCall<"rscal"> $n, $alpha, (Shadow $x))
+                  ],
+                  (Seq<[], []> (BlasCall<"rscal"> $n, $alpha, (Shadow $x)), (BlasCall<"axpy"> $n, (ToComplex (Shadow $alpha)), $x, (Shadow $x)))
                   >;
 
 // B is dst, A is src, B .= A
@@ -345,11 +410,12 @@ def lascl : CallBlasPattern<(Op $layout, $type, $kl, $ku, $cfrom, $cto, $m, $n, 
 
 // y = alpha * x + y
 // FWD: dy = alpha * dx + dalpha * x + dy
+let supportsComplexReverse = 1 in
 def axpy : CallBlasPattern<(Op $n, $alpha, $x, $incx, $y, $incy),
                   ["y"],[len, fp, vinc<["n"]>, vinc<["n"]>],
                   [
-                  (BlasCall<"dot"> $n, (Shadow $y), $x),
-                  (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
+                  (DotC<""> $n, $x, (Shadow $y)),
+                  (BlasCall<"axpy"> $n, (BlasConj $alpha), (Shadow $y), (Shadow $x)),
                   (InactiveArg) // y = alpha*x + y, so nothing to do here
                   ],
                   (Seq<[], []> (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))
@@ -357,19 +423,21 @@ def axpy : CallBlasPattern<(Op $n, $alpha, $x, $incx, $y, $incy),
 
 // y = alpha * x + beta * y
 // FWD: dy = beta * dy + dbeta * y + alpha * dx + dalpha * x
+let supportsComplexReverse = 1 in
 def axpby : CallBlasPattern<
                 (Op $n, $alpha, $x, $incx, $beta, $y, $incy), ["y"],
                 [len, fp, vinc<["n"]>, fp, vinc<["n"]>],
-                [(BlasCall<"dot"> $n, (Shadow $y), $x),
-                 (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
-                 (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
-                 (VecScal<""> $n, $beta, (Shadow $y))],
+                [(DotC<""> $n, $x, (Shadow $y)),
+                 (BlasCall<"axpy"> $n, (BlasConj $alpha), (Shadow $y), (Shadow $x)),
+                 (DotC<""> $n, input<"y">, (Shadow $y)),
+                 (VecScal<""> $n, (BlasConj $beta), (Shadow $y))],
                 (Seq<[], []> (VecScal<""> $n, $beta, (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y)),
                     (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)),
                     (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))>;
 
 // x * y
+let ret = [fp] in
 def dot : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   [],[len, vinc<["n"]>, vinc<["n"]>],
                   [
@@ -379,14 +447,69 @@ def dot : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   (FAdd<""> (BlasCall<"dot"> $n, (Shadow $x), $y), (BlasCall<"dot"> $n, $x, (Shadow $y)))
                   >;
 
+// Complex unconjugated dot product: x^T * y
+let supportsComplexReverse = 1, ret = [fp] in
+def dotu : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
+                  [],[len, vinc<["n"]>, vinc<["n"]>],
+                  [
+                  (ConjAxpy<""> $n, DiffeRet, $y, (Shadow $x)),
+                  (ConjAxpy<""> $n, DiffeRet, $x, (Shadow $y)),
+                  ],
+                  (FAdd<""> (DotU<""> $n, (Shadow $x), $y), (DotU<""> $n, $x, (Shadow $y)))
+                  >;
+
+// Complex conjugated dot product: x^H * y
+let supportsComplexReverse = 1, ret = [fp] in
+def dotc : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
+                  [],[len, vinc<["n"]>, vinc<["n"]>],
+                  [
+                  (BlasCall<"axpy"> $n, (BlasConj DiffeRet), $y, (Shadow $x)),
+                  (BlasCall<"axpy"> $n, DiffeRet, $x, (Shadow $y)),
+                  ],
+                  (FAdd<""> (DotC<""> $n, (Shadow $x), $y), (DotC<""> $n, $x, (Shadow $y)))
+                  >;
+
+// CBLAS subroutine form: *res = x^T * y
+let supportsComplexReverse = 1 in
+def dotu_sub : CallBlasPattern<(Op $n, $x, $incx, $y, $incy, $res),
+                  ["res"],[len, vinc<["n"]>, vinc<["n"]>, fp_out],
+                  [
+                  (ConjAxpy<""> $n, (Shadow $res), $y, (Shadow $x)),
+                  (ConjAxpy<""> $n, (Shadow $res), $x, (Shadow $y)),
+                  (ScalarZero<""> (Shadow $res))
+                  ],
+                  (Seq<[], ["init"]>
+                    (DotSubAddU<""> $n, (Shadow $x), $y, (FirstUse<"init"> ConstantInt<0>, ConstantInt<1>), (Shadow $res)),
+                    (DotSubAddU<""> $n, $x, (Shadow $y), (FirstUse<"init"> ConstantInt<0>, ConstantInt<1>), (Shadow $res)),
+                    (FirstUse<"init"> (ScalarZero<""> (Shadow $res)))
+                  )
+                  >;
+
+// CBLAS subroutine form: *res = x^H * y
+let supportsComplexReverse = 1 in
+def dotc_sub : CallBlasPattern<(Op $n, $x, $incx, $y, $incy, $res),
+                  ["res"],[len, vinc<["n"]>, vinc<["n"]>, fp_out],
+                  [
+                  (BlasCall<"axpy"> $n, (BlasConj (Shadow $res)), $y, (Shadow $x)),
+                  (BlasCall<"axpy"> $n, (Shadow $res), $x, (Shadow $y)),
+                  (ScalarZero<""> (Shadow $res))
+                  ],
+                  (Seq<[], ["init"]>
+                    (DotSubAddC<""> $n, (Shadow $x), $y, (FirstUse<"init"> ConstantInt<0>, ConstantInt<1>), (Shadow $res)),
+                    (DotSubAddC<""> $n, $x, (Shadow $y), (FirstUse<"init"> ConstantInt<0>, ConstantInt<1>), (Shadow $res)),
+                    (FirstUse<"init"> (ScalarZero<""> (Shadow $res)))
+                  )
+                  >;
+
 // The norm is not differentiable at zero; follow ChainRules and take the
 // derivative there to be zero rather than dividing zero by zero.
+let supportsComplexReverse = 1, ret = [real_fp], complexLetters = ["sc", "dz"] in
 def nrm2 : CallBlasPattern<(Op $n, $x, $incx),
                   [],[len, vinc<["n"]>],
                   [
-                  (BlasCall<"axpy"> $n, (BFDivOrZero DiffeRet, (BlasCall<"nrm2"> $n, $x)), $x, (Shadow $x))
+                  (BlasCall<"axpy"> $n, (ToComplex (BRealFDivOrZero DiffeRet, (BlasCall<"nrm2"> $n, $x))), $x, (Shadow $x))
                   ],
-                  (BFDivOrZero (BlasCall<"dot"> $n, $x, (Shadow $x)), (BlasCall<"nrm2"> $n, $x))
+                  (BFDivOrZero (RealDotC<""> $n, $x, (Shadow $x)), (BlasCall<"nrm2"> $n, $x))
                   >;
 
 
@@ -411,6 +534,7 @@ def copy : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
 //                   ]
 //                   >;
 
+let ret = [real_fp], complexLetters = ["sc", "dz"] in
 def asum : CallBlasPattern<(Op $n, $x, $incx),
                   [],[len, vinc<["n"]>],
                   [(AssertingInactiveArg)]
@@ -558,6 +682,7 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
 
 // The trmm of the cuBLAS C API: C := alpha*op( A )*B, or C := alpha*B*op( A ),
 // where C may be B.
+let symbol = "trmm" in
 def trmm_oop : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb, $C, $ldc),
                   ["C"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, mld<["m", "n"]>],

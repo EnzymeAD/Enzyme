@@ -24,10 +24,16 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
         "\"cublas_\";\n";
   os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
+  os << "  const bool byRefRealFloat = byRef || blas.prefix == \"cublas\";\n";
+  os << "  (void)byRefRealFloat;\n";
   if (lv23)
     os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
+  if (has_active_return(name)) {
+    os << "  if (byRef && !cublas && CI->getType()->isVoidTy())\n"
+       << "    return false;\n";
+  }
   os << "  const bool cublasv2 = blas.cublasv2();\n";
   os << "  (void)cublasv2;\n";
   // lv 2 or 3 functions have an extra arg under the cblas_ abi
@@ -99,9 +105,13 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
     if (typeMap[argPos] == ArgType::fp) {
       os << "    if (shadow && byRefFloat && active_" << argname
          << ") return true;\n";
+    } else if (typeMap[argPos] == ArgType::real_fp) {
+      os << "    if (shadow && byRefRealFloat && active_" << argname
+         << ") return true;\n";
     } else if (typeMap[argPos] == ArgType::vincData ||
                typeMap[argPos] == ArgType::mldData ||
-               typeMap[argPos] == ArgType::ap) {
+               typeMap[argPos] == ArgType::ap ||
+               typeMap[argPos] == ArgType::fp_out) {
       if (std::count(actArgs.begin(), actArgs.end(), argPos)) {
         os << "    if (shadow && gutils->runtimeActivity && active_" << argname
            << ") return true;\n";
