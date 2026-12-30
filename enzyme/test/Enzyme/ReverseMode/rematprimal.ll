@@ -109,10 +109,12 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 
 ; CHECK: bb6:                                              ; preds = %bb3
 ; CHECK-NEXT:   %"i8'mi" = call noalias nonnull align 8 dereferenceable(24) {} addrspace(10)* @julia.gc_alloc_obj({}* null, i64 noundef 24, {} addrspace(10)* noundef addrspacecast ({}* inttoptr (i64 137917234968496 to {}*) to {} addrspace(10)*)) 
+; CHECK-NEXT:   %[[i1:.+]] = bitcast {} addrspace(10)* %"i8'mi" to i8 addrspace(10)*
+; CHECK-NEXT:   call void @llvm.memset.p10i8.i64(i8 addrspace(10)* nonnull dereferenceable(24) dereferenceable_or_null(24) %[[i1]], i8 0, i64 24, i1 false)
 ; CHECK-NEXT:   %"i9'ipc" = bitcast {} addrspace(10)* %"i8'mi" to {} addrspace(10)* addrspace(10)*
 ; CHECK-NEXT:   store {} addrspace(10)* %"i90'ip_phi", {} addrspace(10)* addrspace(10)* %"i9'ipc", align 8
-; CHECK-NEXT:   %1 = getelementptr inbounds {} addrspace(10)*, {} addrspace(10)** %"i8'mi_malloccache", i64 %iv
-; CHECK-NEXT:   store {} addrspace(10)* %"i8'mi", {} addrspace(10)** %1, align 8
+; CHECK-NEXT:   %[[gep0:.+]] = getelementptr inbounds {} addrspace(10)*, {} addrspace(10)** %"i8'mi_malloccache", i64 %iv
+; CHECK-NEXT:   store {} addrspace(10)* %"i8'mi", {} addrspace(10)** %[[gep0]], align 8
 ; CHECK-NEXT:   br label %bb12
 
 ; CHECK: bb12:                                             ; preds = %bb6, %bb3
@@ -124,11 +126,11 @@ attributes #4 = { nounwind willreturn "enzyme_no_escaping_allocation" }
 ; CHECK-NEXT:   ret void
 
 ; CHECK: incinvertbb3:                                     ; preds = %invertbb12_phimerge
-; CHECK-NEXT:   %2 = add nsw i64 %"iv'ac.0", -1
+; CHECK-NEXT:   %[[ivdec:.+]] = add nsw i64 %"iv'ac.0", -1
 ; CHECK-NEXT:   br label %invertbb12
 
 ; CHECK: invertbb12:                                       ; preds = %bb12, %incinvertbb3
-; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ %2, %incinvertbb3 ], [ 10, %bb12 ]
+; CHECK-NEXT:   %"iv'ac.0" = phi i64 [ %[[ivdec]], %incinvertbb3 ], [ 10, %bb12 ]
 ; CHECK-NEXT:   %"i17'ipc_unwrap" = bitcast {} addrspace(10)* %"arg'" to double addrspace(13)* addrspace(10)*
 ; CHECK-NEXT:   %"i18'il_phi_unwrap" = load double addrspace(13)*, double addrspace(13)* addrspace(10)* %"i17'ipc_unwrap", align 8
 ; CHECK-NEXT:   %[[d18:.+]] = load double, double addrspace(13)* %"i18'il_phi_unwrap", align 8
