@@ -3043,6 +3043,142 @@ void callTriSolveRevB(llvm::IRBuilder<> &B, BlasInfo blas,
                       llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                       llvm::Value *cond = nullptr);
 
+/// Zeroes the imaginary part of the diagonal of an n x n complex matrix (e.g.,
+/// Hermitian output of herk/her2k/her/her2).
+/// \p args are [layout/handle,] n, mat, ld.
+void callHermZeroDiagImag(llvm::IRBuilder<> &B, BlasInfo blas,
+                          llvm::StringRef calledName, llvm::Type *blasFPType,
+                          llvm::Type *blasIntType, llvm::Type *vecType,
+                          llvm::ArrayRef<llvm::Value *> args,
+                          llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                          llvm::Value *cond = nullptr);
+
+/// Complex reverse-mode `symv` adjoint w.r.t. symmetric `A`:
+/// dA_{ii} += conj(alpha)*conj(x_i)*dy_i,
+/// dA_{ij} += conj(alpha)*(conj(x_j)*dy_i + conj(x_i)*dy_j) for i != j in uplo.
+/// \p args are [layout/handle,] uplo, n, alpha, x, incx, dy, incy, dA, ldda.
+void callSymvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Complex reverse-mode `spmv` adjoint w.r.t. packed symmetric `ap`.
+/// \p args are [layout,] uplo, n, alpha, x, incx, dy, incy, dap.
+void callSpmvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Complex reverse-mode `symv` (!isPacked) or `spmv` (isPacked) adjoint w.r.t.
+/// `x`: dx += conj(alpha * A * conj(dy)).
+/// \p args are [layout/handle,] uplo, n, alpha, A[, lda], dy, incy, dx, incdx.
+void callSymVecRevXImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        bool isPacked, llvm::Value *cond = nullptr);
+
+/// Reverse-mode `hemv` adjoint w.r.t. Hermitian `A` via `her2` with diagonal
+/// preservation (halving the real update and preserving Im(dA_ii)).
+/// \p args are [layout/handle,] uplo, n, alpha, x, incx, dy, incy, dA, ldda.
+void callHemvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode `hpmv` adjoint w.r.t. packed Hermitian `ap` via `hpr2` with
+/// diagonal preservation.
+/// \p args are [layout/handle,] uplo, n, alpha, x, incx, dy, incy, dap.
+void callHpmvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode `her`/`her2` vector adjoint:
+/// dx += alpha * herm_doubled(dA) * v, doubling Re(diag(dA)) around `hemv`.
+/// \p args are [layout/handle,] uplo, n, alpha, dA, ldda, v, incv, dx, incdx.
+void callHerRevX(llvm::IRBuilder<> &B, BlasInfo blas,
+                 llvm::StringRef calledName, llvm::Type *blasFPType,
+                 llvm::Type *blasIntType, llvm::Type *vecType,
+                 llvm::ArrayRef<llvm::Value *> args,
+                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                 llvm::Value *cond = nullptr);
+
+/// Reverse-mode `her` (!isHer2, real scalar) or `her2` (isHer2, complex scalar)
+/// adjoint w.r.t. `alpha`.
+/// \p args are [layout/handle,] uplo, n, dA, ldda, x, incx[, y, incy].
+llvm::Value *callHerRevAlphaImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                                 llvm::StringRef calledName,
+                                 llvm::Type *blasFPType,
+                                 llvm::Type *blasIntType, llvm::Type *vecType,
+                                 llvm::ArrayRef<llvm::Value *> args,
+                                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                                 bool isHer2, llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `symm` (!isHerm) or `hemm` (isHerm) adjoint w.r.t. `A`
+/// via `syr2k`/`her2k` with diagonal preservation.
+/// \p args are [layout/handle,] side, uplo, m, n, alpha, B, ldb, dC, lddc,
+/// dA, ldda.
+void callSymHermMatRevAImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                            llvm::StringRef calledName, llvm::Type *blasFPType,
+                            llvm::Type *blasIntType, llvm::Type *vecType,
+                            llvm::ArrayRef<llvm::Value *> args,
+                            llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                            bool isHerm, llvm::Value *cond = nullptr);
+
+/// Complex reverse-mode `symm` adjoint w.r.t. `B`:
+/// dB += conj(alpha * op_symm(A, conj(dC))).
+/// \p args are [layout/handle,] side, uplo, m, n, alpha, A, lda, dC, lddc,
+/// dB, lddb.
+void callSymmRevB(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Reverse-mode `herk`/`her2k` matrix adjoint via `hemm` with doubled real
+/// diagonal of `dC`.
+/// \p args are [layout/handle,] uplo, trans, n, k, alpha, X, ldx, dC, lddc,
+/// dY, lddy.
+void callHermRankKRevImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                          llvm::StringRef calledName, llvm::Type *blasFPType,
+                          llvm::Type *blasIntType, llvm::Type *vecType,
+                          llvm::ArrayRef<llvm::Value *> args,
+                          llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                          llvm::StringRef helperName, unsigned alphaConjMode,
+                          llvm::Value *cond = nullptr);
+
+/// Triangular Frobenius inner product over the `uplo` triangle of n x n
+/// matrices (`hermDiag` uses real-only diagonal products and returns real).
+/// \p args are [layout/handle,] uplo, n, A, lda, B.
+llvm::Value *
+callTriInnerProdImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                     llvm::StringRef calledName, llvm::Type *blasFPType,
+                     llvm::Type *blasIntType, llvm::Type *vecType,
+                     llvm::ArrayRef<llvm::Value *> args,
+                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                     bool hermDiag, llvm::Value *cond = nullptr);
+
+/// Reverse-mode `syrk`/`syr2k`/`herk`/`her2k` scalar `alpha` adjoint via an
+/// O(nk) temporary.
+/// \p args are [layout/handle,] uplo, trans, n, k, A, lda[, B, ldb], dC, lddc.
+llvm::Value *callRankKRevAlphaImpl(
+    llvm::IRBuilder<> &B, BlasInfo blas, llvm::StringRef calledName,
+    llvm::Type *blasFPType, llvm::Type *blasIntType, llvm::Type *vecType,
+    llvm::ArrayRef<llvm::Value *> args,
+    llvm::ArrayRef<llvm::OperandBundleDef> bundles, llvm::StringRef helperName,
+    bool isHerm, bool isRank2K, llvm::Value *cond = nullptr);
+
 static inline bool isKnownFalse(llvm::Value *V) {
   auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
   return CI && CI->isZero();
