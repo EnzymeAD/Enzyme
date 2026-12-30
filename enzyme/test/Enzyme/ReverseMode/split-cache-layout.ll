@@ -17,12 +17,12 @@ declare void @__enzyme_fwdsplit(ptr, ...)
 ; Squares @g[2 * j + b] in place for j in [0, 2) and b in [0, %n].
 define void @f() {
 entry:
-  %lo = load i32, ptr @bounds, align 4
-  %hi = load i32, ptr getelementptr inbounds (i32, ptr @bounds, i64 1), align 4
   br label %outer
 
 outer:
   %j = phi i64 [ 0, %entry ], [ %j.next, %outer.latch ]
+  %lo = load i32, ptr @bounds, align 4
+  %hi = load i32, ptr getelementptr inbounds (i32, ptr @bounds, i64 1), align 4
   %lo64 = sext i32 %lo to i64
   %hi64 = sext i32 %hi to i64
   %n = xor i64 %hi64, %lo64
