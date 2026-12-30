@@ -359,7 +359,7 @@ public:
     // [?] op float => Unknown
     if ((((SubTypeEnum == BaseType::Anything ||
            SubTypeEnum == BaseType::Integer ||
-           SubTypeEnum == BaseType::Unknown) &&
+           SubTypeEnum == BaseType::Unknown || isFloat()) &&
           RHS.isFloat()) ||
          (isFloat() && (RHS.SubTypeEnum == BaseType::Anything ||
                         RHS.SubTypeEnum == BaseType::Integer ||

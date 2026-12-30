@@ -3625,6 +3625,17 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
       }
       break;
 
+    case BinaryOperator::And:
+      // A float masked by all ones or all zeros is that float or zero. Like the
+      // operands of a select, what is masked is a float if the result is and
+      // types are stable.
+      if ((direction & UP) && EnzymeStrictAliasing)
+        if (Type *FT = Ret.allFloat(origin, dl))
+          for (int i = 0; i < 2; ++i)
+            if (Args[i] && isMaskOfFloats(Args[i], FT, dl))
+              ((i == 0) ? RHS : LHS) |= TypeTree(FT).Only(-1, nullptr);
+      break;
+
     case BinaryOperator::Xor:
       if (direction & UP)
         for (int i = 0; i < 2; ++i) {
@@ -3664,6 +3675,14 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
         }
       break;
     case BinaryOperator::Or:
+      // Like the operands of a select, both sides of a select by a mask are
+      // floats if the result is and types are stable.
+      if ((direction & UP) && EnzymeStrictAliasing && Args[0] && Args[1] &&
+          isSelectByMask(Args[0], Args[1]))
+        if (Type *FT = Ret.allFloat(origin, dl)) {
+          LHS |= TypeTree(FT).Only(-1, nullptr);
+          RHS |= TypeTree(FT).Only(-1, nullptr);
+        }
       for (int i = 0; i < 2; ++i) {
         Type *FT = nullptr;
         if (!(FT = Ret.allFloat(origin, dl)))
@@ -3860,6 +3879,10 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
                   BaseType::Integer) {
             Result = TypeTree(BaseType::Integer);
           }
+          // A float masked by all ones or all zeros is that float or zero
+          if (Type *FT = (i == 0 ? RHS : LHS).allFloat(T, dl))
+            if (Args[i] && isMaskOfFloats(Args[i], FT, dl))
+              Result = ConcreteType(FT);
         }
       } else if (Opcode == BinaryOperator::Add ||
                  Opcode == BinaryOperator::Sub) {
@@ -3903,6 +3926,14 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
           }
         }
       } else if (Opcode == BinaryOperator::Or) {
+        // A select by a mask between floats, or a float and a constant, is a
+        // float
+        if (Args[0] && Args[1] && isSelectByMask(Args[0], Args[1])) {
+          TypeTree Select = AnalysisLHS;
+          Select &= AnalysisRHS;
+          if (Select[{}].isFloat())
+            Result = Select;
+        }
         for (int i = 0; i < 2; ++i) {
           Type *FT;
           if (!(FT = (i == 0 ? RHS : LHS).allFloat(T, dl)))
