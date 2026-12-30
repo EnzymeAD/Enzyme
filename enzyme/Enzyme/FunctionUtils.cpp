@@ -1239,9 +1239,13 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
         if (auto F = CI->getCalledFunction()) {
           if (F->getName() == "realloc") {
             ToConvert.push_back(CI);
-            IRBuilder<> B(CI->getNextNode());
             T = cast<IntegerType>(CI->getArgOperand(1)->getType());
-            reallocSizes[CI] = B.CreatePHI(T, 0);
+            if (CI->hasFnAttr("enzyme_exponential_realloc")) {
+              reallocSizes[CI] = CI->getArgOperand(1);
+            } else {
+              IRBuilder<> B(CI->getNextNode());
+              reallocSizes[CI] = B.CreatePHI(T, 0);
+            }
           } else if (isRustReallocationFunction(F->getName()) &&
                      CI->arg_size() == 4) {
             RustToConvert.push_back(CI);
@@ -1255,6 +1259,54 @@ void PreProcessCache::ReplaceReallocs(Function *NewF, bool mem2reg) {
 
   for (auto CI : ToConvert) {
     assert(T);
+    if (CI->hasFnAttr("enzyme_exponential_realloc")) {
+      // Enzyme's exponential cache allocator doubles capacity on every growth
+      // step after the initial null pointer, so the previous allocation size
+      // is 0 when ptr == null and (req >> 1) otherwise. Lower directly without
+      // OldAllocationSize, which cannot track heap-stored nested-loop caches
+      // or un-inlined allocator arguments.
+      LLVMContext &Ctx = CI->getContext();
+      Module *M = NewF->getParent();
+      BasicBlock *SplitParent = CI->getParent();
+      BasicBlock *NextBlock = SplitParent->splitBasicBlock(CI);
+      BasicBlock *CopyBlock =
+          BasicBlock::Create(Ctx, "expcopy" + CI->getName(), NewF, NextBlock);
+
+      SplitParent->getTerminator()->eraseFromParent();
+      IRBuilder<> B(SplitParent);
+      B.SetCurrentDebugLocation(CI->getDebugLoc());
+
+      Value *P = CI->getArgOperand(0);
+      Value *Req = CI->getArgOperand(1);
+      Type *BPTy = getInt8PtrTy(Ctx);
+      auto MallocFunc = M->getOrInsertFunction("malloc", BPTy, Req->getType());
+      Value *Next = B.CreateCall(MallocFunc, Req);
+      Value *Res = B.CreatePointerCast(Next, CI->getType());
+      Res->takeName(CI);
+      CI->replaceAllUsesWith(Res);
+
+      Value *IsNull = B.CreateICmpEQ(
+          P, ConstantPointerNull::get(cast<PointerType>(P->getType())));
+      B.CreateCondBr(IsNull, NextBlock, CopyBlock);
+
+      B.SetInsertPoint(CopyBlock);
+      Value *Old = B.CreateLShr(Req, ConstantInt::get(Req->getType(), 1));
+      Value *NArgs[] = {Next, P, Old, ConstantInt::getFalse(Ctx)};
+      Type *Tys[] = {Next->getType(), P->getType(), Old->getType()};
+      auto MemcpyF = getIntrinsicDeclaration(M, Intrinsic::memcpy, Tys);
+      auto *Mem = cast<CallInst>(B.CreateCall(MemcpyF, NArgs));
+      Mem->setCallingConv(MemcpyF->getCallingConv());
+
+      auto FreeFunc =
+          M->getOrInsertFunction("free", Type::getVoidTy(Ctx), BPTy);
+      auto *FreeCall = B.CreateCall(FreeFunc, B.CreatePointerCast(P, BPTy));
+      auto *Ident = MDNode::getDistinct(
+          Ctx, {ConstantAsMetadata::get(ConstantInt::getFalse(Ctx))});
+      FreeCall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {Ident}));
+      B.CreateBr(NextBlock);
+      continue;
+    }
+
     AllocaInst *AI =
         OldAllocationSize(CI->getArgOperand(0), CI, NewF, T, reallocSizes);
 
