@@ -1861,6 +1861,7 @@ struct BlasHelperABI {
   bool cublas() const {
     return blas.prefix == "cublas_" || blas.prefix == "cublas";
   }
+  bool cublasv2() const { return blas.cublasv2(); }
   /// Whether pointers are passed as integers, as done by Julia.
   bool juliaDecl() const { return !vecType->isPointerTy(); }
   /// Whether functions take a CBLAS layout or cuBLAS handle first.
@@ -4199,7 +4200,7 @@ static void emitTriRankKUpdate(IRBuilder<> &WB, const BlasHelperABI &abi,
   Value *alphaVal = nullptr;
   if (!abi.onDevice()) {
     alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
-    Value *alphaZero = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 0.0));
+    Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
     BasicBlock *nzBB = BasicBlock::Create(Ctx, "trk.nz", F);
     WB.CreateCondBr(alphaZero, doneBB, nzBB);
     WB.SetInsertPoint(nzBB);
@@ -4558,7 +4559,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     effOuterB = WB.CreateSelect(contigB, one, outer, "eff.outer");
     blasEffInnerB = abi.intArg(WB, effInnerB, "eff.inner");
     alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
-    Value *alphaZero = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 0.0));
+    Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
     BasicBlock *zeroBB = BasicBlock::Create(Ctx, "alpha.zero", F);
     BasicBlock *solveBB = BasicBlock::Create(Ctx, "solve", F);
     WB.CreateCondBr(alphaZero, zeroBB, solveBB);
@@ -4635,7 +4636,7 @@ void callTriSolveAdjA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   if (abi.onDevice()) {
     abi.geam(WB, lead, m, n, fpZero, dB, lddb, alpha, dB, lddb, dB, lddb);
   } else {
-    Value *alphaOne = WB.CreateFCmpOEQ(alphaVal, ConstantFP::get(fpType, 1.0));
+    Value *alphaOne = isBlasFPConst(WB, fpType, alphaVal, 1.0);
     BasicBlock *doScale = BasicBlock::Create(Ctx, "scale.loop", F);
     WB.CreateCondBr(alphaOne, exit, doScale);
     WB.SetInsertPoint(doScale);
@@ -5650,8 +5651,7 @@ void callMemcpyStridedBlas(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                            llvm::ArrayRef<llvm::Value *> args,
                            llvm::Type *copy_retty,
                            llvm::ArrayRef<llvm::OperandBundleDef> bundles) {
-  const bool cublasv2 =
-      blas.prefix == "cublas" && StringRef(blas.suffix).contains("v2");
+  const bool cublasv2 = blas.cublasv2();
   auto copy_name = std::string(blas.prefix) + blas.floatType + "copy" +
                    (cublasv2 ? "" : blas.suffix);
 
@@ -5695,8 +5695,7 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
   LLVMContext &Ctx = M.getContext();
   const bool cblas = blas.prefix == "cblas_";
   const bool hasLead = cblas || cublas;
-  const bool cublasv2 =
-      blas.prefix == "cublas" && StringRef(blas.suffix).contains("v2");
+  const bool cublasv2 = blas.cublasv2();
   const unsigned off = hasLead ? 1 : 0;
   assert(args.size() == off + 5 &&
          "getorInsertInnerProd expects [lead,] m, n, A, lda, B");
@@ -5956,7 +5955,8 @@ getorInsertInnerProd(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
 Function *getOrInsertMemcpyStrided(Module &M, Type *elementType, PointerType *T,
                                    Type *IT, unsigned dstalign,
                                    unsigned srcalign) {
-  assert(elementType->isFloatingPointTy());
+  assert(elementType->isFPOrFPVectorTy() &&
+         "expected floating-point or FP vector element type");
   std::string name = "__enzyme_memcpy_" + tofltstr(elementType) + "_" +
                      std::to_string(cast<IntegerType>(IT)->getBitWidth()) +
                      "_da" + std::to_string(dstalign) + "sa" +
@@ -6032,12 +6032,11 @@ Function *getOrInsertMemcpyStrided(Module &M, Type *elementType, PointerType *T,
     LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
     StoreInst *dsts = B.CreateStore(srcl, dsti);
 
-    if (dstalign) {
-      dsts->setAlignment(Align(dstalign));
-    }
-    if (srcalign) {
-      srcl->setAlignment(Align(srcalign));
-    }
+    // A complex number is a <2 x fp> that is only aligned as its real type.
+    const Align elemAlign =
+        M.getDataLayout().getABITypeAlign(elementType->getScalarType());
+    dsts->setAlignment(dstalign ? Align(dstalign) : elemAlign);
+    srcl->setAlignment(srcalign ? Align(srcalign) : elemAlign);
 
     Value *next =
         B.CreateNSWAdd(idx, ConstantInt::get(num->getType(), 1), "idx.next");
@@ -6229,12 +6228,11 @@ Function *getOrInsertMemcpyMat(Module &Mod, Type *elementType, PointerType *PT,
 
     StoreInst *dsts = B.CreateStore(srcl, dsti);
 
-    if (dstalign) {
-      dsts->setAlignment(Align(dstalign));
-    }
-    if (srcalign) {
-      srcl->setAlignment(Align(srcalign));
-    }
+    // A complex number is a <2 x fp> that is only aligned as its real type.
+    const Align elemAlign =
+        Mod.getDataLayout().getABITypeAlign(elementType->getScalarType());
+    dsts->setAlignment(dstalign ? Align(dstalign) : elemAlign);
+    srcl->setAlignment(srcalign ? Align(srcalign) : elemAlign);
 
     Value *nexti =
         B.CreateAdd(i, ConstantInt::get(IT, 1), "i.next", true, true);
@@ -8184,8 +8182,11 @@ void addValueToCache(llvm::Value *arg, bool cache_arg, llvm::Type *ty,
         arg, getPointerType(ty, PT->getAddressSpace()), "pcld." + name);
 #endif
 #endif
-  arg = BuilderZ.CreateLoad(ty, arg, "avld." + name);
-  cacheValues.push_back(arg);
+  // A complex number is a <2 x fp> that is only aligned as its real type.
+  const DataLayout &DL =
+      BuilderZ.GetInsertBlock()->getModule()->getDataLayout();
+  cacheValues.push_back(BuilderZ.CreateAlignedLoad(
+      ty, arg, DL.getABITypeAlign(ty->getScalarType()), "avld." + name));
 }
 
 // julia_decl null means not julia decl, otherwise it is the integer type needed

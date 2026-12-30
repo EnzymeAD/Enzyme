@@ -942,6 +942,21 @@ struct BlasInfo {
            floatType == "Z";
   }
 
+  /// Whether scalars of the element type are passed by reference: always in
+  /// Fortran and to cuBLAS, and for complex types in CBLAS.
+  bool byRefFloat() const {
+    return prefix == "" || prefix == "cublas_" || prefix == "cublas" ||
+           (prefix == "cblas_" && isComplex());
+  }
+  /// Whether such a scalar is passed by a reference that can be read on the
+  /// host. The scalars of the cuBLAS C API may live on the device.
+  bool hostRefFloat() const { return byRefFloat() && prefix != "cublas"; }
+  /// Whether this is the cuBLAS v2 C API (which returns scalars via a trailing
+  /// pointer argument).
+  bool cublasv2() const {
+    return prefix == "cublas" && llvm::StringRef(suffix).contains("v2");
+  }
+
   llvm::Type *fpType(llvm::LLVMContext &ctx, bool to_scalar = false) const;
   llvm::IntegerType *intType(llvm::LLVMContext &ctx) const;
 };

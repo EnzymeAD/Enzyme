@@ -279,13 +279,12 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
 
   os << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
         "\"cublas_\";\n";
-  os << "const bool byRefFloat = byRef || blas.prefix == \"cublas\";\n";
+  os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
   os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
-  os << "const bool cublasv2 = blas.prefix == "
-        "\"cublas\" && StringRef(blas.suffix).contains(\"v2\");\n";
+  os << "const bool cublasv2 = blas.cublasv2();\n";
   os << "  Value *cacheval = nullptr;\n\n";
   // lv 2 or 3 functions have an extra arg under the cblas_ abi
   os << "  const int offset = (";
@@ -692,7 +691,7 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
       extract_scalar(name, "intType", os);
       os << "    }\n";
     } else if (ty == ArgType::fp) {
-      os << "    if (byRef) {\n";
+      os << "    if (blas.hostRefFloat()) {\n";
       extract_scalar(name, "fpType", os);
       os << "    }\n";
     } else if (ty == ArgType::trans || ty == ArgType::uplo ||
@@ -1074,10 +1073,12 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
 
       const auto tys = Def->getValueAsListOfStrings("tys");
       for (size_t i = 0; i < Dag->getNumArgs(); i++) {
+        bool isFP = tys[i] == "fpType";
         os << "  auto subarg_" << i << " = ";
         if (op != "Select" || i == 0)
           os << "load_if_ref(Builder2, " << tys[i] << ", marg_" << i << "[marg_"
-             << i << ".size() == 1 ? 0 : i], byRef)";
+             << i << ".size() == 1 ? 0 : i], "
+             << (isFP ? "byRefFloat" : "byRef") << ')';
         else if (op == "Select" && i == 2)
           os << "Builder2.CreateBitCast(marg_2[marg_2.size() == 1 ? 0 : i], "
                 "marg_1[marg_1.size() == 1 ? 0 : i]->getType())";
@@ -1090,11 +1091,12 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         if (Dag->getNumArgs() != 2)
           PrintFatalError(pattern.getLoc(), "FDivOrZero takes two operands");
         os << "  Value *quot = Builder2.CreateFDiv(subarg_0, subarg_1);\n";
-        os << "  vals.push_back(to_blas_callconv(Builder2, "
-              "CreateSelect(Builder2, Builder2.CreateFCmpOEQ(subarg_1, "
-              "ConstantFP::get(subarg_1->getType(), 0.0)), "
-              "ConstantFP::get(quot->getType(), 0.0), quot), byRef, cublas, "
-              "julia_decl_type, allocationBuilder, \"FDivOrZero\"));\n"
+        os << "  Value *isZero = Builder2.CreateFCmpOEQ(subarg_1, "
+              "ConstantFP::get(subarg_1->getType(), 0.0));\n";
+        os << "  Value *sel = CreateSelect(Builder2, isZero, "
+              "ConstantFP::get(quot->getType(), 0.0), quot);\n";
+        os << "  vals.push_back(to_blas_fp_callconv(Builder2, sel, byRefFloat, "
+              "blasFPType, allocationBuilder, \"FDivOrZero\"));\n"
               " }\n vals; })";
         return;
       }
@@ -2305,15 +2307,17 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
      << "  if (Mode == DerivativeMode::ReverseModeCombined ||\n"
      << "      Mode == DerivativeMode::ReverseModeGradient) {\n";
 
-  os << "    if (blas.isComplex()) {\n"
-     << "      std::string s;\n"
-     << "      llvm::raw_string_ostream ss(s);\n"
-     << "      ss << \"" << pattern.getName() << "\" << \"\\n\";\n"
-     << "      ss << \"Complex inputs not yet supported in reverse mode for "
-        "BLAS calls\" << "
-        "\"\\n\";\n"
-     << "      EmitNoDerivativeError(ss.str(), call, gutils, Builder2);\n"
-     << "    }\n";
+  if (!pattern.supportsComplexReverse()) {
+    os << "    if (blas.isComplex()) {\n"
+       << "      std::string s;\n"
+       << "      llvm::raw_string_ostream ss(s);\n"
+       << "      ss << \"" << pattern.getName() << "\" << \"\\n\";\n"
+       << "      ss << \"Complex inputs not yet supported in reverse mode for "
+          "BLAS calls\" << "
+          "\"\\n\";\n"
+       << "      EmitNoDerivativeError(ss.str(), call, gutils, Builder2);\n"
+       << "    } else {\n";
+  }
 
   os << "    Value *alloc = nullptr;\n"
      << "    if (byRef && !cublasv2) {\n"
@@ -2456,13 +2460,21 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
             "Builder3.SetInsertPoint(I->getNextNode() ? I->getNextNode() : "
             "I);\n";
       os << "          if (byRefFloat) {\n"
-         << "            ((DiffeGradientUtils *)gutils)"
-         << "->addToInvertedPtrDiffe(&call, nullptr, fpType, 0, "
-         << "(called->getParent()->getDataLayout().getTypeSizeInBits(fpType)/"
-            "8), orig_"
-         << name
-         << ", toadd, (isa<Instruction>(toadd) && "
-            "cast<Instruction>(toadd)->getNextNode()) ? Builder3 : Builder2);\n"
+         << "            const DataLayout &DL = "
+            "called->getParent()->getDataLayout();\n"
+         << "            ((DiffeGradientUtils *)gutils)\n"
+         << "                ->addToInvertedPtrDiffe(\n"
+         << "                    &call, nullptr, fpType, 0,\n"
+         << "                    DL.getTypeSizeInBits(fpType) / 8, orig_"
+         << name << ", toadd,\n"
+         << "                    (isa<Instruction>(toadd) &&\n"
+         << "                     cast<Instruction>(toadd)->getNextNode())\n"
+         << "                        ? Builder3\n"
+         << "                        : Builder2,\n"
+         << "                    fpType->isVectorTy()\n"
+         << "                        ? MaybeAlign(DL.getABITypeAlign("
+            "fpType->getScalarType()))\n"
+         << "                        : MaybeAlign());\n"
          << "          } else {\n"
          << "            addToDiffe(orig_" << name
          << ", toadd, (isa<Instruction>(toadd) && "
@@ -2535,6 +2547,8 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     os << "  );\n";
   }
 
+  if (!pattern.supportsComplexReverse())
+    os << "    }\n";
   os << "  }\n";
 }
 

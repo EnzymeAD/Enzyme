@@ -524,3 +524,7 @@ bool TGPattern::cacheAfterPrimal() const {
 bool TGPattern::reverseRuleOrder() const {
   return record->getValueAsBit("reverseRuleOrder");
 }
+
+bool TGPattern::supportsComplexReverse() const {
+  return record->getValueAsBit("supportsComplexReverse");
+}
