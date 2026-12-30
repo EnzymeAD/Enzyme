@@ -54,6 +54,7 @@
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallSet.h"
 
 //;
 
@@ -74,6 +75,21 @@ extern llvm::cl::opt<bool> EnzymeAlwaysInlineDiff;
 // readonly_or_throw, as they only either read externally visible state, throw
 // an error, or write to inaccesible memory.
 bool DetectReadonlyOrThrow(llvm::Module &M);
+
+// Objects with the offset of a field of theirs holding fresh data.
+using FreshFields = llvm::SmallVectorImpl<std::pair<llvm::Value *, int64_t>>;
+
+bool isJuliaMemoryAllocation(llvm::Value *V);
+bool isJuliaArrayAllocation(llvm::Value *V);
+bool isFreshHeapAllocation(llvm::Value *V, llvm::TargetLibraryInfo &TLI);
+bool allocatorLeavesFieldsUninitialized(llvm::CallBase *CB,
+                                        llvm::TargetLibraryInfo &TLI);
+bool cannotHoldPointer(llvm::Value *V);
+bool mayHandBackPointer(llvm::CallBase *CB);
+bool isFreshData(
+    llvm::Value *Obj, llvm::TargetLibraryInfo &TLI,
+    FreshFields *bases = nullptr,
+    llvm::function_ref<bool(llvm::Instruction *)> checkInst = nullptr);
 
 namespace llvm {
 class PassBuilder;
