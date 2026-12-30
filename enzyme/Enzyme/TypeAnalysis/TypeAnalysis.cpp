@@ -1251,6 +1251,24 @@ void TypeAnalyzer::addToWorkList(Value *Val) {
   workList.insert(Val);
 }
 
+static bool hasRuntimeTypeCheck(const Value *V, const DominatorTree &DT) {
+  const Value *Base = V;
+  while (isa<BitCastInst>(Base) || isa<AddrSpaceCastInst>(Base))
+    Base = cast<CastInst>(Base)->getOperand(0);
+  auto *ValInst = dyn_cast<Instruction>(V);
+  for (const User *U : Base->users()) {
+    if (auto *CB = dyn_cast<CallBase>(U)) {
+      if (auto *Callee = CB->getCalledFunction()) {
+        if (Callee->getName() == "julia.typeof" &&
+            (Base == V || !ValInst ||
+             DT.dominates(ValInst->getParent(), CB->getParent())))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
   if (Val->getType()->isVoidTy())
     return;
@@ -1285,46 +1303,27 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
     }
     assert(fntypeinfo.Function == I->getParent()->getParent());
     assert(Origin);
-    if (!EnzymeStrictAliasing) {
-      if (auto OI = dyn_cast<Instruction>(Origin)) {
-        if (OI->getParent() != I->getParent() &&
-            !PDT.dominates(OI->getParent(), I->getParent())) {
-          bool allocationWithAllUsersInBlock = false;
-          if (auto AI = dyn_cast<AllocaInst>(I)) {
-            allocationWithAllUsersInBlock = true;
-            for (auto U : AI->users()) {
-              auto P = cast<Instruction>(U)->getParent();
-              if (P == OI->getParent())
-                continue;
-              if (PDT.dominates(OI->getParent(), P))
-                continue;
-              allocationWithAllUsersInBlock = false;
-              break;
-            }
-          }
-          if (!allocationWithAllUsersInBlock) {
-            if (EnzymePrintType) {
-              llvm::errs() << " skipping update into ";
-              I->print(llvm::errs(), *MST);
-              llvm::errs() << " of " << Data.str() << " from ";
-              OI->print(llvm::errs(), *MST);
-              llvm::errs() << "\n";
-            }
-            return;
+    if (auto OI = dyn_cast<Instruction>(Origin)) {
+      if (OI->getParent() != I->getParent() &&
+          !PDT.dominates(OI->getParent(), I->getParent()) &&
+          (!EnzymeStrictAliasing || hasRuntimeTypeCheck(I, DT))) {
+        bool allocationWithAllUsersInBlock = false;
+        if (auto AI = dyn_cast<AllocaInst>(I)) {
+          allocationWithAllUsersInBlock = true;
+          for (auto U : AI->users()) {
+            auto P = cast<Instruction>(U)->getParent();
+            if (P == OI->getParent())
+              continue;
+            if (PDT.dominates(OI->getParent(), P))
+              continue;
+            allocationWithAllUsersInBlock = false;
+            break;
           }
         }
-      }
-    }
-  } else if (auto Arg = dyn_cast<Argument>(Val)) {
-    assert(fntypeinfo.Function == Arg->getParent());
-    if (!EnzymeStrictAliasing)
-      if (auto OI = dyn_cast<Instruction>(Origin)) {
-        auto I = &*fntypeinfo.Function->getEntryBlock().begin();
-        if (OI->getParent() != I->getParent() &&
-            !PDT.dominates(OI->getParent(), I->getParent())) {
+        if (!allocationWithAllUsersInBlock) {
           if (EnzymePrintType) {
             llvm::errs() << " skipping update into ";
-            Arg->print(llvm::errs(), *MST);
+            I->print(llvm::errs(), *MST);
             llvm::errs() << " of " << Data.str() << " from ";
             OI->print(llvm::errs(), *MST);
             llvm::errs() << "\n";
@@ -1332,6 +1331,24 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
           return;
         }
       }
+    }
+  } else if (auto Arg = dyn_cast<Argument>(Val)) {
+    assert(fntypeinfo.Function == Arg->getParent());
+    if (auto OI = dyn_cast<Instruction>(Origin)) {
+      auto I = &*fntypeinfo.Function->getEntryBlock().begin();
+      if (OI->getParent() != I->getParent() &&
+          !PDT.dominates(OI->getParent(), I->getParent()) &&
+          (!EnzymeStrictAliasing || hasRuntimeTypeCheck(Arg, DT))) {
+        if (EnzymePrintType) {
+          llvm::errs() << " skipping update into ";
+          Arg->print(llvm::errs(), *MST);
+          llvm::errs() << " of " << Data.str() << " from ";
+          OI->print(llvm::errs(), *MST);
+          llvm::errs() << "\n";
+        }
+        return;
+      }
+    }
   }
 
   // Attempt to update the underlying analysis
