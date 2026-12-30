@@ -569,11 +569,11 @@ entry:
 ; CHECK-NEXT: br label %invertloop2
 ; CHECK-NEXT: }
 
-; No copy: the value is stored after the load, into a cache with one slot per
-; iteration of loop1 and loop2.
+; No copy ahead of the loop: the value is stored after the load, with the
+; invariant outer loop1 omitted so the cache has one slot per iteration of loop2.
 ; CHECK: define internal void @diffecond_load(
 ; CHECK-NEXT: entry:
-; CHECK-NEXT: %[[cache:.+]] = tail call noalias nonnull dereferenceable(128) dereferenceable_or_null(128) ptr @malloc(i64 128), !enzyme_cache_alloc !{{[0-9]+}}
+; CHECK-NEXT: %[[cache:.+]] = tail call noalias nonnull dereferenceable(32) dereferenceable_or_null(32) ptr @malloc(i64 32), !enzyme_cache_alloc !{{[0-9]+}}
 ; CHECK-NEXT: br label %loop1
 ; CHECK: loop1: ; preds = %cleanup, %entry
 ; CHECK-NEXT: %iv = phi i64 [ %iv.next, %cleanup ], [ 0, %entry ]
@@ -596,10 +596,8 @@ entry:
 ; CHECK-NEXT: %out_idx = add nuw nsw i64 %iv1, %iv
 ; CHECK-NEXT: %z_gep = getelementptr inbounds double, ptr %z, i64 %out_idx
 ; CHECK-NEXT: store double %prod, ptr %z_gep, align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
-; CHECK-NEXT: %[[i0:[0-9]+]] = mul nuw nsw i64 %iv, 4
-; CHECK-NEXT: %[[i1:[0-9]+]] = add nuw nsw i64 %iv1, %[[i0]]
-; CHECK-NEXT: %[[i2:[0-9]+]] = getelementptr inbounds double, ptr %[[cache]], i64 %[[i1]]
-; CHECK-NEXT: store double %xj, ptr %[[i2]], align 8, !invariant.group !{{[0-9]+}}
+; CHECK-NEXT: %[[i0:[0-9]+]] = getelementptr inbounds double, ptr %[[cache]], i64 %iv1
+; CHECK-NEXT: store double %xj, ptr %[[i0]], align 8, !invariant.group !{{[0-9]+}}
 ; CHECK-NEXT: br label %latch
 ; CHECK: latch: ; preds = %body, %loop2
 ; CHECK-NEXT: %exit2 = icmp eq i64 %iv.next2, 4
@@ -616,50 +614,48 @@ entry:
 ; CHECK-NEXT: ret void
 ; CHECK: invertloop1: ; preds = %invertloop2
 ; CHECK-NEXT: %"yk_gep'ipg_unwrap" = getelementptr inbounds double, ptr %"y'", i64 %"iv'ac.0"
-; CHECK-NEXT: %[[i3:[0-9]+]] = load double, ptr %"yk_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
-; CHECK-NEXT: %[[i4:[0-9]+]] = fadd fast double %[[i3]], %"yk'de.0"
-; CHECK-NEXT: store double %[[i4]], ptr %"yk_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
-; CHECK-NEXT: %[[i5:[0-9]+]] = icmp eq i64 %"iv'ac.0", 0
-; CHECK-NEXT: br i1 %[[i5]], label %invertentry, label %incinvertloop1
+; CHECK-NEXT: %[[i1:[0-9]+]] = load double, ptr %"yk_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; CHECK-NEXT: %[[i2:[0-9]+]] = fadd fast double %[[i1]], %"yk'de.0"
+; CHECK-NEXT: store double %[[i2]], ptr %"yk_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; CHECK-NEXT: %[[i3:[0-9]+]] = icmp eq i64 %"iv'ac.0", 0
+; CHECK-NEXT: br i1 %[[i3]], label %invertentry, label %incinvertloop1
 ; CHECK: incinvertloop1: ; preds = %invertloop1
-; CHECK-NEXT: %[[i6:[0-9]+]] = add nsw i64 %"iv'ac.0", -1
+; CHECK-NEXT: %[[i4:[0-9]+]] = add nsw i64 %"iv'ac.0", -1
 ; CHECK-NEXT: br label %invertcleanup
 ; CHECK: invertloop2: ; preds = %invertlatch, %invertbody
 ; CHECK-NEXT: %"xj'de.0" = phi double [ %"xj'de.1", %invertlatch ], [ 0.000000e+00, %invertbody ]
 ; CHECK-NEXT: %"prod'de.0" = phi double [ %"prod'de.1", %invertlatch ], [ 0.000000e+00, %invertbody ]
-; CHECK-NEXT: %"yk'de.0" = phi double [ %"yk'de.1", %invertlatch ], [ %[[i16:[0-9]+]], %invertbody ]
-; CHECK-NEXT: %[[i7:[0-9]+]] = icmp eq i64 %"iv1'ac.0", 0
-; CHECK-NEXT: br i1 %[[i7]], label %invertloop1, label %incinvertloop2
+; CHECK-NEXT: %"yk'de.0" = phi double [ %"yk'de.1", %invertlatch ], [ %[[i12:[0-9]+]], %invertbody ]
+; CHECK-NEXT: %[[i5:[0-9]+]] = icmp eq i64 %"iv1'ac.0", 0
+; CHECK-NEXT: br i1 %[[i5]], label %invertloop1, label %incinvertloop2
 ; CHECK: incinvertloop2: ; preds = %invertloop2
-; CHECK-NEXT: %[[i8:[0-9]+]] = add nsw i64 %"iv1'ac.0", -1
+; CHECK-NEXT: %[[i6:[0-9]+]] = add nsw i64 %"iv1'ac.0", -1
 ; CHECK-NEXT: br label %invertlatch
 ; CHECK: invertbody: ; preds = %invertlatch
 ; CHECK-NEXT: %out_idx_unwrap = add nuw nsw i64 %"iv1'ac.0", %"iv'ac.0"
 ; CHECK-NEXT: %"z_gep'ipg_unwrap" = getelementptr inbounds double, ptr %"z'", i64 %out_idx_unwrap
-; CHECK-NEXT: %[[i9:[0-9]+]] = load double, ptr %"z_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; CHECK-NEXT: %[[i7:[0-9]+]] = load double, ptr %"z_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
 ; CHECK-NEXT: store double 0.000000e+00, ptr %"z_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
-; CHECK-NEXT: %[[i10:[0-9]+]] = fadd fast double %"prod'de.1", %[[i9]]
-; CHECK-NEXT: %[[i11:[0-9]+]] = mul nuw nsw i64 %"iv'ac.0", 4
-; CHECK-NEXT: %[[i12:[0-9]+]] = add nuw nsw i64 %"iv1'ac.0", %[[i11]]
-; CHECK-NEXT: %[[i13:[0-9]+]] = getelementptr inbounds double, ptr %[[cache]], i64 %[[i12]]
-; CHECK-NEXT: %[[i14:[0-9]+]] = load double, ptr %[[i13]], align 8, !invariant.group !{{[0-9]+}}, !enzyme_type !{{[0-9]+}}
-; CHECK-NEXT: %[[i15:[0-9]+]] = fmul fast double %[[i10]], %[[i14]]
-; CHECK-NEXT: %[[i16]] = fadd fast double %"yk'de.1", %[[i15]]
+; CHECK-NEXT: %[[i8:[0-9]+]] = fadd fast double %"prod'de.1", %[[i7]]
+; CHECK-NEXT: %[[i9:[0-9]+]] = getelementptr inbounds double, ptr %[[cache]], i64 %"iv1'ac.0"
+; CHECK-NEXT: %[[i10:[0-9]+]] = load double, ptr %[[i9]], align 8, !invariant.group !{{[0-9]+}}, !enzyme_type !{{[0-9]+}}
+; CHECK-NEXT: %[[i11:[0-9]+]] = fmul fast double %[[i8]], %[[i10]]
+; CHECK-NEXT: %[[i12]] = fadd fast double %"yk'de.1", %[[i11]]
 ; CHECK-NEXT: %yk_gep_unwrap = getelementptr inbounds double, ptr %y, i64 %"iv'ac.0"
 ; CHECK-NEXT: %yk_unwrap = load double, ptr %yk_gep_unwrap, align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}, !invariant.group !{{[0-9]+}}
-; CHECK-NEXT: %[[i17:[0-9]+]] = fmul fast double %[[i10]], %yk_unwrap
-; CHECK-NEXT: %[[i18:[0-9]+]] = fadd fast double %"xj'de.1", %[[i17]]
+; CHECK-NEXT: %[[i13:[0-9]+]] = fmul fast double %[[i8]], %yk_unwrap
+; CHECK-NEXT: %[[i14:[0-9]+]] = fadd fast double %"xj'de.1", %[[i13]]
 ; CHECK-NEXT: %idx_unwrap = mul nuw nsw i64 %"iv1'ac.0", 2
 ; CHECK-NEXT: %"x_gep'ipg_unwrap" = getelementptr inbounds double, ptr %"x'", i64 %idx_unwrap
-; CHECK-NEXT: %[[i19:[0-9]+]] = load double, ptr %"x_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
-; CHECK-NEXT: %[[i20:[0-9]+]] = fadd fast double %[[i19]], %[[i18]]
-; CHECK-NEXT: store double %[[i20]], ptr %"x_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; CHECK-NEXT: %[[i15:[0-9]+]] = load double, ptr %"x_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; CHECK-NEXT: %[[i16:[0-9]+]] = fadd fast double %[[i15]], %[[i14]]
+; CHECK-NEXT: store double %[[i16]], ptr %"x_gep'ipg_unwrap", align 8, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
 ; CHECK-NEXT: br label %invertloop2
 ; CHECK: invertlatch: ; preds = %invertcleanup, %incinvertloop2
 ; CHECK-NEXT: %"xj'de.1" = phi double [ %"xj'de.2", %invertcleanup ], [ %"xj'de.0", %incinvertloop2 ]
 ; CHECK-NEXT: %"prod'de.1" = phi double [ %"prod'de.2", %invertcleanup ], [ %"prod'de.0", %incinvertloop2 ]
 ; CHECK-NEXT: %"yk'de.1" = phi double [ 0.000000e+00, %invertcleanup ], [ %"yk'de.0", %incinvertloop2 ]
-; CHECK-NEXT: %"iv1'ac.0" = phi i64 [ 3, %invertcleanup ], [ %[[i8]], %incinvertloop2 ]
+; CHECK-NEXT: %"iv1'ac.0" = phi i64 [ 3, %invertcleanup ], [ %[[i6]], %incinvertloop2 ]
 ; CHECK-NEXT: %c_gep_unwrap = getelementptr inbounds i8, ptr %c, i64 %"iv1'ac.0"
 ; CHECK-NEXT: %cj_unwrap = load i8, ptr %c_gep_unwrap, align 1, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}, !invariant.group !{{[0-9]+}}
 ; CHECK-NEXT: %skip_unwrap = icmp eq i8 %cj_unwrap, 0
@@ -667,6 +663,6 @@ entry:
 ; CHECK: invertcleanup: ; preds = %exit, %incinvertloop1
 ; CHECK-NEXT: %"xj'de.2" = phi double [ 0.000000e+00, %exit ], [ %"xj'de.0", %incinvertloop1 ]
 ; CHECK-NEXT: %"prod'de.2" = phi double [ 0.000000e+00, %exit ], [ %"prod'de.0", %incinvertloop1 ]
-; CHECK-NEXT: %"iv'ac.0" = phi i64 [ 3, %exit ], [ %[[i6]], %incinvertloop1 ]
+; CHECK-NEXT: %"iv'ac.0" = phi i64 [ 3, %exit ], [ %[[i4]], %incinvertloop1 ]
 ; CHECK-NEXT: br label %invertlatch
 ; CHECK-NEXT: }
