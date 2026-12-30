@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Core/Subgraph.h"
 #include "PassUtils.h"
 #include "Sites/Annotations.h"
 #include "Sites/CallSites.h"
@@ -17,9 +18,11 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Regex.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <string>
 
@@ -29,6 +32,10 @@ static cl::opt<std::string> PoseidonKernels(
     "poseidon-kernels", cl::init(""), cl::Hidden, cl::value_desc("regex"),
     cl::desc("Optimize the GPU kernels whose names match this regular "
              "expression, as if they were marked poseidon_optimize"));
+
+static cl::opt<bool> PoseidonPrint(
+    "poseidon-print", cl::init(false), cl::Hidden,
+    cl::desc("Print the floating-point operations Poseidon looks at"));
 
 /// Returns the kernels defined in `M` that -poseidon-kernels selects.
 static SmallVector<Function *> getSelectedKernels(Module &M) {
@@ -75,11 +82,20 @@ public:
                           "Poseidon does not optimize anything yet; it is left "
                           "as written");
     SmallVector<CallBase *> Calls = poseidon::lowerMarkedCalls(M);
-    for (CallBase *CB : Calls)
+    for (CallBase *CB : Calls) {
       EmitWarningAlways("PoseidonNotOptimized", *CB,
                         "this call is marked __poseidon_optimize, but "
                         "Poseidon does not optimize anything yet; it is left "
                         "as written");
+      Functions.insert(CB->getCalledFunction());
+    }
+
+    if (PoseidonPrint)
+      for (Function *F : Functions) {
+        errs() << "Poseidon: subgraphs of " << F->getName() << '\n';
+        for (const poseidon::Subgraph &S : poseidon::findSubgraphs(*F))
+          S.print(errs());
+      }
     return Calls.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
   }
 

@@ -3,6 +3,7 @@ foreach(plugin LLVMEnzyme ClangEnzyme LLDEnzyme)
     target_sources(
       ${plugin}-${LLVM_VERSION_MAJOR}
       PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Subgraph.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Pass/Pipeline.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Sites/Annotations.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Sites/CallSites.cpp)
