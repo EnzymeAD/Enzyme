@@ -306,8 +306,44 @@ class TriVecMulAdd<string _tmp> : BlasHelper<"callTriVecMulAdd"> {
 // (TriRank1Update $layout, $uplo, $trans, $diag, $n, alpha, u, v, dA):
 // dA += alpha * tri(u * v^T) if trans is normal, and
 // dA += alpha * tri(v * u^T) otherwise, accumulating into the uplo triangle of
-// dA, skipping the diagonal if diag is unit.
+// dA, skipping the diagonal if diag is unit. On complex types, conjugates the
+// appropriate operand for trans in {N, T, C}.
 class TriRank1Update<string _tmp> : BlasHelper<"callTriRank1Update"> {
+  string unused = _tmp;
+}
+
+// (TriVecMulRevX $layout, $uplo, $trans, $diag, $n, A, lda, dx):
+// Complex reverse-mode trmv adjoint w.r.t. x across trans in {N, T, C}.
+class TriVecMulRevX<string _tmp>
+    : BlasHelper<"callTriVecRevXImpl", [], ["/*isSolve=*/false"]> {
+  string unused = _tmp;
+}
+
+// (TriVecSolveRevX $layout, $uplo, $trans, $diag, $n, A, lda, dx):
+// Complex reverse-mode trsv adjoint w.r.t. x across trans in {N, T, C}.
+class TriVecSolveRevX<string _tmp>
+    : BlasHelper<"callTriVecRevXImpl", [], ["/*isSolve=*/true"]> {
+  string unused = _tmp;
+}
+
+// (TriMatMulRevB $layout, $side, $uplo, $transa, $diag, $m, $n, alpha, A, lda, dB):
+// Complex reverse-mode trmm adjoint w.r.t. B across transa in {N, T, C}.
+class TriMatMulRevB<string _tmp>
+    : BlasHelper<"callTriMatOpRevBImpl", [], ["/*isSolve=*/false"]> {
+  string unused = _tmp;
+}
+
+// (TriMatSolveRevB $layout, $side, $uplo, $transa, $diag, $m, $n, alpha, A, lda, dB):
+// Complex reverse-mode trsm adjoint w.r.t. B (when A is inactive) across
+// transa in {N, T, C}.
+class TriMatSolveRevB<string _tmp>
+    : BlasHelper<"callTriMatOpRevBImpl", [], ["/*isSolve=*/true"]> {
+  string unused = _tmp;
+}
+
+// (TriSolveRevB $layout, $uplo, $trans, $diag, $n, $nrhs, A, lda, dB):
+// Complex reverse-mode trtrs adjoint w.r.t. B across trans in {N, T, C}.
+class TriSolveRevB<string _tmp> : BlasHelper<"callTriSolveRevB"> {
   string unused = _tmp;
 }
 
@@ -610,11 +646,14 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
 
 // x = Ax
 // currently assumes for vector dimensions that transa = 'N' and gets dimensions wrong otherwise
+let supportsComplexReverse = 1 in
 def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans,  diag, len,  mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
                   /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $x), input<"x">, (Shadow $A)),
-                  /* x      */  (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
+                  /* x      */  (IfComplex
+                      (TriVecMulRevX<""> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
+                      (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)))
                   ],
                   // FWD: dx = op(A) dx + op(tri(dA)) x
                   (Seq<[], []>
@@ -624,15 +663,18 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   >;
 
 // op(A) x = b (x overwritten with solution)
-let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
+let cacheAfterPrimal = 1, reverseRuleOrder = 1, supportsComplexReverse = 1 in
 def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, $incx),
                   ["x"], [cblas_layout, uplo, trans, diag, len, mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
                   // Processed in reverse order (x before A): first solve
-                  // dx := op(A)^{-T} dx, then accumulate dA -= tri(dx * x^T)
-                  // (or tri(x * dx^T) when transposed) using post-primal x.
+                  // dx := op(A)^{-H} dx, then accumulate dA -= tri(dx * x^H)
+                  // (or tri(x * dx^H) / tri(conj(x) * dx^T) when transposed)
+                  // using post-primal x.
                   /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $x), $x, (Shadow $A)),
-                  /* x      */  (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
+                  /* x      */  (IfComplex
+                      (TriVecSolveRevX<""> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
+                      (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)))
                   ],
                   // FWD, after the primal: dx = op(A) \ (dx - op(tri(dA)) x)
                   (AfterPrimal
@@ -751,13 +793,16 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   >;
 
 //   B := alpha*op( A )*B,   or   B := alpha*B*op( A ),
+let supportsComplexReverse = 1 in
 def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb),
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /*alpha*/ (AssertingInactiveArg),
                     /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, (MatLD $layout, $m, $n), (Shadow $A)),
-                    /* B   */ (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
+                    /* B   */ (IfComplex
+                        (TriMatMulRevB<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)))
                   ],
                   // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
                   // (and multiplied from the right for side 'R').
@@ -988,13 +1033,15 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
 // B2 = inv(A^T) B
 // dB = inv(A^T) dB2
 // d(A^T) −= dB B2^T
-let cacheAfterPrimal = 1, reverseRuleOrder = 1 in
+let cacheAfterPrimal = 1, reverseRuleOrder = 1, supportsComplexReverse = 1 in
 def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
                   /* a     */ (TriRankKUpdate<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (Shadow $A)),
-                  /* b     */ (TriSolve<""> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
+                  /* b     */ (IfComplex
+                      (TriSolveRevB<""> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
+                      (TriSolve<""> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B))),
                   ],
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal
@@ -1044,14 +1091,16 @@ def spr2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
 // 
 
 //  Solve op( A )*X = alpha*B,   or   X*op( A ) = alpha*B,
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, supportsComplexReverse = 1 in
 def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb),
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
                     /* alpha */ (AssertingInactiveArg),
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
-                    /* B     */ (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                    /* B     */ (IfComplex
+                        (TriMatSolveRevB<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))),
                   ],
                   // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
                   // (and divided from the right for side 'R'). B is scaled
