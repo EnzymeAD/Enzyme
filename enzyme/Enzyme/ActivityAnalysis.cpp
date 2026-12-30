@@ -633,6 +633,9 @@ static const char *DemangledKnownInactiveFunctionsStartingWith[] = {
     }
   }
 
+  if (isGPUBarrierCall(CI))
+    return true;
+
   auto Name = getFuncNameFromCall(&CI);
 
   std::string demangledName = llvm::demangle(Name.str());

@@ -2737,6 +2737,28 @@ bool AdjointGenerator::handleKnownCallDerivatives(
       }
       return true;
     }
+    // The adjoint of a SPIR-V or OpenCL work-group barrier is the same barrier
+    // at the corresponding location in the reverse pass, as for the NVVM and
+    // AMDGPU barrier intrinsics.
+    if (isSPIRVBarrierName(funcName)) {
+      if (Mode == DerivativeMode::ReverseModeGradient ||
+          Mode == DerivativeMode::ReverseModeCombined) {
+        IRBuilder<> Builder2(&call);
+        getReverseBuilder(Builder2);
+        SmallVector<Value *, 3> args;
+        for (auto &arg : call.args())
+          args.push_back(
+              lookup(gutils->getNewFromOriginal(arg.get()), Builder2));
+        auto cal = Builder2.CreateCall(call.getFunctionType(),
+                                       call.getCalledOperand(), args);
+        cal->setAttributes(call.getAttributes());
+        cal->setCallingConv(call.getCallingConv());
+        cal->setDebugLoc(gutils->getNewFromOriginal(call.getDebugLoc()));
+      }
+      if (Mode == DerivativeMode::ReverseModeGradient)
+        eraseIfUnused(call, /*erase*/ true, /*check*/ false);
+      return true;
+    }
     if (funcName == "__kmpc_critical") {
       if (Mode != DerivativeMode::ReverseModePrimal) {
         IRBuilder<> Builder2(&call);
