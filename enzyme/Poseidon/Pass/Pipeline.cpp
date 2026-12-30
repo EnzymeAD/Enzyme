@@ -9,6 +9,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
+#include "Sites/Annotations.h"
+#include "Utils.h"
 
 using namespace llvm;
 
@@ -23,6 +25,11 @@ public:
   PoseidonNewPM() {}
 
   Result run(Module &M, ModuleAnalysisManager &MAM) {
+    for (Function *F : poseidon::getMarkedFunctions(M))
+      EmitWarningAlways("PoseidonNotOptimized", *F,
+                        "this function is marked poseidon_optimize, but "
+                        "Poseidon does not optimize anything yet; it is left "
+                        "as written");
     return PreservedAnalyses::all();
   }
 
