@@ -8,6 +8,8 @@ inline void emit_BLASTypes(raw_ostream &os) {
         "\"cublas_\";\n";
   os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
+  os << "const bool byRefRealFloat = byRef || blas.prefix == \"cublas\";\n";
+  os << "(void)byRefRealFloat;\n";
   os << "const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
@@ -23,6 +25,13 @@ inline void emit_BLASTypes(raw_ostream &os) {
         "8)}, floatType);\n"
      << "} else { \n"
      << "  ttFloat.insert({-1},floatType);\n"
+     << "}\n"
+     << "TypeTree ttRealFloat;\n"
+     << "if (byRefRealFloat) {\n"
+     << "  ttRealFloat.insert({-1}, BaseType::Pointer);\n"
+     << "  ttRealFloat.insert({-1, 0}, floatType);\n"
+     << "} else {\n"
+     << "  ttRealFloat.insert({-1}, floatType);\n"
      << "}\n";
 
   os << "TypeTree ttFloatRet;\n"
@@ -73,7 +82,10 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
   auto name = pattern.getName();
   bool lv23 = pattern.isBLASLevel2or3();
 
-  os << "if (blas.function == \"" << name << "\") {\n";
+  os << "if (blas.function == \"" << name << '\"';
+  if (has_active_return(name))
+    os << " && (!byRef || cublas || !call.getType()->isVoidTy())";
+  os << ") {\n";
 
   os << "  const int offset = (";
   if (lv23) {
@@ -146,6 +158,14 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
       os << "  updateAnalysis(call.getArgOperand(" << i
          << " + offset), ttFloat, &call);\n";
       break;
+    case ArgType::real_fp:
+      os << "  updateAnalysis(call.getArgOperand(" << i
+         << " + offset), ttRealFloat, &call);\n";
+      break;
+    case ArgType::fp_out:
+      os << "  updateAnalysis(call.getArgOperand(" << i
+         << " + offset), ttPtr, &call);\n";
+      break;
     case ArgType::ap:
       // TODO
       break;
@@ -170,8 +190,7 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
        << "    updateAnalysis(call.getArgOperand(" << ptrRetArg
        << " + offset), ttPtr, &call);\n"
        << "    updateAnalysis(&call, ttCuBlasRet, &call);\n"
-       << "  } else {\n"
-       << "    assert(call.getType()->isFloatingPointTy());\n"
+       << "  } else if (!call.getType()->isVoidTy()) {\n"
        << "    updateAnalysis(&call, ttFloatRet, &call);\n"
        << "  }\n";
   } else {

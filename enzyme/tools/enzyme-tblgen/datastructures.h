@@ -15,6 +15,8 @@
 
 enum class ArgType {
   fp,
+  real_fp,
+  fp_out,
   ap,
   len,
   vincData,
@@ -44,6 +46,9 @@ bool isVecLikeArg(ArgType ty);
 
 // Whether the blas function returns an active value
 bool has_active_return(StringRef str);
+// Whether the blas function's active return is always a real scalar (even for
+// complex types, e.g. scnrm2/dznrm2).
+bool has_real_return(StringRef str);
 
 class TGPattern;
 
@@ -141,6 +146,10 @@ public:
   bool cacheAfterPrimal() const;
   bool reverseRuleOrder() const;
   bool supportsComplexReverse() const;
+  /// Name of the routine in the BLAS library, without type letters.
+  StringRef getSymbol() const;
+  /// Type letters of the c and z variants of the routine.
+  std::vector<StringRef> getComplexLetters() const;
 };
 
 #endif

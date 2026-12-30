@@ -26,15 +26,25 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   os << "  if (!F->empty())\n";
   os << "    return F;\n";
   os << "  llvm::Type *fpType = blas.fpType(F->getContext());\n";
+  os << "  llvm::Type *realFpType = blas.fpType(F->getContext(), true);\n";
+  os << "  (void)realFpType;\n";
   os << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
         "\"cublas_\";\n";
   os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
   os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
+  os << "  const bool byRefRealFloat = byRef || blas.prefix == \"cublas\";\n";
+  os << "  (void)byRefRealFloat;\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
   os << "  const bool cublasv2 = blas.cublasv2();\n";
   os << "  (void)cublasv2;\n";
+  if (has_active_return(pattern.getName())) {
+    // Skip Fortran/f2c sret declarations (void return with an extra output
+    // pointer argument) before attributing anything.
+    os << "  if (byRef && !cublas && F->getReturnType()->isVoidTy())\n"
+       << "    return F;\n";
+  }
   os << "#if LLVM_VERSION_MAJOR >= 16\n"
      << "  F->setOnlyAccessesArgMemory();\n"
      << "#else\n"
@@ -96,7 +106,7 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
       continue;
     auto typeOfArg = argTypeMap.lookup(argPos);
     if (typeOfArg == ArgType::vincData || typeOfArg == ArgType::mldData ||
-        typeOfArg == ArgType::ap) {
+        typeOfArg == ArgType::ap || typeOfArg == ArgType::fp_out) {
       os << "  "
             "argTys.push_back(llvm::isa<llvm::PointerType>(prevFT->"
             "getParamType(argTys.size())) ? "
@@ -122,7 +132,8 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
   os << "  }\n";
 
   if (has_active_return(name)) {
-    os << "  if (cublasv2) argTys.push_back(getUnqual(fpType));\n";
+    os << "  if (cublasv2) argTys.push_back(getUnqual("
+       << (has_real_return(name) ? "realFpType" : "fpType") << "));\n";
   }
 
   os << "  auto nextFT = llvm::FunctionType::get(prevFT->getReturnType(), "
@@ -162,17 +173,30 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
 
     if (is_char_arg(typeOfArg) || typeOfArg == ArgType::len ||
         typeOfArg == ArgType::vincInc || typeOfArg == ArgType::fp ||
-        typeOfArg == ArgType::mldLD) {
-      os << "  if (" << (typeOfArg == ArgType::fp ? "byRefFloat" : "byRef")
-         << ") {\n";
+        typeOfArg == ArgType::real_fp || typeOfArg == ArgType::mldLD) {
+      const char *refVar =
+          typeOfArg == ArgType::fp
+              ? "byRefFloat"
+              : (typeOfArg == ArgType::real_fp ? "byRefRealFloat" : "byRef");
+      os << "  if (" << refVar << ") {\n";
       os << "      F->removeParamAttr(" << i << " + offset"
          << ", llvm::Attribute::ReadNone);\n"
          << "      if (F->getFunctionType()->getParamType(" << i
-         << " + offset)->isPointerTy()) {\n"
-         << "        F->addParamAttr(" << i
-         << " + offset, llvm::Attribute::ReadOnly);\n"
-         << "        addFunctionNoCapture(F, " << i << " + offset);\n"
+         << " + offset)->isPointerTy()) {\n";
+      if (mutableArgs.count(argPos) == 0)
+        os << "        F->addParamAttr(" << i
+           << " + offset, llvm::Attribute::ReadOnly);\n";
+      os << "        addFunctionNoCapture(F, " << i << " + offset);\n"
          << "      }\n"
+         << "  }\n";
+    } else if (typeOfArg == ArgType::fp_out) {
+      os << "  F->removeParamAttr(" << i << " + offset"
+         << ", llvm::Attribute::ReadNone);\n"
+         << "  if (F->getFunctionType()->getParamType(" << i
+         << " + offset)->isPointerTy()) {\n"
+         << "    F->addParamAttr(" << i
+         << " + offset, llvm::Attribute::WriteOnly);\n"
+         << "    addFunctionNoCapture(F, " << i << " + offset);\n"
          << "  }\n";
     }
   }
@@ -231,6 +255,21 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
     emit_attributeBLAS(newPattern, os);
   }
   emit_attributeBLASCaller(newBlasPatterns, os);
+
+  // Routines whose library symbol is not <type letter><record name>.
+  os << "llvm::ArrayRef<BlasSymbol> blasSymbols() {\n"
+     << "  static const BlasSymbol table[] = {\n";
+  for (auto &&pattern : newBlasPatterns) {
+    auto letters = pattern.getComplexLetters();
+    if (pattern.getSymbol() == pattern.getName() && letters[0] == "c" &&
+        letters[1] == "z")
+      continue;
+    os << "    {\"" << pattern.getName() << "\", \"" << pattern.getSymbol()
+       << "\", \"" << letters[0] << "\", \"" << letters[1] << "\"},\n";
+  }
+  os << "  };\n"
+     << "  return table;\n"
+     << "}\n";
 
   os << "bool attributeTablegen(llvm::Function &F) {\n";
   os << "  auto name = getFuncName(&F);\n";

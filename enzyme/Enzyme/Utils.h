@@ -930,6 +930,18 @@ static inline bool endsWith(llvm::StringRef string, llvm::StringRef suffix) {
 #endif // LLVM_VERSION_MAJOR
 }
 
+/// Spelling of a BLAS routine whose library symbol is not
+/// <type letter><name>, as declared in BlasDerivatives.td.
+struct BlasSymbol {
+  /// Name of the derivative rule.
+  const char *function;
+  /// Name of the routine in the library, without type letters.
+  const char *stem;
+  /// Type letters of the c and z variants.
+  const char *c;
+  const char *z;
+};
+
 struct BlasInfo {
   std::string floatType;
   std::string prefix;
@@ -956,6 +968,12 @@ struct BlasInfo {
   bool cublasv2() const {
     return prefix == "cublas" && llvm::StringRef(suffix).contains("v2");
   }
+
+  /// Return the BLAS library symbol name for routine \p func in this library's
+  /// calling convention and scalar precision (handling 2-letter complex
+  /// prefixes such as scnrm2/dznrm2 and csscal/zdscal, cuBLAS trmm_oop/geam,
+  /// and cuBLAS v2 copy).
+  std::string funcName(llvm::StringRef func) const;
 
   llvm::Type *fpType(llvm::LLVMContext &ctx, bool to_scalar = false) const;
   llvm::IntegerType *intType(llvm::LLVMContext &ctx) const;
@@ -2881,6 +2899,79 @@ llvm::Constant *getBlasFPConstant(llvm::Type *fpType, double val);
 llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
                            llvm::Value *val, double c);
 
+/// Convert a complex value between `<2 x fp>` and a 2-element `{fp, fp}`
+/// struct (used by C99/Fortran complex return ABIs). Returns \p val unchanged
+/// when its type already matches \p targetTy.
+llvm::Value *convertComplexReturn(llvm::IRBuilder<> &B, llvm::Value *val,
+                                  llvm::Type *targetTy);
+
+/// Return the complex conjugate of \p val if it is a `<2 x fp>` vector, and
+/// \p val unchanged otherwise.
+llvm::Value *emitBlasConj(llvm::IRBuilder<> &B, llvm::Value *val);
+
+/// Conjugate a BLAS scalar argument (by value or by reference). Returns \p arg
+/// unchanged for real types.
+llvm::Value *emitBlasConjArg(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                             llvm::Value *arg, llvm::IRBuilder<> &entryBuilder,
+                             const llvm::Twine &name = "conj");
+
+/// Lift a real BLAS scalar argument to a complex `<2 x fp>` argument `{r, 0}`
+/// in the target BLAS calling convention. Returns \p arg unchanged for real
+/// BLAS types.
+llvm::Value *emitBlasRealToComplexArg(llvm::IRBuilder<> &B, llvm::Type *fpType,
+                                      llvm::Type *realFpType, llvm::Value *arg,
+                                      bool byRefFloat, llvm::Type *blasFPType,
+                                      llvm::IRBuilder<> &entryBuilder,
+                                      const llvm::Twine &name = "to.complex");
+
+/// Compute complex dot product `x^H * y` (when \p isConj) or `x^T * y`
+/// (when !\p isConj), returning a `<2 x fp>` value.
+/// \p args are [handle,] n, x, incx, y, incy.
+llvm::Value *callDotC(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      bool isConj, llvm::Value *cond = nullptr);
+
+/// Compute `Re(x^H * y)` for complex vectors, returning a scalar real value
+/// (`float` or `double`).
+/// \p args are [handle,] n, x, incx, y, incy.
+llvm::Value *callRealDotC(llvm::IRBuilder<> &B, BlasInfo blas,
+                          llvm::StringRef calledName, llvm::Type *blasFPType,
+                          llvm::Type *blasIntType, llvm::Type *vecType,
+                          llvm::ArrayRef<llvm::Value *> args,
+                          llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                          llvm::Value *cond = nullptr);
+
+/// Emit `y += alpha * conj(x)` for complex vectors.
+/// \p args are [handle,] n, alpha, x, incx, y, incy.
+void callConjAxpy(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
+
+/// Compute `t = x^T * y` (!isConj) or `t = x^H * y` (isConj) and write
+/// `*res = t` when `accum == 0` or `*res += t` when `accum != 0`.
+/// \p args are n, x, incx, y, incy, accum, res.
+void callDotSubAddImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                       llvm::StringRef calledName, llvm::Type *blasFPType,
+                       llvm::Type *blasIntType, llvm::Type *vecType,
+                       llvm::ArrayRef<llvm::Value *> args,
+                       llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                       bool isConj, llvm::Value *cond = nullptr);
+
+/// Clear a single scalar output slot `*res = 0`.
+/// \p args are [handle,] res.
+void callScalarZero(llvm::IRBuilder<> &B, BlasInfo blas,
+                    llvm::StringRef calledName, llvm::Type *blasFPType,
+                    llvm::Type *blasIntType, llvm::Type *vecType,
+                    llvm::ArrayRef<llvm::Value *> args,
+                    llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                    llvm::Value *cond = nullptr);
+
 static inline bool isKnownFalse(llvm::Value *V) {
   auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
   return CI && CI->isZero();
@@ -2923,6 +3014,12 @@ llvm::Value *callIfBlasCond(llvm::IRBuilder<> &B, llvm::Value *cond,
                             llvm::FunctionCallee callee, llvm::StringRef tag,
                             llvm::ArrayRef<llvm::Value *> args,
                             llvm::ArrayRef<llvm::OperandBundleDef> bundles);
+
+/// Store \p val into \p ptr with \p align when \p cond holds, using an
+/// AlwaysInline helper if \p cond is dynamic so the caller's basic block is
+/// not split mid-forward-pass.
+void storeIfBlasCond(llvm::IRBuilder<> &B, llvm::Value *cond, llvm::Value *val,
+                     llvm::Value *ptr, llvm::Align align);
 
 /// Return an i1 that is true unless \p alpha (and, if non-null, \p dalpha)
 /// equals zero (preserving IEEE NaN comparisons without fast-math flags).
