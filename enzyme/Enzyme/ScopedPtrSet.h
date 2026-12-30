@@ -71,6 +71,16 @@ public:
 
   bool contains(T Val) const { return count(Val); }
 
+  /// Returns true if `Val` was inserted into this child set's local layer
+  /// rather than inherited from a parent set.
+  bool isLocalOnly(T Val) const {
+    return Parent != nullptr && Local.count(Val) != 0;
+  }
+
+  /// Returns true if no elements have been inserted into this set's local
+  /// layer.
+  bool localEmpty() const { return Local.empty(); }
+
   bool insert(T Val) {
     if (count(Val))
       return false;
