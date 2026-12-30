@@ -4,7 +4,8 @@ foreach(plugin LLVMEnzyme ClangEnzyme LLDEnzyme)
       ${plugin}-${LLVM_VERSION_MAJOR}
       PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Pass/Pipeline.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Sites/Annotations.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/Sites/Annotations.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Sites/CallSites.cpp)
     target_compile_definitions(
       ${plugin}-${LLVM_VERSION_MAJOR}
       PRIVATE ENZYME_POSEIDON=1)
