@@ -1421,7 +1421,7 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   )
                   >;
 
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, supportsComplexReverse = 1 in
 def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   ["A"],
                   [cblas_layout, uplo, len, mld<["uplo", "n", "n"]>, info],
@@ -1434,7 +1434,7 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   >;
 
 
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, supportsComplexReverse = 1 in
 def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
