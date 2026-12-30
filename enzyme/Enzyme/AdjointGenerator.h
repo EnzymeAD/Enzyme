@@ -1464,6 +1464,57 @@ public:
       eraseIfUnused(SI);
   }
 
+  /// Return the scalar/vector-element leaf type occupying byte \p off within
+  /// \p T, together with the byte offset of that leaf's start within \p T, or
+  /// {nullptr, 0} if \p off falls in struct/array padding.
+  static std::pair<llvm::Type *, size_t>
+  getLeafTypeAtOffset(llvm::Type *T, const llvm::DataLayout &DL, size_t off,
+                      size_t base = 0) {
+    using namespace llvm;
+    if (auto *ST = dyn_cast<StructType>(T)) {
+      const StructLayout *SL = DL.getStructLayout(ST);
+      if (off >= SL->getSizeInBytes() || ST->getNumElements() == 0)
+        return {nullptr, 0};
+      unsigned idx = SL->getElementContainingOffset(off);
+      size_t elemOff = SL->getElementOffset(idx);
+      Type *ET = ST->getElementType(idx);
+      size_t elemSize = (DL.getTypeSizeInBits(ET) + 7) / 8;
+      if (off - elemOff >= elemSize)
+        return {nullptr, 0};
+      return getLeafTypeAtOffset(ET, DL, off - elemOff, base + elemOff);
+    }
+    if (auto *AT = dyn_cast<ArrayType>(T)) {
+      Type *ET = AT->getElementType();
+      TypeSize allocSz = DL.getTypeAllocSize(ET);
+      if (allocSz.isScalable() || allocSz.isZero())
+        return {nullptr, 0};
+      uint64_t stride = allocSz.getFixedValue();
+      uint64_t idx = off / stride;
+      if (idx >= AT->getNumElements())
+        return {nullptr, 0};
+      size_t rem = off % stride;
+      size_t elemSize = (DL.getTypeSizeInBits(ET) + 7) / 8;
+      if (rem >= elemSize)
+        return {nullptr, 0};
+      return getLeafTypeAtOffset(ET, DL, rem, base + idx * stride);
+    }
+    if (auto *VT = dyn_cast<FixedVectorType>(T)) {
+      Type *ET = VT->getElementType();
+      size_t elemBits = DL.getTypeSizeInBits(ET);
+      if (elemBits >= 8 && elemBits % 8 == 0) {
+        size_t stride = elemBits / 8;
+        uint64_t idx = off / stride;
+        if (idx < VT->getNumElements())
+          return {ET, base + idx * stride};
+      }
+      return {ET, base};
+    }
+    size_t sz = (DL.getTypeSizeInBits(T) + 7) / 8;
+    if (off >= sz)
+      return {nullptr, 0};
+    return {T, base};
+  }
+
   void visitCommonStore(llvm::Instruction &I, llvm::Value *orig_ptr,
                         llvm::Value *orig_val, llvm::MaybeAlign prevalign,
                         bool isVolatile, llvm::AtomicOrdering ordering,
@@ -1574,6 +1625,10 @@ public:
             i++;
             continue;
           }
+          if (!ct.isKnown() && !getLeafTypeAtOffset(valType, DL, i).first) {
+            i++;
+            continue;
+          }
           std::string str;
           raw_string_ostream ss(str);
           ss << "Cannot deduce type of store " << I << vd.str()
@@ -1635,14 +1690,121 @@ public:
         Mode == DerivativeMode::ReverseModeCombined)
       getReverseBuilder(Builder2);
 
+    // Lazily queried only when vd leaves a non-padding byte untyped.
+    std::optional<TypeTree> valTT;
+    bool warnedPartialType = false;
+    auto clampStep = [&](size_t off, size_t step) -> size_t {
+      if (step > 1 && !vd[{-1}].isKnown()) {
+        size_t end = std::min(off + step, (size_t)storeSize);
+        for (size_t j = off + 1; j < end; ++j) {
+          if (vd[{(int)j}].isKnown())
+            return j - off;
+        }
+      }
+      return step;
+    };
+    auto stepFor = [&](ConcreteType CT) -> size_t {
+      if (auto *FT = CT.isFloat())
+        return (DL.getTypeSizeInBits(FT) + 7) / 8;
+      if (CT == BaseType::Pointer)
+        return DL.getPointerSize();
+      return 1;
+    };
+    auto getByteType = [&](size_t off, ConcreteType curDT,
+                           size_t &step) -> ConcreteType {
+      ConcreteType ct = vd[{(int)off}];
+      if (ct.isKnown()) {
+        step = clampStep(off, stepFor(ct));
+        return ct;
+      }
+
+      auto [leafTy, leafStart] = getLeafTypeAtOffset(valType, DL, off);
+      if (!leafTy) {
+        step = 1;
+        return BaseType::Unknown;
+      }
+
+      if (!valTT)
+        valTT = TR.queryOrTrueType(orig_val);
+      ConcreteType vct = (*valTT)[{(int)off}];
+      if (vct.isKnown() && vct != BaseType::Anything) {
+        step = clampStep(off, stepFor(vct));
+        return vct;
+      }
+
+      if (off == leafStart && leafTy->isFloatingPointTy()) {
+        step = clampStep(off, (DL.getTypeSizeInBits(leafTy) + 7) / 8);
+        return ConcreteType(leafTy);
+      }
+      if (vct == BaseType::Anything) {
+        step = 1;
+        return BaseType::Anything;
+      }
+      if (off == leafStart && leafTy->isPointerTy()) {
+        step = clampStep(
+            off, DL.getPointerSizeInBits(leafTy->getPointerAddressSpace()) / 8);
+        return BaseType::Pointer;
+      }
+      if (leafTy->isIntegerTy() &&
+          cast<IntegerType>(leafTy)->getBitWidth() < 16) {
+        step = 1;
+        return BaseType::Integer;
+      }
+      if (looseTypeAnalysis || true) {
+        if (!curDT.isKnown() && !warnedPartialType) {
+          warnedPartialType = true;
+          std::string str;
+          raw_string_ostream ss(str);
+          ss << "Cannot deduce type of store " << I << " at offset " << off
+             << ", assumed Pointer";
+          EmitWarningAlways("CannotDeduceType", I, ss.str());
+        }
+        step = 1;
+        return BaseType::Pointer;
+      }
+      step = 1;
+      return BaseType::Unknown;
+    };
+
+    if (storeSize == 0)
+      return;
+
     while (1) {
       unsigned nextStart = storeSize;
+      bool isPaddingRun = false;
 
-      auto dt = vd[{-1}];
-      for (size_t i = start; i < storeSize; ++i) {
-        auto nex = vd[{(int)i}];
-        if ((nex == BaseType::Anything && dt.isFloat()) ||
-            (dt == BaseType::Anything && nex.isFloat())) {
+      ConcreteType dt(BaseType::Unknown);
+      for (size_t i = start; i < storeSize;) {
+        size_t step = 1;
+        auto nex = getByteType(i, dt, step);
+        if (i == start) {
+          if (!nex.isKnown() && !getLeafTypeAtOffset(valType, DL, i).first) {
+            isPaddingRun = true;
+          } else {
+            dt = nex;
+          }
+          i += step;
+          continue;
+        }
+        if (isPaddingRun) {
+          if (!nex.isKnown() && !getLeafTypeAtOffset(valType, DL, i).first) {
+            i += step;
+            continue;
+          }
+          nextStart = i;
+          break;
+        }
+        // Never coalesce Unknown, padding, Anything, or non-matching bytes
+        // into a Float run.
+        if (dt.isFloat()) {
+          if (nex != dt) {
+            nextStart = i;
+            break;
+          }
+          i += step;
+          continue;
+        }
+        if (nex.isFloat()) {
           nextStart = i;
           break;
         }
@@ -1652,6 +1814,13 @@ public:
           nextStart = i;
           break;
         }
+        i += step;
+      }
+      if (isPaddingRun) {
+        if (nextStart == storeSize)
+          break;
+        start = nextStart;
+        continue;
       }
       unsigned size = nextStart - start;
       if (!dt.isKnown()) {
