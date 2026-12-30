@@ -1,0 +1,9 @@
+# operation,type,cost
+fadd,float,1
+fadd,double,2
+fmul,double,4
+sin,float,10
+sin,double,30.5
+exp,float,20
+erf,float,3.5
+sqrt,double,100

@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Core/Subgraph.h"
+#include "Model/CostTable.h"
 #include "PassUtils.h"
 #include "Sites/Annotations.h"
 #include "Sites/CallSites.h"
@@ -21,10 +22,14 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <optional>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 
@@ -36,6 +41,10 @@ static cl::opt<std::string> PoseidonKernels(
 static cl::opt<bool> PoseidonPrint(
     "poseidon-print", cl::init(false), cl::Hidden,
     cl::desc("Print the floating-point operations Poseidon looks at"));
+
+static cl::opt<std::string> PoseidonCostModel(
+    "poseidon-cost-model", cl::init(""), cl::Hidden, cl::value_desc("csv"),
+    cl::desc("Table with the measured cost of each floating-point operation"));
 
 /// Returns the kernels defined in `M` that -poseidon-kernels selects.
 static SmallVector<Function *> getSelectedKernels(Module &M) {
@@ -56,6 +65,28 @@ static SmallVector<Function *> getSelectedKernels(Module &M) {
       Kernels.push_back(&F);
   }
   return Kernels;
+}
+
+/// Prints the subgraphs of `F`, with their costs if there is a cost table.
+static void printSubgraphs(Function &F,
+                           const std::optional<poseidon::CostTable> &Costs) {
+  errs() << "Poseidon: subgraphs of " << F.getName() << '\n';
+  for (const poseidon::Subgraph &S : poseidon::findSubgraphs(F)) {
+    S.print(errs());
+    if (!Costs)
+      continue;
+    double Total = 0;
+    for (Instruction *I : S.Operations) {
+      Expected<double> Cost = Costs->getCost(*I);
+      if (!Cost) {
+        std::string Message = toString(Cost.takeError());
+        EmitFailure("NoCost", I->getDebugLoc(), I, Message);
+        return;
+      }
+      Total += *Cost;
+    }
+    errs() << "  cost: " << format("%g", Total) << '\n';
+  }
 }
 
 class PoseidonNewPM final : public PassParent<PoseidonNewPM> {
@@ -90,12 +121,21 @@ public:
       Functions.insert(CB->getCalledFunction());
     }
 
-    if (PoseidonPrint)
-      for (Function *F : Functions) {
-        errs() << "Poseidon: subgraphs of " << F->getName() << '\n';
-        for (const poseidon::Subgraph &S : poseidon::findSubgraphs(*F))
-          S.print(errs());
+    std::optional<poseidon::CostTable> Costs;
+    if (!PoseidonCostModel.empty()) {
+      Expected<poseidon::CostTable> Table =
+          poseidon::CostTable::read(PoseidonCostModel);
+      if (Table) {
+        Costs = std::move(*Table);
+      } else {
+        std::string Message = toString(Table.takeError());
+        EmitFailure("InvalidCostModel", M, Message);
       }
+    }
+
+    if (PoseidonPrint)
+      for (Function *F : Functions)
+        printSubgraphs(*F, Costs);
     return Calls.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
   }
 
