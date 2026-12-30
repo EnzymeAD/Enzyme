@@ -742,6 +742,15 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantOperation(MTypeResults const &TR,
     if (ifaceOp.isInactive()) {
       return true;
     }
+    if (ifaceOp.isForcedActive() ||
+        llvm::any_of(I->getResults(), [&](OpResult result) {
+          return ifaceOp.isResultForcedActive(result.getResultNumber());
+        })) {
+      if (EnzymePrintActivity)
+        llvm::errs() << "forced active " << *I << "\n";
+      ActiveOperations.insert(I);
+      return false;
+    }
   }
 
   // Branch, unreachable, and previously computed constants are inactive
@@ -1550,10 +1559,17 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
   if (matchPattern(Val, m_Constant()))
     return true;
 
-  if (Operation *definingOp = Val.getDefiningOp()) {
-    if (auto ifaceOp = dyn_cast<enzyme::ActivityOpInterface>(definingOp)) {
+  if (auto result = dyn_cast<OpResult>(Val)) {
+    if (auto ifaceOp =
+            dyn_cast<enzyme::ActivityOpInterface>(result.getOwner())) {
       if (ifaceOp.isInactive()) {
         return true;
+      }
+      if (ifaceOp.isResultForcedActive(result.getResultNumber())) {
+        if (EnzymePrintActivity)
+          llvm::errs() << "forced active val " << Val << "\n";
+        ActiveValues.insert(Val);
+        return false;
       }
     }
   }
