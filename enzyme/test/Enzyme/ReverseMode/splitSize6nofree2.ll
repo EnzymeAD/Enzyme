@@ -16,7 +16,8 @@ loop:
   %tgep = getelementptr inbounds double, double* %tmp, i64 %idx
   
   %ival = load double, double* %igep
-  store double %ival, double* %tgep
+  %sq = fmul double %ival, %ival
+  store double %sq, double* %tgep
   %cmp = icmp eq i64 %inc, 6
   br i1 %cmp, label %end, label %loop
 
@@ -41,17 +42,21 @@ declare void @__enzyme_augmentfwd(void (double*, double*)*, ...)
 declare i64 @__enzyme_augmentsize(void (double*, double*)*, ...)
 declare void @__enzyme_reverse(void (double*, double*)*, ...)
 
+; The tape holds the cache of %ival, which the reverse pass needs for the
+; derivative of %sq. With enzyme_nofree the reverse pass does not free it.
+
 ; CHECK: define void @test_derivative(double* %x, double* %dx, double* %y, double* %dy)
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %cache = alloca i8, i64 8, align 1
-; CHECK-NEXT:   %0 = call i8* @augmented_tester(double* %x, double* %dx, double* %y, double* %dy)
-; CHECK-NEXT:   %1 = bitcast i8* %cache to i8**
-; CHECK-NEXT:   store i8* %0, i8** %1
-; CHECK-NEXT:   %2 = bitcast i8* %cache to i8**
-; CHECK-NEXT:   %3 = load i8*, i8** %2
-; CHECK-NEXT:   call void @diffetester(double* %x, double* %dx, double* %y, double* %dy, i8* %3)
+; CHECK-NEXT:   %[[TAPE:.+]] = call double* @augmented_tester(double* %x, double* %dx, double* %y, double* %dy)
+; CHECK-NEXT:   %[[SLOT:.+]] = bitcast i8* %cache to double**
+; CHECK-NEXT:   store double* %[[TAPE]], double** %[[SLOT]]
+; CHECK-NEXT:   %[[SLOT2:.+]] = bitcast i8* %cache to double**
+; CHECK-NEXT:   %[[RELOAD:.+]] = load double*, double** %[[SLOT2]]
+; CHECK-NEXT:   call void @diffetester(double* %x, double* %dx, double* %y, double* %dy, double* %[[RELOAD]])
 ; CHECK-NEXT:   ret void
 ; CHECK-NEXT: }
 
-; CHECK: define internal void @diffetester(double* noalias %in, double* %"in'", double* noalias %out, double* %"out'", i8*
+; CHECK: define internal void @diffetester(double* noalias %in, double* %"in'", double* noalias %out, double* %"out'", double* %tapeArg)
+; CHECK: load double, double* %{{.*}}, align 8, !invariant.group
 ; CHECK-NOT: @free
