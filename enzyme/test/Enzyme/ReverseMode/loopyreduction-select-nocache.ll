@@ -54,7 +54,7 @@ declare void @__enzyme_reverse(...)
 ; CHECK-NEXT:   %x0 = load double, ptr %x, align 8{{.*}}
 ; CHECK-NEXT:   %[[nm2:.+]] = add i64 %n, -2
 ; CHECK-NEXT:   %[[cnt:.+]] = add nsw i64 %[[nm2]], 1
-; CHECK-NEXT:   %[[ccache:.+]] = {{(tail )?}}call noalias nonnull ptr @malloc(i64 %[[cnt]]), !enzyme_cache_alloc
+; CHECK-NEXT:   %[[ccache:.+]] = {{(tail )?}}call noalias nonnull ptr @malloc(i64 %[[cnt]]), {{.*}}!enzyme_cache_alloc
 ; CHECK-NEXT:   store ptr %[[ccache]], ptr %[[tape]], align 8
 ; CHECK-NEXT:   br label %loop
 
