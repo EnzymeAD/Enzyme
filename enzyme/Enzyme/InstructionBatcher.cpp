@@ -30,6 +30,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/ValueTracking.h"
 
 #include "llvm/Support/Casting.h"
 
@@ -64,14 +65,15 @@ Value *InstructionBatcher::getNewOperand(unsigned int i, llvm::Value *op) {
           ValueAsMetadata::get(getNewOperand(i, val->getValue())));
   }
 
-  if (isa<ConstantData>(op)) {
+  if (auto *BA = dyn_cast<BlockAddress>(op)) {
+    if (auto *NewBB = dyn_cast_or_null<BasicBlock>(
+            originalToNewFn.lookup(BA->getBasicBlock())))
+      return BlockAddress::get(NewBB->getParent(), NewBB);
     return op;
-  } else if (isa<Function>(op)) {
+  }
+
+  if (isa<Constant>(op)) {
     return op;
-  } else if (isa<GlobalValue>(op)) {
-    llvm::errs() << "unimplelemented GlobalValue!\n";
-    llvm_unreachable("unimplelemented GlobalValue!");
-    // TODO: !!!
   } else if (toVectorize.count(op) != 0) {
     auto found = vectorizedValues.find(op);
     assert(found != vectorizedValues.end());
@@ -89,6 +91,34 @@ void InstructionBatcher::visitInstruction(llvm::Instruction &inst) {
   auto placeholders = found->second;
   Instruction *placeholder = cast<Instruction>(placeholders[0]);
 
+  // Don't allow writing vectors to mutable global memory; reading from
+  // globals (or passing constant/readonly globals) is fine.
+  if (inst.mayWriteToMemory()) {
+    for (unsigned j = 0; j < inst.getNumOperands(); ++j) {
+      Value *op = inst.getOperand(j);
+      if (!isa<Constant>(op) || isa<Function>(op))
+        continue;
+      if (isa<StoreInst>(&inst) && j != StoreInst::getPointerOperandIndex())
+        continue;
+      if (auto *CB = dyn_cast<CallBase>(&inst)) {
+        if (j >= CB->arg_size() || isReadOnly(CB, j))
+          continue;
+      }
+      const Value *UO = getUnderlyingObject(op);
+      if (auto *GV = dyn_cast<GlobalValue>(UO)) {
+        if (auto *GVar = dyn_cast<GlobalVariable>(GV)) {
+          if (GVar->isConstant())
+            continue;
+        }
+        // TODO: handle buffer access
+        hasError = true;
+        EmitFailure("GlobalValueCannotBeVectorized", inst.getDebugLoc(), &inst,
+                    "global variables have to be scalar values", inst);
+        return;
+      }
+    }
+  }
+
   for (unsigned i = 1; i < width; ++i) {
     ValueToValueMapTy vmap;
     Instruction *new_inst = placeholder->clone();
@@ -96,17 +126,6 @@ void InstructionBatcher::visitInstruction(llvm::Instruction &inst) {
 
     for (unsigned j = 0; j < inst.getNumOperands(); ++j) {
       Value *op = inst.getOperand(j);
-
-      // Don't allow writing vectors to global memory, loading and splatting a
-      // global is fine though.
-      if (isa<GlobalValue>(op) && !isa<ConstantData>(op) &&
-          inst.mayWriteToMemory() && toVectorize.count(op) != 0) {
-        // TODO: handle buffer access
-        hasError = true;
-        EmitFailure("GlobalValueCannotBeVectorized", inst.getDebugLoc(), &inst,
-                    "global variables have to be scalar values", inst);
-        return;
-      }
 
       if (auto meta = dyn_cast<MetadataAsValue>(op))
         if (!isa<ValueAsMetadata>(meta->getMetadata()))
@@ -233,9 +252,7 @@ void InstructionBatcher::visitCallInst(llvm::CallInst &call) {
   Builder2.SetCurrentDebugLocation(DebugLoc());
   auto orig_func = getFunctionFromCall(&call);
 
-  bool isDefined = !orig_func->isDeclaration();
-
-  if (!isDefined)
+  if (!orig_func || orig_func->isDeclaration())
     return visitInstruction(call);
 
   SmallVector<Value *, 4> args;
@@ -258,7 +275,7 @@ void InstructionBatcher::visitCallInst(llvm::CallInst &call) {
       }
       args.push_back(agg);
       arg_types.push_back(BATCH_TYPE::VECTOR);
-    } else if (isa<ConstantData>(op)) {
+    } else if (isa<Constant>(op)) {
       args.push_back(op);
       arg_types.push_back(BATCH_TYPE::SCALAR);
     } else {
