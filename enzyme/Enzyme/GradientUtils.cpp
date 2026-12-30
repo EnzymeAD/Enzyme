@@ -8044,14 +8044,15 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       8;
 
       // this is guarded because havent told cacheForReverse how to move
-      if (mode == DerivativeMode::ReverseModeCombined)
+      if (inst == li && mode == DerivativeMode::ReverseModeCombined)
         if (!li->isVolatile() && EnzymeLoopInvariantCache) {
           auto AI = dyn_cast<AllocaInst>(liobj);
           if (AI && isa<AllocaInst>(orig_liobj)) {
             if (auto AT = dyn_cast<ArrayType>(AI->getAllocatedType()))
               if (auto GEP =
                       dyn_cast<GetElementPtrInst>(li->getPointerOperand())) {
-                if (GEP->getPointerOperand() == AI) {
+                if (!AI->isArrayAllocation() &&
+                    GEP->getPointerOperand() == AI) {
                   LoopContext l1;
                   if (!getContext(li->getParent(), l1))
                     goto noSpeedCache;
@@ -8068,6 +8069,12 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                   if (!origTerm)
                     llvm::errs() << *origPH << "\n";
                   assert(origTerm);
+                  if ((AI->getParent() != inversionAllocs &&
+                       !DT.dominates(AI, ctx->getTerminator())) ||
+                      !OrigDT->dominates(cast<AllocaInst>(orig_liobj),
+                                         origTerm)) {
+                    goto noSpeedCache;
+                  }
                   IRBuilder<> OB(origTerm);
                   LoadInst *tmpload = OB.CreateLoad(AT, orig_liobj, "'tmpload");
 
@@ -8098,6 +8105,12 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                       break;
                     }
                     Instruction *origTerm = origPH->getTerminator();
+                    if ((AI->getParent() != inversionAllocs &&
+                         !DT.dominates(AI, nctx->getTerminator())) ||
+                        !OrigDT->dominates(cast<AllocaInst>(orig_liobj),
+                                           origTerm)) {
+                      break;
+                    }
                     allInstructionsBetween(
                         *OrigLI, &*origTerm, origInst,
                         [&](Instruction *I) -> bool {
@@ -8129,7 +8142,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                   LimitContext lctx(/*ReverseLimit*/ reverseBlocks.size() > 0,
                                     ctx, forceSingleIter);
 
-                  if (auto found = findInMap(scopeMap, (Value *)liobj)) {
+                  auto allocaKey = std::make_pair(AI, ctx);
+                  if (auto found = findInMap(allocaScopeMap, allocaKey)) {
                     cache = found->first;
                   } else {
                     // if freeing reverseblocks must exist
@@ -8138,8 +8152,8 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                                                 /*shouldFree*/ true,
                                                 /*allocate*/ true);
                     assert(cache);
-                    scopeMap.insert(
-                        std::make_pair(AI, std::make_pair(cache, lctx)));
+                    allocaScopeMap.insert(
+                        std::make_pair(allocaKey, std::make_pair(cache, lctx)));
 
                     v.setFastMathFlags(getFast());
                     assert(isOriginalBlock(*v.GetInsertBlock()));
@@ -8169,7 +8183,7 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                   Value *outer = getCachePointer(
                       AT,
                       /*inForwardPass*/ false, BuilderM, lctx, cache,
-                      /*storeinstorecache*/ true, available,
+                      /*storeinstorecache*/ false, available,
                       /*extraSize*/ nullptr);
                   SmallVector<Value *, 2> idxs;
                   for (auto &idx : GEP->indices()) {
@@ -8183,6 +8197,10 @@ Value *GradientUtils::lookupM(Value *val, IRBuilder<> &BuilderM,
                   // Retrieve the actual result
                   auto result = loadFromCachePointer(val->getType(), BuilderM,
                                                      cptr, cache);
+                  if (auto *RLI = dyn_cast<LoadInst>(result)) {
+                    if (li->getAlign() < RLI->getAlign())
+                      RLI->setAlignment(li->getAlign());
+                  }
 
                   assert(result->getType() == inst->getType());
                   lookup_cache[BuilderM.GetInsertBlock()][val] = result;
