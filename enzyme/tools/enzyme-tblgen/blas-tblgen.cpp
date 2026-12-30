@@ -106,6 +106,29 @@ static bool hasActiveFwdRule(const TGPattern &pattern) {
 }
 
 // handleBLAS is called in the AdjointGenerator.h
+static bool dagUsesChar(const Init *I) {
+  if (auto *DI = dyn_cast<DefInit>(I))
+    return DI->getDef()->isSubClassOf("Char");
+  if (auto *Dag = dyn_cast<DagInit>(I)) {
+    if (auto *Op = dyn_cast<DefInit>(Dag->getOperator()))
+      if (Op->getDef()->isSubClassOf("Char"))
+        return true;
+    for (unsigned i = 0; i < Dag->getNumArgs(); ++i)
+      if (dagUsesChar(Dag->getArg(i)))
+        return true;
+  }
+  return false;
+}
+
+static bool patternUsesChar(const TGPattern &pattern) {
+  if (dagUsesChar(pattern.getDuals()))
+    return true;
+  for (const auto &rule : pattern.getRules())
+    if (dagUsesChar(rule.getRuleDag()))
+      return true;
+  return false;
+}
+
 void emit_handleBLAS(ArrayRef<TGPattern> blasPatterns, raw_ostream &os) {
   os << "bool handleBLAS(llvm::CallInst &call, llvm::Function *called,"
         "BlasInfo blas,const std::vector<bool> &overwritten_args) {         \n"
@@ -507,8 +530,10 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
   if (!hasChar)
     os << "  Type* blasCharType = byRef ? "
           "(Type*) getInt8PtrTy(call.getContext()) : "
-          "(Type*) Type::getInt8Ty(call.getContext());\n";
+          "(Type*) (cblas ? Type::getInt32Ty(call.getContext()) : "
+          "Type::getInt8Ty(call.getContext()));\n";
 
+  bool hasCublasEnum = false;
   for (auto name : enumerate(nameVec)) {
     assert(argTypeMap.count(name.index()) == 1 &&
            "missing argument type in BLAS pattern");
@@ -516,8 +541,13 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
     if (ty == ArgType::trans || ty == ArgType::side || ty == ArgType::uplo) {
       os << "  Type *cublasEnumType = nullptr;\n";
       os << "  if (cublas) cublasEnumType = type_" << name.value() << ";\n";
+      hasCublasEnum = true;
       break;
     }
+  }
+  if (!hasCublasEnum && patternUsesChar(pattern)) {
+    os << "  Type *cublasEnumType = cublas ? "
+          "(Type*)Type::getInt32Ty(call.getContext()) : nullptr;\n";
   }
 
   bool hasInt = false;
@@ -583,7 +613,7 @@ void emit_scalar_types(const TGPattern &pattern, raw_ostream &os) {
      << "    julia_decl_type = intType;\n";
 
   auto argTypeMap = pattern.getArgTypeMap();
-  bool hasTrans = false;
+  bool hasTrans = patternUsesChar(pattern);
   for (auto name : enumerate(nameVec)) {
     assert(argTypeMap.count(name.index()) == 1 &&
            "missing argument type in BLAS pattern");
@@ -989,10 +1019,19 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         const auto dim1Name = Dag->getArgNameStr(3);
         const auto dim2Name = Dag->getArgNameStr(4);
         const auto matName = Dag->getArgNameStr(0);
+        const auto matIdx = nameMap.lookup(matName);
+        const auto relDims = pattern.getRelatedLengthArgs(matIdx);
+        bool isSideSquare =
+            relDims.size() == 3 && typeMap.lookup(relDims[0]) == ArgType::side;
+        bool hasLayout =
+            typeMap.count(0) && typeMap.lookup(0) == ArgType::cblas_layout;
         os << "{get_cached_mat_width(Builder2, ";
         rev_call_arg(forward, Dag, pattern, 1, os, vars);
         os << ", arg_" << ldName << ", arg_" << dim1Name << ", arg_" << dim2Name
-           << ", cache_" << matName << ", byRef, cublas)}";
+           << ", cache_" << matName << ", byRef, cublas";
+        if (hasLayout && !isSideSquare)
+          os << ", cblas ? arg_layout : nullptr";
+        os << ")}";
         return;
       }
       if (Def->getName() == "MatLD") {
@@ -1003,7 +1042,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         const auto mName = Dag->getArgNameStr(1);
         const auto nName = Dag->getArgNameStr(2);
         os << "({ Value *res = arg_" << mName << ";\n"
-           << "if (cblas) {\n"
+           << "if (cblas && arg_" << mName << " != arg_" << nName
+           << " && !isa<UndefValue>(arg_" << layoutName << ")) {\n"
            << "  Value *isRM = Builder2.CreateICmpEQ(arg_" << layoutName
            << ", ConstantInt::get(type_" << layoutName << ", 101));\n"
            << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
@@ -2055,6 +2095,35 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "        }\n";
     if (forward)
       os << "        }\n";
+    return;
+  }
+
+  if (Def->getName() == "IfComplex") {
+    assert(ruleDag->getNumArgs() == 2 &&
+           "IfComplex expects (complexDag, realDag)");
+    os << "        {\n"
+       << "      // IfComplex\n"
+       << "      if (blas.isComplex()) {\n";
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_c", os, argName,
+             actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      } else {\n";
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(1)), argPrefix + "_r", os, argName,
+             actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      }\n"
+       << "        }\n";
+    return;
+  }
+
+  if (Def->getName() == "BlasConj") {
+    assert(ruleDag->getNumArgs() == 1 && "BlasConj expects 1 argument");
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_conj", os,
+             argName, actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      if (" << resultVarName << " && blas.isComplex())\n"
+       << "        " << resultVarName << " = emitBlasConj(Builder2, "
+       << resultVarName << ");\n";
     return;
   }
 
