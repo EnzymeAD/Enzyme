@@ -9143,48 +9143,41 @@ nofast:;
   SmallVector<BasicBlock *, 4> targets;
   {
     size_t idx = 0;
-    // Preserve insertion order so cache stores are emitted deterministically.
-    MapVector<BasicBlock * /*storingblock*/,
-              std::map<ConstantInt * /*target*/,
-                       std::vector<BasicBlock *> /*predecessors*/>>
-        storing;
+    DenseMap<BasicBlock *, ConstantInt *> predToTarget;
     for (const auto &pair : targetToPreds) {
+      ConstantInt *val = ConstantInt::get(T, idx);
       for (auto pred : pair.second) {
-        storing[pred.first][ConstantInt::get(T, idx)].push_back(pred.second);
+        assert(pred.second == ctx && "expected edge into context block");
+        auto res = predToTarget.try_emplace(pred.first, val);
+        if (!res.second && res.first->second != val)
+          llvm_unreachable("multi exit edges not supported");
       }
       targets.push_back(pair.first);
       ++idx;
     }
     assert(targets.size() > 0);
 
-    for (const auto &pair : storing) {
-      IRBuilder<> pbuilder(pair.first);
-
-      if (hasTerminator(pair.first))
-        pbuilder.SetInsertPoint(pair.first->getTerminator());
-
-      pbuilder.setFastMathFlags(getFast());
-
-      Value *tostore = ConstantInt::get(T, 0);
-
-      if (pair.second.size() == 1) {
-        tostore = pair.second.begin()->first;
-      } else {
-        assert(0 && "multi exit edges not supported");
-        exit(1);
-        // for(auto targpair : pair.second) {
-        //     tostore = pbuilder.CreateOr(tostore, pred);
-        //}
-      }
-      storeInstructionInCache(lctx, pbuilder, tostore, cache);
+    // Merge the predecessor index via a PHI in ctx and store it once there.
+    // Storing in each predecessor block writes conflicting values to the same
+    // cache slot under the same !invariant.group when one predecessor can
+    // reach another before entering ctx (e.g. a multi-branch if/elseif chain),
+    // which is UB and allows GVN to fold the reverse load to an earlier store.
+    IRBuilder<> ctxbuilder(ctx, ctx->begin());
+    PHINode *phi = ctxbuilder.CreatePHI(T, pred_size(ctx));
+    for (BasicBlock *pred : predecessors(ctx)) {
+      auto found = predToTarget.find(pred);
+      assert(found != predToTarget.end() &&
+             "predecessor missing from targetToPreds");
+      phi->addIncoming(found->second, pred);
     }
+    storeInstructionInCache(lctx, phi, cache);
   }
 
   bool isi1 = T->isIntegerTy() && cast<IntegerType>(T)->getBitWidth() == 1;
   Value *which = lookupValueFromCache(
       T,
       /*forwardPass*/ isOriginalBlock(*BuilderM.GetInsertBlock()), BuilderM,
-      LimitContext(/*reversePass*/ reverseBlocks.size() > 0, ctx), cache, isi1,
+      lctx, cache, isi1,
       /*available*/ ValueToValueMapTy());
   assert(which);
   assert(which->getType() == T);
