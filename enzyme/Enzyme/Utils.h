@@ -3011,6 +3011,38 @@ void callGemmRevImpl(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                      bool isArgA, llvm::Value *cond = nullptr);
 
+/// Reverse-mode complex `trmv` (!isSolve) or `trsv` (isSolve) adjoint w.r.t.
+/// `x`: dx := op(A)^H * dx or op(A)^{-H} * dx (handling trans in
+/// {'N','T','C'}). \p args are [layout/handle,] uplo, trans, diag, n, A, lda,
+/// dx, incdx.
+void callTriVecRevXImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        bool isSolve, llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `trmm` (!isSolve) or `trsm` (isSolve, A inactive)
+/// adjoint w.r.t. `B`: dB := conj(alpha) * op(A)^{H or -H} * dB (or from
+/// right). \p args are [layout/handle,] side, uplo, transa, diag, m, n, alpha,
+/// A, lda, dB, lddb.
+void callTriMatOpRevBImpl(llvm::IRBuilder<> &B, BlasInfo blas,
+                          llvm::StringRef calledName, llvm::Type *blasFPType,
+                          llvm::Type *blasIntType, llvm::Type *vecType,
+                          llvm::ArrayRef<llvm::Value *> args,
+                          llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                          bool isSolve, llvm::Value *cond = nullptr);
+
+/// Reverse-mode complex `trtrs` adjoint w.r.t. `B`:
+/// dB := op(A)^{-H} * dB (handling trans in {'N', 'T', 'C'}).
+/// \p args are [layout/handle,] uplo, trans, diag, n, nrhs, A, lda, dB, lddb.
+void callTriSolveRevB(llvm::IRBuilder<> &B, BlasInfo blas,
+                      llvm::StringRef calledName, llvm::Type *blasFPType,
+                      llvm::Type *blasIntType, llvm::Type *vecType,
+                      llvm::ArrayRef<llvm::Value *> args,
+                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                      llvm::Value *cond = nullptr);
+
 static inline bool isKnownFalse(llvm::Value *V) {
   auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
   return CI && CI->isZero();
