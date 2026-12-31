@@ -2830,8 +2830,8 @@ void callTriSolve(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
-/// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
-/// (potrs): F F^T X = B (F = L or U^T), using post-primal X. Uses a 5 n^2 r
+/// Combined reverse-mode adjoint w.r.t. A and B for the Cholesky solve
+/// (potrs): F F^H X = B (F = L or U^H), using post-primal X. Uses a 5 n^2 r
 /// path with TriRankKUpdate (and trsv/trmv when nrhs == 1) when nrhs <= n, and
 /// a 4 n^2 r + n^3 syr2k + trmm path when nrhs > n.
 /// \p args are [layout or handle,] uplo, n, nrhs, A, lda, X, ldx, dB, lddb,
@@ -2866,8 +2866,8 @@ void callPotrfFwd(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
-/// Reverse-mode adjoint for real Cholesky factorization (potrf): A = L L^T or
-/// U^T U. Updates the uplo triangle of dA in place using a blocked Murray
+/// Reverse-mode adjoint for the Cholesky factorization (potrf): A = L L^H or
+/// U^H U. Updates the uplo triangle of dA in place using a blocked Murray
 /// (2016) algorithm (triangle-only storage convention, zero heap allocation).
 /// \p args are [layout or handle,] uplo, n, A, lda, dA, ldda.
 void callPotrfRev(llvm::IRBuilder<> &B, BlasInfo blas,

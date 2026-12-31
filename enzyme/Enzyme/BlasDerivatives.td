@@ -497,8 +497,8 @@ class TriSolve<string _tmp> : BlasHelper<"callTriSolve"> {
 }
 
 // (PotrsRev $layout, $uplo, $n, $nrhs, $A, lda, $B, ldb, dB, dA):
-// Combined reverse-mode adjoint w.r.t. A and B for real Cholesky solve
-// F F^T X = B (F = L or U^T), using post-primal X stored in B.
+// Combined reverse-mode adjoint w.r.t. A and B for the Cholesky solve
+// F F^H X = B (F = L or U^H), using post-primal X stored in B.
 class PotrsRev<string _tmp> : BlasHelper<"callPotrsRev", ["B"]> {
   string unused = _tmp;
 }
@@ -520,7 +520,7 @@ class PotrfFwd<string _tmp> : BlasHelper<"callPotrfFwd"> {
 }
 
 // (PotrfRev $layout, $uplo, $n, $A, lda, (Shadow $A)):
-// Reverse-mode adjoint for real Cholesky factorization A = L L^T or U^T U,
+// Reverse-mode adjoint for the Cholesky factorization A = L L^H or U^H U,
 // updating the uplo triangle of dA in place using a blocked Murray (2016)
 // algorithm (triangle-only storage convention matching spotrf_rmd).
 class PotrfRev<string _tmp> : BlasHelper<"callPotrfRev"> {
@@ -1421,7 +1421,7 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   )
                   >;
 
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, supportsComplexReverse = 1 in
 def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   ["A"],
                   [cblas_layout, uplo, len, mld<["uplo", "n", "n"]>, info],
@@ -1434,7 +1434,7 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                   >;
 
 
-let cacheAfterPrimal = 1 in
+let cacheAfterPrimal = 1, supportsComplexReverse = 1 in
 def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $info),
                   ["B"],
                   [cblas_layout, uplo, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],

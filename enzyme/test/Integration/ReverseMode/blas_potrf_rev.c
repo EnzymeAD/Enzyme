@@ -147,6 +147,21 @@ static void ref_potrf(int colMajor, int lo, int n, double *A, int lda,
   }
 }
 
+__attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
+                                      const int *ix) {
+  for (int i = 0; i < *n; i++)
+    x[i * (*ix)] *= *a;
+}
+__attribute__((noinline)) void cblas_dscal(int n, double a, double *x, int ix) {
+  for (int i = 0; i < n; i++)
+    x[i * ix] *= a;
+}
+__attribute__((noinline)) void sscal_(const int *n, const float *a, float *x,
+                                      const int *ix) {
+  for (int i = 0; i < *n; i++)
+    x[i * (*ix)] *= *a;
+}
+
 __attribute__((noinline)) void
 dsymm_(const char *s, const char *u, const int *m, const int *n,
        const double *a, const double *A, const int *lda, const double *B,
