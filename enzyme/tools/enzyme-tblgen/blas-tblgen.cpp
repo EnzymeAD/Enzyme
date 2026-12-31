@@ -1062,16 +1062,33 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         return;
       }
       if (Def->getName() == "BlasConj") {
-        if (Dag->getNumArgs() != 1)
-          PrintFatalError(pattern.getLoc(), "only 1-arg BlasConj supported");
+        // (BlasConj $alpha), (BlasConj $alpha, $trans), which leaves alpha as
+        // it is if trans is 'T', or (BlasConj $alpha, $trans, $ifN), which
+        // also leaves it if ifN is not 'N'.
+        if (Dag->getNumArgs() < 1 || Dag->getNumArgs() > 3)
+          PrintFatalError(pattern.getLoc(),
+                          "BlasConj takes a scalar and up to two trans flags");
         os << "({ SmallVector<Value *, 1> carg;\n"
            << "for (auto tmp : ";
         rev_call_arg(forward, Dag, pattern, 0, os, vars);
         os << ") carg.push_back(tmp);\n"
            << "assert(carg.size() == 1);\n"
-           << "SmallVector<Value *, 1> res = {blas.isComplex() ? "
+           << "Value *unless = nullptr;\n";
+        // Each test of a flag is bound to a local: as sibling arguments of one
+        // call, the compiler would choose the order they are emitted in.
+        if (Dag->getNumArgs() >= 2) {
+          os << "if (blas.isComplex()) {\n"
+             << "  unless = is_plain_trans(Builder2, arg_"
+             << Dag->getArgNameStr(1) << ", byRef, cublas);\n";
+          if (Dag->getNumArgs() == 3)
+            os << "  Value *notN = Builder2.CreateNot(is_normal(Builder2, arg_"
+               << Dag->getArgNameStr(2) << ", byRef, cublas));\n"
+               << "  unless = Builder2.CreateOr(unless, notN);\n";
+          os << "}\n";
+        }
+        os << "SmallVector<Value *, 1> res = {blas.isComplex() ? "
               "emitBlasConjArg(Builder2, fpType, carg[0], allocationBuilder, "
-              "\"conj\") : carg[0]};\n"
+              "\"conj\", unless) : carg[0]};\n"
            << "res; })";
         return;
       }
@@ -1088,6 +1105,44 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "byRefFloat, blasFPType, allocationBuilder, \"to.complex\") : "
               "rarg[0]};\n"
            << "res; })";
+        return;
+      }
+      if (Def->getName() == "HermTrans") {
+        if (Dag->getNumArgs() != 1)
+          PrintFatalError(pattern.getLoc(), "HermTrans takes a trans argument");
+        const auto transName = Dag->getArgNameStr(0);
+        os << "{blas.isComplex() ? conj_trans_like(Builder2, arg_" << transName
+           << ", byRef, cublas, charType, allocationBuilder, \"" << transName
+           << "\") : arg_" << transName << '}';
+        return;
+      }
+      if (Def->getName() == "trans_to_side") {
+        if (Dag->getNumArgs() != 1)
+          PrintFatalError(pattern.getLoc(),
+                          "only 1-arg trans_to_side operands supported");
+        const auto transName = Dag->getArgNameStr(0);
+        os << "({ Value *normal = is_normal(Builder2, arg_" << transName
+           << ", byRef, cublas); Value *res;\n"
+           << "if (cublas && !byRef) {\n"
+           << "  res = CreateSelect(Builder2, normal, "
+              "ConstantInt::get(type_"
+           << transName << ", 0), ConstantInt::get(type_" << transName
+           << ", 1));\n"
+           << "} else if (!byRef && type_" << transName
+           << "->isIntegerTy(32)) {\n"
+           << "  res = CreateSelect(Builder2, normal, "
+              "ConstantInt::get(type_"
+           << transName << ", 141), ConstantInt::get(type_" << transName
+           << ", 142));\n"
+           << "} else {\n"
+           << "  res = CreateSelect(Builder2, normal, "
+              "ConstantInt::get(charType, 'L'), "
+              "ConstantInt::get(charType, 'R'));\n"
+           << "}\n"
+           << "SmallVector<Value *, 1> vs = {to_blas_callconv(Builder2, res, "
+              "byRef, cublas, julia_decl_type, allocationBuilder, "
+              "\"trans_to_side."
+           << transName << "\")}; vs; })";
         return;
       }
       if (Def->getName() == "side_to_trans") {
@@ -2174,6 +2229,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     const bool returnsScalar = Def->getValueAsBit("returnsScalar");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
+    if (Def->getValueAsBit("complexOnly"))
+      os << "        if (blas.isComplex())\n";
     os << "        {\n";
     os << "      // " << helper << "\n";
     if (forward)

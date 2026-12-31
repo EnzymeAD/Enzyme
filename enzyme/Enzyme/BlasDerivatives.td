@@ -83,6 +83,9 @@ def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
 def BRealFDivOrZero : Binop<"FDivOrZero", ["realFpType", "realFpType"]>;
 def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
 
+// (BlasConj $alpha): conj(alpha) on complex types, alpha on real ones.
+// (BlasConj $alpha, $trans): as above, but alpha itself if trans is 'T'.
+// (BlasConj $alpha, $trans, $ifN): as above, and alpha itself if ifN is not 'N'.
 def BlasConj : MagicInst;
 def ToComplex : MagicInst;
 def IfComplex;
@@ -99,6 +102,13 @@ class DotU<string _tmp=""> : BlasDot<0, 0> { string unused = _tmp; }
 class RealDotC<string _tmp=""> : BlasDot<1, 1> { string unused = _tmp; }
 
 def side_to_trans : MagicInst;
+// (trans_to_side $trans): 'L' if trans is 'N', and 'R' otherwise.
+def trans_to_side : MagicInst;
+
+// (HermTrans $trans): the flag of a shadow that a reverse rule applies
+// conjugate transposed: 'C' on complex types, and $trans itself on real ones,
+// where it is the transpose the rule already passes.
+def HermTrans : MagicInst;
 
 def is_left : MagicInst;
 
@@ -196,6 +206,8 @@ class BlasHelper<string _fn, list<string> _alsoUpdates = [],
   list<string> alsoUpdates = _alsoUpdates;
   list<string> consts = _consts;
   bit returnsScalar = _returnsScalar;
+  // Emit nothing at all on real types.
+  bit complexOnly = 0;
 }
 
 // (MatAxpby $layout, $m, $n, alpha, X, ldx, beta, Y):
@@ -216,6 +228,29 @@ class MatAxpby<string _tmp> : BlasHelper<"callMatAxpby"> {
 class VecScal<string _tmp> : BlasHelper<"callVecScal"> {
   string unused = _tmp;
 }
+
+// A reverse rule applies the adjoint of the operator it differentiates. For
+// op(A) that is A^H for 'N' and A for 'C', which transpose<"trans"> selects,
+// but conj(A) for 'T' (and for a complex symmetric A), which BLAS cannot
+// apply. Conjugating the whole update supplies it,
+//   y += s * conj(A) * x   <=>   conj(y) += conj(s) * A * conj(x),
+// so such a rule conjugates the shadows it reads and writes in place around
+// the call, and passes the scalar unconjugated. These emit nothing on real
+// types, where a rule that uses them is the real rule.
+//
+// (VecConj $n, x): x = conj(x) for the n elements of x.
+// (MatConj $layout, $m, $n, A): A = conj(A) for the m x n matrix A.
+// The IfTrans forms take a transpose flag first and act only if it is 'T'.
+class ConjInPlace<bit _isMat, bit _ifTrans>
+    : BlasHelper<"callConjInPlace", [],
+                 [!if(_isMat, "/*isMat=*/true", "/*isMat=*/false"),
+                  !if(_ifTrans, "/*ifTrans=*/true", "/*ifTrans=*/false")]> {
+  let complexOnly = 1;
+}
+class VecConj<string _tmp> : ConjInPlace<0, 0> { string unused = _tmp; }
+class MatConj<string _tmp> : ConjInPlace<1, 0> { string unused = _tmp; }
+class VecConjIfTrans<string _tmp> : ConjInPlace<0, 1> { string unused = _tmp; }
+class MatConjIfTrans<string _tmp> : ConjInPlace<1, 1> { string unused = _tmp; }
 
 // (ConjAxpy $n, alpha, x, y):
 // y += alpha * conj(x) for complex vectors.
@@ -249,26 +284,6 @@ class ConjGemv<string _tmp> : BlasHelper<"callConjGemv"> {
 // (GemvRevA $layout, $transa, $m, $n, alpha, x, dy, dA):
 // Complex reverse-mode gemv adjoint w.r.t. A across transa in {N, T, C}.
 class GemvRevA<string _tmp> : BlasHelper<"callGemvRevA"> {
-  string unused = _tmp;
-}
-
-// (GemvRevX $layout, $transa, $m, $n, alpha, A, lda, dy, dx):
-// Complex reverse-mode gemv adjoint w.r.t. x across transa in {N, T, C}.
-class GemvRevX<string _tmp> : BlasHelper<"callGemvRevX"> {
-  string unused = _tmp;
-}
-
-// (GemmRevA $layout, $transa, $transb, $m, $n, $k, alpha, B, ldb, dC, dA):
-// Complex reverse-mode gemm adjoint w.r.t. A across all 9 (transa, transb).
-class GemmRevA<string _tmp>
-    : BlasHelper<"callGemmRevImpl", [], ["/*isArgA=*/true"]> {
-  string unused = _tmp;
-}
-
-// (GemmRevB $layout, $transa, $transb, $m, $n, $k, alpha, A, lda, dC, dB):
-// Complex reverse-mode gemm adjoint w.r.t. B across all 9 (transa, transb).
-class GemmRevB<string _tmp>
-    : BlasHelper<"callGemmRevImpl", [], ["/*isArgA=*/false"]> {
   string unused = _tmp;
 }
 
@@ -316,41 +331,6 @@ class TriRank1Update<string _tmp> : BlasHelper<"callTriRank1Update"> {
   string unused = _tmp;
 }
 
-// (TriVecMulRevX $layout, $uplo, $trans, $diag, $n, A, lda, dx):
-// Complex reverse-mode trmv adjoint w.r.t. x across trans in {N, T, C}.
-class TriVecMulRevX<string _tmp>
-    : BlasHelper<"callTriVecRevXImpl", [], ["/*isSolve=*/false"]> {
-  string unused = _tmp;
-}
-
-// (TriVecSolveRevX $layout, $uplo, $trans, $diag, $n, A, lda, dx):
-// Complex reverse-mode trsv adjoint w.r.t. x across trans in {N, T, C}.
-class TriVecSolveRevX<string _tmp>
-    : BlasHelper<"callTriVecRevXImpl", [], ["/*isSolve=*/true"]> {
-  string unused = _tmp;
-}
-
-// (TriMatMulRevB $layout, $side, $uplo, $transa, $diag, $m, $n, alpha, A, lda, dB):
-// Complex reverse-mode trmm adjoint w.r.t. B across transa in {N, T, C}.
-class TriMatMulRevB<string _tmp>
-    : BlasHelper<"callTriMatOpRevBImpl", [], ["/*isSolve=*/false"]> {
-  string unused = _tmp;
-}
-
-// (TriMatSolveRevB $layout, $side, $uplo, $transa, $diag, $m, $n, alpha, A, lda, dB):
-// Complex reverse-mode trsm adjoint w.r.t. B (when A is inactive) across
-// transa in {N, T, C}.
-class TriMatSolveRevB<string _tmp>
-    : BlasHelper<"callTriMatOpRevBImpl", [], ["/*isSolve=*/true"]> {
-  string unused = _tmp;
-}
-
-// (TriSolveRevB $layout, $uplo, $trans, $diag, $n, $nrhs, A, lda, dB):
-// Complex reverse-mode trtrs adjoint w.r.t. B across trans in {N, T, C}.
-class TriSolveRevB<string _tmp> : BlasHelper<"callTriSolveRevB"> {
-  string unused = _tmp;
-}
-
 // (TriMatAxpby $layout, $uplo, $n, alpha, X, ldx, beta, Y):
 // tri(Y) = beta * tri(Y) + alpha * tri(X) for the triangle selected by uplo
 // of the n x n matrices X and Y.
@@ -380,21 +360,10 @@ class SymvRevA<string _tmp> : BlasHelper<"callSymvRevA"> {
 class SpmvRevA<string _tmp> : BlasHelper<"callSpmvRevA"> {
   string unused = _tmp;
 }
-class SymvRevX<string _tmp>
-    : BlasHelper<"callSymVecRevXImpl", [], ["/*isPacked=*/false"]> {
-  string unused = _tmp;
-}
-class SpmvRevX<string _tmp>
-    : BlasHelper<"callSymVecRevXImpl", [], ["/*isPacked=*/true"]> {
-  string unused = _tmp;
-}
 class HemvRevA<string _tmp> : BlasHelper<"callHemvRevA"> {
   string unused = _tmp;
 }
 class HpmvRevA<string _tmp> : BlasHelper<"callHpmvRevA"> {
-  string unused = _tmp;
-}
-class HerRevX<string _tmp> : BlasHelper<"callHerRevX"> {
   string unused = _tmp;
 }
 class HerRevAlpha<string _tmp>
@@ -409,26 +378,8 @@ class SymmRevA<string _tmp>
     : BlasHelper<"callSymHermMatRevAImpl", [], ["/*isHerm=*/false"]> {
   string unused = _tmp;
 }
-class SymmRevB<string _tmp> : BlasHelper<"callSymmRevB"> {
-  string unused = _tmp;
-}
 class HemmRevA<string _tmp>
     : BlasHelper<"callSymHermMatRevAImpl", [], ["/*isHerm=*/true"]> {
-  string unused = _tmp;
-}
-class HerkRevA<string _tmp>
-    : BlasHelper<"callHermRankKRevImpl", [],
-                 ["\"__enzyme_herk_rev_a\"", "/*alphaConjMode=*/0"]> {
-  string unused = _tmp;
-}
-class Her2kRevA<string _tmp>
-    : BlasHelper<"callHermRankKRevImpl", [],
-                 ["\"__enzyme_her2k_rev_a\"", "/*alphaConjMode=*/1"]> {
-  string unused = _tmp;
-}
-class Her2kRevB<string _tmp>
-    : BlasHelper<"callHermRankKRevImpl", [],
-                 ["\"__enzyme_her2k_rev_b\"", "/*alphaConjMode=*/2"]> {
   string unused = _tmp;
 }
 class TriInnerProd<string _tmp>
@@ -729,9 +680,12 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
                   /* A      */  (IfComplex
                       (GemvRevA<""> $layout, $transa, $m, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
                       (BlasCall<"ger">  $layout, $m, $n, $alpha, (Rows $transa, (Concat (Shadow $y), $x), (Concat $x, (Shadow $y))), (Shadow $A))),
-                  /* x      */  (IfComplex
-                      (GemvRevX<""> $layout, $transa, $m, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $m), (Shadow $y), (Shadow $x)),
-                      (BlasCall<"gemv"> $layout, transpose<"transa">, $m, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $m), (Shadow $y), Constant<"1.0">, (Shadow $x))),
+                  /* x      */  (Seq<[], []>
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $m, $n), (Shadow $y)),
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $n, $m), (Shadow $x)),
+                      (BlasCall<"gemv"> $layout, transpose<"transa">, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, Char<"N">, $lda, $n, $m), (Shadow $y), Constant<"1.0">, (Shadow $x)),
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $n, $m), (Shadow $x)),
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $m, $n), (Shadow $y))),
                   /* beta   */  (IfComplex
                       (DotC<""> (Rows $transa, $m, $n), input<"y">, (Shadow $y)),
                       (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), input<"y">)),
@@ -753,9 +707,10 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   ["x"], [cblas_layout, uplo, trans,  diag, len,  mld<["uplo", "n", "n"]>, vinc<["n"]>],
                   [
                   /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $x), input<"x">, (Shadow $A)),
-                  /* x      */  (IfComplex
-                      (TriVecMulRevX<""> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
-                      (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)))
+                  /* x      */  (Seq<[], []>
+                      (VecConjIfTrans<""> $trans, $n, (Shadow $x)),
+                      (BlasCall<"trmv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
+                      (VecConjIfTrans<""> $trans, $n, (Shadow $x)))
                   ],
                   // FWD: dx = op(A) dx + op(tri(dA)) x
                   (Seq<[], []>
@@ -774,9 +729,10 @@ def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   // (or tri(x * dx^H) / tri(conj(x) * dx^T) when transposed)
                   // using post-primal x.
                   /* A      */  (TriRank1Update<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $x), $x, (Shadow $A)),
-                  /* x      */  (IfComplex
-                      (TriVecSolveRevX<""> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
-                      (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)))
+                  /* x      */  (Seq<[], []>
+                      (VecConjIfTrans<""> $trans, $n, (Shadow $x)),
+                      (BlasCall<"trsv"> $layout, $uplo, transpose<"trans">, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
+                      (VecConjIfTrans<""> $trans, $n, (Shadow $x)))
                   ],
                   // FWD, after the primal: dx = op(A) \ (dx - op(tri(dA)) x)
                   (AfterPrimal
@@ -857,27 +813,39 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   /* alpha */ (Seq<["AB", "product", "m", "n"], []>
                       (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
                       (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
-                  /* A     */ (IfComplex
-                      (GemmRevA<""> $layout, $transa, $transb, $m, $n, $k, $alpha, $B, (ld $B, $transb, $ldb, $n, $k), (Shadow $C), (Shadow $A)),
-                      (BlasCall<"gemm"> $layout, (Rows $transa, 
-                                                    (Concat $transa, transpose<"transb">, $m, $k), 
-                                                    (Concat $transb, $transa, $k, $m)),
-                                                  $n, $alpha, 
-                                                  (Rows $transa, 
-                                                    (Concat (Shadow $C), $B, (ld $B, $transb, $ldb, $n, $k)), 
+                  // With H the conjugate transpose (the transpose on real types):
+                  //   transa N: dA += conj(alpha) dC op(B)^H, which is the adjoint
+                  //             of op(B), conjugated around the call if transb is 'T';
+                  //   transa C: dA += alpha op(B) dC^H;
+                  //   transa T: conj(dA) += alpha op(B) dC^H, the same call on conj(dA).
+                  // dB is symmetric to that, with the operands in the other order.
+                  /* A     */ (Seq<[], []>
+                      (MatConjIfTrans<""> $layout, (Rows $transa, $transb, (HermTrans $transa)), $m, $n, (Shadow $C)),
+                      (MatConjIfTrans<""> $layout, (Rows $transa, $transb, $transa), (Rows $transa, (Concat $m, $k), (Concat $k, $m)), (Shadow $A)),
+                      (BlasCall<"gemm"> $layout, (Rows $transa,
+                                                    (Concat $transa, transpose<"transb">, $m, $k),
+                                                    (Concat $transb, (HermTrans $transa), $k, $m)),
+                                                  $n, (BlasConj $alpha, $transb, $transa),
+                                                  (Rows $transa,
+                                                    (Concat (Shadow $C), $B, (ld $B, $transb, $ldb, $n, $k)),
                                                     (Concat $B, (ld $B, $transb, $ldb, $n, $k), (Shadow $C))),
-                                                  Constant<"1.0">, (Shadow $A))),
+                                                  Constant<"1.0">, (Shadow $A)),
+                      (MatConjIfTrans<""> $layout, (Rows $transa, $transb, $transa), (Rows $transa, (Concat $m, $k), (Concat $k, $m)), (Shadow $A)),
+                      (MatConjIfTrans<""> $layout, (Rows $transa, $transb, (HermTrans $transa)), $m, $n, (Shadow $C))),
 
-                  /* B     */ (IfComplex
-                      (GemmRevB<""> $layout, $transa, $transb, $m, $n, $k, $alpha, $A, (ld $A, $transa, $lda, $k, $m), (Shadow $C), (Shadow $B)),
-                      (BlasCall<"gemm"> $layout, (Rows $transb, 
+                  /* B     */ (Seq<[], []>
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, (HermTrans $transb)), $m, $n, (Shadow $C)),
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, $transb), (Rows $transb, (Concat $k, $n), (Concat $n, $k)), (Shadow $B)),
+                      (BlasCall<"gemm"> $layout, (Rows $transb,
                                                     (Concat transpose<"transa">, $transb, $k, $n),
-                                                    (Concat $transb, $transa, $n, $k)),
-                                                  $m, $alpha, 
-                                                  (Rows $transb, 
+                                                    (Concat (HermTrans $transb), $transa, $n, $k)),
+                                                  $m, (BlasConj $alpha, $transa, $transb),
+                                                  (Rows $transb,
                                                     (Concat $A, (ld $A, $transa, $lda, $k, $m), (Shadow $C)),
                                                     (Concat (Shadow $C), $A, (ld $A, $transa, $lda, $k, $m))),
-                                                  Constant<"1.0">, (Shadow $B))),
+                                                  Constant<"1.0">, (Shadow $B)),
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, $transb), (Rows $transb, (Concat $k, $n), (Concat $n, $k)), (Shadow $B)),
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, (HermTrans $transb)), $m, $n, (Shadow $C))),
                   /* beta  */ (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), input<"C">),
                   /* C     */ (MatAxpby<""> $layout, $m, $n, (BlasConj $beta), (Shadow $C))
                   ],
@@ -902,9 +870,10 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   [
                     /*alpha*/ (AssertingInactiveArg),
                     /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, (MatLD $layout, $m, $n), (Shadow $A)),
-                    /* B   */ (IfComplex
-                        (TriMatMulRevB<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
-                        (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)))
+                    /* B   */ (Seq<[], []>
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)))
                   ],
                   // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
                   // (and multiplied from the right for side 'R').
@@ -997,9 +966,12 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                                   (Add $lda, ConstantInt<1>)
                                 )
                             )),
-                        /*B*/ (IfComplex
-                            (SymmRevB<""> $layout, $side, $uplo, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), (Shadow $B)),
-                            (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"1">, (Shadow $B))),
+                        /*B*/ (Seq<[], []>
+                            (MatConj<""> $layout, $m, $n, (Shadow $C)),
+                            (MatConj<""> $layout, $m, $n, (Shadow $B)),
+                            (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"1">, (Shadow $B)),
+                            (MatConj<""> $layout, $m, $n, (Shadow $B)),
+                            (MatConj<""> $layout, $m, $n, (Shadow $C))),
                         /*beta*/ (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), input<"C">),
                         /*C*/ (MatAxpby<""> $layout, $m, $n, (BlasConj $beta), (Shadow $C))
                    ],
@@ -1086,9 +1058,12 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                             (BlasCall<"axpy"> $n, Constant<"-1">, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
                             (BlasCall<"axpy"> $n, Constant<"0.5">, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>))
                           )),
-                        /*x*/ (IfComplex
-                          (SymvRevX<""> $layout, $uplo, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), (Shadow $x)),
-                          (BlasCall<"symv"> $layout, $uplo, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"1.0">, (Shadow $x))),
+                        /*x*/ (Seq<[], []>
+                          (VecConj<""> $n, (Shadow $y)),
+                          (VecConj<""> $n, (Shadow $x)),
+                          (BlasCall<"symv"> $layout, $uplo, $n, $alpha, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"1.0">, (Shadow $x)),
+                          (VecConj<""> $n, (Shadow $x)),
+                          (VecConj<""> $n, (Shadow $y))),
                         /*beta*/ (IfComplex
                           (DotC<""> $n, input<"y">, (Shadow $y)),
                           (BlasCall<"dot"> $n, (Shadow $y), input<"y">)),
@@ -1142,8 +1117,15 @@ def her : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
                   ["A"],
                   [cblas_layout, uplo, len, real_fp, vinc<["n"]>, mld<["uplo", "n", "n"]>],
                   [
+                    // With H = dA + dA^H, the stored triangle of dA with its
+                    // diagonal doubled: dalpha = Re(x^H H x) / 2, which needs
+                    // a temporary and so is left to a helper, and
+                    // dx += alpha H x.
                     /* alpha */ (HerRevAlpha<""> $layout, $uplo, $n, (Shadow $A), $x),
-                    /* x     */ (HerRevX<""> $layout, $uplo, $n, (ToComplex $alpha), (Shadow $A), $x, (Shadow $x)),
+                    /* x     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, (ToComplex $alpha), (Shadow $A), $x, Constant<"1.0">, (Shadow $x)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
                     /* A     */ (HermZeroDiagImag<""> $layout, $n, (Shadow $A))
                   ],
                   (Seq<[], []>
@@ -1158,9 +1140,17 @@ def her2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
                   ["A"],
                   [cblas_layout, uplo, len, fp, vinc<["n"]>, vinc<["n"]>, mld<["uplo", "n", "n"]>],
                   [
+                    // With H as for her: dalpha = (H x)^H y (in a helper),
+                    // dx += conj(alpha) H y and dy += alpha H x.
                     /* alpha */ (Her2RevAlpha<""> $layout, $uplo, $n, (Shadow $A), $x, $y),
-                    /* x     */ (HerRevX<""> $layout, $uplo, $n, (BlasConj $alpha), (Shadow $A), $y, (Shadow $x)),
-                    /* y     */ (HerRevX<""> $layout, $uplo, $n, $alpha, (Shadow $A), $x, (Shadow $y)),
+                    /* x     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, (BlasConj $alpha), (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
+                    /* y     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
                     /* A     */ (HermZeroDiagImag<""> $layout, $n, (Shadow $A))
                   ],
                   (Seq<[], []>
@@ -1222,7 +1212,12 @@ def herk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   [cblas_layout, uplo, trans, len, len, real_fp, mld<["trans", "n", "k"]>, real_fp, mld<["uplo", "n", "n"]>],
                   [
                     /* alpha */ (HerkRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C)),
-                    /* A     */ (HerkRevA<""> $layout, $uplo, $trans, $n, $k, (ToComplex $alpha), $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C), (Shadow $A)),
+                    // With H = dC + dC^H, the stored triangle of dC with its
+                    // diagonal doubled: dA += alpha H A, or alpha A H for 'C'.
+                    /* A     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (ToComplex $alpha), (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"1.0">, (Shadow $A)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>))),
                     /* beta  */ (HermTriInnerProd<""> $layout, $uplo, $n, (Shadow $C), input<"C">),
                     /* C     */ (Seq<[], []>
                       (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex $beta), (Shadow $C)),
@@ -1246,8 +1241,16 @@ def her2k : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda
                   [cblas_layout, uplo, trans, len, len, fp, mld<["trans", "n", "k"]>, mld<["trans", "n", "k"]>, real_fp, mld<["uplo", "n", "n"]>],
                   [
                     /* alpha */ (Her2kRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), (Shadow $C)),
-                    /* A     */ (Her2kRevA<""> $layout, $uplo, $trans, $n, $k, $alpha, $B, (ld $B, $trans, $ldb, $k, $n), (Shadow $C), (Shadow $A)),
-                    /* B     */ (Her2kRevB<""> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C), (Shadow $B)),
+                    // With H as for herk: dA += conj(alpha) H B and
+                    // dB += alpha H A, or alpha B H and conj(alpha) A H for 'C'.
+                    /* A     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (Rows $trans, (BlasConj $alpha), $alpha), (Shadow $C), $B, (ld $B, $trans, $ldb, $k, $n), Constant<"1.0">, (Shadow $A)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>))),
+                    /* B     */ (Seq<[], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (Rows $trans, $alpha, (BlasConj $alpha)), (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"1.0">, (Shadow $B)),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>))),
                     /* beta  */ (HermTriInnerProd<""> $layout, $uplo, $n, (Shadow $C), input<"C">),
                     /* C     */ (Seq<[], []>
                       (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex $beta), (Shadow $C)),
@@ -1281,9 +1284,12 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                     (Seq<[], []>
                       (BlasCall<"spr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)),
                       (SpmvDiagUpdate<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)))),
-                  /* x     */ (IfComplex
-                    (SpmvRevX<""> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), (Shadow $x)),
-                    (BlasCall<"spmv"> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), Constant<"1.0">, (Shadow $x))),
+                  /* x     */ (Seq<[], []>
+                    (VecConj<""> $n, (Shadow $y)),
+                    (VecConj<""> $n, (Shadow $x)),
+                    (BlasCall<"spmv"> $layout, $uplo, $n, $alpha, $ap, (Shadow $y), Constant<"1.0">, (Shadow $x)),
+                    (VecConj<""> $n, (Shadow $x)),
+                    (VecConj<""> $n, (Shadow $y))),
                   /* beta  */ (IfComplex
                     (DotC<""> $n, input<"y">, (Shadow $y)),
                     (BlasCall<"dot"> $n, (Shadow $y), input<"y">)),
@@ -1340,9 +1346,10 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   [cblas_layout, uplo, trans, diag, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
                   /* a     */ (TriRankKUpdate<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (Shadow $A)),
-                  /* b     */ (IfComplex
-                      (TriSolveRevB<""> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
-                      (TriSolve<""> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B))),
+                  /* b     */ (Seq<[], []>
+                      (MatConjIfTrans<""> $layout, $trans, $n, $nrhs, (Shadow $B)),
+                      (TriSolve<""> $layout, $uplo, transpose<"trans">, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B)),
+                      (MatConjIfTrans<""> $layout, $trans, $n, $nrhs, (Shadow $B))),
                   ],
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal
@@ -1399,9 +1406,10 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   [
                     /* alpha */ (AssertingInactiveArg),
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
-                    /* B     */ (IfComplex
-                        (TriMatSolveRevB<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
-                        (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))),
+                    /* B     */ (Seq<[], []>
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B))),
                   ],
                   // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
                   // (and divided from the right for side 'R'). B is scaled

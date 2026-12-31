@@ -449,6 +449,11 @@ static double real_inner_c(const c32 *a, const c32 *b, int n) {
   return s;
 }
 
+// Rows of padding in the leading dimensions of the gemm matrices. With none,
+// the matrices are contiguous, which conjugating a shadow in place treats
+// separately.
+static int gemm_ld_pad = 1;
+
 static void test_gemm_case(int is_fortran, int layout, int ta, int tb,
                            int beta_zero, int clobber) {
   const int m = 3, n = 4, k = 2;
@@ -456,9 +461,9 @@ static void test_gemm_case(int is_fortran, int layout, int ta, int tb,
   const int a_cols = (ta == 111) ? k : m;
   const int b_rows = (tb == 111) ? k : n;
   const int b_cols = (tb == 111) ? n : k;
-  const int lda = (layout == 101 ? a_cols : a_rows) + 2;
-  const int ldb = (layout == 101 ? b_cols : b_rows) + 1;
-  const int ldc = (layout == 101 ? n : m) + 2;
+  const int lda = (layout == 101 ? a_cols : a_rows) + 2 * gemm_ld_pad;
+  const int ldb = (layout == 101 ? b_cols : b_rows) + 1 * gemm_ld_pad;
+  const int ldc = (layout == 101 ? n : m) + 2 * gemm_ld_pad;
   const int a_sz = lda * (layout == 101 ? a_rows : a_cols);
   const int b_sz = ldb * (layout == 101 ? b_rows : b_cols);
   const int c_sz = ldc * (layout == 101 ? m : n);
@@ -1167,6 +1172,15 @@ int main() {
       test_gemm_case(/*is_fortran=*/0, 101, trans_vals[i], trans_vals[j], 0, 0);
     }
   }
+  // The same with contiguous matrices.
+  gemm_ld_pad = 0;
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      test_gemm_case(/*is_fortran=*/1, 102, trans_vals[i], trans_vals[j], 0, 0);
+      test_gemm_case(/*is_fortran=*/0, 101, trans_vals[i], trans_vals[j], 0, 0);
+    }
+  }
+  gemm_ld_pad = 1;
   test_gemm_case(1, 102, 111, 112, 0, 1);
   test_gemm_case(1, 102, 112, 111, 0, 1);
   test_gemm_case(0, 101, 111, 112, 0, 1);
