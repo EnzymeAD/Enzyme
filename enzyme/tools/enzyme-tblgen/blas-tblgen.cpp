@@ -1715,15 +1715,8 @@ void emit_tmp_free(const Record *Def, raw_ostream &os, StringRef builder) {
     return;
   const auto matName = args[0];
   const std::string allocName = ("mat_" + matName).str();
-  os << "    {\n"
-     << "      CallInst *freecall = CreateDealloc(" << builder << ", true_"
-     << allocName << ");\n"
-     << "      if (freecall && ident_" << allocName << ") {\n"
-     << "        freecall->setMetadata(\"enzyme_cache_free\", "
-        "MDNode::get(freecall->getContext(), {ident_"
-     << allocName << "}));\n"
-     << "      }\n"
-     << "    }\n";
+  os << "    FreeBlasTmp(" << builder << ", cublas, true_" << allocName
+     << ", ident_" << allocName << ");\n";
 }
 
 void emit_tmp_creation(const Record *Def, raw_ostream &os, StringRef builder) {
@@ -1793,21 +1786,11 @@ void emit_tmp_creation(const Record *Def, raw_ostream &os, StringRef builder) {
   }
   const auto matName = args[0];
   const std::string allocName = ("mat_" + matName).str();
-  os << "    CallInst * malloccall_" << allocName << " = nullptr;\n";
-  os << "    Value * true_" << allocName << " = CreateAllocation(" << builder
-     << ", fpType, size_" << matName << ", \"" << allocName
-     << "\", &malloccall_" << allocName << ");\n";
+  // cuBLAS takes its vectors and matrices in device memory.
   os << "    MDNode *ident_" << allocName << " = nullptr;\n"
-     << "    if (malloccall_" << allocName << ") {\n"
-     << "      ident_" << allocName << " = MDNode::getDistinct(malloccall_"
-     << allocName
-     << "->getContext(), "
-        "{ConstantAsMetadata::get(ConstantInt::getTrue(malloccall_"
-     << allocName << "->getContext()))});\n"
-     << "      malloccall_" << allocName
-     << "->setMetadata(\"enzyme_cache_alloc\", MDNode::get(malloccall_"
-     << allocName << "->getContext(), {ident_" << allocName << "}));\n"
-     << "    }\n";
+     << "    Value * true_" << allocName << " = CreateBlasTmp(" << builder
+     << ", allocationBuilder, cublas, fpType, size_" << matName << ", \""
+     << allocName << "\", ident_" << allocName << ");\n";
   os << "    Value * " << allocName << " = true_" << allocName << ";\n"
      << "    if (type_vec_like->isIntegerTy()) {\n"
      << "      " << allocName << " = " << builder << ".CreatePtrToInt("
