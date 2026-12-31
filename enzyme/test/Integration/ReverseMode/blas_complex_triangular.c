@@ -1373,6 +1373,66 @@ static void test_trtrs_c(int uplo, int trans, int diag) {
   APPROX_EQ(lhs, rhs, 1e-4);
 }
 
+// Reverse mode of ztrmm with respect to alpha: dalpha += <op(A) B, dB>, with
+// the inner product conjugating its first argument. A is inactive, so the
+// rule for alpha is the only one that needs the B the call was given.
+static void test_trmm_alpha_z(int is_fortran, int layout, int side, int uplo,
+                              int trans, int diag, int m, int n, c64 alpha) {
+  const int k = (side == 141) ? m : n;
+  const int lda = k + 2;
+  const int ldb = (layout == 101 ? n : m) + 2;
+  const int a_sz = lda * k;
+  const int b_sz = ldb * (layout == 101 ? m : n);
+  char sd = to_side_ch(side), ul = to_uplo_ch(uplo), tr = to_trans_ch(trans),
+       dg = to_diag_ch(diag);
+
+  c64 *A = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *B0 = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *B = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *dB = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *dB_seed = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *AB = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+
+  fill_tri_z(layout, ul, dg, A, lda, k, 2 + trans + side, /*poison=*/1, 0);
+  fill_vec_z(B0, b_sz, 3);
+  fill_vec_z(dB_seed, b_sz, 6);
+  memcpy(B, B0, (size_t)b_sz * sizeof(c64));
+  memcpy(dB, dB_seed, (size_t)b_sz * sizeof(c64));
+  memcpy(AB, B0, (size_t)b_sz * sizeof(c64));
+  const c64 dalpha0 = {0.25, -0.5};
+  c64 dalpha = dalpha0;
+
+  if (is_fortran)
+    __enzyme_autodiff((void *)f_ztrmm_f, enzyme_const, (int)sd, enzyme_const,
+                      (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                      enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                      &dalpha, enzyme_const, A, enzyme_const, lda, enzyme_dup,
+                      B, dB, enzyme_const, ldb);
+  else
+    __enzyme_autodiff((void *)f_ztrmm_c, enzyme_const, layout, enzyme_const,
+                      side, enzyme_const, uplo, enzyme_const, trans,
+                      enzyme_const, diag, enzyme_const, m, enzyme_const, n,
+                      enzyme_dup, &alpha, &dalpha, enzyme_const, A,
+                      enzyme_const, lda, enzyme_dup, B, dB, enzyme_const, ldb);
+
+  c64 one = {1.0, 0.0};
+  cblas_ztrmm(layout, side, uplo, trans, diag, m, n, &one, A, lda, AB, ldb);
+  c64 want = dalpha0;
+  for (int i = 0; i < m; ++i)
+    for (int j = 0; j < n; ++j)
+      want = z_add(want, z_mul(z_conj(mat_get_z(layout, AB, ldb, i, j)),
+                               mat_get_z(layout, dB_seed, ldb, i, j)));
+  APPROX_EQ(dalpha.re, want.re, 1e-9);
+  APPROX_EQ(dalpha.im, want.im, 1e-9);
+
+  free(A);
+  free(B0);
+  free(B);
+  free(dB);
+  free(dB_seed);
+  free(AB);
+}
+
 int main() {
   const int sides[2] = {141, 142};      // L, R
   const int uplos[2] = {121, 122};      // U, L
@@ -1434,6 +1494,19 @@ int main() {
       test_trmm_trsm_c(is_solve, layouts[l], 142, 121, 113, 132);
     }
   }
+
+  // 2b. ztrmm with an active alpha, including alpha == 0.
+  for (int s = 0; s < 2; ++s)
+    for (int u = 0; u < 2; ++u)
+      for (int t = 0; t < 3; ++t)
+        for (int d = 0; d < 2; ++d) {
+          test_trmm_alpha_z(1, 102, sides[s], uplos[u], trans[t], diags[d], 3,
+                            4, alpha);
+          test_trmm_alpha_z(0, 101, sides[s], uplos[u], trans[t], diags[d], 3,
+                            4, alpha);
+          test_trmm_alpha_z(0, 102, sides[s], uplos[u], trans[t], diags[d], 4,
+                            3, alpha_zero);
+        }
 
   // 3. ztrtrs + ctrtrs: all {U, L} x {N, T, C} x {N, U} x {nrhs=1, nrhs=3}.
   for (int u = 0; u < 2; ++u)
