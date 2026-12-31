@@ -7,8 +7,9 @@ package(
 
 load("@llvm-project//llvm:lit_test.bzl", "lit_test")
 
+# OpenMP tests. Matching "*omp*" would also drop every "*complex*" test.
 exclude_tests = [
-    "**/*omp*.c",
+    "**/omp*.c",
 ]
 
 stdlib_tests = [
