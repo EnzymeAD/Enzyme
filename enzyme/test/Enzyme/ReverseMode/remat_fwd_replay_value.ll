@@ -151,6 +151,7 @@ declare void @llvm.lifetime.end.p0(i64, ptr)
 ; CHECK:   [[MP0:%.+]] = getelementptr inbounds double, ptr [[MASK]], i64 %i0
 ; CHECK-NEXT:   %v0 = load double, ptr [[MP0]], align 8
 ; CHECK: join0:
+; CHECK-NEXT:   %{{.+}} = phi i1 [ false, %set0 ], [ true, %else0 ]
 ; CHECK-NEXT:   %f0 = phi double [ %v0, %else0 ], [ %fv0, %set0 ]
 ; CHECK-NEXT:   [[C0:%.+]] = getelementptr inbounds double, ptr %{{.+}}, i64 %iv
 ; CHECK-NEXT:   store double %f0, ptr [[C0]], align 8
