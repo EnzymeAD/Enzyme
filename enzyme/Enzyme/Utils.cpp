@@ -2386,30 +2386,9 @@ static void emitBlasZero(IRBuilder<> &B, Type *fpType, Value *ptr,
 /// handling empty ranges and nested control flow inside \p body.
 static void emitBlasFor(IRBuilder<> &B, Value *start, Value *end, int64_t step,
                         const Twine &name, function_ref<void(Value *)> body) {
-  Type *intTy = start->getType();
-  BasicBlock *preheader = B.GetInsertBlock();
-  Function *F = preheader->getParent();
-  LLVMContext &Ctx = B.getContext();
-  BasicBlock *header = BasicBlock::Create(Ctx, name + ".hdr", F);
-  BasicBlock *bodyBB = BasicBlock::Create(Ctx, name + ".body", F);
-  BasicBlock *doneBB = BasicBlock::Create(Ctx, name + ".end", F);
-  B.CreateBr(header);
-
-  B.SetInsertPoint(header);
-  PHINode *iv = B.CreatePHI(intTy, 2, name + ".i");
-  iv->addIncoming(start, preheader);
-  Value *cond = step > 0 ? B.CreateICmpSLT(iv, end) : B.CreateICmpSGE(iv, end);
-  B.CreateCondBr(cond, bodyBB, doneBB);
-
-  B.SetInsertPoint(bodyBB);
-  body(iv);
-  BasicBlock *latch = B.GetInsertBlock();
-  Value *next =
-      B.CreateAdd(iv, ConstantInt::getSigned(intTy, step), name + ".next");
-  iv->addIncoming(next, latch);
-  B.CreateBr(header);
-
-  B.SetInsertPoint(doneBB);
+  BlasForLoop L = beginBlasFor(B, start, end, step, name);
+  body(L.iv);
+  endBlasFor(B, L);
 }
 
 llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
@@ -2425,55 +2404,38 @@ llvm::Value *isBlasFPConst(llvm::IRBuilder<> &B, llvm::Type *fpType,
   return B.CreateFCmpOEQ(val, ConstantFP::get(fpType, c));
 }
 
+/// The type of the real and imaginary parts of \p T, if it holds a complex
+/// number as a vector, array or struct of two reals, and null otherwise.
+static Type *complexPartType(Type *T) {
+  if (auto *VT = dyn_cast<FixedVectorType>(T))
+    return VT->getNumElements() == 2 ? VT->getElementType() : nullptr;
+  if (auto *AT = dyn_cast<ArrayType>(T))
+    return AT->getNumElements() == 2 ? AT->getElementType() : nullptr;
+  if (auto *ST = dyn_cast<StructType>(T))
+    return ST->getNumElements() == 2 &&
+                   ST->getElementType(0) == ST->getElementType(1)
+               ? ST->getElementType(0)
+               : nullptr;
+  return nullptr;
+}
+
 llvm::Value *convertComplexReturn(llvm::IRBuilder<> &B, llvm::Value *val,
                                   llvm::Type *targetTy) {
   if (val->getType() == targetTy)
     return val;
-  if (auto *ST = dyn_cast<StructType>(val->getType())) {
-    if (auto *VT = dyn_cast<FixedVectorType>(targetTy)) {
-      if (ST->getNumElements() == 2 && VT->getNumElements() == 2 &&
-          ST->getElementType(0) == VT->getElementType() &&
-          ST->getElementType(1) == VT->getElementType()) {
-        Value *re = B.CreateExtractValue(val, 0);
-        Value *im = B.CreateExtractValue(val, 1);
-        Value *v0 = B.CreateInsertElement(UndefValue::get(VT), re, uint64_t(0));
-        return B.CreateInsertElement(v0, im, uint64_t(1));
-      }
-    }
-  }
-  if (auto *VT = dyn_cast<FixedVectorType>(val->getType())) {
-    if (auto *ST = dyn_cast<StructType>(targetTy)) {
-      if (ST->getNumElements() == 2 && VT->getNumElements() == 2 &&
-          ST->getElementType(0) == VT->getElementType() &&
-          ST->getElementType(1) == VT->getElementType()) {
-        Value *re = B.CreateExtractElement(val, uint64_t(0));
-        Value *im = B.CreateExtractElement(val, uint64_t(1));
-        Value *s0 = B.CreateInsertValue(UndefValue::get(ST), re, 0);
-        return B.CreateInsertValue(s0, im, 1);
-      }
-    }
-  }
-  if (auto *AT = dyn_cast<ArrayType>(val->getType())) {
-    if (auto *VT = dyn_cast<FixedVectorType>(targetTy)) {
-      if (AT->getNumElements() == 2 && VT->getNumElements() == 2 &&
-          AT->getElementType() == VT->getElementType()) {
-        Value *re = B.CreateExtractValue(val, 0);
-        Value *im = B.CreateExtractValue(val, 1);
-        Value *v0 = B.CreateInsertElement(UndefValue::get(VT), re, uint64_t(0));
-        return B.CreateInsertElement(v0, im, uint64_t(1));
-      }
-    }
-  }
-  if (auto *VT = dyn_cast<FixedVectorType>(val->getType())) {
-    if (auto *AT = dyn_cast<ArrayType>(targetTy)) {
-      if (AT->getNumElements() == 2 && VT->getNumElements() == 2 &&
-          AT->getElementType() == VT->getElementType()) {
-        Value *re = B.CreateExtractElement(val, uint64_t(0));
-        Value *im = B.CreateExtractElement(val, uint64_t(1));
-        Value *a0 = B.CreateInsertValue(UndefValue::get(AT), re, 0);
-        return B.CreateInsertValue(a0, im, 1);
-      }
-    }
+  Type *partTy = complexPartType(val->getType());
+  if (partTy && partTy == complexPartType(targetTy)) {
+    const bool fromVec = val->getType()->isVectorTy();
+    const bool toVec = targetTy->isVectorTy();
+    Value *parts[2];
+    for (unsigned i = 0; i < 2; ++i)
+      parts[i] = fromVec ? B.CreateExtractElement(val, uint64_t(i))
+                         : B.CreateExtractValue(val, i);
+    Value *res = UndefValue::get(targetTy);
+    for (unsigned i = 0; i < 2; ++i)
+      res = toVec ? B.CreateInsertElement(res, parts[i], uint64_t(i))
+                  : B.CreateInsertValue(res, parts[i], i);
+    return res;
   }
   if (CastInst::castIsValid(Instruction::BitCast, val, targetTy))
     return B.CreateBitCast(val, targetTy);
