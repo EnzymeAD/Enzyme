@@ -22,14 +22,13 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
 
   os << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
         "\"cublas_\";\n";
-  os << "const bool byRefFloat = byRef || blas.prefix == \"cublas\";\n";
+  os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
   if (lv23)
     os << "  const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
-  os << "  const bool cublasv2 = blas.prefix == \"cublas\" && "
-        "llvm::StringRef(blas.suffix).contains(\"v2\");\n";
+  os << "  const bool cublasv2 = blas.cublasv2();\n";
   os << "  (void)cublasv2;\n";
   // lv 2 or 3 functions have an extra arg under the cblas_ abi
   os << "  const int offset = (";

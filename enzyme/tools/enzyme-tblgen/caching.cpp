@@ -51,7 +51,9 @@ os << "  bool need_" << name << " = false;\n";
     auto name = nameVec[i];
     os << "  bool cache_" << name << " = cacheMode";
     // scalars passed by value don't have to be cached
-    if (!isVecLikeArg(ty))
+    if (ty == ArgType::fp)
+      os << " && blas.hostRefFloat()";
+    else if (!isVecLikeArg(ty))
       os << " && byRef";
     os << " && overwritten_" << name << " && need_" << name << ";\n";
   }
@@ -356,12 +358,12 @@ if (pattern.cacheAfterPrimal()) {
   }
   os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
-  os << "    if (byRef) {\n";
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
     auto name = nameVec[i];
 
     const char* scalType;
+    const char* refCond = "byRef";
     if (ty == ArgType::len || ty == ArgType::vincInc || ty == ArgType::mldLD) {
       scalType = "intType";
     } else if (ty == ArgType::trans || ty == ArgType::uplo ||
@@ -369,14 +371,14 @@ if (pattern.cacheAfterPrimal()) {
       scalType = "charType";
     } else if (ty == ArgType::fp) {
       scalType = "fpType";
+      refCond = "blas.hostRefFloat()";
     } else {
       continue;
     }
-    os 
-<< "        addValueToCache(arg_" << name <<", cache_" << name <<", "  
-<< scalType << ", cacheValues, BuilderZ, \"" << name << "\");\n";
+    os << "    if (" << refCond << ")\n"
+       << "      addValueToCache(arg_" << name << ", cache_" << name << ", "
+       << scalType << ", cacheValues, BuilderZ, \"" << name << "\");\n";
   }
-  os << "    }\n";
 
   // handle vec, ap and mat
   emit_vec_like_copy(pattern, os);

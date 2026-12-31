@@ -6,20 +6,21 @@
 inline void emit_BLASTypes(raw_ostream &os) {
   os << "const bool byRef = blas.prefix == \"\" || blas.prefix == "
         "\"cublas_\";\n";
-  os << "const bool byRefFloat = byRef || blas.prefix == "
-        "\"cublas\";\n";
+  os << "const bool byRefFloat = blas.byRefFloat();\n";
   os << "(void)byRefFloat;\n";
   os << "const bool cblas = blas.prefix == \"cblas_\";\n";
   os << "const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
         "\"cublas\";\n";
-  os << "const bool cublasv2 = blas.prefix == "
-        "\"cublas\" && StringRef(blas.suffix).contains(\"v2\");\n";
+  os << "const bool cublasv2 = blas.cublasv2();\n";
 
   os << "TypeTree ttFloat;\n"
      << "llvm::Type *floatType = blas.fpType(call.getContext(), true); \n"
      << "if (byRefFloat) {\n"
      << "  ttFloat.insert({-1},BaseType::Pointer);\n"
      << "  ttFloat.insert({-1,0},floatType);\n"
+     << "  if (blas.isComplex())\n"
+     << "    ttFloat.insert({-1, (int)(floatType->getPrimitiveSizeInBits() / "
+        "8)}, floatType);\n"
      << "} else { \n"
      << "  ttFloat.insert({-1},floatType);\n"
      << "}\n";

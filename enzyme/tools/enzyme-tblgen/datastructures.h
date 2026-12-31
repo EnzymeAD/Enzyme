@@ -140,6 +140,7 @@ public:
   const DagInit *getDuals() const;
   bool cacheAfterPrimal() const;
   bool reverseRuleOrder() const;
+  bool supportsComplexReverse() const;
 };
 
 #endif

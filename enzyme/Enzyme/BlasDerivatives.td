@@ -51,6 +51,8 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   bit cacheAfterPrimal = 0;
   // Emit reverse-mode ArgDerivatives in reverse argument order.
   bit reverseRuleOrder = 0;
+  // Set to 1 once the reverse-mode rules handle complex types (c/z).
+  bit supportsComplexReverse = 0;
 }
 
 
@@ -319,6 +321,7 @@ def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
 // in reverse mode this becomes
 // dA .+= dB
 // dB  .= 0
+let supportsComplexReverse = 1 in
 def lacpy : CallBlasPattern<(Op $layout, $uplo, $m, $n, $A, $lda, $B, $ldb),
                   ["B"],[cblas_layout, uplo, len, len, mld<["m", "n"]>, mld<["m", "n"]>],
                   [
@@ -387,6 +390,7 @@ def nrm2 : CallBlasPattern<(Op $n, $x, $incx),
                   >;
 
 
+let supportsComplexReverse = 1 in
 def copy : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   ["y"],[len, vinc<["n"]>, vinc<["n"]>],
                   [
