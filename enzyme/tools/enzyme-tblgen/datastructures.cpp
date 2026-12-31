@@ -30,17 +30,30 @@ bool is_char_arg(ArgType ty) {
   return false;
 }
 
+// The `ret` property of each CallBlasPattern, filled as the patterns are
+// parsed.
+static StringMap<std::string> &blasRetTypes() {
+  static StringMap<std::string> map;
+  return map;
+}
+
 // Whether the blas function returns an active value
 bool has_active_return(StringRef dfnc_name) {
-  return dfnc_name == "dot" || dfnc_name == "asum" || dfnc_name == "nrm2" ||
-         dfnc_name == "iamax" || dfnc_name == "iamin" ||
-         dfnc_name == "inner_prod";
+  return blasRetTypes().count(dfnc_name);
+}
+
+bool has_real_return(StringRef dfnc_name) {
+  return blasRetTypes().lookup(dfnc_name) == "real_fp";
 }
 
 const char *TyToString(ArgType ty) {
   switch (ty) {
   case ArgType::fp:
     return "fp";
+  case ArgType::real_fp:
+    return "real_fp";
+  case ArgType::fp_out:
+    return "fp_out";
   case ArgType::ap:
     return "ap";
   case ArgType::len:
@@ -317,6 +330,10 @@ void fillArgTypes(const Record *pattern, DenseMap<size_t, ArgType> &argTypes) {
         argTypes.insert(std::make_pair(pos, ArgType::info));
       } else if (name == "fp") {
         argTypes.insert(std::make_pair(pos, ArgType::fp));
+      } else if (name == "real_fp") {
+        argTypes.insert(std::make_pair(pos, ArgType::real_fp));
+      } else if (name == "fp_out") {
+        argTypes.insert(std::make_pair(pos, ArgType::fp_out));
       } else if (name == "cblas_layout") {
         assert(pos == 0);
         argTypes.insert(std::make_pair(pos, ArgType::cblas_layout));
@@ -429,6 +446,11 @@ ArrayRef<SMLoc> TGPattern::getLoc() const { return record->getLoc(); }
 
 TGPattern::TGPattern(const Record *r)
     : record(r), blasName(r->getNameInitAsString()) {
+  auto ret = r->getValueAsListOfDefs("ret");
+  if (ret.size() > 1)
+    PrintFatalError(r->getLoc(), "a BLAS routine returns at most one scalar");
+  if (ret.size() == 1)
+    blasRetTypes()[blasName] = ret[0]->getName().str();
   fillArgs(r, args, argNameToPos);
   fillArgTypes(r, argTypes);
   fillRelatedLenghts(r, argNameToPos, argTypes, relatedLengths);
@@ -527,4 +549,17 @@ bool TGPattern::reverseRuleOrder() const {
 
 bool TGPattern::supportsComplexReverse() const {
   return record->getValueAsBit("supportsComplexReverse");
+}
+
+StringRef TGPattern::getSymbol() const {
+  StringRef symbol = record->getValueAsString("symbol");
+  return symbol.empty() ? StringRef(blasName) : symbol;
+}
+
+std::vector<StringRef> TGPattern::getComplexLetters() const {
+  auto letters = record->getValueAsListOfStrings("complexLetters");
+  if (letters.size() != 2)
+    PrintFatalError(record->getLoc(),
+                    "complexLetters lists the c and z letters");
+  return letters;
 }

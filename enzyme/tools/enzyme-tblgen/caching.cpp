@@ -51,7 +51,9 @@ os << "  bool need_" << name << " = false;\n";
     auto name = nameVec[i];
     os << "  bool cache_" << name << " = cacheMode";
     // scalars passed by value don't have to be cached
-    if (ty == ArgType::fp)
+    if (ty == ArgType::fp_out)
+      os << " && false";
+    else if (ty == ArgType::fp)
       os << " && blas.hostRefFloat()";
     else if (!isVecLikeArg(ty))
       os << " && byRef";
@@ -121,8 +123,11 @@ void emit_cacheTypes(const TGPattern &pattern, raw_ostream &os) {
       scalarType = "charType";
     } else if (ty == ArgType::fp) {
       scalarType = "fpType";
+    } else if (ty == ArgType::real_fp) {
+      scalarType = "realFpType";
     } else {
-      assert(ty == ArgType::cblas_layout || isVecLikeArg(ty) || ty == ArgType::info);
+      assert(ty == ArgType::cblas_layout || isVecLikeArg(ty) ||
+             ty == ArgType::info || ty == ArgType::fp_out);
       continue;
     }
   os
@@ -372,6 +377,8 @@ if (pattern.cacheAfterPrimal()) {
     } else if (ty == ArgType::fp) {
       scalType = "fpType";
       refCond = "blas.hostRefFloat()";
+    } else if (ty == ArgType::real_fp) {
+      scalType = "realFpType";
     } else {
       continue;
     }

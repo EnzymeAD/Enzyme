@@ -162,9 +162,9 @@ entry:
 
 ; CHECK-LABEL: define internal { double, double } @diffetest_axpby(
 ; CHECK: call void @cblas_dcopy(i32 %n, ptr %y, i32 %incy, ptr %[[CACHEY:.+]], i32 1)
-; CHECK: call fast double @cblas_ddot(i32 %n, ptr %[[DY:.+]], i32 %incy, ptr %x, i32 %incx)
+; CHECK: call fast double @cblas_ddot(i32 %n, ptr %x, i32 %incx, ptr %[[DY:.+]], i32 %incy)
 ; CHECK: call void @cblas_daxpy(i32 %n, double %alpha, ptr %[[DY]], i32 %incy, ptr %[[DX:.+]], i32 %incx)
-; CHECK: call fast double @cblas_ddot(i32 %n, ptr %[[DY]], i32 %incy, ptr %[[CACHEY]], i32 1)
+; CHECK: call fast double @cblas_ddot(i32 %n, ptr %[[CACHEY]], i32 1, ptr %[[DY]], i32 %incy)
 ; CHECK: call void @cblas_dscal(i32 %n, double %beta, ptr %[[DY]], i32 %abs.inc.i)
 
 ; EVAL: 25.0 37.0 40.0 4.0 60.0 6.0
