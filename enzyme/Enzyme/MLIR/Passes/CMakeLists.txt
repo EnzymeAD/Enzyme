@@ -24,6 +24,7 @@ add_mlir_dialect_library(
   PrintActivityAnalysis.cpp
   PrintAliasAnalysis.cpp
   PrintBaseObject.cpp
+  EnzymeToLinalg.cpp
   EnzymeToMemRef.cpp
   SimplifyMath.cpp
   SplitMultiResults.cpp
@@ -54,6 +55,7 @@ add_mlir_dialect_library(
   MLIRTensorDialect
   MLIRIR
   MLIRLLVMDialect
+  MLIRLinalgDialect
   MLIRMathDialect
   MLIRMathToLLVM
   MLIRMemRefDialect
