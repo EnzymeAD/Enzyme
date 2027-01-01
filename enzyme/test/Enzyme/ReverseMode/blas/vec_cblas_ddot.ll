@@ -130,17 +130,19 @@ entry:
 
 ; CHECK: define internal { double*, double* } @[[augMod]](i32 %len, double* noalias %m, [2 x double*] %"m'", i32 %incm, double* noalias %n, [2 x double*] %"n'", i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %mallocsize = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize)
+; CHECK-NEXT:   %[[c2:.+]] = sext i32 %len to i64
+; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[c2]], 8
+; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   %cache.x = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %len, double* %m, i32 %incm, double* %cache.x, i32 1)
-; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i32 %mallocsize1)
+; CHECK-NEXT:   %[[c5:.+]] = sext i32 %len to i64
+; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i64 %[[c5]], 8
+; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i64 %mallocsize1)
 ; CHECK-NEXT:   %cache.y = bitcast i8* %malloccall2 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %len, double* %n, i32 %incn, double* %cache.y, i32 1)
-; CHECK-NEXT:   %0 = insertvalue { double*, double* } undef, double* %cache.x, 0
-; CHECK-NEXT:   %1 = insertvalue { double*, double* } %0, double* %cache.y, 1
-; CHECK-NEXT:   ret { double*, double* } %1
+; CHECK-NEXT:   %[[c6:.+]] = insertvalue { double*, double* } undef, double* %cache.x, 0
+; CHECK-NEXT:   %[[c7:.+]] = insertvalue { double*, double* } %[[c6]], double* %cache.y, 1
+; CHECK-NEXT:   ret { double*, double* } %[[c7]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal void @[[inactiveModFirst]](i32 %len, double* noalias %m, i32 %incm, double* noalias %n, [2 x double*] %"n'", i32 %incn, [2 x double] %differeturn)
@@ -152,8 +154,9 @@ entry:
 
 ; CHECK: define internal double* @[[augModFirst]](i32 %len, double* noalias %m, i32 %incm, double* noalias %n, [2 x double*] %"n'", i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:  %mallocsize = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:  %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize)
+; CHECK-NEXT:  %[[c2:.+]] = sext i32 %len to i64
+; CHECK-NEXT:  %mallocsize = mul nuw nsw i64 %[[c2]], 8
+; CHECK-NEXT:  %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:  %cache.x = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:  call void @cblas_dcopy(i32 %len, double* %m, i32 %incm, double* %cache.x, i32 1)
 ; CHECK-NEXT:  ret double* %cache.x
@@ -181,8 +184,9 @@ entry:
 
 ; CHECK: define internal double* @[[augModSecond]](i32 %len, double* noalias %m, [2 x double*] %"m'", i32 %incm, double* noalias %n, i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:  %mallocsize = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:  %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize)
+; CHECK-NEXT:  %[[c2:.+]] = sext i32 %len to i64
+; CHECK-NEXT:  %mallocsize = mul nuw nsw i64 %[[c2]], 8
+; CHECK-NEXT:  %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:  %cache.y = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:  call void @cblas_dcopy(i32 %len, double* %n, i32 %incn, double* %cache.y, i32 1)
 ; CHECK-NEXT:  ret double* %cache.y

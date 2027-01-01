@@ -1195,19 +1195,25 @@ static Function *getOrInsertCudaMallocHelper(Module &M, Type *sizeTy) {
   return F;
 }
 
+Value *widenBlasCountToSizeT(IRBuilder<> &B, Value *Count) {
+  Module &M = *B.GetInsertBlock()->getModule();
+  Type *sizeTy = M.getDataLayout().getIntPtrType(B.getContext());
+  return B.CreateSExtOrTrunc(Count, sizeTy);
+}
+
 Value *CreateBlasTmp(IRBuilder<> &B, IRBuilder<> &AllocaB, bool onDevice,
                      llvm::Type *T, Value *Count, const Twine &Name,
                      MDNode *&Ident, bool guaranteedFree) {
   (void)AllocaB;
   LLVMContext &Ctx = B.getContext();
   Ident = nullptr;
+  Count = widenBlasCountToSizeT(B, Count);
   if (onDevice) {
     Module &M = *B.GetInsertBlock()->getModule();
     // cudaMalloc takes its size as a size_t. Returning the pointer from a
     // helper call (rather than loading from a shared entry-block alloca) keeps
     // per-iteration device caches distinct in combined-mode reverse loops.
     Type *sizeTy = M.getDataLayout().getIntPtrType(Ctx);
-    Count = B.CreateZExtOrTrunc(Count, sizeTy);
     uint64_t elemSize = M.getDataLayout().getTypeAllocSize(T);
     Value *bytes = B.CreateMul(Count, ConstantInt::get(sizeTy, elemSize));
     Function *helper = getOrInsertCudaMallocHelper(M, sizeTy);
@@ -9373,13 +9379,22 @@ Function *getOrInsertMemcpyMat(Module &Mod, Type *elementType, PointerType *PT,
     PHINode *i = B.CreatePHI(IT, 2, "i");
     i->addIncoming(ConstantInt::get(IT, 0), init);
 
+    // The element offsets can exceed 32 bits with an LP64 BLAS.
+    Value *iIdx = widenBlasCountToSizeT(B, i);
+    Value *jIdx = widenBlasCountToSizeT(B, j);
     Value *dsti = B.CreateInBoundsGEP(
         elementType, dst,
-        B.CreateAdd(i, B.CreateMul(j, M, "", true, true), "", true, true),
+        B.CreateAdd(
+            iIdx,
+            B.CreateMul(jIdx, widenBlasCountToSizeT(B, M), "", true, true), "",
+            true, true),
         "dst.i");
     Value *srci = B.CreateInBoundsGEP(
         elementType, src,
-        B.CreateAdd(i, B.CreateMul(j, LDA, "", true, true), "", true, true),
+        B.CreateAdd(
+            iIdx,
+            B.CreateMul(jIdx, widenBlasCountToSizeT(B, LDA), "", true, true),
+            "", true, true),
         "dst.i");
     LoadInst *srcl = B.CreateLoad(elementType, srci, "src.i.l");
 

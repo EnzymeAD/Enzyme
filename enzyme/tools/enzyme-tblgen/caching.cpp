@@ -407,7 +407,9 @@ os
     os
 << "      auto *len1 = load_if_ref(BuilderZ, intType, M, byRef);\n"
 << "      auto *len2 = load_if_ref(BuilderZ, intType, N, byRef);\n"
-<< "      auto *matSize = BuilderZ.CreateMul(len1, len2);\n"
+<< "      auto *ext1 = widenBlasCountToSizeT(BuilderZ, len1);\n"
+<< "      auto *ext2 = widenBlasCountToSizeT(BuilderZ, len2);\n"
+<< "      auto *matSize = BuilderZ.CreateMul(ext1, ext2);\n"
 << "      MDNode *ident = nullptr;\n"
 << "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, matSize, \"" << allocLabel << "\", ident, /*guaranteedFree=*/false);\n"
 << "      if (malins->getType() != getUnqual(fpType))\n"
