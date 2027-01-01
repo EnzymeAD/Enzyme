@@ -691,14 +691,15 @@ static void test_dot_nrm2(void) {
   check_arr("ddot_b0", 0, 1, &dr0, &xdy, 1e-12);
   check_arr("ddot_b1", 1, 1, &dr1, &dxy, 1e-12);
 
-  // dnrm2: active, inactive (including NaN -> skips nrm2 and returns 0), zero.
+  // dnrm2: active (the derivative reads the norm that the call returned),
+  // inactive (including NaN -> skips the dot and returns 0), zero.
   double nx[2] = {3.0, 4.0}, dnx[2] = {1.0, 2.0};
   double nexp = 11.0 / 5.0;
   g_ddot_calls = g_dnrm2_calls = 0;
   __enzyme_fwddiff((void *)w_dnrm2, enzyme_runtime_activity, enzyme_const, 2,
                    enzyme_dup, nx, dnx, enzyme_dup, &out, &dout);
   check_arr("dnrm2_act", 1, 1, &dout, &nexp, 1e-12);
-  if (g_ddot_calls != 1 || g_dnrm2_calls != 2) {
+  if (g_ddot_calls != 1 || g_dnrm2_calls != 1) {
     fprintf(stderr, "FAIL dnrm2_act calls dot=%d nrm2=%d\n", (int)g_ddot_calls,
             (int)g_dnrm2_calls);
     abort();

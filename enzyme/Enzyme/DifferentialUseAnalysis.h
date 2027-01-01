@@ -81,6 +81,12 @@ bool is_use_directly_needed_in_reverse(
     const llvm::SmallPtrSetImpl<llvm::BasicBlock *> &oldUnreachable,
     QueryType shadow, bool *recursiveUse = nullptr);
 
+/// Whether the derivative of the BLAS call `CI` reads the value `CI` itself
+/// returned, rather than computing it again.
+bool is_blas_return_needed_in_reverse(const GradientUtils *gutils,
+                                      const llvm::CallInst *CI,
+                                      DerivativeMode mode);
+
 bool checkLoopyReductionPHI(const GradientUtils *gutils,
                             const llvm::PHINode *P0,
                             const llvm::Value *incomingVal);
@@ -130,6 +136,14 @@ inline bool is_value_needed_in_reverse(
                          << " in reverse as is active div\n";
           return seen[idx] = true;
         }
+      }
+    }
+    if (auto CI = dyn_cast<CallInst>(inst)) {
+      if (is_blas_return_needed_in_reverse(gutils, CI, mode)) {
+        if (EnzymePrintDiffUse)
+          llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
+                       << " in reverse as its derivative reads it\n";
+        return seen[idx] = true;
       }
     }
     if (gutils->mode == DerivativeMode::ForwardModeError &&

@@ -4,7 +4,8 @@
 
 ; The norm is not differentiable at zero. Its reverse rule scales x by
 ; dret / nrm2(x), which used to divide zero by zero there; the scale is now
-; taken to be zero, as in ChainRules.
+; taken to be zero, as in ChainRules. The norm is the one the call returned,
+; which is kept for the reverse pass rather than computed again.
 
 declare double @__enzyme_autodiff(...)
 declare i32 @printf(ptr, ...)
@@ -84,10 +85,10 @@ define i32 @main() {
 ; EXEC: 0.600000 0.000000
 
 ; CHECK-LABEL: define internal void @diffef(i32 %n, ptr nocapture readonly %x, ptr nocapture %"x'", double %differeturn)
+; CHECK: %r = call double @cblas_dnrm2(i32 %n, ptr %x, i32 1)
 ; CHECK: %[[DRET:.+]] = load double, ptr %"r'de"
-; CHECK-NEXT: %[[NRM:.+]] = call fast double @cblas_dnrm2(i32 %n, ptr %x, i32 1)
-; CHECK-NEXT: %[[DIV:.+]] = fdiv fast double %[[DRET]], %[[NRM]]
-; CHECK-NEXT: %[[ISZERO:.+]] = fcmp fast oeq double %[[NRM]], 0.000000e+00
+; CHECK-NEXT: %[[DIV:.+]] = fdiv fast double %[[DRET]], %r
+; CHECK-NEXT: %[[ISZERO:.+]] = fcmp fast oeq double %r, 0.000000e+00
 ; CHECK-NEXT: %[[ALPHA:.+]] = select fast i1 %[[ISZERO]], double 0.000000e+00, double %[[DIV]]
 ; CHECK-NEXT: call void @cblas_daxpy(i32 %n, double %[[ALPHA]], ptr %x, i32 1, ptr %"x'", i32 1)
-; CHECK-NOT: call fast double @cblas_dnrm2(
+; CHECK-NOT: @cblas_dnrm2(

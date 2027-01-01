@@ -171,6 +171,37 @@ inline void emit_BLASDiffUse(TGPattern &pattern, llvm::raw_ostream &os) {
   os << "}\n";
 }
 
+// Whether the value the call CI returns is needed by its own reverse rules:
+// those that read it through PrimalRet, if their argument is active.
+inline void emit_BLASRetDiffUse(const TGPattern &pattern,
+                                llvm::raw_ostream &os) {
+  const bool lv23 = pattern.isBLASLevel2or3();
+  const auto rules = pattern.getRules();
+  const auto actArgs = pattern.getActiveArgs();
+  bool used = false;
+  for (size_t i = 0; i < rules.size(); i++) {
+    if (!containsDef(rules[i].getRuleDag(), "PrimalRet"))
+      continue;
+    if (!used) {
+      used = true;
+      os << "if (blas.function == \"" << pattern.getName() << "\") {\n"
+         << "  if (CI->getType() != blas.fpType(CI->getContext(), "
+         << (has_real_return(pattern.getName()) ? "true" : "false") << "))\n"
+         << "    return false;\n"
+         << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix "
+            "== \"cublas\";\n"
+         << "  const int offset = "
+         << (lv23 ? "blas.prefix == \"cblas_\" || cublas" : "cublas") << ";\n";
+    }
+    os << "  if (!gutils->isConstantValue(CI->getArgOperand("
+       << (actArgs[i] - (lv23 ? 1 : 0)) << " + offset)))\n"
+       << "    return true;\n";
+  }
+  if (used)
+    os << "  return false;\n"
+       << "}\n";
+}
+
 inline void emitBlasDiffUse(const RecordKeeper &RK, llvm::raw_ostream &os) {
   emitSourceFileHeader("Rewriters", os);
   const auto &blasPatterns = RK.getAllDerivedDefinitions("CallBlasPattern");
@@ -184,6 +215,11 @@ inline void emitBlasDiffUse(const RecordKeeper &RK, llvm::raw_ostream &os) {
                                                       parsedPattern);
     patternMap.insert(newEntry);
   }
+
+  os << "#ifdef BLAS_RETURN_DIFF_USE\n";
+  for (auto &&newPattern : newBlasPatterns)
+    emit_BLASRetDiffUse(newPattern, os);
+  os << "#else\n";
 
   os << "switch(user->getOpcode()) {\n";
   emitDiffUse(RK, os, InstDerivatives);
@@ -224,6 +260,7 @@ inline void emitBlasDiffUse(const RecordKeeper &RK, llvm::raw_ostream &os) {
   }
   os << "    }\n";
   os << "}\n";
+  os << "#endif\n";
 }
 
 #endif // ENZYME_TBLGEN_BLAS_DIFF_USE_UPDATER_H
