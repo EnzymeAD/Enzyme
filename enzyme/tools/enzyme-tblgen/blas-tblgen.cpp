@@ -1151,6 +1151,38 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << "SmallVector<Value *, 1>{res}; })";
         return;
       }
+      if (Def->getName() == "NonEmptyLen") {
+        if (Dag->getNumArgs() != 3)
+          PrintFatalError(pattern.getLoc(), "NonEmptyLen expects (m, n, len)");
+        const auto mName = Dag->getArgNameStr(0);
+        const auto nName = Dag->getArgNameStr(1);
+        os << "({ SmallVector<Value *, 1> len_ar;\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 2, os, vars);
+        os << ") len_ar.push_back(tmp);\n"
+           << "assert(len_ar.size() == 1);\n"
+           << "Value *res = len_ar[0];\n"
+           << "auto *mCI = dyn_cast<ConstantInt>(arg_" << mName << ");\n"
+           << "auto *nCI = dyn_cast<ConstantInt>(arg_" << nName << ");\n"
+           << "if (!(mCI && mCI->getValue().isStrictlyPositive() && nCI && "
+              "nCI->getValue().isStrictlyPositive())) {\n"
+           << "  Value *zero = ConstantInt::get(intType, 0);\n"
+           << "  Value *mVal = load_if_ref(Builder2, intType, arg_" << mName
+           << ", byRef);\n"
+           << "  Value *nVal = load_if_ref(Builder2, intType, arg_" << nName
+           << ", byRef);\n"
+           << "  Value *mEmpty = Builder2.CreateICmpSLE(mVal, zero);\n"
+           << "  Value *nEmpty = Builder2.CreateICmpSLE(nVal, zero);\n"
+           << "  Value *empty = Builder2.CreateOr(mEmpty, nEmpty);\n"
+           << "  Value *lenVal = load_if_ref(Builder2, intType, len_ar[0], "
+              "byRef);\n"
+           << "  Value *effLen = CreateSelect(Builder2, empty, zero, lenVal);\n"
+           << "  res = to_blas_callconv(Builder2, effLen, byRef, cublas, "
+              "julia_decl_type, allocationBuilder, \"eff.len\");\n"
+           << "}\n"
+           << "SmallVector<Value *, 1>{res}; })";
+        return;
+      }
       if (Def->getName() == "is_left") {
         if (Dag->getNumArgs() != 1)
           PrintFatalError(pattern.getLoc(), "only 1-arg ld operands supported");
@@ -1865,6 +1897,8 @@ void if_rule_condition_inner(const TGPattern &pattern, const DagInit *ruleDag,
                              llvm::StringSet<> &seen) {
   auto opName = ruleDag->getOperator()->getAsString();
   auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq"))
+    return;
   if (opName == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (ruleDag->getNumArgs() != 1)
       PrintFatalError(pattern.getLoc(), "only single op shadow supported");
@@ -2496,25 +2530,62 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   }
 
   if (Def->isSubClassOf("GuardedSeq")) {
-    assert(forward && "only implemented for forward mode");
-    std::string gCond = (condVar + "_g").str();
+    const auto req = Def->getValueAsListOfStrings("req");
     os << "        {\n";
     os << "      // GuardedSeq\n";
-    os << "      if (";
-    const auto req = Def->getValueAsListOfStrings("req");
-    for (size_t i = 0; i < req.size(); i++)
-      os << (i ? " && " : "") << "d_" << req[i];
-    os << ") {\n";
-    emit_fwd_cond(gCond, condVar, req, os);
-    os << "        if (!isKnownFalse(" << gCond << ")) {\n";
-    for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
-      emit_dag(patternMap, forward,
-               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
-               cast<DagInit>(ruleDag->getArg(i)),
-               argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               runtimeChecked, vars, gCond);
-    os << "        }\n";
-    os << "      }\n";
+    if (forward) {
+      std::string gCond = (condVar + "_g").str();
+      os << "      if (";
+      for (size_t i = 0; i < req.size(); i++)
+        os << (i ? " && " : "") << "d_" << req[i];
+      os << ") {\n";
+      emit_fwd_cond(gCond, condVar, req, os);
+      os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+      for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+        emit_dag(patternMap, forward,
+                 i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+                 cast<DagInit>(ruleDag->getArg(i)),
+                 argName + "_" + std::to_string(i), os, argName, actArg,
+                 pattern, runtimeChecked, vars, gCond);
+      os << "        }\n";
+      os << "      }\n";
+    } else {
+      os << "      if (";
+      for (size_t i = 0; i < req.size(); i++)
+        os << (i ? " && " : "") << "active_" << req[i] << " && d_" << req[i];
+      os << ") {\n";
+      std::string gName = (argPrefix + "_guard").str();
+      os << "        BasicBlock *nextBlock_" << gName << " = nullptr;\n"
+         << "        if (gutils->runtimeActivity && cacheMode) {\n"
+         << "          Value *rt_skip = nullptr;\n";
+      for (StringRef r : req) {
+        os << "          if (lane_rt_inactive_" << r << ")\n"
+           << "            rt_skip = rt_skip ? Builder2.CreateOr(rt_skip, "
+              "lane_rt_inactive_"
+           << r << ") : lane_rt_inactive_" << r << ";\n";
+      }
+      os << "          if (rt_skip) {\n"
+         << "            BasicBlock *current = Builder2.GetInsertBlock();\n"
+         << "            auto activeBlock = gutils->addReverseBlock(current, "
+            "bb_name + \"."
+         << gName << ".active\");\n"
+         << "            nextBlock_" << gName
+         << " = gutils->addReverseBlock(activeBlock, bb_name + \"." << gName
+         << ".done\", /*fork*/true, /*push*/false);\n"
+         << "            Builder2.CreateCondBr(rt_skip, nextBlock_" << gName
+         << ", activeBlock);\n"
+         << "            Builder2.SetInsertPoint(activeBlock);\n"
+         << "          }\n"
+         << "        }\n";
+      for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
+        emit_dag(patternMap, forward,
+                 i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+                 cast<DagInit>(ruleDag->getArg(i)),
+                 argName + "_" + std::to_string(i), os, argName, actArg,
+                 pattern, /*runtimeChecked*/ true, vars);
+      emit_runtime_continue(ruleDag, gName, "        ", "Builder2", os);
+      os << "      }\n";
+    }
     os << "        }\n";
     return;
   }
@@ -2977,8 +3048,10 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     if (!combinedUpdater.empty()) {
       if (!extraCond.empty())
         extraCond += " && ";
-      extraCond +=
-          "(!active_" + combinedUpdater + " || gutils->runtimeActivity)";
+      extraCond += "(!active_" + combinedUpdater +
+                   " || (gutils->runtimeActivity && cacheMode && "
+                   "lane_rt_inactive_" +
+                   combinedUpdater + "))";
     }
 
     emit_if_rule_condition(pattern, ruleDag, name, "      ", os, extraCond);
@@ -2987,12 +3060,15 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
          << " = lane_rt_inactive_" << name << ";\n"
          << "        if (gutils->runtimeActivity && active_" << combinedUpdater
          << " && cacheMode &&\n"
-         << "            lane_rt_inactive_" << combinedUpdater << ")\n"
-         << "          lane_rt_inactive_" << name << " = Builder2.CreateOr(\n"
-         << "              lane_rt_inactive_" << name
-         << ", Builder2.CreateNot(lane_rt_inactive_" << combinedUpdater
-         << "),\n"
-         << "              \"rt.skip." << name << "\");\n";
+         << "            lane_rt_inactive_" << combinedUpdater << ") {\n"
+         << "          Value *not_inactive_" << combinedUpdater
+         << " = Builder2.CreateNot(lane_rt_inactive_" << combinedUpdater
+         << ");\n"
+         << "          lane_rt_inactive_" << name << " = lane_rt_inactive_"
+         << name << " ? Builder2.CreateOr(lane_rt_inactive_" << name
+         << ", not_inactive_" << combinedUpdater << ", \"rt.skip." << name
+         << "\") : not_inactive_" << combinedUpdater << ";\n"
+         << "        }\n";
     }
     os << "        Value *toadd = nullptr;\n";
     StringMap<Twine> vars;

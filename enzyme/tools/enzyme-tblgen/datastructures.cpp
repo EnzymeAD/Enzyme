@@ -91,8 +91,15 @@ bool isVecLikeArg(ArgType ty) {
 
 bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
                ArrayRef<std::string> nameVec,
-               const DenseMap<size_t, ArgType> &argTypesFull) {
+               const DenseMap<size_t, ArgType> &argTypesFull,
+               bool skipGuarded = true) {
   auto Def = cast<DefInit>(toSearch->getOperator())->getDef();
+
+  // GuardedSeq operands are only evaluated when its req arguments are active,
+  // so they are attributed to those arguments in fillArgUserMap rather than
+  // forcing caching when only the enclosing rule's target is active.
+  if (skipGuarded && Def->isSubClassOf("GuardedSeq"))
+    return false;
 
   // shadow is unrelated, ignore it
   // However, consider the extra added inc.
@@ -130,7 +137,7 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
   for (size_t i = 0; i < toSearch->getNumArgs(); i++) {
     if (auto arg = dyn_cast<DagInit>(toSearch->getArg(i))) {
       // os << " Recursing. Magic!\n";
-      if (isArgUsed(rule, toFind, arg, nameVec, argTypesFull))
+      if (isArgUsed(rule, toFind, arg, nameVec, argTypesFull, skipGuarded))
         return true;
     } else {
       auto name = toSearch->getArgNameStr(i);
@@ -423,8 +430,32 @@ void fillRelatedLenghts(
   }
 }
 
+static void addGuardedArgUsers(Rule &rule, const DagInit *dag,
+                               ArrayRef<std::string> nameVec,
+                               const StringMap<size_t> &nameToPos,
+                               const DenseMap<size_t, ArgType> &argTypesFull,
+                               DenseMap<size_t, DenseSet<size_t>> &argUsers) {
+  const auto *Def = cast<DefInit>(dag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq")) {
+    const auto req = Def->getValueAsListOfStrings("req");
+    for (size_t i = 0; i < nameVec.size(); i++) {
+      if (!isArgUsed(&rule, nameVec[i], dag, nameVec, argTypesFull,
+                     /*skipGuarded=*/false))
+        continue;
+      for (StringRef r : req)
+        argUsers[i].insert(nameToPos.lookup(r));
+    }
+    return;
+  }
+  for (size_t i = 0; i < dag->getNumArgs(); i++)
+    if (const auto *sub = dyn_cast<DagInit>(dag->getArg(i)))
+      addGuardedArgUsers(rule, sub, nameVec, nameToPos, argTypesFull, argUsers);
+}
+
 void fillArgUserMap(ArrayRef<Rule> rules, ArrayRef<std::string> nameVec,
                     ArrayRef<size_t> activeArgs,
+                    const StringMap<size_t> &nameToPos,
+                    const DenseMap<size_t, ArgType> &argTypesFull,
                     DenseMap<size_t, DenseSet<size_t>> &argUsers) {
 
   for (size_t i = 0; i < nameVec.size(); i++) {
@@ -439,6 +470,11 @@ void fillArgUserMap(ArrayRef<Rule> rules, ArrayRef<std::string> nameVec,
     }
     auto newVal = std::make_pair<>(i, set);
     argUsers.insert(newVal);
+  }
+  for (const auto &rule : rules) {
+    Rule ruleCopy = rule;
+    addGuardedArgUsers(ruleCopy, rule.getRuleDag(), nameVec, nameToPos,
+                       argTypesFull, argUsers);
   }
 }
 
@@ -475,7 +511,7 @@ TGPattern::TGPattern(const Record *r)
     }
   }
 
-  fillArgUserMap(rules, args, posActArgs, argUsers);
+  fillArgUserMap(rules, args, posActArgs, argNameToPos, argTypes, argUsers);
 }
 
 SmallVector<size_t, 3> TGPattern::getRelatedLengthArgs(size_t arg,

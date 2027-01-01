@@ -89,6 +89,8 @@ def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
 def BlasConj : MagicInst;
 def ToComplex : MagicInst;
 def IfComplex;
+// (NonEmptyLen $m, $n, len): 0 when m <= 0 or n <= 0, otherwise len.
+def NonEmptyLen : MagicInst;
 
 // (PrimalRet): the scalar the call being differentiated returned, where its
 // derivative can read it (the call is kept in forward mode, or its value is
@@ -169,9 +171,11 @@ class transpose<string _name> {
   string name = _name;
 }
 
-class Seq<list<string> _args = [], list<string> _vars = []> {
+class Seq<list<string> _args = [], list<string> _vars = [],
+          list<string> _alsoUpdates = []> {
   list<string> args = _args;
   list<string> vars = _vars;
+  list<string> alsoUpdates = _alsoUpdates;
 }
 
 class For<string idx_, bit offset_> {
@@ -186,8 +190,7 @@ class FirstUse<string var_> {
 // Forward mode only: emits its operands after the call being differentiated.
 def AfterPrimal;
 
-// Forward mode only: emits its operands if all of the arguments named in req
-// are active.
+// Emits its operands if all of the arguments named in req are active.
 class GuardedSeq<list<string> _req> {
   list<string> req = _req;
 }
@@ -684,11 +687,16 @@ let supportsComplexReverse = 1 in
 def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $incx, $beta, $y, $incy),
                   ["y"], [cblas_layout, trans,  len, len,  fp,   mld<["m", "n"]>,      vinc<["transa", "n", "m"]>,      fp,    vinc<["transa", "m", "n"]>],
                   [
-                  /* alpha  */  (Seq<["Ax", "is_normal", "transa", "m", "n"], []>
-                      (BlasCall<"gemv"> $layout, $transa, $m, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $m), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
+                  /* alpha  */  (Seq<["T", "is_normal", "transa", "n", "m"], [], ["x"]>
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $m, $n), (Shadow $y)),
+                      (BlasCall<"gemv"> $layout, transpose<"transa">, $m, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $m), (Shadow $y), Constant<"0.0">, use<"T">, ConstantInt<1>),
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $m, $n), (Shadow $y)),
+                      (VecConjIfTrans<""> $transa, (Rows $transa, $n, $m), use<"T">, ConstantInt<1>),
+                      (GuardedSeq<["x"]>
+                        (BlasCall<"axpy"> (NonEmptyLen $m, $n, (Rows $transa, $n, $m)), (BlasConj $alpha), use<"T">, ConstantInt<1>, (Shadow $x))),
                       (IfComplex
-                        (DotC<""> (Rows $transa, $m, $n), use<"Ax">, ConstantInt<1>, (Shadow $y)),
-                        (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), use<"Ax">, ConstantInt<1>))),
+                        (DotC<""> (NonEmptyLen $m, $n, (Rows $transa, $n, $m)), $x, use<"T">, ConstantInt<1>),
+                        (BlasCall<"dot"> (NonEmptyLen $m, $n, (Rows $transa, $n, $m)), $x, use<"T">, ConstantInt<1>))),
 
                   /* A      */  (IfComplex
                       (GemvRevA<""> $layout, $transa, $m, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
@@ -1083,11 +1091,16 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                           ["y"],
                           [cblas_layout, uplo, len, fp, mld<["uplo", "n", "n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                    [
-                        /*alpha*/ (Seq<["Ax", "vector", "n"], []>
-                          (BlasCall<"symv"> $layout, $uplo, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
+                        /*alpha*/ (Seq<["T", "vector", "n"], [], ["x"]>
+                          (VecConj<""> $n, (Shadow $y)),
+                          (BlasCall<"symv"> $layout, $uplo, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"0.0">, use<"T">, ConstantInt<1>),
+                          (VecConj<""> $n, (Shadow $y)),
+                          (VecConj<""> $n, use<"T">, ConstantInt<1>),
+                          (GuardedSeq<["x"]>
+                            (BlasCall<"axpy"> $n, (BlasConj $alpha), use<"T">, ConstantInt<1>, (Shadow $x))),
                           (IfComplex
-                            (DotC<""> $n, use<"Ax">, ConstantInt<1>, (Shadow $y)),
-                            (BlasCall<"dot"> $n, (Shadow $y), use<"Ax">, ConstantInt<1>))
+                            (DotC<""> $n, $x, use<"T">, ConstantInt<1>),
+                            (BlasCall<"dot"> $n, $x, use<"T">, ConstantInt<1>))
                           ),
                         /*A*/ (IfComplex
                           (SymvRevA<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
@@ -1135,9 +1148,11 @@ def hemv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                           ["y"],
                           [cblas_layout, uplo, len, fp, mld<["uplo", "n", "n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                    [
-                        /*alpha*/ (Seq<["Ax", "vector", "n"], []>
-                          (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
-                          (DotC<""> $n, use<"Ax">, ConstantInt<1>, (Shadow $y))
+                        /*alpha*/ (Seq<["T", "vector", "n"], [], ["x"]>
+                          (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"0.0">, use<"T">, ConstantInt<1>),
+                          (GuardedSeq<["x"]>
+                            (BlasCall<"axpy"> $n, (BlasConj $alpha), use<"T">, ConstantInt<1>, (Shadow $x))),
+                          (DotC<""> $n, $x, use<"T">, ConstantInt<1>)
                           ),
                         /*A*/ (HemvRevA<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
                         /*x*/ (BlasCall<"hemv"> $layout, $uplo, $n, (BlasConj $alpha), $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $y), Constant<"1.0">, (Shadow $x)),
@@ -1322,11 +1337,16 @@ def spmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                   ["y"],
                   [cblas_layout, uplo, len, fp, ap<["n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                   [
-                  /* alpha */ (Seq<["y0", "vector", "n"], []>
-                    (BlasCall<"spmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, $x, Constant<"0.0">, use<"y0">, ConstantInt<1>),
+                  /* alpha */ (Seq<["T", "vector", "n"], [], ["x"]>
+                    (VecConj<""> $n, (Shadow $y)),
+                    (BlasCall<"spmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, (Shadow $y), Constant<"0.0">, use<"T">, ConstantInt<1>),
+                    (VecConj<""> $n, (Shadow $y)),
+                    (VecConj<""> $n, use<"T">, ConstantInt<1>),
+                    (GuardedSeq<["x"]>
+                      (BlasCall<"axpy"> $n, (BlasConj $alpha), use<"T">, ConstantInt<1>, (Shadow $x))),
                     (IfComplex
-                      (DotC<""> $n, use<"y0">, ConstantInt<1>, (Shadow $y)),
-                      (BlasCall<"dot"> $n, (Shadow $y), use<"y0">, ConstantInt<1>))),
+                      (DotC<""> $n, $x, use<"T">, ConstantInt<1>),
+                      (BlasCall<"dot"> $n, $x, use<"T">, ConstantInt<1>))),
                   /* ap    */ (IfComplex
                     (SpmvRevA<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)),
                     (Seq<[], []>
@@ -1357,9 +1377,11 @@ def hpmv : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $ap, $x, $incx, $beta
                   ["y"],
                   [cblas_layout, uplo, len, fp, ap<["n"]>, vinc<["n"]>, fp, vinc<["n"]>],
                   [
-                  /* alpha */ (Seq<["y0", "vector", "n"], []>
-                    (BlasCall<"hpmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, $x, Constant<"0.0">, use<"y0">, ConstantInt<1>),
-                    (DotC<""> $n, use<"y0">, ConstantInt<1>, (Shadow $y))),
+                  /* alpha */ (Seq<["T", "vector", "n"], [], ["x"]>
+                    (BlasCall<"hpmv"> $layout, $uplo, $n, Constant<"1.0">, $ap, (Shadow $y), Constant<"0.0">, use<"T">, ConstantInt<1>),
+                    (GuardedSeq<["x"]>
+                      (BlasCall<"axpy"> $n, (BlasConj $alpha), use<"T">, ConstantInt<1>, (Shadow $x))),
+                    (DotC<""> $n, $x, use<"T">, ConstantInt<1>)),
                   /* ap    */ (HpmvRevA<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $ap)),
                   /* x     */ (BlasCall<"hpmv"> $layout, $uplo, $n, (BlasConj $alpha), $ap, (Shadow $y), Constant<"1.0">, (Shadow $x)),
                   /* beta  */ (DotC<""> $n, input<"y">, (Shadow $y)),
