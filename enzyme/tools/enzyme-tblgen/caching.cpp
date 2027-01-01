@@ -551,6 +551,8 @@ if (pattern.cacheAfterPrimal()) {
     }
     if (seen) {
       os << "  Value *input_" << name << " = nullptr;\n";
+      if (pattern.cacheAfterPrimal())
+        os << "  Value *free_input_" << name << " = nullptr;\n";
     }
   }
 
