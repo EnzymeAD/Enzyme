@@ -5545,6 +5545,10 @@ Function *EnzymeLogic::CreateForwardDiff(
   AdjointGenerator *maker;
 
   std::unique_ptr<const std::map<Instruction *, bool>> can_modref_map;
+  // Outlives this block: gutils keeps a pointer to it while the function is
+  // visited below.
+  std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
+      overwritten_args_map;
   if (mode == DerivativeMode::ForwardModeSplit) {
     std::vector<bool> _overwritten_argsPP = _overwritten_args;
 
@@ -5556,8 +5560,7 @@ Function *EnzymeLogic::CreateForwardDiff(
         PPC.FAM.getResult<ScalarEvolutionAnalysis>(*gutils->oldFunc),
         *gutils->OrigLI, *gutils->OrigDT, TLI, guaranteedUnreachable,
         subsequent_calls_may_write, _overwritten_argsPP, mode, omp);
-    const std::map<CallInst *, std::pair<bool, const std::vector<bool>>>
-        overwritten_args_map = CA.compute_overwritten_args_for_callsites();
+    overwritten_args_map = CA.compute_overwritten_args_for_callsites();
     gutils->overwritten_args_map_ptr = &overwritten_args_map;
     can_modref_map = std::make_unique<const std::map<Instruction *, bool>>(
         CA.compute_uncacheable_load_map());
