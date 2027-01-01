@@ -10848,7 +10848,7 @@ llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in)
   };
   // spmv exists for complex types on CPU (LAPACK), but only real on cuBLAS.
   static const char *cpuAllTypes[] = {"spmv"};
-  static const char *realOnly[] = {"dot", "ger"};
+  static const char *realOnly[] = {"dot", "ger", "syr", "syr2"};
   static const char *cplxOnly[] = {
       "dotu", "dotc", "geru",  "gerc", "hemv", "hpmv",
       "hemm", "herk", "her2k", "her",  "her2", "hpr2",

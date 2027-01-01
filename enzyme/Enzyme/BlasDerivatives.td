@@ -1014,16 +1014,59 @@ def hemm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
 
 
 
+// A += alpha * x * x^T, written to the uplo triangle of A.
+def syr : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
+                  ["A"],
+                  [cblas_layout, uplo, len, fp, vinc<["n"]>, mld<["uplo", "n", "n"]>],
+                  [
+                    // With S = dA + dA^T, the stored triangle of dA with its
+                    // diagonal doubled: dalpha += x^T S x / 2 and
+                    // dx += alpha S x.
+                    /* alpha */ (Seq<["Sx", "vector", "n"], []>
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, Constant<"0.5">, (Shadow $A), $x, Constant<"0.0">, use<"Sx">, ConstantInt<1>),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"dot"> $n, $x, use<"Sx">, ConstantInt<1>)),
+                    /* x     */ (Seq<[], []>
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $x)),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
+                    /* A     */ (InactiveArg)
+                  ],
+                  (Seq<[], []>
+                    (BlasCall<"syr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $x), (Shadow $A)),
+                    (BlasCall<"syr"> $layout, $uplo, $n, (Shadow $alpha), $x, (Shadow $A))
+                  )
+                  >;
+
+// A += alpha * (x * y^T + y * x^T), written to the uplo triangle of A.
 def syr2: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
                           ["A"],
                           [cblas_layout, uplo, len, fp, vinc<["n"]>, vinc<["n"]>, mld<["uplo", "n", "n"]>],
-      [
-          /*alpha*/ (AssertingInactiveArg),
-          /*x*/ (AssertingInactiveArg),
-          /*y*/ (AssertingInactiveArg),
-          /*A*/ (AssertingInactiveArg)
-      ]
-      >;
+                  [
+                    // With S as for syr: dalpha += x^T S y, dx += alpha S y
+                    // and dy += alpha S x.
+                    /* alpha */ (Seq<["Sy", "vector", "n"], []>
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"Sy">, ConstantInt<1>),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"dot"> $n, $x, use<"Sy">, ConstantInt<1>)),
+                    /* x     */ (Seq<[], []>
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, $alpha, (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
+                    /* y     */ (Seq<[], []>
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))),
+                    /* A     */ (InactiveArg)
+                  ],
+                  (Seq<[], []>
+                    (BlasCall<"syr2"> $layout, $uplo, $n, $alpha, (Shadow $x), $y, (Shadow $A)),
+                    (BlasCall<"syr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
+                    (BlasCall<"syr2"> $layout, $uplo, $n, (Shadow $alpha), $x, $y, (Shadow $A))
+                  )
+                  >;
 
 
 let supportsComplexReverse = 1 in
