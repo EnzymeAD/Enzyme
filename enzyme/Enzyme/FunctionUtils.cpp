@@ -2256,7 +2256,6 @@ private:
   void addReadOnlyOrThrowAttributes();
   static bool isJuliaMemoryAllocation(Value *V);
   static bool isJuliaArrayAllocation(Value *V);
-  bool allocatorLeavesFieldsUninitialized(CallBase *CB);
   bool fieldOnlyHoldsFreshData(Instruction *Obj, int64_t Field,
                                FreshFieldSet &seen, FreshFields *bases);
   bool isFreshField(Value *V, int64_t Field, FreshFieldSet &seen,
@@ -2359,26 +2358,6 @@ bool ReadOnlyOrThrowDetector::isJuliaArrayAllocation(Value *V) {
          name == "jl_alloc_array_2d" || name == "ijl_alloc_array_2d" ||
          name == "jl_alloc_array_3d" || name == "ijl_alloc_array_3d" ||
          name == "jl_new_array" || name == "ijl_new_array";
-}
-
-// Whether allocation call CB returns memory whose fields it leaves
-// uninitialized (or zeroed): the C and C++ allocators and Julia's object
-// allocators. Allocators that initialize fields themselves (swift_allocObject
-// sets a metadata pointer, custom enzyme_allocator and registered allocation
-// handlers may do anything) do not qualify, as a field may then point to
-// memory that existed before the call.
-bool ReadOnlyOrThrowDetector::allocatorLeavesFieldsUninitialized(CallBase *CB) {
-  auto name = getFuncNameFromCall(CB);
-  if (name == "julia.gc_alloc_obj" || name == "jl_gc_alloc_typed" ||
-      name == "ijl_gc_alloc_typed")
-    return true;
-  if (name == "swift_allocObject" || name == "enzyme_allocator" ||
-      name == "__size_returning_new_experiment" ||
-      name == "_mlir_memref_to_llvm_alloc")
-    return false;
-  if (shadowHandlers.find(name) != shadowHandlers.end())
-    return false;
-  return isAllocationFunction(name, TLI);
 }
 
 // Whether the field at offset Field of Obj, an object allocated in its
@@ -2518,7 +2497,7 @@ bool ReadOnlyOrThrowDetector::isFreshField(Value *V, int64_t Field,
     return Field == 0 && fieldOnlyHoldsFreshData(I, Field, seen, bases);
   // Other allocators may leave the fields uninitialized.
   if (isAllocationCall(V, TLI) &&
-      allocatorLeavesFieldsUninitialized(cast<CallBase>(V)))
+      allocatorLeavesFieldsUninitialized(cast<CallBase>(V), TLI))
     return fieldOnlyHoldsFreshData(I, Field, seen, bases);
   return false;
 }
