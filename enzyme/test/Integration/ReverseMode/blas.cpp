@@ -1352,10 +1352,11 @@ static void potrfTests() {
           if (N <= NB)
             return;
           int rem = N - NB;
-          assert(foundCalls.size() > firstIdx + 2);
-          assert(foundCalls[firstIdx + 2].type == CallType::GEMM);
-          double *panel = (double *)foundCalls[firstIdx + 2].pout_arg1;
+          assert(foundCalls.size() > firstIdx + 3);
+          assert(foundCalls[firstIdx + 3].type == CallType::GEMM);
+          double *panel = (double *)foundCalls[firstIdx + 3].pout_arg1;
           inputs[3] = BlasInfo(panel, layout, NB, NB, NB);
+          cblas_dscal(rem, 2.0, dA + off(plda, NB, NB), plda + 1);
           if (is_lower) {
             cblas_dsymm(layout, 'L', uplo, rem, NB, -1.0,
                         dA + off(plda, NB, NB), plda, srcA + off(srcLd, NB, 0),
@@ -1375,6 +1376,7 @@ static void potrfTests() {
                         srcA + off(srcLd, 0, NB), srcLd, dA + off(plda, 0, NB),
                         plda, 0.0, panel, NB);
           }
+          cblas_dscal(rem, 0.5, dA + off(plda, NB, NB), plda + 1);
         };
         BlasInfo inputs[6] = {
             /*A*/ BlasInfo(A, layout, N, N, plda),

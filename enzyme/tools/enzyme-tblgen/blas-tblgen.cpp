@@ -1436,6 +1436,12 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       os << "{to_blas_fp_callconv(Builder2, getBlasFPConstant(fpType, " << val
          << "), byRefFloat, blasFPType, allocationBuilder, \"constant.fp."
          << val << "\")}";
+    } else if (Def->isSubClassOf("RealConstant")) {
+      auto val = Def->getValueAsString("value");
+      os << "{to_blas_fp_callconv(Builder2, ConstantFP::get(realFpType, " << val
+         << "), byRefRealFloat, blasRealFPType, allocationBuilder, "
+            "\"constant.rfp."
+         << val << "\")}";
     } else if (Def->isSubClassOf("Char")) {
       auto val = Def->getValueAsString("value");
       if (val == "N") {
@@ -2165,6 +2171,7 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   // which is given the arguments of the rule.
   if (Def->isSubClassOf("BlasHelper")) {
     StringRef helper = Def->getValueAsString("fn");
+    const bool returnsScalar = Def->getValueAsBit("returnsScalar");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
     os << "        {\n";
@@ -2178,7 +2185,10 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "        const auto Defs = gutils->getInvertedBundles(&call, {"
        << ValueType_helper(pattern, actArg, ruleDag)
        << "}, Builder2, /* lookup */ " << (!forward) << ");\n";
-    os << "        " << helper
+    os << "        ";
+    if (returnsScalar && !resultVarName.isTriviallyEmpty())
+      os << resultVarName << " = ";
+    os << helper
        << "(Builder2, blas, called->getName(), blasFPType, blasIntType, "
           "type_vec_like, ArrayRef<Value *>("
        << argPrefix << "), Defs";
