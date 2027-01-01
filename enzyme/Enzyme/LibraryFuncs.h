@@ -299,6 +299,27 @@ static inline bool isAllocationFunction(const llvm::StringRef name,
   }
 }
 
+/// Whether allocation call CB returns memory whose fields it leaves
+/// uninitialized (or zeroed): the C and C++ allocators and Julia's object
+/// allocators. Allocators that initialize fields themselves (swift_allocObject
+/// sets a metadata pointer, custom enzyme_allocator and registered allocation
+/// handlers may initialize owned sub-buffers or other fields) return false.
+static inline bool
+allocatorLeavesFieldsUninitialized(const llvm::CallBase *CB,
+                                   const llvm::TargetLibraryInfo &TLI) {
+  auto name = getFuncNameFromCall(CB);
+  if (name == "julia.gc_alloc_obj" || name == "jl_gc_alloc_typed" ||
+      name == "ijl_gc_alloc_typed")
+    return true;
+  if (name == "swift_allocObject" || name == "enzyme_allocator" ||
+      name == "__size_returning_new_experiment" ||
+      name == "_mlir_memref_to_llvm_alloc")
+    return false;
+  if (shadowHandlers.find(name) != shadowHandlers.end())
+    return false;
+  return isAllocationFunction(name, TLI);
+}
+
 /// Return whether a given function frees a CUDA allocation. Their first
 /// argument is the allocation being freed, which for the driver API is a
 /// CUdeviceptr -- an integer at the LLVM level rather than a pointer.

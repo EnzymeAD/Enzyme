@@ -10147,15 +10147,20 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   CallInst *nonRepeatableWritingCall = nullptr;
   SmallVector<Instruction *, 1> shadowPointerLoads;
 
-  std::set<std::pair<Instruction *, Value *>> seen;
-  SmallVector<std::pair<Instruction *, Value *>, 1> todo;
+  bool hasAllocatorInitFields = false;
+  if (auto *CB = dyn_cast<CallBase>(V))
+    hasAllocatorInitFields = !allocatorLeavesFieldsUninitialized(CB, TLI);
+
+  std::set<std::tuple<Instruction *, Value *, bool>> seen;
+  SmallVector<std::tuple<Instruction *, Value *, bool>, 1> todo;
   for (auto U : V->users())
     if (auto I = dyn_cast<Instruction>(U))
-      todo.push_back(std::make_pair(I, V));
+      todo.emplace_back(I, V, false);
   while (todo.size()) {
     auto tup = todo.back();
-    Instruction *cur = tup.first;
-    Value *prev = tup.second;
+    Instruction *cur = std::get<0>(tup);
+    Value *prev = std::get<1>(tup);
+    bool fromInnerPtr = std::get<2>(tup);
     todo.pop_back();
     if (seen.count(tup))
       continue;
@@ -10163,9 +10168,13 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     if (notForAnalysis.count(cur->getParent()))
       continue;
     if (isPointerArithmeticInst(cur)) {
+      bool nextFromInner = fromInnerPtr;
+      if (auto *CI = dyn_cast<CallInst>(cur))
+        if (getFuncNameFromCall(CI) == "julia.gc_loaded")
+          nextFromInner = true;
       for (auto u : cur->users()) {
         if (auto I = dyn_cast<Instruction>(u))
-          todo.push_back(std::make_pair(I, (Value *)cur));
+          todo.emplace_back(I, (Value *)cur, nextFromInner);
       }
     } else if (auto load = dyn_cast<LoadInst>(cur)) {
 
@@ -10177,11 +10186,14 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       }
       loads.push_back(load);
 
-      if (EnzymeJuliaAddrLoad && load->getType()->isPointerTy() &&
-          load->getType()->getPointerAddressSpace() == 13)
+      bool followLoad =
+          (EnzymeJuliaAddrLoad && load->getType()->isPointerTy() &&
+           load->getType()->getPointerAddressSpace() == 13) ||
+          (hasAllocatorInitFields && !fromInnerPtr && TR.anyPointer(load));
+      if (followLoad)
         for (auto u : load->users())
           if (auto I = dyn_cast<Instruction>(u))
-            todo.push_back(std::make_pair(I, (Value *)load));
+            todo.emplace_back(I, (Value *)load, true);
     } else if (auto store = dyn_cast<StoreInst>(cur)) {
       // TODO only add store to shadow iff non float type
       if (store->getValueOperand() == prev) {
@@ -10288,6 +10300,21 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
 
         bool WriteOnly = isWriteOnly(CI, idx);
 
+        if (hasAllocatorInitFields) {
+          // Parameter readonly/nocapture only cover the direct object V, not
+          // sub-buffers whose pointers the allocator stored inside V. Unless
+          // CI cannot write external memory and returns no pointer, it may
+          // write or capture that sub-buffer. Even when CI is readonly or only
+          // takes the inner pointer, an active call may cache the forward
+          // shadow's sub-buffer pointer on its tape, which would differ from a
+          // rematerialized reverse shadow.
+          if (!fromInnerPtr && !WriteOnly &&
+              (!isReadOnlyOrThrow(CI) || TR.anyPointer(CI)))
+            NoCapture = false;
+          else if (!isConstantInstruction(CI))
+            shadowpromotable = false;
+        }
+
         // If the pointer is captured, conservatively assume it is used in
         // nontrivial ways that make both the primal and shadow not promotable.
         if (!NoCapture) {
@@ -10393,7 +10420,9 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   // scope from within the loop is carried into a later iteration, where it may
   // be used after the allocation and shadow of its own iteration are gone.
   if (outer) {
-    for (auto &[cur, prev] : seen) {
+    for (const auto &tup : seen) {
+      Instruction *cur = std::get<0>(tup);
+      Value *prev = std::get<1>(tup);
       auto PN = dyn_cast<PHINode>(cur);
       if (!PN || notForAnalysis.count(PN->getParent()))
         continue;
