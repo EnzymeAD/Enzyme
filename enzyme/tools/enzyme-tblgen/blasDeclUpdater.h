@@ -45,6 +45,22 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     os << "  if (byRef && !cublas && F->getReturnType()->isVoidTy())\n"
        << "    return F;\n";
   }
+  auto argTypeMap = pattern.getArgTypeMap();
+  DenseSet<size_t> mutableArgs = pattern.getMutableArgs();
+  const size_t numArgs = argTypeMap.size();
+  const size_t fixedArgs = lv23 ? numArgs - 1 : numArgs;
+  os << "  const int offset = (";
+  if (lv23) {
+    os << "(cblas || cublas)";
+  } else {
+    os << "cublas";
+  }
+  os << " ? 1 : 0);\n";
+  os << "  auto prevFT = F->getFunctionType();\n";
+  os << "  const size_t minParams = " << fixedArgs << " + offset"
+     << (has_active_return(name) ? " + (cublasv2 ? 1 : 0)" : "") << ";\n";
+  os << "  if (prevFT->isVarArg() || prevFT->getNumParams() < minParams)\n"
+     << "    return F;\n";
   os << "#if LLVM_VERSION_MAJOR >= 16\n"
      << "  F->setOnlyAccessesArgMemory();\n"
      << "#else\n"
@@ -65,9 +81,6 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
      << "  F->addFnAttr(llvm::Attribute::NoSync);\n"
      << "  F->addFnAttr(\"enzyme_no_escaping_allocation\");\n";
 
-  auto argTypeMap = pattern.getArgTypeMap();
-  DenseSet<size_t> mutableArgs = pattern.getMutableArgs();
-
   if (mutableArgs.size() == 0) {
     // under cublas v2, these functions have an extra write-only return ptr
     // argument
@@ -85,20 +98,9 @@ inline void emit_attributeBLAS(const TGPattern &pattern, raw_ostream &os) {
     }
   }
 
-  os << "  const int offset = (";
-  if (lv23) {
-    os << "(cblas || cublas)";
-  } else {
-    os << "cublas";
-  }
-  os << " ? 1 : 0);\n";
-
   os << "  llvm::Constant *res = F;\n";
   os << "  llvm::SmallVector<llvm::Type*, 1> argTys;\n";
-  os << "  auto prevFT = F->getFunctionType();\n";
   os << "  if (offset) argTys.push_back(prevFT->getParamType(0));\n";
-
-  size_t numArgs = argTypeMap.size();
 
   int numChars = 0;
   for (size_t argPos = 0; argPos < numArgs; argPos++) {

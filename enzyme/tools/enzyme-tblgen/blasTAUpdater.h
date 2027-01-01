@@ -96,6 +96,11 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
   os << " ? 1 : 0);\n";
 
   auto argTypeMap = pattern.getArgTypeMap();
+  const size_t fixedArgs = lv23 ? argTypeMap.size() - 1 : argTypeMap.size();
+  os << "  const size_t minArgs = " << fixedArgs << " + offset"
+     << (has_active_return(name) ? " + (cublasv2 ? 1 : 0)" : "") << ";\n"
+     << "  if (call.arg_size() < minArgs)\n"
+     << "    return;\n";
 
   // Now we can build TypeTrees
   for (size_t j = 0; j < argTypeMap.size(); j++) {

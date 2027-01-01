@@ -324,6 +324,12 @@ void emit_helper(const TGPattern &pattern, raw_ostream &os) {
     os << "cublas";
   }
   os << " ? 1 : 0);\n";
+  size_t fixedArgs = lv23 ? nameVec.size() - 1 : nameVec.size();
+  os << "  const size_t minArgs = " << fixedArgs << " + offset"
+     << (has_active_return(pattern.getName()) ? " + (cublasv2 ? 1 : 0)" : "")
+     << ";\n"
+     << "  if (call.arg_size() < minArgs)\n"
+     << "    return false;\n";
 
   os << "// Next ones shall only be called in the cublas case,\n"
      << "// they have incorrect meaning otherwise\n"
@@ -595,6 +601,10 @@ void emit_scalar_types(const TGPattern &pattern, raw_ostream &os) {
   assert(foundInt && "no int type found in blas call");
 
   os << "  // fpType already given by blas type (s, d, c, z) \n"
+     << "  if (!byRef && !cublas) {\n"
+     << "    if (auto *IT = dyn_cast<IntegerType>(blasIntType))\n"
+     << "      blas.is64 = IT->getBitWidth() == 64;\n"
+     << "  }\n"
      << "  IntegerType *intType = blas.intType(call.getContext());\n"
      << "  IntegerType *charType = IntegerType::get(intType->getContext(), "
         "8);\n\n";
@@ -2705,7 +2715,11 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     const auto name = nameVec[i];
     const auto ty = typeMap.lookup(i);
     // those do have special handling
-    if (ty != ArgType::cblas_layout) {
+    if (ty == ArgType::cblas_layout) {
+      os << "    if (cblas && arg_" << name << ")\n"
+         << "      arg_" << name << " = lookup(arg_" << name
+         << ", Builder2);\n";
+    } else {
       os << "    if (!cache_" << name << " && need_" << name << ")\n"
          << "      arg_" << name << " = lookup(arg_" << name
          << ", Builder2);\n";
