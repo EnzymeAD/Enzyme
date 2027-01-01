@@ -252,6 +252,13 @@ class MatConj<string _tmp> : ConjInPlace<1, 0> { string unused = _tmp; }
 class VecConjIfTrans<string _tmp> : ConjInPlace<0, 1> { string unused = _tmp; }
 class MatConjIfTrans<string _tmp> : ConjInPlace<1, 1> { string unused = _tmp; }
 
+// (TriConj $layout, $uplo, $n, A): A = conj(A) in the uplo triangle of the
+// n x n matrix A, leaving the other triangle untouched.
+class TriConj<string _tmp> : BlasHelper<"callTriConjInPlace"> {
+  let complexOnly = 1;
+  string unused = _tmp;
+}
+
 // (ConjAxpy $n, alpha, x, y):
 // y += alpha * conj(x) for complex vectors.
 class ConjAxpy<string _tmp> : BlasHelper<"callConjAxpy"> {
@@ -340,7 +347,8 @@ class TriMatAxpby<string _tmp> : BlasHelper<"callTriMatAxpby"> {
 // Updates dA += alpha * (dC + dC^T) * A if trans is normal, and
 // dA += alpha * A * (dC + dC^T) otherwise, where dC is stored in its uplo
 // triangle (so the diagonal contributes with weight 2). On complex types,
-// conjugates alpha and A.
+// computes dA += conj(alpha) * (dC + dC^T) * conj(A) by conjugating tri(dC)
+// and dA in place around the call.
 class SyrkRevA<string _tmp> : BlasHelper<"callSyrkRevA"> {
   string unused = _tmp;
 }
@@ -360,12 +368,7 @@ class HemvRevA<string _tmp> : BlasHelper<"callHemvRevA"> {
 class HpmvRevA<string _tmp> : BlasHelper<"callHpmvRevA"> {
   string unused = _tmp;
 }
-class SymmRevA<string _tmp>
-    : BlasHelper<"callSymHermMatRevAImpl", [], ["/*isHerm=*/false"]> {
-  string unused = _tmp;
-}
-class HemmRevA<string _tmp>
-    : BlasHelper<"callSymHermMatRevAImpl", [], ["/*isHerm=*/true"]> {
+class HemmRevA<string _tmp> : BlasHelper<"callHemmRevA"> {
   string unused = _tmp;
 }
 class TriInnerProd<string _tmp>
@@ -926,9 +929,9 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                         /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
                             (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
                             (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
-                        /*A*/ (IfComplex
-                            (SymmRevA<""> $layout, $side, $uplo, $m, $n, $alpha, $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $C), (Shadow $A)),
-                            (Seq<["tmp", "is_left", "side", "m", "n"], []>
+                        /*A*/ (Seq<["tmp", "is_left", "side", "m", "n"], []>
+                                (TriConj<""> $layout, $uplo, (ISelect (is_left $side), $m, $n), (Shadow $A)),
+                                (MatConj<""> $layout, $m, $n, (Shadow $C)),
                                 (BlasCall<"copy">
                                   (ISelect (is_left $side), $m, $n),
                                   (First (Shadow $A)),
@@ -963,8 +966,10 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                                   ConstantInt<1>,
                                   (First (Shadow $A)),
                                   (Add $lda, ConstantInt<1>)
-                                )
-                            )),
+                                ),
+                                (MatConj<""> $layout, $m, $n, (Shadow $C)),
+                                (TriConj<""> $layout, $uplo, (ISelect (is_left $side), $m, $n), (Shadow $A))
+                            ),
                         /*B*/ (Seq<[], []>
                             (MatConj<""> $layout, $m, $n, (Shadow $C)),
                             (MatConj<""> $layout, $m, $n, (Shadow $B)),

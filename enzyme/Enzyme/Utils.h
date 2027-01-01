@@ -2941,6 +2941,15 @@ void callConjInPlace(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles, bool isMat,
                      bool ifTrans, llvm::Value *cond = nullptr);
 
+/// Conjugate the uplo triangle of a complex n x n matrix in place, leaving the
+/// other triangle untouched. \p args are [layout/handle,] uplo, n, A, lda.
+void callTriConjInPlace(llvm::IRBuilder<> &B, BlasInfo blas,
+                        llvm::StringRef calledName, llvm::Type *blasFPType,
+                        llvm::Type *blasIntType, llvm::Type *vecType,
+                        llvm::ArrayRef<llvm::Value *> args,
+                        llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                        llvm::Value *cond = nullptr);
+
 /// Lift a real BLAS scalar argument to a complex `<2 x fp>` argument `{r, 0}`
 /// in the target BLAS calling convention. Returns \p arg unchanged for real
 /// BLAS types.
@@ -3058,16 +3067,16 @@ void callHpmvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
-/// Reverse-mode complex `symm` (!isHerm) or `hemm` (isHerm) adjoint w.r.t. `A`
-/// via `syr2k`/`her2k` with diagonal preservation.
+/// Reverse-mode `hemm` adjoint w.r.t. `A` via `her2k` with diagonal
+/// preservation.
 /// \p args are [layout/handle,] side, uplo, m, n, alpha, B, ldb, dC, lddc,
 /// dA, ldda.
-void callSymHermMatRevAImpl(llvm::IRBuilder<> &B, BlasInfo blas,
-                            llvm::StringRef calledName, llvm::Type *blasFPType,
-                            llvm::Type *blasIntType, llvm::Type *vecType,
-                            llvm::ArrayRef<llvm::Value *> args,
-                            llvm::ArrayRef<llvm::OperandBundleDef> bundles,
-                            bool isHerm, llvm::Value *cond = nullptr);
+void callHemmRevA(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                  llvm::Value *cond = nullptr);
 
 /// Triangular Frobenius inner product over the `uplo` triangle of n x n
 /// matrices (`hermDiag` uses real-only diagonal products and returns real).
