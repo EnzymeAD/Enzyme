@@ -868,7 +868,12 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
-                    /*alpha*/ (AssertingInactiveArg),
+                    // dalpha += <op(A) B, dB>, with op(A) B formed in a
+                    // temporary from the B that the call was given.
+                    /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
+                        (MatAxpby<""> $layout, $m, $n, Constant<"1.0">, input<"B">, (MatLD $layout, $m, $n), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
+                        (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), use<"AB">, (MatLD $layout, $m, $n)),
+                        (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), use<"AB">)),
                     /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, (MatLD $layout, $m, $n), (Shadow $A)),
                     /* B   */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),

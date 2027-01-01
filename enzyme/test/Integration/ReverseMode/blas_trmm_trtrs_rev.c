@@ -129,6 +129,14 @@ __attribute__((noinline)) void dscal_(const int *n, const double *a, double *x,
   for (int i = 0; i < *n; i++)
     x[i * (*ix)] *= *a;
 }
+__attribute__((noinline)) double ddot_(const int *n, const double *x,
+                                       const int *ix, const double *y,
+                                       const int *iy) {
+  double s = 0.0;
+  for (int i = 0; i < *n; i++)
+    s += x[i * (*ix)] * y[i * (*iy)];
+  return s;
+}
 __attribute__((noinline)) void
 dgemm_(const char *ta, const char *tb, const int *m, const int *n, const int *k,
        const double *a, const double *A, const int *lda, const double *B,
@@ -275,8 +283,9 @@ static void check_tri_nan(int cm, int lo, int unit, int k, int lda,
     }
 }
 
+// With alpha_active, also checks dalpha += <op(A) B, dB>.
 static void test_trmm_case(int left, int lo, int tr, int unit, int m, int n,
-                           double alpha) {
+                           double alpha, int alpha_active) {
   int k = left ? m : n;
   int lda = k + 2, ldb = m + 3;
   size_t sza = (size_t)(lda * (k > 0 ? k : 1));
@@ -305,12 +314,33 @@ static void test_trmm_case(int left, int lo, int tr, int unit, int m, int n,
     }
   memcpy(B, B0, szb * sizeof(double));
   memcpy(dB, dB0, szb * sizeof(double));
-  __enzyme_autodiff((void *)call_trmm, enzyme_const, left ? 'L' : 'R',
-                    enzyme_const, lo ? 'L' : 'U', enzyme_const, tr ? 'T' : 'N',
-                    enzyme_const, unit ? 'U' : 'N', enzyme_const, m,
-                    enzyme_const, n, enzyme_const, &alpha, enzyme_dup, A, dA,
-                    enzyme_const, lda, enzyme_dup, B, dB, enzyme_const, ldb);
+  const double dalpha0 = 0.375;
+  double dalpha = dalpha0;
+  if (alpha_active)
+    __enzyme_autodiff((void *)call_trmm, enzyme_const, left ? 'L' : 'R',
+                      enzyme_const, lo ? 'L' : 'U', enzyme_const,
+                      tr ? 'T' : 'N', enzyme_const, unit ? 'U' : 'N',
+                      enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                      &dalpha, enzyme_dup, A, dA, enzyme_const, lda,
+                      enzyme_dup, B, dB, enzyme_const, ldb);
+  else
+    __enzyme_autodiff((void *)call_trmm, enzyme_const, left ? 'L' : 'R',
+                      enzyme_const, lo ? 'L' : 'U', enzyme_const,
+                      tr ? 'T' : 'N', enzyme_const, unit ? 'U' : 'N',
+                      enzyme_const, m, enzyme_const, n, enzyme_const, &alpha,
+                      enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup, B, dB,
+                      enzyme_const, ldb);
   check_tri_nan(1, lo, unit, k, lda, dA);
+  if (alpha_active) {
+    // dB_exp is free until the check of dB below: use it for op(A) B.
+    memcpy(dB_exp, B0, szb * sizeof(double));
+    ref_trmm(1, left, lo, tr, unit, m, n, 1.0, A, lda, dB_exp, ldb);
+    double s = 0.0;
+    for (int j = 0; j < n; j++)
+      for (int i = 0; i < m; i++)
+        s += dB_exp[i + j * ldb] * dB0[i + j * ldb];
+    assert(fabs(dalpha - (dalpha0 + s)) < 1e-10);
+  }
   for (int j = 0; j < k; j++)
     for (int i = 0; i < k; i++) {
       if ((unit && i == j) || (lo ? (i < j) : (i > j)))
@@ -439,11 +469,13 @@ int main(void) {
     for (int lo = 0; lo < 2; lo++)
       for (int tr = 0; tr < 2; tr++)
         for (int unit = 0; unit < 2; unit++) {
-          test_trmm_case(left, lo, tr, unit, 1, 1, 1.5);
-          test_trmm_case(left, lo, tr, unit, 4, 1, -0.75);
-          test_trmm_case(left, lo, tr, unit, 1, 4, 2.0);
-          test_trmm_case(left, lo, tr, unit, 4, 3, 1.25);
-          test_trmm_case(left, lo, tr, unit, 4, 3, 0.0);
+          for (int act = 0; act < 2; act++) {
+            test_trmm_case(left, lo, tr, unit, 1, 1, 1.5, act);
+            test_trmm_case(left, lo, tr, unit, 4, 1, -0.75, act);
+            test_trmm_case(left, lo, tr, unit, 1, 4, 2.0, act);
+            test_trmm_case(left, lo, tr, unit, 4, 3, 1.25, act);
+            test_trmm_case(left, lo, tr, unit, 4, 3, 0.0, act);
+          }
           if (left) {
             test_solve_case(0, 1, 1, lo, tr, unit, 4, 1, 1.0);
             test_solve_case(0, 1, 1, lo, tr, unit, 4, 3, 1.0);
@@ -458,14 +490,14 @@ int main(void) {
   // trtrs, and row-major cblas_dtrsm.
   for (int lo = 0; lo < 2; lo++)
     for (int unit = 0; unit < 2; unit++) {
-      test_trmm_case(1, lo, 0, unit, 140, 3, 1.25);
-      test_trmm_case(0, lo, 1, unit, 3, 140, -0.5);
+      test_trmm_case(1, lo, 0, unit, 140, 3, 1.25, unit);
+      test_trmm_case(0, lo, 1, unit, 3, 140, -0.5, !unit);
       test_solve_case(0, 1, 1, lo, 0, unit, 140, 3, 1.0);
       test_solve_case(2, 0, 1, lo, 1, unit, 140, 3, 1.5);
       test_solve_case(2, 0, 0, lo, 0, unit, 3, 140, 1.5);
     }
-  test_trmm_case(1, 1, 0, 0, 260, 2, 1.25);
-  test_trmm_case(0, 0, 1, 1, 2, 260, -0.5);
+  test_trmm_case(1, 1, 0, 0, 260, 2, 1.25, 0);
+  test_trmm_case(0, 0, 1, 1, 2, 260, -0.5, 1);
   test_solve_case(2, 0, 1, 1, 0, 0, 260, 2, 1.5);
   printf("ALL PASSED\n");
   return 0;
