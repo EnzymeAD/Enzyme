@@ -1164,7 +1164,7 @@ CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree) {
 
 Value *CreateBlasTmp(IRBuilder<> &B, IRBuilder<> &AllocaB, bool onDevice,
                      llvm::Type *T, Value *Count, const Twine &Name,
-                     MDNode *&Ident) {
+                     MDNode *&Ident, bool guaranteedFree) {
   LLVMContext &Ctx = B.getContext();
   Ident = nullptr;
   if (onDevice) {
@@ -1184,25 +1184,34 @@ Value *CreateBlasTmp(IRBuilder<> &B, IRBuilder<> &AllocaB, bool onDevice,
   CallInst *malloccall = nullptr;
   Value *res = CreateAllocation(B, T, Count, Name, &malloccall);
   if (malloccall) {
-    Ident = MDNode::getDistinct(
-        Ctx, {ConstantAsMetadata::get(ConstantInt::getTrue(Ctx))});
+    Constant *gf =
+        guaranteedFree ? ConstantInt::getTrue(Ctx) : ConstantInt::getFalse(Ctx);
+    Ident = MDNode::getDistinct(Ctx, {ConstantAsMetadata::get(gf)});
     malloccall->setMetadata("enzyme_cache_alloc", MDNode::get(Ctx, {Ident}));
   }
   return res;
 }
 
-void FreeBlasTmp(IRBuilder<> &B, bool onDevice, Value *Tmp, MDNode *Ident) {
+void FreeBlasTmp(IRBuilder<> &B, bool onDevice, Value *Tmp, MDNode *Ident,
+                 bool markCacheFree) {
   LLVMContext &Ctx = B.getContext();
   if (onDevice) {
     Module &M = *B.GetInsertBlock()->getModule();
-    FunctionType *FT =
-        FunctionType::get(Type::getInt32Ty(Ctx), {Tmp->getType()}, false);
+    Type *ptrTy = getInt8PtrTy(Ctx);
+    if (Tmp->getType() != ptrTy)
+      Tmp = B.CreatePointerCast(Tmp, ptrTy);
+    FunctionType *FT = FunctionType::get(Type::getInt32Ty(Ctx), {ptrTy}, false);
     B.CreateCall(M.getOrInsertFunction("cudaFree", FT), {Tmp});
     return;
   }
   CallInst *freecall = CreateDealloc(B, Tmp);
-  if (freecall && Ident)
-    freecall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {Ident}));
+  if (freecall) {
+    if (!Ident && markCacheFree)
+      Ident = MDNode::getDistinct(
+          Ctx, {ConstantAsMetadata::get(ConstantInt::getFalse(Ctx))});
+    if (Ident)
+      freecall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {Ident}));
+  }
 }
 
 EnzymeWarning::EnzymeWarning(const llvm::Twine &RemarkName,

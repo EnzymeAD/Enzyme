@@ -86,7 +86,11 @@ entry:
 }
 
 ; CHECK-LABEL: define internal void @diffef_cublas_v2(
-; cuBLAS takes the temporary product in device memory.
+; cuBLAS caches overwritten arguments and rule temporaries in device memory.
+; CHECK-NOT: @malloc
+; CHECK: call i32 @cudaMalloc(ptr %cache.C.slot, i64 %{{.+}})
+; CHECK-NEXT: %cache.C = load ptr, ptr %cache.C.slot
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %C, i32 %ldc, ptr %byref.cache.zero, ptr %cache.C, i32 %m, ptr %cache.C, i32 %m)
 ; CHECK: call i32 @cudaMalloc(ptr %mat_AB.slot, i64 %{{.+}})
 ; CHECK-NEXT: %mat_AB = load ptr, ptr %mat_AB.slot
 ; CHECK: call void @cublasDdot_v2(ptr %h, i32 %mat.size.i, ptr %"C'", i32 1, ptr %[[AB_V2:.+]], i32 1, ptr %dot.res.i)
@@ -94,7 +98,9 @@ entry:
 ; CHECK: call void @cublasDdot_v2(ptr %h, i32 %m, ptr %A.i.i, i32 1, ptr %B.i.i, i32 1, ptr %dot.res.i)
 ; CHECK-NEXT: %dot.val{{[0-9]*}}.i = load double, ptr %dot.res.i
 ; CHECK: call i32 @cudaFree(ptr %mat_AB)
-; CHECK: call void @cublasDdot_v2(ptr %h, i32 %{{.+}}, ptr %"C'", i32 1, ptr %[[CACHE_C:.+]], i32 1, ptr %dot.res.i{{[0-9]*}})
+; CHECK: call void @cublasDdot_v2(ptr %h, i32 %{{.+}}, ptr %"C'", i32 1, ptr %cache.C, i32 1, ptr %dot.res.i{{[0-9]*}})
+; CHECK: call i32 @cudaFree(ptr %cache.C)
+; CHECK-NOT: @free
 
 ; CHECK: define internal double @__enzyme_inner_prodcublasD_v2(ptr %handle, i32 %blasm, i32 %blasn, ptr {{(nocapture readonly|readonly captures\(none\))}} %A, i32 %lda, ptr {{(nocapture readonly|readonly captures\(none\))}} %B) #[[CUBLAS_ATTR:[0-9]+]]
 

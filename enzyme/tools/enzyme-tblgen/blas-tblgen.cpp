@@ -230,18 +230,8 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
     if (isVecLikeArg(ty)) {
       auto name = nameVec[i];
       os << "      if (cache_" << name << ") {\n"
-         << "        {\n"
-         << "          CallInst *freecall = CreateDealloc(Builder2, free_"
-         << name << ");\n"
-         << "          if (freecall) {\n"
-         << "            auto ident = "
-            "MDNode::getDistinct(freecall->getContext(), "
-            "{ConstantAsMetadata::get(ConstantInt::getFalse(freecall->"
-            "getContext()))});\n"
-         << "            freecall->setMetadata(\"enzyme_cache_free\", "
-            "MDNode::get(freecall->getContext(), {ident}));\n"
-         << "          }\n"
-         << "        }\n"
+         << "        FreeBlasTmp(Builder2, cublas, free_" << name
+         << ", nullptr, /*markCacheFree=*/true);\n"
          << "      }\n";
     }
   }
