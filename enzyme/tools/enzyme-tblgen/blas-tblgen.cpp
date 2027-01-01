@@ -26,6 +26,11 @@
 #include "caching.h"
 #include "datastructures.h"
 
+#include <algorithm>
+#include <set>
+#include <string>
+#include <vector>
+
 using namespace llvm;
 
 // TODO: add this to .td file and generate it based on that
@@ -1844,6 +1849,132 @@ void emit_if_rule_condition(const TGPattern &pattern, const DagInit *ruleDag,
   os << ") {\n";
 }
 
+// The derivative code only obtains the shadow of an argument where it uses
+// it, as the shadow need not exist otherwise. Each use is described by the
+// arguments that all have to be active for the code that makes it to be
+// emitted.
+using ShadowUses = std::vector<std::set<std::string>>;
+
+static bool compareShadowUse(const std::set<std::string> &lhs,
+                             const std::set<std::string> &rhs) {
+  return lhs.size() != rhs.size() ? lhs.size() < rhs.size() : lhs < rhs;
+}
+
+// Forward mode: a call is emitted if the arguments whose shadows it names, and
+// those required by the GuardedSeqs around it, are all active.
+static void collectFwdShadowUses(const TGPattern &pattern, const DagInit *dag,
+                                 StringRef argName,
+                                 const std::set<std::string> &req,
+                                 ShadowUses &uses) {
+  const Record *Def = cast<DefInit>(dag->getOperator())->getDef();
+  // A shadow outside of a call is taken to be used whenever it is active.
+  if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow") ||
+      Def->isSubClassOf("BlasCall") || Def->isSubClassOf("BlasDot") ||
+      Def->isSubClassOf("FrobInnerProd") || Def->isSubClassOf("BlasHelper")) {
+    StringSet<> seen;
+    if_rule_condition_inner(pattern, dag, "", "", nulls(), seen);
+    std::set<std::string> names = req;
+    for (StringRef name : seen.keys())
+      names.insert(name.str());
+    // The guard of a call inspects the shadow of its scalar if it is active.
+    if (Def->isSubClassOf("BlasCall") &&
+        !Def->getValueAsString("guardFlag").empty() &&
+        Def->getValueAsString("guardScalar") == argName)
+      names.insert(argName.str());
+    if (names.count(argName.str()))
+      uses.push_back(std::move(names));
+    return;
+  }
+  std::set<std::string> subReq = req;
+  if (Def->isSubClassOf("GuardedSeq"))
+    for (StringRef name : Def->getValueAsListOfStrings("req"))
+      subReq.insert(name.str());
+  for (const Init *arg : dag->getArgs())
+    if (auto *sub = dyn_cast<DagInit>(arg))
+      collectFwdShadowUses(pattern, sub, argName, subReq, uses);
+}
+
+// Reverse mode: the rule of an argument is emitted if that argument and the
+// arguments whose shadows the rule names are all active. Scalars are left out,
+// as the shadow of a scalar is not obtained in reverse mode.
+static void collectRevShadowUses(const TGPattern &pattern, StringRef argName,
+                                 ShadowUses &uses) {
+  const auto nameVec = pattern.getArgNames();
+  for (const Rule &rule : pattern.getRules()) {
+    StringSet<> seen;
+    if_rule_condition_inner(pattern, rule.getRuleDag(), "", "", nulls(), seen);
+    if (!seen.count(argName))
+      continue;
+    std::set<std::string> names = {nameVec[rule.getHandledArgIdx()]};
+    for (StringRef name : seen.keys()) {
+      const ArgType ty = pattern.getTypeOfArg(name);
+      if (isVecLikeArg(ty) || ty == ArgType::fp_out)
+        names.insert(name.str());
+    }
+    uses.push_back(std::move(names));
+  }
+}
+
+// The condition, over the active_<arg> variables, under which the derivative
+// code of pattern uses the shadow of argName ("false" if it never does): in
+// forward mode in the calls of ArgDuals, in reverse mode in the rules of
+// ArgDerivatives.
+static std::string shadowUseCond(const TGPattern &pattern, StringRef argName,
+                                 bool forward) {
+  ShadowUses uses;
+  if (forward)
+    collectFwdShadowUses(pattern, pattern.getDuals(), argName, {}, uses);
+  else
+    collectRevShadowUses(pattern, argName, uses);
+
+  // Smallest first, to drop the uses that another one implies.
+  llvm::sort(uses, compareShadowUse);
+  ShadowUses minimal;
+  for (const auto &use : uses) {
+    bool implied = false;
+    for (const auto &other : minimal) {
+      if (std::includes(use.begin(), use.end(), other.begin(), other.end())) {
+        implied = true;
+        break;
+      }
+    }
+    if (!implied)
+      minimal.push_back(use);
+  }
+
+  if (minimal.empty())
+    return "false";
+  std::string res;
+  for (const auto &use : minimal) {
+    std::string term;
+    for (const std::string &name : use)
+      term += (term.empty() ? "active_" : " && active_") + name;
+    if (use.size() > 1 && minimal.size() > 1)
+      term = "(" + term + ")";
+    res += (res.empty() ? "" : " || ") + term;
+  }
+  // A single variable is left as it is.
+  const bool simple = minimal.size() == 1 && minimal.front().size() == 1;
+  return simple ? res : "(" + res + ")";
+}
+
+// Emits d_<name>, the shadow of an argument, which is null unless the
+// derivative code uses it.
+static void emit_shadow(const TGPattern &pattern, StringRef name, bool forward,
+                        raw_ostream &os) {
+  const std::string cond = shadowUseCond(pattern, name, forward);
+  os << "    Value *d_" << name << " = ";
+  if (cond == "false") {
+    os << "nullptr;\n";
+    return;
+  }
+  std::string shadow =
+      ("gutils->invertPointerM(orig_" + name + ", Builder2)").str();
+  if (!forward)
+    shadow = "lookup(" + shadow + ", Builder2)";
+  os << cond << '\n' << "     ? " << shadow << '\n' << "     : nullptr;\n";
+}
+
 static bool containsDef(const DagInit *dag, StringRef name) {
   auto *Def = cast<DefInit>(dag->getOperator())->getDef();
   if (Def->getName() == name || Def->isSubClassOf(name))
@@ -2495,25 +2626,9 @@ void emit_fwd_rewrite_rules(const StringMap<TGPattern> &patternMap,
   const auto activeArgs = pattern.getActiveArgs();
   for (auto inputType : inputTypes) {
     auto ty = inputType.second;
-    if (isVecLikeArg(ty) || ty == ArgType::fp_out) {
-      const auto name = nameVec[inputType.first];
-      os << "    Value *d_" << name << " = active_" << name << "\n"
-         << "     ? gutils->invertPointerM(orig_" << name << ", Builder2)\n"
-         << "     : nullptr;\n";
-    }
-    if (ty == ArgType::fp || ty == ArgType::real_fp) {
-      const auto name = nameVec[inputType.first];
-      const char *valTy = ty == ArgType::real_fp ? "realFpType" : "fpType";
-      os << "    Value *d_" << name
-         << " = Constant::getNullValue(gutils->getShadowType(" << valTy
-         << "));\n";
-      os << "    if (Mode == DerivativeMode::ForwardMode || Mode == "
-            "DerivativeMode::ForwardModeSplit) {\n";
-      os << "      d_" << name << " = active_" << name << "\n"
-         << "     ? gutils->invertPointerM(orig_" << name << ", Builder2)\n"
-         << "     : nullptr;\n";
-      os << "    }\n";
-    }
+    if (isVecLikeArg(ty) || ty == ArgType::fp_out || ty == ArgType::fp ||
+        ty == ArgType::real_fp)
+      emit_shadow(pattern, nameVec[inputType.first], /*forward*/ true, os);
   }
 
   auto duals = pattern.getDuals();
@@ -2688,10 +2803,7 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     const auto name = nameVec[i];
     const auto ty = typeMap.lookup(i);
     if (isVecLikeArg(ty) || ty == ArgType::fp_out) {
-      os << "    Value *d_" << name << " = active_" << name << "\n"
-         << "     ? lookup(gutils->invertPointerM(orig_" << name
-         << ", Builder2), Builder2)\n"
-         << "     : nullptr;\n";
+      emit_shadow(pattern, name, /*forward*/ false, os);
     } else if (ty == ArgType::fp) {
       os << "    Value *d_" << name << " = UndefValue::get(fpType);\n";
     } else if (ty == ArgType::real_fp) {
