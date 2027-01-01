@@ -81,6 +81,9 @@ struct Visitor : public RecursiveASTVisitor<Visitor> {
 #if LLVM_VERSION_MAJOR >= 18
 extern "C" void registerEnzyme(llvm::PassBuilder &PB);
 #endif
+#ifdef ENZYME_POSEIDON
+StringRef preparePoseidonCompile(LangOptions &LangOpts, const llvm::Triple &T);
+#endif
 
 namespace {
 
@@ -245,6 +248,10 @@ public:
                         std::to_string(ENZYME_VERSION_MINOR));
     Builder.defineMacro("ENZYME_VERSION_PATCH",
                         std::to_string(ENZYME_VERSION_PATCH));
+#ifdef ENZYME_POSEIDON
+    Predefines << preparePoseidonCompile(CI.getLangOpts(),
+                                         CI.getTarget().getTriple());
+#endif
     CI.getPreprocessor().setPredefines(Predefines.str());
 
     auto baseFS = &CI.getFileManager().getVirtualFileSystem();

@@ -419,11 +419,16 @@ if(ENZYME_ENABLE_PLUGINS)
         "${CMAKE_CURRENT_BINARY_DIR}/Enzyme/Clang/bundled_includes.h")
     list(APPEND ENZYME_INCLUDES
          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bundle-includes.sh)
+    if(ENZYME_POSEIDON)
+      set(poseidon_include ${CMAKE_CURRENT_SOURCE_DIR}/Poseidon/include)
+      list(APPEND ENZYME_INCLUDES ${poseidon_include}/poseidon/poseidon.h)
+    endif()
     add_custom_command(
       OUTPUT ${bundled_includes}
       COMMAND
         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bundle-includes.sh
         ${CMAKE_CURRENT_SOURCE_DIR}/include/enzyme/enzyme ${bundled_includes}
+        ${poseidon_include}
       DEPENDS ${ENZYME_INCLUDES}
       COMMENT "Bundling includes"
       VERBATIM)

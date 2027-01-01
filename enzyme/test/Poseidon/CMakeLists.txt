@@ -1,11 +1,176 @@
-# Run regression and unit tests
+message(STATUS "Poseidon: integration tests target ${POSEIDON_TEST_GPU_ARCH}")
+
+# The tests price from made-up cost models written into the build tree. A GPU
+# model a test runs Herbie under carries the Herbie platform generated from it,
+# as a calibrated model does. No test prices from a measurement.
+set(POSEIDON_TEST_COST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/cost_models)
+set(_generator ${CMAKE_CURRENT_SOURCE_DIR}/Inputs/make_cost_models.py)
+set(_platform ${POSEIDON_SOURCE_DIR}/tools/calibrate/herbie_platform.py)
+# The CPU a host compile names when it names none, as clang passes it to cc1:
+# the tests that compile for the host price from a model filed under it.
+set(_host_model "")
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  execute_process(
+    COMMAND
+      ${LLVM_TOOLS_BINARY_DIR}/clang
+      "-###"
+      -c
+      -x
+      c
+      /dev/null
+      -o
+      /dev/null
+    ERROR_VARIABLE _host_jobs OUTPUT_QUIET)
+  if(NOT _host_jobs MATCHES "\"-target-cpu\" \"([^\"]+)\"")
+    message(
+      FATAL_ERROR
+        "Poseidon tests: ${LLVM_TOOLS_BINARY_DIR}/clang names no -target-cpu "
+        "for a host compile, so no host cost model can be filed under it")
+  endif()
+  set(POSEIDON_TEST_HOST_CPU ${CMAKE_MATCH_1})
+  set(_host_model cpu_host)
+endif()
+set(_outputs "")
+foreach(
+  _model
+  cpu_native
+  ${_host_model}
+  cpu_foreign
+  cpu_noarch
+  cpu_missing
+  gfx942_synthetic
+  sm_120_synthetic_library
+  sm_120_synthetic_tcec
+  sm_120_synthetic_half
+  sm_120_synthetic_floor_subnormal
+  sm_120_synthetic_floor_normal
+  gfx90a_synthetic_floor_subnormal
+  gfx90a_synthetic_floor_normal
+  sm_120_synthetic_stream
+  sm_120_synthetic_stream_partial)
+  list(APPEND _outputs ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
+endforeach()
+set(_platforms "")
+foreach(_model sm_120_synthetic sm_90_synthetic gpu_synthetic)
+  set(_csv ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.csv)
+  set(_rkt ${POSEIDON_TEST_COST_MODELS}/cm_${_model}.herbie.rkt)
+  list(APPEND _outputs ${_csv} ${_rkt})
+  list(
+    APPEND
+    _platforms
+    COMMAND
+    ${POSEIDON_PYTHON}
+    ${_platform}
+    --csv
+    ${_csv}
+    --output
+    ${_rkt})
+endforeach()
+add_custom_command(
+  OUTPUT ${_outputs}
+  COMMAND
+    ${POSEIDON_PYTHON} ${_generator} ${POSEIDON_TEST_COST_MODELS}
+    ${POSEIDON_TEST_GPU_ARCH} ${POSEIDON_TEST_HOST_CPU} ${_platforms}
+  DEPENDS ${_generator} ${_platform}
+  COMMENT "Writing the cost models of the Poseidon tests")
+add_custom_target(poseidon-test-cost-models DEPENDS ${_outputs})
+
+# Programs tests run: drivers of pass sources, and opt plugins that call
+# Poseidon's functions, which they find in the opt process that loaded Enzyme's
+# plugin. What they print is checked against what clang computes from them by
+# default, so assertions stay on in every build type and floating-point code is
+# compiled as clang's defaults have it with any compiler. They are built for the
+# tests only (poseidon-test-programs), not with the compiler.
+set(POSEIDON_TEST_PROGRAM_OPTIONS -UNDEBUG)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|IntelLLVM")
+  list(APPEND POSEIDON_TEST_PROGRAM_OPTIONS -fno-fast-math -ffp-contract=on)
+endif()
+set(POSEIDON_TEST_PROGRAM_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin)
+
+function(poseidon_configure_test_program name)
+  target_include_directories(
+    ${name}
+    PRIVATE
+      ${POSEIDON_SOURCE_DIR} ${ENZYME_SOURCE_DIR}/Enzyme ${POSEIDON_INCLUDE_DIR})
+  target_compile_options(${name} PRIVATE ${POSEIDON_TEST_PROGRAM_OPTIONS})
+  set_target_properties(
+    ${name}
+    PROPERTIES
+      EXCLUDE_FROM_ALL ON RUNTIME_OUTPUT_DIRECTORY ${POSEIDON_TEST_PROGRAM_DIR}
+      LIBRARY_OUTPUT_DIRECTORY ${POSEIDON_TEST_PROGRAM_DIR})
+endfunction()
+
+function(poseidon_add_test_program name)
+  set(LLVM_LINK_COMPONENTS Core Support)
+  add_llvm_executable(${name} ${ARGN})
+  poseidon_configure_test_program(${name})
+endfunction()
+
+function(poseidon_add_test_plugin name source)
+  add_llvm_library(${name} MODULE BUILDTREE_ONLY ${source} PLUGIN_TOOL opt)
+  poseidon_configure_test_program(${name})
+endfunction()
+
+poseidon_add_test_program(
+  poseidon-test-round-to-prec Core/round_to_prec_apfloat.cpp
+  ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
+poseidon_add_test_program(
+  poseidon-test-matmul-scheme Techniques/Matmul/scheme.cpp
+  ${POSEIDON_SOURCE_DIR}/Core/NumberFormat.cpp)
+poseidon_add_test_plugin(poseidon-test-expansion-match
+                         Inputs/expansion_match/emit.cpp)
+poseidon_add_test_plugin(poseidon-test-model Inputs/model/plugin.cpp)
+# Their sources include Model/Evaluators.h, which includes mpfr.h.
+foreach(_plugin poseidon-test-expansion-match poseidon-test-model)
+  target_include_directories(
+    ${_plugin}
+    SYSTEM
+    PRIVATE ${POSEIDON_MPFR_INCLUDE_DIR} ${POSEIDON_GMP_INCLUDE_DIR})
+endforeach()
+set(POSEIDON_TEST_PROGRAMS
+    poseidon-test-round-to-prec poseidon-test-matmul-scheme
+    poseidon-test-expansion-match poseidon-test-model)
+add_custom_target(poseidon-test-programs DEPENDS ${POSEIDON_TEST_PROGRAMS})
+
+# LLDEnzyme for the tests that run a whole pipeline in opt.
+set(POSEIDON_TEST_DEPS
+    poseidon-calibrate poseidon-kappa poseidon-test-cost-models
+    poseidon-test-programs LLDEnzyme-${LLVM_VERSION_MAJOR} ${ENZYME_TEST_DEPS})
+if(TARGET poseidon_gemm_cuda)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_cuda)
+endif()
+if(TARGET poseidon_gemm_hip)
+  list(APPEND POSEIDON_TEST_DEPS poseidon_gemm_hip)
+endif()
+if(TARGET herbie)
+  list(APPEND POSEIDON_TEST_DEPS herbie)
+endif()
+add_subdirectory(Core)
+add_subdirectory(Model)
+add_subdirectory(Pass)
+add_subdirectory(Profile)
+add_subdirectory(Sites)
+add_subdirectory(Solve)
+add_subdirectory(Support)
+add_subdirectory(Targets)
+add_subdirectory(Techniques)
+add_subdirectory(tools)
+if(TARGET ClangEnzyme-${LLVM_VERSION_MAJOR})
+  list(APPEND POSEIDON_TEST_DEPS poseidon-clang
+       ClangEnzyme-${LLVM_VERSION_MAJOR})
+  add_subdirectory(Integration)
+endif()
+
+# What the tests read besides the compiler, for a tool that runs part of the
+# suite (utils/update_profile_hashes.py).
+add_custom_target(poseidon-test-deps DEPENDS ${POSEIDON_TEST_DEPS})
+
 add_lit_testsuite(
   check-poseidon
   "Running Poseidon regression tests"
   ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS
-  ${ENZYME_TEST_DEPS}
+  ${POSEIDON_TEST_DEPS}
   ARGS
   -v)
-
 set_target_properties(check-poseidon PROPERTIES FOLDER "Tests")

@@ -1,0 +1,7 @@
+{"schema": "poseidon-explain/1",
+ "function": {"name": "kernel(double const*, double*, int)", "symbol": "_Z6kernelPKdPdi", "site": {"file": "formatter.cpp", "line": 26, "col": 3}},
+ "subgraphs": [{"id": "S1", "kind": "subgraph", "loc": {"file": "formatter.cpp", "line": 15, "col": 37},
+  "ops": [{"loc": {"file": "formatter.cpp", "line": 15, "col": 21}, "opcode": "cos"}, {"loc": {"file": "formatter.cpp", "line": 15, "col": 19}, "opcode": "-"},
+          {"loc": {"file": "formatter.cpp", "line": 15, "col": 45}, "opcode": "*"}, {"loc": {"file": "formatter.cpp", "line": 15, "col": 37}, "opcode": "/"}],
+  "outputs": [{"c": "(1.0 - cos(x[i])) / (x[i] * x[i])", "loc": {"file": "formatter.cpp", "line": 15, "col": 37}, "ops": [0, 1, 2, 3]}],
+  "alternatives": [{"id": "A1_1", "kind": "algebraic", "status": "applied", "precision": "binary64", "outputs": [0], "c": "0.25", "modelled_error": 1.1607706226323944e-16}]}]}

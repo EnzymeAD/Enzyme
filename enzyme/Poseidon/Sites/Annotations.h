@@ -1,0 +1,90 @@
+//===- Annotations.h - functions and kernels marked poseidon_optimize -----===//
+//
+//                             Enzyme Project
+//
+// Part of the Enzyme Project, under the Apache License v2.0 with LLVM
+// Exceptions. See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// A module's annotated functions, the kernels that become sites through the
+// device functions they call, and the attributes a site is marked with.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef POSEIDON_SITES_ANNOTATIONS_H
+#define POSEIDON_SITES_ANNOTATIONS_H
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/Error.h"
+
+#include <optional>
+
+namespace llvm {
+class CallBase;
+class Function;
+class Module;
+} // namespace llvm
+
+namespace poseidon {
+
+struct Options;
+
+/// The attribute stays on the kernel after its site has been lowered, and the
+/// pass reaches a module more than once, so a lowered kernel has to say so or
+/// its wrapper body is outlined again as a second site.
+constexpr llvm::StringLiteral kSiteLowered = "poseidon-site-lowered";
+
+/// An annotated function that is not a site, diagnosed once.
+constexpr llvm::StringLiteral kNotASite = "poseidon-not-a-site";
+
+/// The function a site's body was cut from (a host site's function, an
+/// annotated kernel), until finalizeModule has given it its debug info back.
+constexpr llvm::StringLiteral kSiteWrapper = "poseidon-site-wrapper";
+
+/// The annotated device functions whose kernels are sites, and the wrappers on
+/// the way to them.
+constexpr llvm::StringLiteral kSiteCallee = "poseidon-site-callee";
+
+/// The outlined body of a host site. Its value is the site's accuracy target,
+/// empty when the annotation carried none.
+constexpr llvm::StringLiteral kSiteBody = "poseidon-site-body";
+
+/// What a site compiled without a profile action is warned with.
+constexpr llvm::StringLiteral kNoProfileAction =
+    "a Poseidon site was compiled without -poseidon-profile-generate or "
+    "-poseidon-profile-use=<dir>, so it is left as written; compile with one "
+    "of the two to profile or optimize it";
+
+/// Warns with `message` at the annotated function `F`, once, and marks it as no
+/// site.
+void warnSite(llvm::Function &F, const llvm::Twine &message);
+/// The functions the module's Poseidon annotations name, in module order, with
+/// the accuracy target each carries; one whose annotation cannot be read is
+/// left out.
+llvm::MapVector<llvm::Function *, std::optional<double>>
+annotatedFunctions(llvm::Module &M);
+/// The mistakes in the module's Poseidon annotations, none in the host half of
+/// a CUDA or HIP compilation, which holds no site.
+llvm::Error checkSiteAnnotations(llvm::Module &M);
+/// Prints, under -poseidon-print, the accuracy target site `F` carries.
+void noteSiteTarget(const Options &O, const llvm::Function &F,
+                    std::optional<double> tau);
+/// Makes each kernel that calls an annotated device function a site, as if
+/// it carried the annotation itself.
+llvm::Expected<bool> propagateDeviceSites(const Options &O, llvm::Module &M);
+/// The error at `call`, a __poseidon_optimize of the annotated function `name`.
+llvm::Error annotatedCallError(llvm::CallBase &call, llvm::StringRef name);
+
+/// Removes the module's poseidon_optimize annotations and what only they
+/// referred to; whether any was removed.
+bool dropSiteAnnotations(llvm::Module &M);
+
+} // namespace poseidon
+
+#endif // POSEIDON_SITES_ANNOTATIONS_H

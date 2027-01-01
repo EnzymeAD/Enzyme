@@ -1,0 +1,55 @@
+@PACKAGE_INIT@
+
+# find_package(Poseidon) configuration: the interface targets Poseidon::Plain
+# and Poseidon::ProfileGenerate, and the POSEIDON_* variables below. Usage: the
+# CMake section of README.md.
+
+# Whether a HIP program can be profiled, and for which processor.
+set(POSEIDON_HAS_HIP @POSEIDON_HAS_HIP@)
+if(POSEIDON_HAS_HIP)
+  set(POSEIDON_AMDGPU_ARCH @POSEIDON_AMDGPU_ARCH@)
+endif()
+set(POSEIDON_MLLVM "-Xclang -mllvm -Xclang")
+
+# The plugin loads into a clang of its LLVM version only.
+set(POSEIDON_LLVM_VERSION_MAJOR @LLVM_VERSION_MAJOR@)
+set(POSEIDON_CLANGXX "@LLVM_TOOLS_BINARY_DIR@/clang++")
+foreach(_lang C CXX CUDA HIP)
+  set(_compiler
+      "${CMAKE_${_lang}_COMPILER_ID} ${CMAKE_${_lang}_COMPILER_VERSION}")
+  if(CMAKE_${_lang}_COMPILER_ID
+     AND NOT _compiler MATCHES "^Clang ${POSEIDON_LLVM_VERSION_MAJOR}[.]")
+    message(
+      WARNING
+        "${_lang} compiler: ${_compiler}, ${CMAKE_${_lang}_COMPILER}\n"
+        "Poseidon's plugin loads into clang ${POSEIDON_LLVM_VERSION_MAJOR} only, "
+        "such as ${POSEIDON_CLANGXX}.")
+  endif()
+endforeach()
+unset(_lang)
+unset(_compiler)
+
+set_and_check(POSEIDON_PLUGIN "@PACKAGE_POSEIDON_CONFIG_PLUGIN@")
+set_and_check(POSEIDON_INCLUDE_DIR "@PACKAGE_POSEIDON_CONFIG_INCLUDE_DIR@")
+
+if(NOT TARGET Poseidon::Plain)
+  # clang runs a clang plugin on source alone; -fpass-plugin serves an IR
+  # input, that of the last step of a -save-temps compile among them. -I puts
+  # the header ahead of the plugin's own copy, which a depfile names by a path
+  # that does not exist.
+  foreach(_action Plain ProfileGenerate)
+    add_library(Poseidon::${_action} INTERFACE IMPORTED)
+    target_compile_options(
+      Poseidon::${_action}
+      INTERFACE
+        "-fplugin=${POSEIDON_PLUGIN}" "-fpass-plugin=${POSEIDON_PLUGIN}"
+        "-I${POSEIDON_INCLUDE_DIR}")
+  endforeach()
+  unset(_action)
+
+  target_compile_options(
+    Poseidon::ProfileGenerate
+    INTERFACE "SHELL:${POSEIDON_MLLVM} -poseidon-profile-generate")
+endif()
+
+check_required_components(Poseidon)

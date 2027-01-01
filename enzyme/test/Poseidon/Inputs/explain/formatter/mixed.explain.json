@@ -1,0 +1,8 @@
+{"schema": "poseidon-explain/1",
+ "function": {"name": "rotation(double const*, double*, int)", "symbol": "_Z8rotationPKdPdi"},
+ "subgraphs": [{"id": "S0", "kind": "subgraph", "loc": {"file": "formatter_rotation.cpp", "line": 15, "col": 22},
+  "ops": [{"opcode": "*"}, {"opcode": "fma"}, {"opcode": "fma"}, {"opcode": "sqrt"}, {"opcode": "*"},
+          {"loc": {"file": "formatter_rotation.cpp", "line": 13, "col": 16}, "opcode": "sin", "float_call": "sinf"}, {"opcode": "/"},
+          {"loc": {"file": "formatter_rotation.cpp", "line": 14, "col": 16}, "opcode": "cos", "float_call": "cosf"}],
+  "alternatives": [{"id": "P0_10", "kind": "precision", "status": "applied", "changes": [{"ops": [5], "to": "FP32", "c_type": "float", "words": "float"}, {"ops": [7], "to": "FP16", "c_type": "_Float16", "words": "half"}],
+   "summary": "sin (13:16) in float and cos (14:16) in half"}]}]}

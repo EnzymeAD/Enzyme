@@ -1,0 +1,6 @@
+{"schema": "poseidon-explain/1",
+ "function": {"name": "midpoly(int, double const*, double*)", "symbol": "_Z7midpolyiPKdPd"},
+ "target": {"cost_model": "cm_sm_120_synthetic_stream.csv", "selector": "dp", "tau": 1e-06, "tau_from": "flag"},
+ "result": {"applied": ["P0_0"], "cost_after": 0.064453125, "cost_before": 1, "modelled_rel_error": 1.8299647732257553e-08, "modelled_rel_error_as_written": 1.4636688611005975e-17, "status": "rewritten",
+  "time": {"arithmetic_as_written": 8388608, "arithmetic_selected": 540672, "band": 0.05, "combined_as_written": 8479953.952087583, "combined_selected": 8388608,
+   "inside_band": true, "memory": 8388608, "modelled_speedup": 1.0108892860517005, "pnorm": 64, "taken": true}}}
