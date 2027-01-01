@@ -1458,7 +1458,13 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
-                    /* alpha */ (AssertingInactiveArg),
+                    // dalpha += <op(A)^{-1} B, dB>, solving with alpha = 1 in
+                    // a temporary from the B that the call was given (exact at
+                    // alpha == 0).
+                    /* alpha */ (Seq<["AB", "product", "m", "n"], []>
+                        (MatAxpby<""> $layout, $m, $n, Constant<"1.0">, input<"B">, (MatLD $layout, $m, $n), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
+                        (BlasCall<"trsm"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), use<"AB">, (MatLD $layout, $m, $n)),
+                        (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), use<"AB">)),
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
                     /* B     */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),

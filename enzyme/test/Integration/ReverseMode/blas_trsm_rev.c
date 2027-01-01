@@ -87,6 +87,24 @@ __attribute__((noinline)) void daxpy_(const int *n, const double *a,
   cblas_daxpy(*n, *a, x, *ix, y, *iy);
 }
 
+__attribute__((noinline)) double cblas_ddot(int n, const double *x, int ix,
+                                            const double *y, int iy) {
+  if (n <= 0)
+    return 0.0;
+  int ox = ix < 0 ? (-n + 1) * ix : 0;
+  int oy = iy < 0 ? (-n + 1) * iy : 0;
+  double sum = 0.0;
+  for (int i = 0; i < n; i++)
+    sum += x[ox + i * ix] * y[oy + i * iy];
+  return sum;
+}
+
+__attribute__((noinline)) double ddot_(const int *n, const double *x,
+                                       const int *ix, const double *y,
+                                       const int *iy) {
+  return cblas_ddot(*n, x, *ix, y, *iy);
+}
+
 static void ref_dgemm_impl(int colMajor, int ta, int tb, int m, int n, int k,
                            double alpha, const double *A, int lda,
                            const double *B, int ldb, double beta, double *C,
@@ -713,10 +731,262 @@ static void test_overwrite_and_edges_and_vec(void) {
   }
 }
 
+static double expected_trsm_dalpha(int colMajor, int left, int lower, int trans,
+                                   int unit, int m, int n, const double *A,
+                                   int lda, const double *B0, int ldb,
+                                   const double *dX) {
+  if (m <= 0 || n <= 0)
+    return 0.0;
+  int b_tot = colMajor ? (ldb * n) : (ldb * m);
+  double *Y = (double *)malloc((size_t)b_tot * sizeof(double));
+  memcpy(Y, B0, (size_t)b_tot * sizeof(double));
+  ref_dtrsm_impl(colMajor, left, lower, trans, unit, m, n, 1.0, A, lda, Y, ldb);
+  double acc = 0.0;
+  for (int i = 0; i < m; i++)
+    for (int j = 0; j < n; j++)
+      acc += dX[mat_idx(colMajor, i, j, ldb)] * Y[mat_idx(colMajor, i, j, ldb)];
+  free(Y);
+  return acc;
+}
+
+static void test_active_alpha(void) {
+  const char sides_c[2] = {'L', 'R'};
+  const char uplos_c[2] = {'U', 'L'};
+  const char transes_c[2] = {'N', 'T'};
+  const char diags_c[2] = {'N', 'U'};
+  const int layouts[2] = {CblasColMajor, CblasRowMajor};
+  const int sides[2] = {CblasLeft, CblasRight};
+  const int uplos[2] = {CblasUpper, CblasLower};
+  const int transes[2] = {CblasNoTrans, CblasTrans};
+  const int diags[2] = {CblasNonUnit, CblasUnit};
+  const double alphas[3] = {2.75, -1.5, 0.0};
+
+  // 1. Fortran dtrsm_ across all 16 {L,R}x{U,L}x{N,T}x{N,U}, nonzero & zero
+  //    alpha, with A both active and inactive.
+  {
+    int m = 3, n = 5;
+    int ldb = m + 3;
+    int b_tot = ldb * n;
+    for (int si = 0; si < 2; si++) {
+      int left = si == 0;
+      int k = left ? m : n;
+      int lda = k + 2;
+      int a_tot = lda * k;
+      double A[64], dA0[64], dA[64], dA_exp[64];
+      double B0[64], B[64], dX[64], dB[64], dB_exp[64];
+      for (int ui = 0; ui < 2; ui++) {
+        for (int ti = 0; ti < 2; ti++) {
+          for (int gi = 0; gi < 2; gi++) {
+            fill_tri_matrix(A, 1, ui == 1, gi == 1, k, lda, 1.2 + si + 2 * ui,
+                            1);
+            fill_tri_matrix(dA0, 1, ui == 1, gi == 1, k, lda, 3.1 + ti, 0);
+            fill_rect_matrix(B0, 1, m, n, ldb, 5.3 + gi);
+            fill_rect_matrix(dX, 1, m, n, ldb, 7.1 + si);
+            double dalpha_inc = expected_trsm_dalpha(
+                1, left, ui == 1, ti == 1, gi == 1, m, n, A, lda, B0, ldb, dX);
+            for (int ai = 0; ai < 3; ai++) {
+              double alpha = alphas[ai];
+              expected_trsm_rev(1, left, ui == 1, ti == 1, gi == 1, m, n, alpha,
+                                A, lda, B0, ldb, dX, dA0, dA_exp, dB_exp);
+
+              // Active alpha + A + B
+              double dalpha = 0.5;
+              memcpy(B, B0, (size_t)b_tot * sizeof(double));
+              memcpy(dA, dA0, (size_t)a_tot * sizeof(double));
+              memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+              __enzyme_autodiff((void *)w_dtrsm, enzyme_const, (int)sides_c[si],
+                                enzyme_const, (int)uplos_c[ui], enzyme_const,
+                                (int)transes_c[ti], enzyme_const,
+                                (int)diags_c[gi], enzyme_const, m, enzyme_const,
+                                n, enzyme_dup, &alpha, &dalpha, enzyme_dup, A,
+                                dA, enzyme_const, lda, enzyme_dup, B, dB,
+                                enzyme_const, ldb);
+              APPROX_EQ(dalpha, 0.5 + dalpha_inc, 1e-9);
+              check_mat(dA, dA_exp, a_tot, "fortran alpha+A+B dA");
+              check_mat(dB, dB_exp, b_tot, "fortran alpha+A+B dB");
+
+              // Active alpha + B (const A)
+              dalpha = -0.25;
+              memcpy(B, B0, (size_t)b_tot * sizeof(double));
+              memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+              __enzyme_autodiff((void *)w_dtrsm, enzyme_const, (int)sides_c[si],
+                                enzyme_const, (int)uplos_c[ui], enzyme_const,
+                                (int)transes_c[ti], enzyme_const,
+                                (int)diags_c[gi], enzyme_const, m, enzyme_const,
+                                n, enzyme_dup, &alpha, &dalpha, enzyme_const, A,
+                                enzyme_const, lda, enzyme_dup, B, dB,
+                                enzyme_const, ldb);
+              APPROX_EQ(dalpha, -0.25 + dalpha_inc, 1e-9);
+              check_mat(dB, dB_exp, b_tot, "fortran alpha+B dB");
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. CBLAS ColMajor & RowMajor (alpha by value via enzyme_out) across all 16
+  //    flag combinations, including alpha == 0.
+  {
+    extern double __enzyme_autodiff_f(void *, ...) __asm__("__enzyme_autodiff");
+    for (int li = 0; li < 2; li++) {
+      int colMajor = li == 0;
+      int m = 3, n = 5;
+      int ldb = (colMajor ? m : n) + 2;
+      int b_tot = colMajor ? (ldb * n) : (ldb * m);
+      for (int si = 0; si < 2; si++) {
+        int left = si == 0;
+        int k = left ? m : n;
+        int lda = k + 2;
+        int a_tot = lda * k;
+        double A[64], dA0[64], dA[64], dA_exp[64];
+        double B0[64], B[64], dX[64], dB[64], dB_exp[64];
+        for (int ui = 0; ui < 2; ui++) {
+          for (int ti = 0; ti < 2; ti++) {
+            for (int gi = 0; gi < 2; gi++) {
+              fill_tri_matrix(A, colMajor, ui == 1, gi == 1, k, lda, 2.3 + li,
+                              1);
+              fill_tri_matrix(dA0, colMajor, ui == 1, gi == 1, k, lda, 4.1 + si,
+                              0);
+              fill_rect_matrix(B0, colMajor, m, n, ldb, 6.2 + ui);
+              fill_rect_matrix(dX, colMajor, m, n, ldb, 8.4 + ti);
+              double dalpha_exp = expected_trsm_dalpha(
+                  colMajor, left, ui == 1, ti == 1, gi == 1, m, n, A, lda, B0,
+                  ldb, dX);
+              for (int ai = 0; ai < 3; ai += 2) {
+                double alpha = alphas[ai];
+                expected_trsm_rev(colMajor, left, ui == 1, ti == 1, gi == 1, m,
+                                  n, alpha, A, lda, B0, ldb, dX, dA0, dA_exp,
+                                  dB_exp);
+                memcpy(B, B0, (size_t)b_tot * sizeof(double));
+                memcpy(dA, dA0, (size_t)a_tot * sizeof(double));
+                memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+                double dalpha = __enzyme_autodiff_f(
+                    (void *)w_cblas_dtrsm, enzyme_const, layouts[li],
+                    enzyme_const, sides[si], enzyme_const, uplos[ui],
+                    enzyme_const, transes[ti], enzyme_const, diags[gi],
+                    enzyme_const, m, enzyme_const, n, alpha, enzyme_dup, A, dA,
+                    enzyme_const, lda, enzyme_dup, B, dB, enzyme_const, ldb);
+                APPROX_EQ(dalpha, dalpha_exp, 1e-9);
+                check_mat(dA, dA_exp, a_tot, "cblas alpha+A+B dA");
+                check_mat(dB, dB_exp, b_tot, "cblas alpha+A+B dB");
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Dual pre-primal (cache.input.B) + post-primal (cache.B) caching:
+  //    w_dtrsm_ow overwrites flags, A, and B after dtrsm_, while alpha, A,
+  //    and B are all active.
+  {
+    int m = 3, n = 4;
+    for (int si = 0; si < 2; si++) {
+      int left = si == 0;
+      int k = left ? m : n;
+      int lda = k + 1, ldb = m + 2;
+      int a_tot = lda * k, b_tot = ldb * n;
+      double A0[32], A[32], dA0[32], dA[32], dA_exp[32];
+      double B0[32], B[32], dX[32], dB[32], dB_exp[32];
+      fill_tri_matrix(A0, 1, si, 0, k, lda, 1.5, 1);
+      fill_tri_matrix(dA0, 1, si, 0, k, lda, 2.5, 0);
+      fill_rect_matrix(B0, 1, m, n, ldb, 3.5);
+      fill_rect_matrix(dX, 1, m, n, ldb, 4.5);
+      double alpha = -1.25;
+      double dX_eff[32], dA0_eff[32];
+      memcpy(dX_eff, dX, (size_t)b_tot * sizeof(double));
+      memcpy(dA0_eff, dA0, (size_t)a_tot * sizeof(double));
+      dX_eff[0] = 0.0;
+      dA0_eff[0] = 0.0;
+      expected_trsm_rev(1, left, si, 1, 0, m, n, alpha, A0, lda, B0, ldb,
+                        dX_eff, dA0_eff, dA_exp, dB_exp);
+      double dalpha_inc =
+          expected_trsm_dalpha(1, left, si, 1, 0, m, n, A0, lda, B0, ldb, dX_eff);
+
+      double dalpha = 1.25;
+      memcpy(A, A0, (size_t)a_tot * sizeof(double));
+      memcpy(B, B0, (size_t)b_tot * sizeof(double));
+      memcpy(dA, dA0, (size_t)a_tot * sizeof(double));
+      memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+      char side = left ? 'L' : 'R';
+      char uplo = si ? 'L' : 'U';
+      char trans = 'T';
+      char diag = 'N';
+      __enzyme_autodiff((void *)w_dtrsm_ow, enzyme_const, &side, enzyme_const,
+                        &uplo, enzyme_const, &trans, enzyme_const, &diag,
+                        enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                        &dalpha, enzyme_dup, A, dA, enzyme_const, lda,
+                        enzyme_dup, B, dB, enzyme_const, ldb);
+      APPROX_EQ(dalpha, 1.25 + dalpha_inc, 1e-9);
+      check_mat(dA, dA_exp, a_tot, "ow alpha+A+B dA");
+      check_mat(dB, dB_exp, b_tot, "ow alpha+A+B dB");
+    }
+  }
+
+  // 4. Runtime activity with alpha:
+  //    (a) alpha == dalpha skips updating alpha while still updating dA and dB;
+  //    (b) alpha != dalpha and A == dA updates dalpha and dB without touching A.
+  {
+    int m = 3, n = 4, lda = 5, ldb = 5;
+    int a_tot = lda * m, b_tot = ldb * n;
+    double A0[32], A[32], dA0[32], dA[32], dA_exp[32];
+    double B0[32], B[32], dX[32], dB[32], dB_exp[32];
+    fill_tri_matrix(A0, 1, 0, 0, m, lda, 1.9, 1);
+    fill_tri_matrix(dA0, 1, 0, 0, m, lda, 0.7, 0);
+    fill_rect_matrix(B0, 1, m, n, ldb, 2.3);
+    fill_rect_matrix(dX, 1, m, n, ldb, 3.7);
+    double alpha = 2.25;
+    expected_trsm_rev(1, 1, 0, 0, 0, m, n, alpha, A0, lda, B0, ldb, dX, dA0,
+                      dA_exp, dB_exp);
+    double dalpha_inc =
+        expected_trsm_dalpha(1, 1, 0, 0, 0, m, n, A0, lda, B0, ldb, dX);
+
+    // (a) alpha runtime-inactive
+    memcpy(A, A0, (size_t)a_tot * sizeof(double));
+    memcpy(dA, dA0, (size_t)a_tot * sizeof(double));
+    memcpy(B, B0, (size_t)b_tot * sizeof(double));
+    memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_runtime_activity, enzyme_const,
+                      (int)'L', enzyme_const, (int)'U', enzyme_const, (int)'N',
+                      enzyme_const, (int)'N', enzyme_const, m, enzyme_const, n,
+                      enzyme_dup, &alpha, &alpha, enzyme_dup, A, dA,
+                      enzyme_const, lda, enzyme_dup, B, dB, enzyme_const, ldb);
+    APPROX_EQ(alpha, 2.25, 1e-12);
+    check_mat(dA, dA_exp, a_tot, "rtact inactive-alpha dA");
+    check_mat(dB, dB_exp, b_tot, "rtact inactive-alpha dB");
+
+    // (b) alpha runtime-active, A runtime-inactive
+    double dalpha = 0.0;
+    memcpy(A, A0, (size_t)a_tot * sizeof(double));
+    memcpy(B, B0, (size_t)b_tot * sizeof(double));
+    memcpy(dB, dX, (size_t)b_tot * sizeof(double));
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_runtime_activity, enzyme_const,
+                      (int)'L', enzyme_const, (int)'U', enzyme_const, (int)'N',
+                      enzyme_const, (int)'N', enzyme_const, m, enzyme_const, n,
+                      enzyme_dup, &alpha, &dalpha, enzyme_dup, A, A,
+                      enzyme_const, lda, enzyme_dup, B, dB, enzyme_const, ldb);
+    APPROX_EQ(dalpha, dalpha_inc, 1e-9);
+    check_mat(A, A0, a_tot, "rtact active-alpha A unchanged");
+    check_mat(dB, dB_exp, b_tot, "rtact active-alpha dB");
+
+    // (c) Empty dim m=0: dalpha unchanged
+    double dalpha0 = 3.5;
+    __enzyme_autodiff((void *)w_dtrsm, enzyme_const, (int)'L', enzyme_const,
+                      (int)'U', enzyme_const, (int)'N', enzyme_const, (int)'N',
+                      enzyme_const, 0, enzyme_const, n, enzyme_dup, &alpha,
+                      &dalpha0, enzyme_dup, A, dA, enzyme_const, lda,
+                      enzyme_dup, B, dB, enzyme_const, ldb);
+    APPROX_EQ(dalpha0, 3.5, 1e-12);
+  }
+}
+
 int main(void) {
   test_fortran();
   test_cblas();
   test_overwrite_and_edges_and_vec();
+  test_active_alpha();
   printf("ALL PASSED\n");
   return 0;
 }
