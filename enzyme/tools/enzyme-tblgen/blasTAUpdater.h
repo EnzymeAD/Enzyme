@@ -124,33 +124,11 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
       break;
     case ArgType::vincData:
       assert(argTypeMap.lookup(j + 1) == ArgType::vincInc);
-      // TODO, we need a get length arg number from vector since always assuming
-      // it is arg 0 is wrong.
-      if (!lv23)
-        os << "  if (auto n = dyn_cast<ConstantInt>(call.getArgOperand(0 + "
-              "offset))) {\n"
-           << "    if (auto inc = dyn_cast<ConstantInt>(call.getArgOperand("
-           << i << " + offset))) {\n"
-           << "      assert(!inc->isNegative());\n"
-           << "      TypeTree ttData = ttPtr;\n"
-           << "      for (size_t i = 1; i < n->getZExtValue(); i++)\n"
-           << "          ttData.insert({-1, int(i * inc->getZExtValue())}, "
-              "floatType);\n"
-           << "      updateAnalysis(call.getArgOperand(" << i
-           << " + offset), ttData, &call);\n"
-           << "    } else {\n"
-           << "      updateAnalysis(call.getArgOperand(" << i
-           << " + offset), ttPtr, &call);\n"
-           << "    }\n"
-           << "  } else {\n"
-           << "    updateAnalysis(call.getArgOperand(" << i
-           << " + offset), ttPtr, &call);\n"
-           << "  }\n";
-      else
-        os << "  updateAnalysis(call.getArgOperand(" << i
-           << (lv23 ? " + offset" : "") << "), ttPtr, &call);\n";
+      os << "  updateAnalysis(call.getArgOperand(" << i
+         << " + offset), ttPtr, &call);\n";
       break;
     case ArgType::mldData:
+    case ArgType::ap:
       os << "  updateAnalysis(call.getArgOperand(" << i
          << " + offset), ttPtr, &call);\n";
       break;
@@ -166,20 +144,16 @@ inline void emit_BLASTA(TGPattern &pattern, raw_ostream &os) {
       os << "  updateAnalysis(call.getArgOperand(" << i
          << " + offset), ttPtr, &call);\n";
       break;
-    case ArgType::ap:
-      // TODO
-      break;
     case ArgType::cblas_layout:
-      // TODO
+      os << "  if (cblas)\n"
+         << "    updateAnalysis(call.getArgOperand(0), ttInt, &call);\n";
       break;
     case ArgType::uplo:
     case ArgType::trans:
-      os << "  updateAnalysis(call.getArgOperand(" << i
-         << " + offset), ttChar, &call);\n";
-      break;
     case ArgType::diag:
     case ArgType::side:
-      // TODO
+      os << "  updateAnalysis(call.getArgOperand(" << i
+         << " + offset), ttChar, &call);\n";
       break;
     }
   }
