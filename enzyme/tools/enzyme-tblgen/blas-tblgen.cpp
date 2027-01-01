@@ -71,8 +71,8 @@ bool hasDiffeRet(const Init *resultTree) {
   return false;
 }
 
-bool hasAdjoint(const TGPattern &pattern, const Init *resultTree,
-                StringRef argName) {
+static bool hasAdjoint(const TGPattern &pattern, const Init *resultTree,
+                       StringRef argName) {
   if (auto resultRoot = dyn_cast<DagInit>(resultTree)) {
     auto opName = resultRoot->getOperator()->getAsString();
     auto Def = cast<DefInit>(resultRoot->getOperator())->getDef();
@@ -1949,9 +1949,10 @@ static void collectRevShadowUses(const TGPattern &pattern, StringRef argName,
 // The condition, over the active_<arg> variables, under which the derivative
 // code of pattern uses the shadow of argName ("false" if it never does): in
 // forward mode in the calls of ArgDuals, in reverse mode in the rules of
-// ArgDerivatives.
-static std::string shadowUseCond(const TGPattern &pattern, StringRef argName,
-                                 bool forward) {
+// ArgDerivatives. The differential use analysis reports shadows as needed
+// under the same condition.
+std::string shadowUseCond(const TGPattern &pattern, StringRef argName,
+                          bool forward) {
   ShadowUses uses;
   if (forward)
     collectFwdShadowUses(pattern, pattern.getDuals(), argName, {}, uses);
