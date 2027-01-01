@@ -583,6 +583,10 @@ bool TGPattern::reverseRuleOrder() const {
   return record->getValueAsBit("reverseRuleOrder");
 }
 
+std::vector<StringRef> TGPattern::getRuleOrder() const {
+  return record->getValueAsListOfStrings("ruleOrder");
+}
+
 bool TGPattern::supportsComplexReverse() const {
   return record->getValueAsBit("supportsComplexReverse");
 }

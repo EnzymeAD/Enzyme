@@ -2435,6 +2435,14 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
 
+  if (Def->getName() == "KeepResult") {
+    assert(ruleDag->getNumArgs() == 1 && "KeepResult expects 1 argument");
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_res", os, argName,
+             actArg, pattern, runtimeChecked, vars, condVar);
+    return;
+  }
+
   if (Def->isSubClassOf("Seq")) {
     os << "        {\n";
     os << "      // Seq\n";
@@ -2453,12 +2461,14 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
       auto subArg = ruleDag->getArg(i);
       auto sub_Dag = cast<DagInit>(subArg);
+      const Record *subDef = cast<DefInit>(sub_Dag->getOperator())->getDef();
       if (forward && i + 1 < ruleDag->getNumArgs() &&
           containsDef(sub_Dag, "AfterPrimal"))
         PrintFatalError(pattern.getLoc(),
                         "AfterPrimal must be the last element of a Seq");
-      emit_dag(patternMap, forward,
-               i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
+      bool passResult =
+          (i == ruleDag->getNumArgs() - 1) || subDef->getName() == "KeepResult";
+      emit_dag(patternMap, forward, passResult ? resultVarName : llvm::Twine(),
                sub_Dag, argName + "_" + std::to_string(i), os, argName, actArg,
                pattern, /*runtimeChecked*/ true, vars, condVar);
     }
@@ -3074,11 +3084,34 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
         "ConstantInt::get(intType, 1), "
      << "byRef, cublas, julia_decl_type, allocationBuilder, \"int.one\");\n";
 
+  SmallVector<size_t, 8> ruleOrder;
+  const auto ruleOrderNames = pattern.getRuleOrder();
+  if (!ruleOrderNames.empty()) {
+    if (ruleOrderNames.size() != activeArgs.size())
+      PrintFatalError(pattern.getLoc(),
+                      "ruleOrder must list every active argument");
+    for (StringRef rname : ruleOrderNames) {
+      bool found = false;
+      for (size_t idx = 0; idx < activeArgs.size(); idx++) {
+        if (nameVec[activeArgs[idx]] == rname) {
+          ruleOrder.push_back(idx);
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        PrintFatalError(pattern.getLoc(),
+                        "Unknown active argument in ruleOrder: " +
+                            Twine(rname));
+    }
+  } else {
+    for (size_t iteri = 0; iteri < activeArgs.size(); iteri++)
+      ruleOrder.push_back(
+          pattern.reverseRuleOrder() ? (activeArgs.size() - 1 - iteri) : iteri);
+  }
   StringMap<std::string> combinedUpdaters;
   os << "      auto bb_name = Builder2.GetInsertBlock()->getName();\n";
-  for (size_t iteri = 0; iteri < activeArgs.size(); iteri++) {
-    size_t i =
-        pattern.reverseRuleOrder() ? (activeArgs.size() - 1 - iteri) : iteri;
+  for (size_t i : ruleOrder) {
     std::string extraCond;
     auto rule = rules[i];
     const size_t actArg = activeArgs[i];

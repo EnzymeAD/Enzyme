@@ -53,6 +53,8 @@ class CallBlasPattern<dag patternToMatch, list<string> mutables, list<BLASType> 
   bit cacheAfterPrimal = 0;
   // Emit reverse-mode ArgDerivatives in reverse argument order.
   bit reverseRuleOrder = 0;
+  // Optional explicit reverse-mode rule evaluation order by argument name.
+  list<string> ruleOrder = [];
   // Set to 1 once the reverse-mode rules handle complex types (c/z).
   bit supportsComplexReverse = 0;
   // Scalar the routine returns (through a trailing pointer under cuBLAS v2):
@@ -94,6 +96,8 @@ def ToComplex : MagicInst;
 def IfComplex;
 // (NonEmptyLen $m, $n, len): 0 when m <= 0 or n <= 0, otherwise len.
 def NonEmptyLen : MagicInst;
+// Captures a scalar result from a non-final element of a Seq.
+def KeepResult;
 
 // (PrimalRet): the scalar the call being differentiated returned, where its
 // derivative can read it (the call is kept in forward mode, or its value is
@@ -915,17 +919,19 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   >;
 
 //   B := alpha*op( A )*B,   or   B := alpha*B*op( A ),
-let supportsComplexReverse = 1 in
+let ruleOrder = ["A", "alpha", "B"], supportsComplexReverse = 1 in
 def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, $B, $ldb),
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
-                    // dalpha += <op(A) B, dB>, with op(A) B formed in a
-                    // temporary from the B that the call was given.
-                    /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
-                        (MatAxpby<""> $layout, $m, $n, Constant<"1.0">, input<"B">, (MatLD $layout, $m, $n), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
-                        (BlasCall<"trmm"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), use<"AB">, (MatLD $layout, $m, $n)),
-                        (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), use<"AB">)),
+                    // Run after A (which reads incoming dB): update dB := op(A)^H dB
+                    // in place, take dalpha = <B_in, dB>, then scale dB *= conj(alpha).
+                    /*alpha*/ (Seq<[], [], ["B"]>
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (KeepResult (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), input<"B">)),
+                        (MatAxpby<""> $layout, $m, $n, (BlasConj $alpha), (Shadow $B))),
                     /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, (MatLD $layout, $m, $n), (Shadow $A)),
                     /* B   */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
