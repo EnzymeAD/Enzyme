@@ -180,6 +180,25 @@ dtrtrs_(const char *u, const char *t, const char *d, const int *n,
   ref_trsm(1, 1, is_lower(*u), !is_nt(*t), is_unit(*d), *n, *nrhs, 1.0, A, *lda,
            B, *ldb);
 }
+__attribute__((noinline)) void dtrmv_(const char *u, const char *t,
+                                      const char *d, const int *n,
+                                      const double *A, const int *lda,
+                                      double *x, const int *incx, int l1,
+                                      int l2, int l3) {
+  (void)l1;
+  (void)l2;
+  (void)l3;
+  if (*n <= 0)
+    return;
+  double *v = malloc((size_t)(*n) * sizeof(double));
+  for (int i = 0; i < *n; i++)
+    v[i] = x[i * (*incx)];
+  ref_trmm(1, 1, is_lower(*u), !is_nt(*t), is_unit(*d), *n, 1, 1.0, A, *lda, v,
+           *n);
+  for (int i = 0; i < *n; i++)
+    x[i * (*incx)] = v[i];
+  free(v);
+}
 __attribute__((noinline)) void dtrsv_(const char *u, const char *t,
                                       const char *d, const int *n,
                                       const double *A, const int *lda,

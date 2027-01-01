@@ -2428,6 +2428,17 @@ static void emitBlasZeroBytes(IRBuilder<> &B, Value *ptr, Value *bytes) {
       {dst, ConstantInt::get(Type::getInt8Ty(Ctx), 0), bytes, B.getFalse()});
 }
 
+static void emitBlasMoveBytes(IRBuilder<> &B, Value *dstPtr, Value *srcPtr,
+                              Value *bytes) {
+  LLVMContext &Ctx = B.getContext();
+  Module *M = B.GetInsertBlock()->getModule();
+  Value *dst = asBlasElemPtr(B, dstPtr, Type::getInt8Ty(Ctx));
+  Value *src = asBlasElemPtr(B, srcPtr, Type::getInt8Ty(Ctx));
+  Type *tys[] = {dst->getType(), src->getType(), bytes->getType()};
+  B.CreateCall(getIntrinsicDeclaration(M, Intrinsic::memmove, tys),
+               {dst, src, bytes, B.getFalse()});
+}
+
 /// Emits a zero memset of \p count elements of \p fpType starting at \p ptr.
 static void emitBlasZero(IRBuilder<> &B, Type *fpType, Value *ptr,
                          Value *count) {
@@ -4976,6 +4987,28 @@ void callMatAxpby(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
     uint64_t elemSize =
         F->getParent()->getDataLayout().getTypeAllocSize(fpType);
+    if (hasX) {
+      Value *alphaVal =
+          load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+      Value *alphaOne = isBlasFPConst(WB, fpType, alphaVal, 1.0);
+      BasicBlock *copyBB = BasicBlock::Create(Ctx, "zero.copy", F);
+      BasicBlock *clearBB = BasicBlock::Create(Ctx, "zero.clear", F);
+      WB.CreateCondBr(alphaOne, copyBB, clearBB);
+
+      WB.SetInsertPoint(copyBB);
+      Value *copyBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInner, sizeTy),
+                                      ConstantInt::get(sizeTy, elemSize));
+      BlasForLoop CopyL = beginBlasFor(WB, zero, effOuter, 1, "copy");
+      Value *Xj =
+          lookup_with_layout(WB, fpType, nullptr, X, ldxVal, CopyL.iv, nullptr);
+      Value *Yj =
+          lookup_with_layout(WB, fpType, nullptr, Y, ldyVal, CopyL.iv, nullptr);
+      emitBlasMoveBytes(WB, Yj, Xj, copyBytes);
+      endBlasFor(WB, CopyL);
+      WB.CreateBr(exit);
+
+      WB.SetInsertPoint(clearBB);
+    }
     Value *rowBytes = WB.CreateMul(WB.CreateZExtOrTrunc(effInnerY, sizeTy),
                                    ConstantInt::get(sizeTy, elemSize));
     emitBlasLoop(WB, effOuterY, "zero", [&](Value *j) {
@@ -7190,6 +7223,252 @@ void callTriSolve(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   IRBuilder<> WB(work);
   emitTriSolveCall(WB, abi, lead, uplo, trans, diag, n, nrhs, nrhsVal, A, lda,
                    Bmat, ldb);
+  WB.CreateBr(exit);
+
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callPotrsSolve(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                    Type *blasFPType, Type *blasIntType, Type *vecType,
+                    ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                    Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 8 &&
+         "PotrsSolve expects [layout/handle,] uplo, n, nrhs, A, lda, B, ldb, "
+         "info");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 10> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S,
+              BlasArgAccess::WriteOnly});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_potrs_solve", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  const bool isComplex = isa<FixedVectorType>(fpType);
+  IntegerType *intType = abi.intType;
+  const bool cublas = abi.cublas();
+  Value *lead = off ? F->getArg(0) : nullptr;
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *nrhs = F->getArg(idx++);
+  Value *A = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+  Value *Bmat = F->getArg(idx++);
+  Value *ldb = F->getArg(idx++);
+  Value *info = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *vecBB = BasicBlock::Create(Ctx, "nrhs.one", F);
+  BasicBlock *matBB = BasicBlock::Create(Ctx, "nrhs.many", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *nrhsVal = load_if_ref(EB, intType, nrhs, byRef);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *nrhsEmpty = EB.CreateICmpSLE(nrhsVal, zero);
+  Value *empty = EB.CreateOr(nEmpty, nrhsEmpty);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  Value *isOne = WB.CreateICmpEQ(nrhsVal, one);
+  WB.CreateCondBr(isOne, vecBB, matBB);
+
+  WB.SetInsertPoint(vecBB);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *lower = is_lower(WB, uplo, byRef, cublas);
+  Type *flagTy = uplo->getType();
+  Value *transN = isComplex ? abi.transCharArg(WB, flagTy, 'N')
+                            : abi.transArg(WB, flagTy, /*isTrans=*/false);
+  Value *transT = isComplex ? abi.transCharArg(WB, flagTy, 'C')
+                            : abi.transArg(WB, flagTy, /*isTrans=*/true);
+  Value *transF = WB.CreateSelect(lower, transN, transT, "trans.f");
+  Value *transFT = WB.CreateSelect(lower, transT, transN, "trans.ft");
+  Value *diagN = abi.nonUnitDiagArg(WB, flagTy);
+  Value *ldbVal = load_if_ref(WB, intType, ldb, byRef);
+  Value *incB = WB.CreateSelect(rowMajor, ldbVal, one, "incb");
+  Value *blasIncB = abi.intArg(WB, incB, "incb");
+  abi.call(WB, "trsv", 3, lead,
+           {uplo, transF, diagN, n, A, lda, Bmat, blasIncB});
+  abi.call(WB, "trsv", 3, lead,
+           {uplo, transFT, diagN, n, A, lda, Bmat, blasIncB});
+  WB.CreateBr(exit);
+
+  WB.SetInsertPoint(matBB);
+  abi.call(WB, "potrs", 1, lead, {uplo, n, nrhs, A, lda, Bmat, ldb, info});
+  WB.CreateBr(exit);
+
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callTriMatOp(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  bool isSolve, Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 11 &&
+         "TriMatOp expects [layout/handle,] side, uplo, trans, diag, m, n, "
+         "alpha, A, lda, B, ldb");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  const BlasArgAccess SF =
+      abi.byRefFloat() ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 12> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
+              BlasArgAccess::ReadWrite, S});
+  Function *F = getOrInsertBlasHelper(
+      B, abi, isSolve ? "__enzyme_tri_mat_solve" : "__enzyme_tri_mat_mul", args,
+      bundles, cond, acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  Type *fpType = abi.fpType;
+  const bool isComplex = isa<FixedVectorType>(fpType);
+  IntegerType *intType = abi.intType;
+  const bool cublas = abi.cublas();
+  Value *lead = off ? F->getArg(0) : nullptr;
+  unsigned idx = off;
+  Value *side = F->getArg(idx++);
+  Value *uplo = F->getArg(idx++);
+  Value *trans = F->getArg(idx++);
+  Value *diag = F->getArg(idx++);
+  Value *m = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *alpha = F->getArg(idx++);
+  Value *A = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+  Value *Bmat = F->getArg(idx++);
+  Value *ldb = F->getArg(idx++);
+
+  LLVMContext &Ctx = F->getContext();
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *work = BasicBlock::Create(Ctx, "work", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  Value *zero = ConstantInt::get(intType, 0);
+  Value *one = ConstantInt::get(intType, 1);
+
+  IRBuilder<> EB(entry);
+  Value *mVal = load_if_ref(EB, intType, m, byRef);
+  Value *nVal = load_if_ref(EB, intType, n, byRef);
+  Value *mEmpty = EB.CreateICmpSLE(mVal, zero);
+  Value *nEmpty = EB.CreateICmpSLE(nVal, zero);
+  Value *empty = EB.CreateOr(mEmpty, nEmpty);
+  EB.CreateCondBr(empty, exit, work);
+
+  IRBuilder<> WB(work);
+  const char *matOp = isSolve ? "trsm" : "trmm";
+  if (abi.onDevice()) {
+    abi.call(WB, matOp, 4, lead,
+             {side, uplo, trans, diag, m, n, alpha, A, lda, Bmat, ldb});
+    WB.CreateBr(exit);
+    ReturnInst::Create(Ctx, exit);
+    verifyBlasHelper(F);
+    return;
+  }
+
+  Value *left = is_left(WB, side, byRef, cublas);
+  Value *pVal = WB.CreateSelect(left, nVal, mVal, "p");
+  Value *kVal = WB.CreateSelect(left, mVal, nVal, "k");
+  Value *pIsOne = WB.CreateICmpEQ(pVal, one);
+  Value *canVec = isComplex ? WB.CreateAnd(pIsOne, left) : pIsOne;
+
+  BasicBlock *vecBB = BasicBlock::Create(Ctx, "vec.path", F);
+  BasicBlock *matBB = BasicBlock::Create(Ctx, "mat.path", F);
+  WB.CreateCondBr(canVec, vecBB, matBB);
+
+  WB.SetInsertPoint(vecBB);
+  Value *rowMajor =
+      abi.cblas()
+          ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
+          : WB.getFalse();
+  Value *ldbVal = load_if_ref(WB, intType, ldb, byRef);
+  Value *isContig = WB.CreateICmpNE(left, rowMajor);
+  Value *incVal = WB.CreateSelect(isContig, one, ldbVal, "inc");
+  Value *blasK = abi.intArg(WB, kVal, "k");
+  Value *blasInc = abi.intArg(WB, incVal, "inc");
+  Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+  Value *alphaZero = isBlasFPConst(WB, fpType, alphaVal, 0.0);
+
+  BasicBlock *zeroBB = BasicBlock::Create(Ctx, "vec.zero", F);
+  BasicBlock *nzBB = BasicBlock::Create(Ctx, "vec.nonzero", F);
+  WB.CreateCondBr(alphaZero, zeroBB, nzBB);
+
+  WB.SetInsertPoint(zeroBB);
+  BasicBlock *zeroContigBB = BasicBlock::Create(Ctx, "vec.zero.contig", F);
+  BasicBlock *zeroStridedBB = BasicBlock::Create(Ctx, "vec.zero.strided", F);
+  WB.CreateCondBr(isContig, zeroContigBB, zeroStridedBB);
+
+  WB.SetInsertPoint(zeroContigBB);
+  Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
+  uint64_t elemSize = F->getParent()->getDataLayout().getTypeAllocSize(fpType);
+  Value *bytes = WB.CreateMul(WB.CreateZExtOrTrunc(kVal, sizeTy),
+                              ConstantInt::get(sizeTy, elemSize));
+  emitBlasZeroBytes(WB, Bmat, bytes);
+  WB.CreateBr(exit);
+
+  WB.SetInsertPoint(zeroStridedBB);
+  Value *fpZero = Constant::getNullValue(fpType);
+  Value *bPtr = asBlasElemPtr(WB, Bmat, fpType);
+  const Align elemAlign =
+      F->getParent()->getDataLayout().getABITypeAlign(fpType->getScalarType());
+  BlasForLoop ZL = beginBlasFor(WB, zero, kVal, 1, "zero.vec");
+  Value *offIdx = WB.CreateMul(ZL.iv, incVal);
+  Value *elemPtr = WB.CreateInBoundsGEP(fpType, bPtr, offIdx);
+  WB.CreateAlignedStore(fpZero, elemPtr, elemAlign);
+  endBlasFor(WB, ZL);
+  WB.CreateBr(exit);
+
+  WB.SetInsertPoint(nzBB);
+  Value *alphaOne = isBlasFPConst(WB, fpType, alphaVal, 1.0);
+  BasicBlock *scalBB = BasicBlock::Create(Ctx, "vec.scal", F);
+  BasicBlock *opBB = BasicBlock::Create(Ctx, "vec.op", F);
+  WB.CreateCondBr(alphaOne, opBB, scalBB);
+
+  WB.SetInsertPoint(scalBB);
+  abi.call(WB, "scal", 0, lead, {blasK, alpha, Bmat, blasInc});
+  WB.CreateBr(opBB);
+
+  WB.SetInsertPoint(opBB);
+  Value *effTrans = trans;
+  if (!isComplex) {
+    Type *flagTy = uplo->getType();
+    Value *transN = abi.transArg(WB, flagTy, /*isTrans=*/false);
+    Value *transT = abi.transArg(WB, flagTy, /*isTrans=*/true);
+    Value *isNorm = is_normal(WB, trans, byRef, cublas);
+    Value *flipped = WB.CreateSelect(isNorm, transT, transN, "trans.flip");
+    effTrans = WB.CreateSelect(left, trans, flipped, "trans.eff");
+  }
+  abi.call(WB, isSolve ? "trsv" : "trmv", 3, lead,
+           {uplo, effTrans, diag, blasK, A, lda, Bmat, blasInc});
+  WB.CreateBr(exit);
+
+  WB.SetInsertPoint(matBB);
+  abi.call(WB, matOp, 4, lead,
+           {side, uplo, trans, diag, m, n, alpha, A, lda, Bmat, ldb});
   WB.CreateBr(exit);
 
   ReturnInst::Create(Ctx, exit);

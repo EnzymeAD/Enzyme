@@ -2844,6 +2844,28 @@ void callTriSolve(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
 
+/// Solve (F F^H) * X = B in place in B given the Cholesky factor in A,
+/// dispatching to two trsv calls when nrhs == 1 and potrs otherwise.
+/// \p args are [layout or handle,] uplo, n, nrhs, A, lda, B, ldb, info.
+void callPotrsSolve(llvm::IRBuilder<> &B, BlasInfo blas,
+                    llvm::StringRef calledName, llvm::Type *blasFPType,
+                    llvm::Type *blasIntType, llvm::Type *vecType,
+                    llvm::ArrayRef<llvm::Value *> args,
+                    llvm::ArrayRef<llvm::OperandBundleDef> bundles,
+                    llvm::Value *cond = nullptr);
+
+/// Compute B := alpha * op(A) * B (or B * op(A)) when \p isSolve is false, or
+/// solve op(A) * X = alpha * B (or X * op(A) = alpha * B) in place in B when
+/// \p isSolve is true, dispatching single-vector shapes to trmv / trsv on CPU.
+/// \p args are [layout or handle,] side, uplo, trans, diag, m, n, alpha, A,
+/// lda, B, ldb.
+void callTriMatOp(llvm::IRBuilder<> &B, BlasInfo blas,
+                  llvm::StringRef calledName, llvm::Type *blasFPType,
+                  llvm::Type *blasIntType, llvm::Type *vecType,
+                  llvm::ArrayRef<llvm::Value *> args,
+                  llvm::ArrayRef<llvm::OperandBundleDef> bundles, bool isSolve,
+                  llvm::Value *cond = nullptr);
+
 /// Combined reverse-mode adjoint w.r.t. A and B for the Cholesky solve
 /// (potrs): F F^H X = B (F = L or U^H), using post-primal X. Uses a 5 n^2 r
 /// path with TriRankKUpdate (and trsv/trmv when nrhs == 1) when nrhs <= n, and
