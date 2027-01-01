@@ -82,15 +82,79 @@ StringSet<> get_input_mat(const DagInit *ruleDag) {
     return inputs;
 }
 
+StringSet<> get_all_input_mats(const TGPattern &pattern) {
+  StringSet<> inputs;
+  for (const auto &rule : pattern.getRules())
+    get_input_mat(rule.getRuleDag(), inputs);
+  return inputs;
+}
+
+static void collect_shadow_args(const DagInit *ruleDag, StringSet<> &shadows) {
+  auto *Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {
+    if (ruleDag->getNumArgs() == 1 && ruleDag->getArgName(0))
+      shadows.insert(ruleDag->getArgName(0)->getAsUnquotedString());
+    return;
+  }
+  for (size_t i = 0; i < ruleDag->getNumArgs(); i++) {
+    if (auto *subDag = dyn_cast<DagInit>(ruleDag->getArg(i)))
+      collect_shadow_args(subDag, shadows);
+  }
+}
+
 void emit_input_caching(const TGPattern &pattern, raw_ostream &os) {
   // now we check for primal<X> usages, those must be cached,
   // if the corresponding rule is active
   auto rules = pattern.getRules();
   const auto nameVec = pattern.getArgNames();
   const auto activeArgs = pattern.getActiveArgs();
+  const auto typeMap = pattern.getArgTypeMap();
   if (rules.size() != activeArgs.size()) {
     llvm::errs() << " rules.size() = " << rules.size() << "   activeArgs.size()=" << activeArgs.size() << "\n";
     PrintFatalError(pattern.getLoc(), "Wrong number of rules per number of input arguments");
+  }
+  if (pattern.cacheAfterPrimal()) {
+    // When cacheAfterPrimal is set, cache_<X> holds the post-primal value of X,
+    // so any rule using input<X> caches the pre-primal value separately in
+    // cache_input_<X>.
+    auto allInputs = get_all_input_mats(pattern);
+    for (size_t argIdx : activeArgs) {
+      if (!isVecLikeArg(typeMap.lookup(argIdx)))
+        continue;
+      auto inpName = nameVec[argIdx];
+      if (!allInputs.count(inpName))
+        continue;
+      os << "  bool cache_input_" << inpName << " = false;\n";
+    }
+    for (size_t i = 0; i < rules.size(); i++) {
+      auto rule = rules[i];
+      const auto activeArg = activeArgs[i];
+      const auto name = nameVec[activeArg];
+      const DagInit *ruleDag = rule.getRuleDag();
+      auto ruleInputs = get_input_mat(ruleDag);
+      if (ruleInputs.empty())
+        continue;
+      StringSet<> shadows;
+      collect_shadow_args(ruleDag, shadows);
+      for (size_t argIdx : activeArgs) {
+        if (!isVecLikeArg(typeMap.lookup(argIdx)))
+          continue;
+        auto inpName = nameVec[argIdx];
+        if (!ruleInputs.count(inpName))
+          continue;
+        os << "  // cache pre-primal " << inpName << " for input<" << inpName
+           << ">\n"
+           << "  if (cacheMode && active_" << name;
+        for (size_t sIdx : activeArgs) {
+          if (shadows.count(nameVec[sIdx]) && nameVec[sIdx] != name)
+            os << " && active_" << nameVec[sIdx];
+        }
+        os << ") {\n"
+           << "    cache_input_" << inpName << " = true;\n"
+           << "  }\n";
+      }
+    }
+    return;
   }
   for (size_t i = 0; i < rules.size(); i++) {
     auto rule = rules[i];
@@ -113,6 +177,16 @@ void emit_input_caching(const TGPattern &pattern, raw_ostream &os) {
 void emit_cacheTypes(const TGPattern &pattern, raw_ostream &os) {
   auto typeMap = pattern.getArgTypeMap();
   auto nameVec = pattern.getArgNames();
+  if (pattern.cacheAfterPrimal()) {
+    auto allInputs = get_all_input_mats(pattern);
+    for (size_t argIdx : pattern.getActiveArgs()) {
+      auto ty = typeMap.lookup(argIdx);
+      if (isVecLikeArg(ty) && allInputs.count(nameVec[argIdx])) {
+        os << "  if (cache_input_" << nameVec[argIdx] << ")\n"
+           << "    cacheTypes.push_back(getUnqual(fpType));\n";
+      }
+    }
+  }
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
     const char* scalarType;
@@ -145,10 +219,14 @@ void emit_cacheTypes(const TGPattern &pattern, raw_ostream &os) {
   }
 }
 
-void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
+void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os,
+                        bool inputOnly) {
   auto actArgs = pattern.getActiveArgs();
   auto typeMap = pattern.getArgTypeMap();
   auto nameVec = pattern.getArgNames();
+  StringSet<> allInputs;
+  if (inputOnly)
+    allInputs = get_all_input_mats(pattern);
 
   std::string valueTypes = "";
   { bool comma = false;
@@ -165,11 +243,17 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
     if (ty != ArgType::ap && ty != ArgType::mldData && ty != ArgType::vincData)
       continue;
     auto name = nameVec[argIdx];
+    if (inputOnly && !allInputs.count(name))
+      continue;
+    const std::string cacheFlag =
+        inputOnly ? ("cache_input_" + name) : ("cache_" + name);
+    const std::string allocLabel =
+        inputOnly ? ("cache.input." + name) : ("cache." + name);
     auto dimensions = pattern.getRelatedLengthArgs(argIdx);
 
     if (ty == ArgType::ap) {
       os
-<< "    if (cache_" << name << ") {\n"
+<< "    if (" << cacheFlag << ") {\n"
 << "      Value *n_val = load_if_ref(BuilderZ, intType, arg_" << nameVec[dimensions[0]] << ", byRef);\n"
 << "      Value *zero_int = ConstantInt::get(intType, 0);\n"
 << "      Value *n_pos = BuilderZ.CreateSelect(BuilderZ.CreateICmpSLE(n_val, zero_int), zero_int, n_val);\n"
@@ -178,7 +262,7 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
 << "      Value *n_ext = BuilderZ.CreateZExtOrTrunc(n_pos, sizeTy);\n"
 << "      Value *malloc_size = BuilderZ.CreateLShr(BuilderZ.CreateMul(n_ext, BuilderZ.CreateAdd(n_ext, ConstantInt::get(sizeTy, 1))), 1);\n"
 << "      MDNode *ident = nullptr;\n"
-<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, malloc_size, \"cache." << name << "\", ident, /*guaranteedFree=*/false);\n"
+<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, malloc_size, \"" << allocLabel << "\", ident, /*guaranteedFree=*/false);\n"
 << "      if (malins->getType() != getUnqual(fpType))\n"
 << "        malins = BuilderZ.CreatePointerCast(malins, getUnqual(fpType));\n"
 << "      ValueType valueTypes[] = {" << valueTypes << "};\n"
@@ -217,7 +301,7 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os) {
     auto incName = nameVec[argIdx+1];
     auto dimensions = pattern.getRelatedLengthArgs(argIdx);
     os
-<< "    if (cache_" << vecName << ") {\n"
+<< "    if (" << cacheFlag << ") {\n"
 << "      Value *malloc_size;\n"
 << "      // arg_malloc_size will keep the original type\n"
 << "      Value *arg_malloc_size;\n";
@@ -237,7 +321,7 @@ os
 << "      arg_malloc_size = malloc_size;\n"
 << "      malloc_size = load_if_ref(BuilderZ, intType, malloc_size, byRef);\n"
 << "      MDNode *ident = nullptr;\n"
-<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, malloc_size, \"cache." << vecName << "\", ident, /*guaranteedFree=*/false);\n"
+<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, malloc_size, \"" << allocLabel << "\", ident, /*guaranteedFree=*/false);\n"
 << "      if (malins->getType() != getUnqual(fpType))\n"
 << "        malins = BuilderZ.CreatePointerCast(malins, getUnqual(fpType));\n"
 << "      ValueType valueTypes[] = {" << valueTypes << "};\n"
@@ -290,7 +374,7 @@ os << "      if (cublas) {\n"
       dim2 = "arg_" + nameVec[dimensions[2]];
     }
     os
-<< "    if (cache_" << matName << ") {\n"
+<< "    if (" << cacheFlag << ") {\n"
 << "      auto charTy = IntegerType::get(intType->getContext(), 8);\n"
 << "      Value *M, *N;\n";
 
@@ -325,7 +409,7 @@ os
 << "      auto *len2 = load_if_ref(BuilderZ, intType, N, byRef);\n"
 << "      auto *matSize = BuilderZ.CreateMul(len1, len2);\n"
 << "      MDNode *ident = nullptr;\n"
-<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, matSize, \"cache." << matName << "\", ident, /*guaranteedFree=*/false);\n"
+<< "      auto malins = CreateBlasTmp(BuilderZ, allocationBuilder, cublas, fpType, matSize, \"" << allocLabel << "\", ident, /*guaranteedFree=*/false);\n"
 << "      if (malins->getType() != getUnqual(fpType))\n"
 << "        malins = BuilderZ.CreatePointerCast(malins, getUnqual(fpType));\n"
 << "      SmallVector<ValueType, 7> valueTypes = {" << valueTypes << "};\n"
@@ -394,11 +478,8 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
 << "       Mode == DerivativeMode::ReverseModePrimal) && cachetype) {\n"
 << "    SmallVector<Value *, 2> cacheValues;\n";
 if (pattern.cacheAfterPrimal()) {
-  for (const auto &rule : rules) {
-    if (!get_input_mat(rule.getRuleDag()).empty())
-      PrintFatalError(pattern.getLoc(),
-                      "cacheAfterPrimal cannot be combined with input<...>");
-  }
+  if (!get_all_input_mats(pattern).empty())
+    emit_vec_like_copy(pattern, os, /*inputOnly=*/true);
   os << "BuilderZ.SetInsertPoint(gutils->getNewFromOriginal(&call)->getNextNode());\n";
 }
   for (size_t i = 0; i < nameVec.size(); i++) {

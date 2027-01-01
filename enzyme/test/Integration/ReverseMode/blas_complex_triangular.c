@@ -669,6 +669,13 @@ static void f_ztrsm_f(int side, int uplo, int tr, int diag, int m, int n,
   char sd = (char)side, ul = (char)uplo, ctr = (char)tr, dg = (char)diag;
   ztrsm_(&sd, &ul, &ctr, &dg, &m, &n, alpha, A, &lda, B, &ldb, 1, 1, 1, 1);
 }
+static void f_ztrsm_ow_f(int side, int uplo, int tr, int diag, int m, int n,
+                         const c64 *alpha, c64 *A, int lda, c64 *B, int ldb) {
+  char sd = (char)side, ul = (char)uplo, ctr = (char)tr, dg = (char)diag;
+  ztrsm_(&sd, &ul, &ctr, &dg, &m, &n, alpha, A, &lda, B, &ldb, 1, 1, 1, 1);
+  A[0] = (c64){-99.0, 77.0};
+  B[0] = (c64){-88.0, 66.0};
+}
 static void f_ztrsm_c(int layout, int side, int uplo, int tr, int diag, int m,
                       int n, const c64 *alpha, const c64 *A, int lda, c64 *B,
                       int ldb) {
@@ -1433,6 +1440,233 @@ static void test_trmm_alpha_z(int is_fortran, int layout, int side, int uplo,
   free(AB);
 }
 
+static void test_trsm_alpha_z(int is_fortran, int layout, int side, int uplo,
+                              int trans, int diag, int m, int n, c64 alpha,
+                              int a_active, int overwrite) {
+  const int k = (side == 141) ? m : n;
+  const int lda = k + 2;
+  const int ldb = (layout == 101 ? n : m) + 2;
+  const int a_sz = lda * k;
+  const int b_sz = ldb * (layout == 101 ? m : n);
+  char sd = to_side_ch(side), ul = to_uplo_ch(uplo), tr = to_trans_ch(trans),
+       dg = to_diag_ch(diag);
+  int lo = is_l_ch(ul), unit = is_u_ch(dg);
+
+  c64 *A0 = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *A = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *A_fwd = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *dA = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *dA0 = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *tA = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *tA_out = (c64 *)calloc((size_t)a_sz, sizeof(c64));
+  c64 *B0 = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *B = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *B_fwd = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *dB = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *dB_seed = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *tB = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+  c64 *tB_out = (c64 *)calloc((size_t)b_sz, sizeof(c64));
+
+  fill_tri_z(layout, ul, dg, A0, lda, k, 2 + trans + side, /*poison=*/1,
+             /*diag_dom=*/1);
+  if (a_active) {
+    fill_tri_z(layout, ul, dg, dA, lda, k, 5 + uplo, 0, 0);
+    fill_tri_z(layout, ul, dg, tA, lda, k, 8 + diag, 0, 0);
+    for (int i = 0; i < k; ++i)
+      for (int j = 0; j < k; ++j)
+        if ((lo ? (i < j) : (i > j)) || (unit && i == j))
+          mat_set_z(layout, dA, lda, i, j, (c64){19.25, -31.5});
+  }
+  memcpy(A, A0, (size_t)a_sz * sizeof(c64));
+  memcpy(A_fwd, A0, (size_t)a_sz * sizeof(c64));
+  memcpy(dA0, dA, (size_t)a_sz * sizeof(c64));
+  memcpy(tA_out, tA, (size_t)a_sz * sizeof(c64));
+
+  fill_vec_z(B0, b_sz, 3);
+  fill_vec_z(dB_seed, b_sz, 6);
+  fill_vec_z(tB, b_sz, 9);
+  memcpy(B, B0, (size_t)b_sz * sizeof(c64));
+  memcpy(B_fwd, B0, (size_t)b_sz * sizeof(c64));
+  memcpy(dB, dB_seed, (size_t)b_sz * sizeof(c64));
+  memcpy(tB_out, tB, (size_t)b_sz * sizeof(c64));
+
+  c64 dalpha0 = {0.35, -0.45};
+  c64 dalpha = dalpha0;
+  c64 talpha = {-0.75, 0.85};
+
+  if (overwrite) {
+    __enzyme_autodiff((void *)f_ztrsm_ow_f, enzyme_const, (int)sd, enzyme_const,
+                      (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                      enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                      &dalpha, enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup,
+                      B, dB, enzyme_const, ldb);
+    __enzyme_fwddiff((void *)f_ztrsm_ow_f, enzyme_const, (int)sd, enzyme_const,
+                     (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                     enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                     &talpha, enzyme_dup, A_fwd, tA_out, enzyme_const, lda,
+                     enzyme_dup, B_fwd, tB_out, enzyme_const, ldb);
+  } else if (is_fortran) {
+    if (a_active) {
+      __enzyme_autodiff((void *)f_ztrsm_f, enzyme_const, (int)sd, enzyme_const,
+                        (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                        enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                        &dalpha, enzyme_dup, A, dA, enzyme_const, lda,
+                        enzyme_dup, B, dB, enzyme_const, ldb);
+      __enzyme_fwddiff((void *)f_ztrsm_f, enzyme_const, (int)sd, enzyme_const,
+                       (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                       enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                       &talpha, enzyme_dup, A_fwd, tA_out, enzyme_const, lda,
+                       enzyme_dup, B_fwd, tB_out, enzyme_const, ldb);
+    } else {
+      __enzyme_autodiff((void *)f_ztrsm_f, enzyme_const, (int)sd, enzyme_const,
+                        (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                        enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                        &dalpha, enzyme_const, A, enzyme_const, lda, enzyme_dup,
+                        B, dB, enzyme_const, ldb);
+      __enzyme_fwddiff((void *)f_ztrsm_f, enzyme_const, (int)sd, enzyme_const,
+                       (int)ul, enzyme_const, (int)tr, enzyme_const, (int)dg,
+                       enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                       &talpha, enzyme_const, A_fwd, enzyme_const, lda,
+                       enzyme_dup, B_fwd, tB_out, enzyme_const, ldb);
+    }
+  } else {
+    if (a_active) {
+      __enzyme_autodiff((void *)f_ztrsm_c, enzyme_const, layout, enzyme_const,
+                        side, enzyme_const, uplo, enzyme_const, trans,
+                        enzyme_const, diag, enzyme_const, m, enzyme_const, n,
+                        enzyme_dup, &alpha, &dalpha, enzyme_dup, A, dA,
+                        enzyme_const, lda, enzyme_dup, B, dB, enzyme_const,
+                        ldb);
+      __enzyme_fwddiff((void *)f_ztrsm_c, enzyme_const, layout, enzyme_const,
+                       side, enzyme_const, uplo, enzyme_const, trans,
+                       enzyme_const, diag, enzyme_const, m, enzyme_const, n,
+                       enzyme_dup, &alpha, &talpha, enzyme_dup, A_fwd, tA_out,
+                       enzyme_const, lda, enzyme_dup, B_fwd, tB_out,
+                       enzyme_const, ldb);
+    } else {
+      __enzyme_autodiff((void *)f_ztrsm_c, enzyme_const, layout, enzyme_const,
+                        side, enzyme_const, uplo, enzyme_const, trans,
+                        enzyme_const, diag, enzyme_const, m, enzyme_const, n,
+                        enzyme_dup, &alpha, &dalpha, enzyme_const, A,
+                        enzyme_const, lda, enzyme_dup, B, dB, enzyme_const,
+                        ldb);
+      __enzyme_fwddiff((void *)f_ztrsm_c, enzyme_const, layout, enzyme_const,
+                       side, enzyme_const, uplo, enzyme_const, trans,
+                       enzyme_const, diag, enzyme_const, m, enzyme_const, n,
+                       enzyme_dup, &alpha, &talpha, enzyme_const, A_fwd,
+                       enzyme_const, lda, enzyme_dup, B_fwd, tB_out,
+                       enzyme_const, ldb);
+    }
+  }
+
+  // Adjoint identity:
+  //   <dB_seed, tB_out> == <dalpha - dalpha0, talpha> + <dA - dA0, tA> + <dB, tB>
+  // (when overwrite=1, A[0] and B[0] are overwritten with constants, so tA_out[0]
+  //  and tB_out[0] are 0 and dA0[0] is zeroed by reverse of the store).
+  double lhs = 0.0, rhs = 0.0;
+  rhs += (dalpha.re - dalpha0.re) * talpha.re +
+         (dalpha.im - dalpha0.im) * talpha.im;
+  for (int i = 0; i < m; ++i)
+    for (int j = 0; j < n; ++j) {
+      c64 s = mat_get_z(layout, dB_seed, ldb, i, j);
+      c64 tout = mat_get_z(layout, tB_out, ldb, i, j);
+      c64 db = mat_get_z(layout, dB, ldb, i, j);
+      c64 tb = mat_get_z(layout, tB, ldb, i, j);
+      lhs += s.re * tout.re + s.im * tout.im;
+      rhs += db.re * tb.re + db.im * tb.im;
+    }
+  if (a_active) {
+    for (int i = 0; i < k; ++i)
+      for (int j = 0; j < k; ++j) {
+        int in_tri = (lo ? (i >= j) : (i <= j)) && !(unit && i == j);
+        c64 da = mat_get_z(layout, dA, lda, i, j);
+        c64 da0 = mat_get_z(layout, dA0, lda, i, j);
+        if (overwrite && i == 0 && j == 0)
+          da0 = (c64){0.0, 0.0};
+        if (!in_tri) {
+          APPROX_EQ(da.re, da0.re, 1e-12);
+          APPROX_EQ(da.im, da0.im, 1e-12);
+        } else {
+          c64 ta = mat_get_z(layout, tA, lda, i, j);
+          rhs += (da.re - da0.re) * ta.re + (da.im - da0.im) * ta.im;
+        }
+      }
+  }
+  APPROX_EQ(lhs, rhs, 1e-8);
+
+  free(A0);
+  free(A);
+  free(A_fwd);
+  free(dA);
+  free(dA0);
+  free(tA);
+  free(tA_out);
+  free(B0);
+  free(B);
+  free(B_fwd);
+  free(dB);
+  free(dB_seed);
+  free(tB);
+  free(tB_out);
+}
+
+static void test_trsm_alpha_c(int layout, int side, int uplo, int trans,
+                              int diag) {
+  const int m = 3, n = 4;
+  const int k = (side == 141) ? m : n;
+  const int lda = k + 1, ldb = (layout == 101 ? n : m) + 1;
+  const int b_sz = ldb * (layout == 101 ? m : n);
+  char ul = to_uplo_ch(uplo), dg = to_diag_ch(diag);
+  int lo = is_l_ch(ul), unit = is_u_ch(dg);
+
+  c32 A[32], dA[32], tA[32], B0[32], B[32], B_fwd[32], dB[32], dB_seed[32],
+      tB[32], tB_out[32];
+  memset(A, 0, sizeof(A));
+  memset(dA, 0, sizeof(dA));
+  memset(tA, 0, sizeof(tA));
+  fill_tri_c(layout, ul, dg, A, lda, k, 3 + trans, 1, 1);
+  fill_tri_c(layout, ul, dg, tA, lda, k, 7 + side, 0, 0);
+  fill_vec_c(B0, b_sz, 2);
+  fill_vec_c(dB_seed, b_sz, 5);
+  fill_vec_c(tB, b_sz, 8);
+  memcpy(B, B0, sizeof(B));
+  memcpy(B_fwd, B0, sizeof(B));
+  memcpy(dB, dB_seed, sizeof(dB));
+  memcpy(tB_out, tB, sizeof(tB_out));
+  c32 alpha = {1.2f, -0.7f}, dalpha = {0.0f, 0.0f}, talpha = {-0.6f, 0.9f};
+
+  __enzyme_autodiff((void *)f_ctrsm_c, enzyme_const, layout, enzyme_const, side,
+                    enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+                    enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                    &dalpha, enzyme_dup, A, dA, enzyme_const, lda, enzyme_dup,
+                    B, dB, enzyme_const, ldb);
+  __enzyme_fwddiff((void *)f_ctrsm_c, enzyme_const, layout, enzyme_const, side,
+                   enzyme_const, uplo, enzyme_const, trans, enzyme_const, diag,
+                   enzyme_const, m, enzyme_const, n, enzyme_dup, &alpha,
+                   &talpha, enzyme_dup, A, tA, enzyme_const, lda, enzyme_dup,
+                   B_fwd, tB_out, enzyme_const, ldb);
+
+  double lhs = 0.0, rhs = (double)dalpha.re * talpha.re +
+                          (double)dalpha.im * talpha.im;
+  for (int i = 0; i < m; ++i)
+    for (int j = 0; j < n; ++j) {
+      c32 s = mat_get_c(layout, dB_seed, ldb, i, j);
+      c32 tout = mat_get_c(layout, tB_out, ldb, i, j);
+      c32 db = mat_get_c(layout, dB, ldb, i, j);
+      c32 tb = mat_get_c(layout, tB, ldb, i, j);
+      lhs += (double)s.re * tout.re + (double)s.im * tout.im;
+      rhs += (double)db.re * tb.re + (double)db.im * tb.im;
+    }
+  for (int i = 0; i < k; ++i)
+    for (int j = 0; j < k; ++j)
+      if ((lo ? (i >= j) : (i <= j)) && !(unit && i == j)) {
+        c32 da = mat_get_c(layout, dA, lda, i, j);
+        c32 ta = mat_get_c(layout, tA, lda, i, j);
+        rhs += (double)da.re * ta.re + (double)da.im * ta.im;
+      }
+  APPROX_EQ(lhs, rhs, 1e-4);
+}
+
 int main() {
   const int sides[2] = {141, 142};      // L, R
   const int uplos[2] = {121, 122};      // U, L
@@ -1523,6 +1757,30 @@ int main() {
                    1);
   test_trmm_trsm_z(/*is_solve=*/1, 0, 101, 142, 121, 112, 132, 3, 132, alpha,
                    1);
+
+  // 5. Reverse-mode trsm with active alpha: all {L, R} x {U, L} x {N, T, C} x
+  //    {N, U} across Fortran, CBLAS ColMajor/RowMajor, alpha == 0, A-inactive,
+  //    dual pre+post caching (overwrite=1), and single-precision ctrsm.
+  for (int s = 0; s < 2; ++s)
+    for (int u = 0; u < 2; ++u)
+      for (int t = 0; t < 3; ++t)
+        for (int d = 0; d < 2; ++d) {
+          test_trsm_alpha_z(1, 102, sides[s], uplos[u], trans[t], diags[d], 3,
+                            4, alpha, 1, 0);
+          test_trsm_alpha_z(0, 101, sides[s], uplos[u], trans[t], diags[d], 3,
+                            4, alpha, 1, 0);
+        }
+  for (int l = 0; l < 2; ++l) {
+    test_trsm_alpha_z(0, layouts[l], 141, 122, 112, 131, 3, 4, alpha_zero, 1,
+                      0);
+    test_trsm_alpha_z(0, layouts[l], 142, 121, 113, 132, 3, 4, alpha_zero, 0,
+                      0);
+    test_trsm_alpha_z(0, layouts[l], 141, 121, 113, 131, 3, 4, alpha, 0, 0);
+    test_trsm_alpha_c(layouts[l], 141, 122, 112, 131);
+    test_trsm_alpha_c(layouts[l], 142, 121, 113, 132);
+  }
+  test_trsm_alpha_z(1, 102, 141, 122, 113, 131, 3, 4, alpha, 1, 1);
+  test_trsm_alpha_z(1, 102, 142, 121, 112, 131, 3, 4, alpha, 1, 1);
 
   return 0;
 }

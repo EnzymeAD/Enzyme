@@ -225,6 +225,20 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
 
   auto nameVec = pattern.getArgNames();
   auto typeMap = pattern.getArgTypeMap();
+  if (pattern.cacheAfterPrimal()) {
+    auto allInputs = get_all_input_mats(pattern);
+    for (size_t argIdx : pattern.getActiveArgs()) {
+      if (isVecLikeArg(typeMap.lookup(argIdx)) &&
+          allInputs.count(nameVec[argIdx])) {
+        auto name = nameVec[argIdx];
+        os << "      if (cache_input_" << name << ") {\n"
+           << "        FreeBlasTmp(Builder2, cublas, free_input_" << name
+           << ", nullptr, /*markCacheFree=*/true);\n"
+           << "      }\n";
+      }
+    }
+  }
+
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
     if (isVecLikeArg(ty)) {
@@ -235,29 +249,6 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
          << "      }\n";
     }
   }
-
-  // next one is to handle input<name> usages.
-  // Disabled for now, since input<X> and arg_x
-  // overlap in the case that x will be cached.
-  // This is ok for now since we don't have any rule which
-  // would overwrite x internally. Figure out what to do
-  // once we hit more complex rules that make good tests.
-  // auto activeArgs = pattern.getActiveArgs();
-  // auto rules = pattern.getRules();
-  // std::string toCache = "";
-  // for (size_t a = 0; a < activeArgs.size(); a++) {
-  //  auto rule = rules[a];
-  //  auto i = activeArgs[a];
-  //  auto name = nameVec[i];
-  //  const DagInit *ruleDag = rule.getRuleDag();
-  //  std::string toCache = get_input_mat(ruleDag);
-  //  if (toCache != "") {
-  //    os << "      if (active_" << name << ") {\n"
-  //       << "        CreateDealloc(Builder2, free_input_" << toCache << ");\n"
-  //       << "      }\n";
-  //    break;
-  //  }
-  //}
 
   os << "    }\n"
      << "  }\n"
@@ -742,6 +733,35 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
      << "    }\n"
      << "\n";
 
+  if (pattern.cacheAfterPrimal()) {
+    auto allInputs = get_all_input_mats(pattern);
+    for (size_t i : activeArgs) {
+      auto ty = typeMap.lookup(i);
+      if (!isVecLikeArg(ty))
+        continue;
+      auto name = nameVec[i];
+      if (!allInputs.count(name))
+        continue;
+      os << "    if (cache_input_" << name << ") {\n"
+         << "      input_" << name << " = (cacheTypes.size() == 1)\n"
+         << "                  ? cacheval\n"
+         << "                  : Builder2.CreateExtractValue(cacheval, "
+            "{cacheidx}, \"tape.ext.input."
+         << name << "\");\n"
+         << "      free_input_" << name << " = input_" << name << ";\n"
+         << "      if (type_" << name << "->isIntegerTy()) {\n"
+         << "        input_" << name << " = Builder2.CreatePtrToInt(input_"
+         << name << ", type_" << name << ");\n"
+         << "      } else if (input_" << name << "->getType() != type_" << name
+         << ") {\n"
+         << "        input_" << name << " = Builder2.CreatePointerCast(input_"
+         << name << ", type_" << name << ");\n"
+         << "      }\n"
+         << "      cacheidx++;\n"
+         << "    }\n";
+    }
+  }
+
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
     auto name = nameVec[i];
@@ -776,7 +796,7 @@ void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
     if (ty != ArgType::mldData && ty != ArgType::ap && ty != ArgType::vincData)
       continue;
     auto name = nameVec[i];
-    {
+    if (!pattern.cacheAfterPrimal()) {
       // we not only use arg_<X>, but also input_<X>
       std::vector<StringRef> activeUsersOfInput;
       for (auto pair : llvm::enumerate(activeArgs)) {
@@ -1468,7 +1488,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       auto ty = pattern.getTypeOfArg(name);
       auto incName = pattern.getArgNames()[argPosition + 1];
       if (ty == ArgType::vincData)
-        os << ", (cache_" << name << " ? const_one : arg_" << incName << ")";
+        os << ", (" << (pattern.cacheAfterPrimal() ? "cache_input_" : "cache_")
+           << name << " ? const_one : arg_" << incName << ')';
       else
         assert(ty == ArgType::fp || ty == ArgType::ap ||
                ty == ArgType::mldData);
