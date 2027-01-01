@@ -275,12 +275,6 @@ class ScalarZero<string _tmp> : BlasHelper<"callScalarZero"> {
   string unused = _tmp;
 }
 
-// (ConjGemv $layout, $trans, $m, $n, alpha, A, x, y):
-// y += alpha * op(A) * conj(x) for complex matrices/vectors.
-class ConjGemv<string _tmp> : BlasHelper<"callConjGemv"> {
-  string unused = _tmp;
-}
-
 // (GemvRevA $layout, $transa, $m, $n, alpha, x, dy, dA):
 // Complex reverse-mode gemv adjoint w.r.t. A across transa in {N, T, C}.
 class GemvRevA<string _tmp> : BlasHelper<"callGemvRevA"> {
@@ -364,14 +358,6 @@ class HemvRevA<string _tmp> : BlasHelper<"callHemvRevA"> {
   string unused = _tmp;
 }
 class HpmvRevA<string _tmp> : BlasHelper<"callHpmvRevA"> {
-  string unused = _tmp;
-}
-class HerRevAlpha<string _tmp>
-    : BlasHelper<"callHerRevAlphaImpl", [], ["/*isHer2=*/false"], 1> {
-  string unused = _tmp;
-}
-class Her2RevAlpha<string _tmp>
-    : BlasHelper<"callHerRevAlphaImpl", [], ["/*isHer2=*/true"], 1> {
   string unused = _tmp;
 }
 class SymmRevA<string _tmp>
@@ -767,8 +753,16 @@ def geru : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A
                   /* alpha */ (Seq<["dAHx", "vector", "n"], []>
                       (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"dAHx">, ConstantInt<1>),
                       (BlasConj (DotU<""> $n, $y, use<"dAHx">, ConstantInt<1>))),
-                  /* x     */ (ConjGemv<""> $layout, Char<"N">, $m, $n, (BlasConj $alpha), (Shadow $A), $y, (Shadow $x)),
-                  /* y     */ (ConjGemv<""> $layout, Char<"T">, $m, $n, (BlasConj $alpha), (Shadow $A), $x, (Shadow $y)),
+                  // dx += conj(alpha) dA conj(y);
+                  // dy += conj(alpha) dA^T conj(x) <=> conj(dy) += alpha dA^H x.
+                  /* x     */ (Seq<["cy", "vector", "n"], []>
+                      (BlasCall<"copy"> $n, $y, use<"cy">, ConstantInt<1>),
+                      (VecConj<""> $n, use<"cy">, ConstantInt<1>),
+                      (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, (BlasConj $alpha), (Shadow $A), use<"cy">, ConstantInt<1>, Constant<"1.0">, (Shadow $x))),
+                  /* y     */ (Seq<[], []>
+                      (VecConj<""> $n, (Shadow $y)),
+                      (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
+                      (VecConj<""> $n, (Shadow $y))),
                   /* A     */ (InactiveArg)
                   ],
                   (Seq<[], []>
@@ -1118,10 +1112,13 @@ def her : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
                   [cblas_layout, uplo, len, real_fp, vinc<["n"]>, mld<["uplo", "n", "n"]>],
                   [
                     // With H = dA + dA^H, the stored triangle of dA with its
-                    // diagonal doubled: dalpha = Re(x^H H x) / 2, which needs
-                    // a temporary and so is left to a helper, and
+                    // diagonal doubled: dalpha = Re(x^H H x) / 2 and
                     // dx += alpha H x.
-                    /* alpha */ (HerRevAlpha<""> $layout, $uplo, $n, (Shadow $A), $x),
+                    /* alpha */ (Seq<["Hx", "vector", "n"], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"0.5">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (RealDotC<""> $n, $x, use<"Hx">, ConstantInt<1>)),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"hemv"> $layout, $uplo, $n, (ToComplex $alpha), (Shadow $A), $x, Constant<"1.0">, (Shadow $x)),
@@ -1140,9 +1137,13 @@ def her2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
                   ["A"],
                   [cblas_layout, uplo, len, fp, vinc<["n"]>, vinc<["n"]>, mld<["uplo", "n", "n"]>],
                   [
-                    // With H as for her: dalpha = (H x)^H y (in a helper),
+                    // With H as for her: dalpha = (H x)^H y,
                     // dx += conj(alpha) H y and dy += alpha H x.
-                    /* alpha */ (Her2RevAlpha<""> $layout, $uplo, $n, (Shadow $A), $x, $y),
+                    /* alpha */ (Seq<["Hx", "vector", "n"], []>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (DotC<""> $n, use<"Hx">, ConstantInt<1>, $y)),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"hemv"> $layout, $uplo, $n, (BlasConj $alpha), (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
