@@ -97,8 +97,12 @@ entry:
 ; CHECK: invertentry:
 ; CHECK: br i1 %rt.inactive.A, label %invertentry.A.done, label %invertentry.A.active
 ; CHECK: invertentry.A.active:
-; CHECK: call void @cblas_dsyr2(
-; CHECK: br label %invertentry.A.done
+; CHECK-NEXT: %[[INC0:.+]] = add i32 %lda, 1
+; CHECK-NEXT: call void @cblas_dscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %[[INC0]])
+; CHECK-NEXT: call void @cblas_dsyr2(i32 %lay, i32 %uplo, i32 %n, double %alpha, ptr %x, i32 %incx, ptr %"y'", i32 %incy, ptr %"A'", i32 %lda)
+; CHECK-NEXT: %[[INC1:.+]] = add i32 %lda, 1
+; CHECK-NEXT: call void @cblas_dscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %[[INC1]])
+; CHECK-NEXT: br label %invertentry.A.done
 ; CHECK: invertentry.A.done:
 ; CHECK: ret void
 
