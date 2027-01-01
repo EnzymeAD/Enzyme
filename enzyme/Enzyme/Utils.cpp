@@ -1162,24 +1162,56 @@ CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree) {
   return res;
 }
 
+static Function *getOrInsertCudaMallocHelper(Module &M, Type *sizeTy) {
+  LLVMContext &Ctx = M.getContext();
+  Type *ptrTy = getInt8PtrTy(Ctx);
+  std::string name =
+      "__enzyme_cudaMalloc_" + std::to_string(sizeTy->getIntegerBitWidth());
+  FunctionType *FT = FunctionType::get(ptrTy, {sizeTy}, false);
+  Function *F = cast<Function>(M.getOrInsertFunction(name, FT).getCallee());
+  if (!F->empty())
+    return F;
+  F->setLinkage(Function::InternalLinkage);
+  F->addFnAttr(Attribute::AlwaysInline);
+  F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::NoRecurse);
+#if LLVM_VERSION_MAJOR >= 14
+  F->addFnAttr(Attribute::WillReturn);
+  F->addRetAttr(Attribute::NoAlias);
+#else
+  F->addAttribute(AttributeList::FunctionIndex, Attribute::WillReturn);
+  F->addAttribute(AttributeList::ReturnIndex, Attribute::NoAlias);
+#endif
+  F->addFnAttr(Attribute::NoFree);
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  IRBuilder<> EB(entry);
+  AllocaInst *slot = EB.CreateAlloca(ptrTy, nullptr, "slot");
+  FunctionType *cudaFT = FunctionType::get(Type::getInt32Ty(Ctx),
+                                           {slot->getType(), sizeTy}, false);
+  EB.CreateCall(M.getOrInsertFunction("cudaMalloc", cudaFT),
+                {slot, F->getArg(0)});
+  Value *ptr = EB.CreateLoad(ptrTy, slot, "ptr");
+  EB.CreateRet(ptr);
+  return F;
+}
+
 Value *CreateBlasTmp(IRBuilder<> &B, IRBuilder<> &AllocaB, bool onDevice,
                      llvm::Type *T, Value *Count, const Twine &Name,
                      MDNode *&Ident, bool guaranteedFree) {
+  (void)AllocaB;
   LLVMContext &Ctx = B.getContext();
   Ident = nullptr;
   if (onDevice) {
     Module &M = *B.GetInsertBlock()->getModule();
-    Type *ptrTy = getInt8PtrTy(Ctx);
-    // cudaMalloc takes its size as a size_t.
+    // cudaMalloc takes its size as a size_t. Returning the pointer from a
+    // helper call (rather than loading from a shared entry-block alloca) keeps
+    // per-iteration device caches distinct in combined-mode reverse loops.
     Type *sizeTy = M.getDataLayout().getIntPtrType(Ctx);
     Count = B.CreateZExtOrTrunc(Count, sizeTy);
-    AllocaInst *slot = AllocaB.CreateAlloca(ptrTy, nullptr, Name + ".slot");
     uint64_t elemSize = M.getDataLayout().getTypeAllocSize(T);
     Value *bytes = B.CreateMul(Count, ConstantInt::get(sizeTy, elemSize));
-    FunctionType *FT = FunctionType::get(Type::getInt32Ty(Ctx),
-                                         {slot->getType(), sizeTy}, false);
-    B.CreateCall(M.getOrInsertFunction("cudaMalloc", FT), {slot, bytes});
-    return B.CreateLoad(ptrTy, slot, Name);
+    Function *helper = getOrInsertCudaMallocHelper(M, sizeTy);
+    return B.CreateCall(helper, {bytes}, Name);
   }
   CallInst *malloccall = nullptr;
   Value *res = CreateAllocation(B, T, Count, Name, &malloccall);
@@ -5105,7 +5137,6 @@ void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                         ArrayRef<OperandBundleDef> bundles, Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
-  assert(!abi.onDevice() && "SpmvDiagUpdate is not implemented for cuBLAS");
   const bool byRef = abi.byRef();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   assert(args.size() == off + 8 &&
@@ -5156,12 +5187,21 @@ void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
       abi.cblas()
           ? WB.CreateICmpEQ(lead, ConstantInt::get(lead->getType(), 101))
           : WB.getFalse();
-  Value *lower = is_lower(WB, uplo, byRef, /*cublas*/ false);
+  Value *lower = is_lower(WB, uplo, byRef, abi.cublas());
   // In column-major lower (or row-major upper), slice i starts at the diagonal
   // and has length n - i, so the diagonal advances by n - i. Otherwise slice i
   // ends at the diagonal with length i + 1, so the diagonal advances by i + 2.
   Value *startsAtDiag = WB.CreateXor(lower, rowMajor, "starts.at.diag");
   Value *alphaVal = load_if_ref(WB, fpType, alpha, abi.blasFPType != fpType);
+  Value *negAlpha = nullptr;
+  Value *blasOne = nullptr;
+  if (abi.onDevice()) {
+    IRBuilder<> AllocaB(&F->getEntryBlock().front());
+    negAlpha = to_blas_fp_callconv(WB, WB.CreateFNeg(alphaVal, "neg.alpha"),
+                                   abi.byRefFloat(), abi.blasFPType, AllocaB,
+                                   "neg.alpha");
+    blasOne = abi.intArg(WB, one, "one");
+  }
   Value *incxVal = load_if_ref(WB, intType, incx, byRef);
   Value *incyVal = load_if_ref(WB, intType, incy, byRef);
   Value *oneMinusN = WB.CreateSub(one, nVal);
@@ -5187,14 +5227,26 @@ void callSpmvDiagUpdate(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   Value *xIdx = LB.CreateAdd(xStart, LB.CreateMul(i, incxVal), "x.idx");
   Value *yIdx = LB.CreateAdd(yStart, LB.CreateMul(i, incyVal), "y.idx");
-  Value *xVal = LB.CreateAlignedLoad(
-      fpType, LB.CreateInBoundsGEP(fpType, xPtr, xIdx), elemAlign, "x.val");
-  Value *yVal = LB.CreateAlignedLoad(
-      fpType, LB.CreateInBoundsGEP(fpType, dyPtr, yIdx), elemAlign, "y.val");
-  Value *prod = LB.CreateFMul(LB.CreateFMul(xVal, yVal), alphaVal);
-  Value *kPtr = LB.CreateInBoundsGEP(fpType, dAPPtr, k, "k.ptr");
-  Value *kVal = LB.CreateAlignedLoad(fpType, kPtr, elemAlign, "k.val");
-  LB.CreateAlignedStore(LB.CreateFSub(kVal, prod), kPtr, elemAlign);
+  if (abi.onDevice()) {
+    Value *xElem = LB.CreateInBoundsGEP(fpType, xPtr, xIdx);
+    Value *yElem = LB.CreateInBoundsGEP(fpType, dyPtr, yIdx);
+    Value *kPtr = LB.CreateInBoundsGEP(fpType, dAPPtr, k, "k.ptr");
+    Value *xArg = castToBlasType(LB, xElem, abi.vecType);
+    Value *yArg = castToBlasType(LB, yElem, abi.vecType);
+    Value *kArg = castToBlasType(LB, kPtr, abi.vecType);
+    abi.call(LB, "ger", 0, lead,
+             {blasOne, blasOne, negAlpha, xArg, blasOne, yArg, blasOne, kArg,
+              blasOne});
+  } else {
+    Value *xVal = LB.CreateAlignedLoad(
+        fpType, LB.CreateInBoundsGEP(fpType, xPtr, xIdx), elemAlign, "x.val");
+    Value *yVal = LB.CreateAlignedLoad(
+        fpType, LB.CreateInBoundsGEP(fpType, dyPtr, yIdx), elemAlign, "y.val");
+    Value *prod = LB.CreateFMul(LB.CreateFMul(xVal, yVal), alphaVal);
+    Value *kPtr = LB.CreateInBoundsGEP(fpType, dAPPtr, k, "k.ptr");
+    Value *kVal = LB.CreateAlignedLoad(fpType, kPtr, elemAlign, "k.val");
+    LB.CreateAlignedStore(LB.CreateFSub(kVal, prod), kPtr, elemAlign);
+  }
 
   Value *subStep = LB.CreateSub(nVal, i);
   Value *addStep = LB.CreateAdd(i, two);
@@ -8446,9 +8498,7 @@ void callMemcpyStridedBlas(llvm::IRBuilder<> &B, llvm::Module &M, BlasInfo blas,
                            llvm::ArrayRef<llvm::Value *> args,
                            llvm::Type *copy_retty,
                            llvm::ArrayRef<llvm::OperandBundleDef> bundles) {
-  const bool cublasv2 = blas.cublasv2();
-  auto copy_name = std::string(blas.prefix) + blas.floatType + "copy" +
-                   (cublasv2 ? "" : blas.suffix);
+  auto copy_name = blas.funcName("copy");
 
   SmallVector<Type *, 1> tys;
   for (auto arg : args)

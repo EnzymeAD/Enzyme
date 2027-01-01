@@ -306,15 +306,17 @@ entry:
 ; frees all stay on the device (no host malloc/free).
 ; CHECK: define internal void @[[CUBLAS_ALPHA]](
 ; CHECK-NOT: @malloc(
-; CHECK: call i32 @cudaMalloc(ptr %cache.input.B.slot,
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %B, i32 %ldb, ptr %byref.cache.zero, ptr %cache.input.B, i32 %m, ptr %cache.input.B, i32 %m)
+; CHECK: call i32 @cudaMalloc(ptr %[[CU_INB_SLOT:.+]],
+; CHECK-NEXT: %[[CU_INB:.+]] = load ptr, ptr %[[CU_INB_SLOT]]
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %B, i32 %ldb, ptr %byref.cache.zero, ptr %[[CU_INB]], i32 %m, ptr %[[CU_INB]], i32 %m)
 ; CHECK: call i32 @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
-; CHECK: call i32 @cudaMalloc(ptr %mat_AB.slot,
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %cache.input.B, i32 %m, ptr %byref.constant.fp.0.0, ptr %mat_AB, i32 %m, ptr %mat_AB, i32 %m)
-; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %mat_AB, i32 %m)
+; CHECK: call i32 @cudaMalloc(ptr %[[CU_AB_SLOT:.+]],
+; CHECK-NEXT: %[[CU_AB:.+]] = load ptr, ptr %[[CU_AB_SLOT]]
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %[[CU_INB]], i32 %m, ptr %byref.constant.fp.0.0, ptr %[[CU_AB]], i32 %m, ptr %[[CU_AB]], i32 %m)
+; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %[[CU_AB]], i32 %m)
 ; CHECK: call void @cublasDdot_v2(
-; CHECK: call i32 @cudaFree(ptr %mat_AB)
+; CHECK: call i32 @cudaFree(ptr %[[CU_AB]])
 ; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
-; CHECK: call i32 @cudaFree(ptr %cache.input.B)
+; CHECK: call i32 @cudaFree(ptr %[[CU_INB]])
 ; CHECK-NOT: @free(
 ; CHECK: ret void

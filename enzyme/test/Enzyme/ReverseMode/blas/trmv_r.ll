@@ -59,7 +59,7 @@ define void @active_cublas(ptr %h, i32 %uplo, i32 %trans, i32 %diag, i32 %n, ptr
 ; cuBLAS uses ger into a zeroed device temporary instead of dereferencing device scalars.
 ; CHECK: define internal void @[[CUBLAS]](
 ; CHECK: call i32 @cublasDtrmv_v2(
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call i32 @cublasGetStream_v2(ptr %h,
 ; CHECK: call i32 @cudaMemsetAsync(
 ; CHECK: call {{.*}}@cublasDger_v2(

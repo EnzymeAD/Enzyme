@@ -2008,9 +2008,10 @@ cublasDger(cublasHandle_t *handle, int M, int N, double *alpha, double *X,
   return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
 }
 
-__attribute__((noinline)) cublasStatus_t cublasDcopy(cublasHandle_t *handle,
-                                                     int N, double *X, int incX,
-                                                     double *Y, int incY) {
+__attribute__((noinline)) cublasStatus_t cublasDcopy_v2(cublasHandle_t *handle,
+                                                        int N, double *X,
+                                                        int incX, double *Y,
+                                                        int incY) {
   calls.push_back((BlasCall){ABIType::CUBLAS,
                              handle,
                              inDerivative,

@@ -88,28 +88,28 @@ entry:
 ; CHECK-LABEL: define internal void @diffef_cublas_v2(
 ; cuBLAS caches overwritten arguments and rule temporaries in device memory.
 ; CHECK-NOT: @malloc
-; CHECK: call i32 @cudaMalloc(ptr %cache.C.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.C = load ptr, ptr %cache.C.slot
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %C, i32 %ldc, ptr %byref.cache.zero, ptr %cache.C, i32 %m, ptr %cache.C, i32 %m)
-; CHECK: call i32 @cudaMalloc(ptr %mat_AB.slot, i64 %{{.+}})
-; CHECK-NEXT: %mat_AB = load ptr, ptr %mat_AB.slot
-; CHECK: call void @cublasDdot_v2(ptr %h, i32 %mat.size.i, ptr %"C'", i32 1, ptr %[[AB_V2:.+]], i32 1, ptr %dot.res.i)
+; CHECK: call i32 @cudaMalloc(ptr %[[C_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[C_CACHE:.+]] = load ptr, ptr %[[C_SLOT]]
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %C, i32 %ldc, ptr %byref.cache.zero, ptr %[[C_CACHE]], i32 %m, ptr %[[C_CACHE]], i32 %m)
+; CHECK: call i32 @cudaMalloc(ptr %[[AB_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[AB_V2:.+]] = load ptr, ptr %[[AB_SLOT]]
+; CHECK: call void @cublasDdot_v2(ptr %h, i32 %mat.size.i, ptr %"C'", i32 1, ptr %[[AB_V2]], i32 1, ptr %dot.res.i)
 ; CHECK-NEXT: %dot.val.i = load double, ptr %dot.res.i
 ; CHECK: call void @cublasDdot_v2(ptr %h, i32 %m, ptr %A.i.i, i32 1, ptr %B.i.i, i32 1, ptr %dot.res.i)
 ; CHECK-NEXT: %dot.val{{[0-9]*}}.i = load double, ptr %dot.res.i
-; CHECK: call i32 @cudaFree(ptr %mat_AB)
-; CHECK: call void @cublasDdot_v2(ptr %h, i32 %{{.+}}, ptr %"C'", i32 1, ptr %cache.C, i32 1, ptr %dot.res.i{{[0-9]*}})
-; CHECK: call i32 @cudaFree(ptr %cache.C)
+; CHECK: call i32 @cudaFree(ptr %[[AB_V2]])
+; CHECK: call void @cublasDdot_v2(ptr %h, i32 %{{.+}}, ptr %"C'", i32 1, ptr %[[C_CACHE]], i32 1, ptr %dot.res.i{{[0-9]*}})
+; CHECK: call i32 @cudaFree(ptr %[[C_CACHE]])
 ; CHECK-NOT: @free
 
 ; CHECK: define internal double @__enzyme_inner_prodcublasD_v2(ptr %handle, i32 %blasm, i32 %blasn, ptr {{(nocapture readonly|readonly captures\(none\))}} %A, i32 %lda, ptr {{(nocapture readonly|readonly captures\(none\))}} %B) #[[CUBLAS_ATTR:[0-9]+]]
 
 ; CHECK-LABEL: define internal void @diffef_cublas_legacy(
-; CHECK: call i32 @cudaMalloc(ptr %mat_AB.slot, i64 %{{.+}})
-; CHECK-NEXT: %mat_AB = load ptr, ptr %mat_AB.slot
-; CHECK: call fast double @cublasDdot(ptr %h, i32 %mat.size.i, ptr %"C'", i32 1, ptr %[[AB_LEG:.+]], i32 1)
+; CHECK: call i32 @cudaMalloc(ptr %[[AB_LEG_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[AB_LEG:.+]] = load ptr, ptr %[[AB_LEG_SLOT]]
+; CHECK: call fast double @cublasDdot(ptr %h, i32 %mat.size.i, ptr %"C'", i32 1, ptr %[[AB_LEG]], i32 1)
 ; CHECK: call fast double @cublasDdot(ptr %h, i32 %m, ptr %A.i.i, i32 1, ptr %B.i.i, i32 1)
-; CHECK: call i32 @cudaFree(ptr %mat_AB)
+; CHECK: call i32 @cudaFree(ptr %[[AB_LEG]])
 
 ; CHECK-LABEL: define internal { double } @diffef_cblas_rm(
 ; CHECK: call void @cblas_dgemm(i32 101, i32 111, i32 111, i32 2, i32 5, i32 3, double 1.000000e+00, ptr %A, i32 3, ptr %B, i32 5, double 0.000000e+00, ptr %[[AB_RM:.+]], i32 5)
