@@ -77,6 +77,7 @@ class Binop<string _s, list<string> _tys> {
 }
 def Add : Binop<"Add", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
+def BRealFMul : Binop<"FMul", ["realFpType", "realFpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
 def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
@@ -768,8 +769,10 @@ def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
 def ger : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
                   ["A"],[cblas_layout, len, len, fp, vinc<["m"]>, vinc<["n"]>, mld<["m", "n"]>],
                   [
-                  /* alpha */ (Seq<["dAy", "vector", "m"], []>
+                  /* alpha */ (Seq<["dAy", "vector", "m"], [], ["x"]>
                       (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"dAy">, ConstantInt<1>),
+                      (GuardedSeq<["x"]>
+                        (BlasCall<"axpy"> $m, $alpha, use<"dAy">, ConstantInt<1>, (Shadow $x))),
                       (BlasCall<"dot"> $m, $x, use<"dAy">, ConstantInt<1>)),
                   /* x     */ (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, $alpha, (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
                   /* y     */ (BlasCall<"gemv"> $layout, Char<"T">, $m, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
@@ -787,8 +790,12 @@ let supportsComplexReverse = 1 in
 def geru : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
                   ["A"],[cblas_layout, len, len, fp, vinc<["m"]>, vinc<["n"]>, mld<["m", "n"]>],
                   [
-                  /* alpha */ (Seq<["dAHx", "vector", "n"], []>
+                  /* alpha */ (Seq<["dAHx", "vector", "n"], [], ["y"]>
                       (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"dAHx">, ConstantInt<1>),
+                      (GuardedSeq<["y"]>
+                        (VecConj<""> $n, (Shadow $y)),
+                        (BlasCall<"axpy"> $n, $alpha, use<"dAHx">, ConstantInt<1>, (Shadow $y)),
+                        (VecConj<""> $n, (Shadow $y))),
                       (BlasConj (DotU<""> $n, $y, use<"dAHx">, ConstantInt<1>))),
                   // dx += conj(alpha) dA conj(y);
                   // dy += conj(alpha) dA^T conj(x) <=> conj(dy) += alpha dA^H x.
@@ -814,8 +821,10 @@ let supportsComplexReverse = 1 in
 def gerc : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A, $lda),
                   ["A"],[cblas_layout, len, len, fp, vinc<["m"]>, vinc<["n"]>, mld<["m", "n"]>],
                   [
-                  /* alpha */ (Seq<["dAy", "vector", "m"], []>
+                  /* alpha */ (Seq<["dAy", "vector", "m"], [], ["x"]>
                       (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"dAy">, ConstantInt<1>),
+                      (GuardedSeq<["x"]>
+                        (BlasCall<"axpy"> $m, (BlasConj $alpha), use<"dAy">, ConstantInt<1>, (Shadow $x))),
                       (DotC<""> $m, $x, use<"dAy">, ConstantInt<1>)),
                   /* x     */ (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, (BlasConj $alpha), (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
                   /* y     */ (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
@@ -1178,10 +1187,12 @@ def her : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
                     // With H = dA + dA^H, the stored triangle of dA with its
                     // diagonal doubled: dalpha = Re(x^H H x) / 2 and
                     // dx += alpha H x.
-                    /* alpha */ (Seq<["Hx", "vector", "n"], []>
+                    /* alpha */ (Seq<["Hx", "vector", "n"], [], ["x"]>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"0.5">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
                                   (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (GuardedSeq<["x"]>
+                                    (BlasCall<"axpy"> $n, (ToComplex (BRealFMul RealConstant<"2.0">, $alpha)), use<"Hx">, ConstantInt<1>, (Shadow $x))),
                                   (RealDotC<""> $n, $x, use<"Hx">, ConstantInt<1>)),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
@@ -1203,10 +1214,12 @@ def her2 : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy,
                   [
                     // With H as for her: dalpha = (H x)^H y,
                     // dx += conj(alpha) H y and dy += alpha H x.
-                    /* alpha */ (Seq<["Hx", "vector", "n"], []>
+                    /* alpha */ (Seq<["Hx", "vector", "n"], [], ["y"]>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
                                   (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (GuardedSeq<["y"]>
+                                    (BlasCall<"axpy"> $n, $alpha, use<"Hx">, ConstantInt<1>, (Shadow $y))),
                                   (DotC<""> $n, use<"Hx">, ConstantInt<1>, $y)),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),

@@ -244,27 +244,26 @@ entry:
 
 ; CHECK-LABEL: define internal { double } @diffef_cblas_zher(
 ; CHECK: call void @cblas_zher(
-; dX + dX^H is the stored triangle of dX with its diagonal doubled, so both the
-; alpha and x adjoints are hemv between two scalings of that diagonal.
+; dX + dX^H is the stored triangle of dX with its diagonal doubled; alpha and x
+; share the single hemv of H * x / 2 between one pair of diagonal scalings.
 ; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr %byref.constant.fp.0.5{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %[[HX:.+]], i32 1)
+; CHECK-NOT: call void @cblas_zhemv(
 ; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zaxpy(i32 %n, ptr{{( readonly)?}} %byref.to.complex{{[^,]*}}, ptr %[[HX]], i32 1, ptr %"x'", i32 %incx)
 ; CHECK: call fast double @cblas_ddot(
-; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
-; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %byref.to.complex{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
-; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zher2(
 ; CHECK: call void @cblas_zher2(
+; alpha and y share H * x via one hemv, while x uses a second hemv for H * y.
 ; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %[[HX2:.+]], i32 1)
 ; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zaxpy(i32 %n, ptr{{( readonly)?}} %al, ptr %[[HX2]], i32 1, ptr %"y'", i32 %incy)
 ; CHECK: call void @cblas_zdotc_sub(i32 %n, ptr %[[HX2]], i32 1, ptr %y, i32 %incy,
 ; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %byref.conj{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %y, i32 %incy, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
-; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
-; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
-; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %al, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"y'", i32 %incy)
+; CHECK-NOT: call void @cblas_zhemv(
 ; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zsymm(
