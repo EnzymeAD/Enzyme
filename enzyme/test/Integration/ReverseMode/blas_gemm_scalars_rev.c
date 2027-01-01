@@ -56,6 +56,12 @@ __attribute__((noinline)) void dcopy_(const int *n, const double *x,
   for (int i = 0; i < *n; i++)
     y[i * *incy] = x[i * *incx];
 }
+__attribute__((noinline)) void daxpy_(const int *n, const double *a,
+                                      const double *x, const int *incx,
+                                      double *y, const int *incy) {
+  for (int i = 0; i < *n; i++)
+    y[i * *incy] += *a * x[i * *incx];
+}
 __attribute__((noinline)) void dlacpy_(const char *uplo, const int *m,
                                        const int *n, const double *A,
                                        const int *lda, double *B,
@@ -103,6 +109,10 @@ __attribute__((noinline)) void cblas_dscal(int n, double a, double *x,
 __attribute__((noinline)) void cblas_dcopy(int n, const double *x, int incx,
                                            double *y, int incy) {
   dcopy_(&n, x, &incx, y, &incy);
+}
+__attribute__((noinline)) void cblas_daxpy(int n, double a, const double *x,
+                                           int incx, double *y, int incy) {
+  daxpy_(&n, &a, x, &incx, y, &incy);
 }
 
 static double weighted(const double *C) {

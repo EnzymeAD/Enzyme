@@ -1138,15 +1138,20 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
           PrintFatalError(pattern.getLoc(),
                           "only 3-arg MatLD operands supported");
         const auto layoutName = Dag->getArgNameStr(0);
-        const auto mName = Dag->getArgNameStr(1);
-        const auto nName = Dag->getArgNameStr(2);
-        os << "({ Value *res = arg_" << mName << ";\n"
-           << "if (cblas && arg_" << mName << " != arg_" << nName
-           << " && !isa<UndefValue>(arg_" << layoutName << ")) {\n"
+        os << "({ SmallVector<Value *, 1> m_ar, n_ar;\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 1, os, vars);
+        os << ") m_ar.push_back(tmp);\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 2, os, vars);
+        os << ") n_ar.push_back(tmp);\n"
+           << "assert(m_ar.size() == 1 && n_ar.size() == 1);\n"
+           << "Value *res = m_ar[0];\n"
+           << "if (cblas && m_ar[0] != n_ar[0] && !isa<UndefValue>(arg_"
+           << layoutName << ")) {\n"
            << "  Value *isRM = Builder2.CreateICmpEQ(arg_" << layoutName
            << ", ConstantInt::get(type_" << layoutName << ", 101));\n"
-           << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
-           << mName << ");\n"
+           << "  res = CreateSelect(Builder2, isRM, n_ar[0], m_ar[0]);\n"
            << "}\n"
            << "SmallVector<Value *, 1>{res}; })";
         return;
@@ -1160,11 +1165,14 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "allocationBuilder, \"isleft\")}";
         return;
       }
-      if (Def->getName() == "BlasConj") {
+      if (Def->getName() == "BlasConj" || Def->getName() == "BlasConjIfNotC") {
         // (BlasConj $alpha), (BlasConj $alpha, $trans), which leaves alpha as
         // it is if trans is 'T', or (BlasConj $alpha, $trans, $ifN), which
-        // also leaves it if ifN is not 'N'.
-        if (Dag->getNumArgs() < 1 || Dag->getNumArgs() > 3)
+        // also leaves it if ifN is not 'N'. (BlasConjIfNotC $alpha, $trans)
+        // leaves alpha as it is if trans is 'C'.
+        const bool ifNotC = Def->getName() == "BlasConjIfNotC";
+        if (Dag->getNumArgs() < 1 || Dag->getNumArgs() > 3 ||
+            (ifNotC && Dag->getNumArgs() != 2))
           PrintFatalError(pattern.getLoc(),
                           "BlasConj takes a scalar and up to two trans flags");
         os << "({ SmallVector<Value *, 1> carg;\n"
@@ -1177,8 +1185,9 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         // call, the compiler would choose the order they are emitted in.
         if (Dag->getNumArgs() >= 2) {
           os << "if (blas.isComplex()) {\n"
-             << "  unless = is_plain_trans(Builder2, arg_"
-             << Dag->getArgNameStr(1) << ", byRef, cublas);\n";
+             << "  unless = " << (ifNotC ? "is_conj_trans" : "is_plain_trans")
+             << "(Builder2, arg_" << Dag->getArgNameStr(1)
+             << ", byRef, cublas);\n";
           if (Dag->getNumArgs() == 3)
             os << "  Value *notN = Builder2.CreateNot(is_normal(Builder2, arg_"
                << Dag->getArgNameStr(2) << ", byRef, cublas));\n"
@@ -2296,7 +2305,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
   if (Def->isSubClassOf("FrobInnerProd")) {
-    assert(ruleDag->getNumArgs() == 5 && "FrobInnerProd expects 5 arguments");
+    assert((ruleDag->getNumArgs() == 5 || ruleDag->getNumArgs() == 6) &&
+           "FrobInnerProd expects 5 or 6 arguments");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
     os << "        {\n";
@@ -2352,14 +2362,25 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
 
-  if (Def->getName() == "BlasConj") {
-    assert(ruleDag->getNumArgs() == 1 && "BlasConj expects 1 argument");
+  if (Def->getName() == "BlasConj" || Def->getName() == "BlasConjIfNotC") {
+    // (BlasConj dag) conjugates the result of dag, and
+    // (BlasConjIfNotC dag, $trans) does so unless trans is 'C'.
+    const bool ifNotC = Def->getName() == "BlasConjIfNotC";
+    assert(ruleDag->getNumArgs() == (ifNotC ? 2u : 1u) &&
+           "BlasConj expects a dag, and BlasConjIfNotC a dag and a trans flag");
     emit_dag(patternMap, forward, resultVarName,
              cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_conj", os,
              argName, actArg, pattern, runtimeChecked, vars, condVar);
-    os << "      if (" << resultVarName << " && blas.isComplex())\n"
-       << "        " << resultVarName << " = emitBlasConj(Builder2, "
-       << resultVarName << ");\n";
+    os << "      if (" << resultVarName << " && blas.isComplex()) {\n"
+       << "        Value *unless = ";
+    if (ifNotC)
+      os << "is_conj_trans(Builder2, arg_" << ruleDag->getArgNameStr(1)
+         << ", byRef, cublas);\n";
+    else
+      os << "nullptr;\n";
+    os << "        " << resultVarName << " = emitBlasConjArg(Builder2, fpType, "
+       << resultVarName << ", allocationBuilder, \"conj\", unless);\n"
+       << "      }\n";
     return;
   }
 

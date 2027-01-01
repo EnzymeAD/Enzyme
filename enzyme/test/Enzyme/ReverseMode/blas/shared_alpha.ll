@@ -6,6 +6,7 @@
 ; while keeping the allocation-free fast path when alpha is inactive.
 
 declare void @cblas_dgemv(i32, i32, i32, i32, double, ptr, i32, ptr, i32, double, ptr, i32)
+declare void @cblas_dgemm(i32, i32, i32, i32, i32, i32, double, ptr, i32, ptr, i32, double, ptr, i32)
 declare void @__enzyme_autodiff(...)
 declare double @__enzyme_autodiff_d(...)
 
@@ -27,6 +28,18 @@ entry:
   ret void
 }
 
+define void @f_gemm(i32 %m, i32 %n, i32 %k, double %alpha, ptr noalias %A, i32 %lda, ptr noalias %B, i32 %ldb, ptr noalias %C, i32 %ldc) {
+entry:
+  call void @cblas_dgemm(i32 102, i32 111, i32 111, i32 %m, i32 %n, i32 %k, double %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb, double 0.000000e+00, ptr %C, i32 %ldc)
+  ret void
+}
+
+define double @d_gemm_all(i32 %m, i32 %n, i32 %k, double %alpha, ptr %A, ptr %dA, i32 %lda, ptr %B, ptr %dB, i32 %ldb, ptr %C, ptr %dC, i32 %ldc) {
+entry:
+  %r = call double (...) @__enzyme_autodiff_d(ptr @f_gemm, i32 %m, i32 %n, i32 %k, metadata !"enzyme_out", double %alpha, metadata !"enzyme_dup", ptr %A, ptr %dA, i32 %lda, metadata !"enzyme_dup", ptr %B, ptr %dB, i32 %ldb, metadata !"enzyme_dup", ptr %C, ptr %dC, i32 %ldc)
+  ret double %r
+}
+
 ; CHECK-LABEL: define internal { double } @diffef_gemv(
 ; CHECK: invertentry:
 ; CHECK: call void @cblas_dgemv(i32 102, i32 112, i32 %m, i32 %n, double 1.000000e+00, ptr %A, i32 %lda, ptr %"y'", i32 %incy, double 0.000000e+00, ptr %[[T:.+]], i32 1)
@@ -40,3 +53,12 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK: call void @cblas_dgemv(i32 102, i32 112, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %"y'", i32 %incy, double 1.000000e+00, ptr %"x'", i32 %incx)
 ; CHECK-NOT: call void @cblas_dgemv(
+
+; CHECK-LABEL: define internal { double } @diffef_gemm(
+; CHECK: invertentry:
+; Two reverse gemms (shared alpha+B, and dA) instead of three.
+; CHECK: call void @cblas_dgemm(i32 102, i32 112, i32 111, i32 %{{.+}}, i32 %{{.+}}, i32 %m, double 1.000000e+00, ptr %{{.+}}, i32 %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, double 0.000000e+00, ptr %[[GT:.+]], i32 %{{.+}})
+; CHECK: call void @cblas_daxpy(
+; CHECK: call fast double @cblas_ddot(
+; CHECK: call void @cblas_dgemm(i32 102, i32 111, i32 112, i32 %{{.+}}, i32 %{{.+}}, i32 %n, double %alpha, ptr %{{.+}}, i32 %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, double 1.000000e+00, ptr %"A'", i32 %lda)
+; CHECK-NOT: call void @cblas_dgemm(
