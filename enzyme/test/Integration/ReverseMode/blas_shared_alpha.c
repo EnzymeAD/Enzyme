@@ -240,7 +240,7 @@ static void f_gemm(int ta, int tb, const double *alpha, const double *A,
   *out = s;
 }
 
-// 3. Real trmm (active alpha, A, B)
+// 3. Real trmm (active alpha, A, B -> tests ruleOrder + zero-temp in-place dB)
 static double f_trmm(int side, int uplo, int trans, int diag, double alpha,
                      const double *A, double *B) {
   cblas_dtrmm(CblasColMajor, side, uplo, trans, diag, 3, 2, alpha, A, 4, B, 4);

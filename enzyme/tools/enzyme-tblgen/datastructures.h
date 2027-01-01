@@ -145,6 +145,7 @@ public:
   const DagInit *getDuals() const;
   bool cacheAfterPrimal() const;
   bool reverseRuleOrder() const;
+  std::vector<StringRef> getRuleOrder() const;
   bool supportsComplexReverse() const;
   /// Name of the routine in the BLAS library, without type letters.
   StringRef getSymbol() const;
