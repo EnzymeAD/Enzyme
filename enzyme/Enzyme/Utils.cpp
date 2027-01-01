@@ -1162,6 +1162,49 @@ CallInst *CreateDealloc(llvm::IRBuilder<> &Builder, llvm::Value *ToFree) {
   return res;
 }
 
+Value *CreateBlasTmp(IRBuilder<> &B, IRBuilder<> &AllocaB, bool onDevice,
+                     llvm::Type *T, Value *Count, const Twine &Name,
+                     MDNode *&Ident) {
+  LLVMContext &Ctx = B.getContext();
+  Ident = nullptr;
+  if (onDevice) {
+    Module &M = *B.GetInsertBlock()->getModule();
+    Type *ptrTy = getInt8PtrTy(Ctx);
+    // cudaMalloc takes its size as a size_t.
+    Type *sizeTy = M.getDataLayout().getIntPtrType(Ctx);
+    Count = B.CreateZExtOrTrunc(Count, sizeTy);
+    AllocaInst *slot = AllocaB.CreateAlloca(ptrTy, nullptr, Name + ".slot");
+    uint64_t elemSize = M.getDataLayout().getTypeAllocSize(T);
+    Value *bytes = B.CreateMul(Count, ConstantInt::get(sizeTy, elemSize));
+    FunctionType *FT = FunctionType::get(Type::getInt32Ty(Ctx),
+                                         {slot->getType(), sizeTy}, false);
+    B.CreateCall(M.getOrInsertFunction("cudaMalloc", FT), {slot, bytes});
+    return B.CreateLoad(ptrTy, slot, Name);
+  }
+  CallInst *malloccall = nullptr;
+  Value *res = CreateAllocation(B, T, Count, Name, &malloccall);
+  if (malloccall) {
+    Ident = MDNode::getDistinct(
+        Ctx, {ConstantAsMetadata::get(ConstantInt::getTrue(Ctx))});
+    malloccall->setMetadata("enzyme_cache_alloc", MDNode::get(Ctx, {Ident}));
+  }
+  return res;
+}
+
+void FreeBlasTmp(IRBuilder<> &B, bool onDevice, Value *Tmp, MDNode *Ident) {
+  LLVMContext &Ctx = B.getContext();
+  if (onDevice) {
+    Module &M = *B.GetInsertBlock()->getModule();
+    FunctionType *FT =
+        FunctionType::get(Type::getInt32Ty(Ctx), {Tmp->getType()}, false);
+    B.CreateCall(M.getOrInsertFunction("cudaFree", FT), {Tmp});
+    return;
+  }
+  CallInst *freecall = CreateDealloc(B, Tmp);
+  if (freecall && Ident)
+    freecall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {Ident}));
+}
+
 EnzymeWarning::EnzymeWarning(const llvm::Twine &RemarkName,
                              const llvm::DiagnosticLocation &Loc,
                              const llvm::Instruction *CodeRegion)
@@ -2061,48 +2104,22 @@ struct BlasHelperABI {
 
   /// Allocates a temporary buffer of \p count elements.
   BlasTmp allocTmp(IRBuilder<> &B, Value *count, const Twine &name) const {
-    LLVMContext &Ctx = B.getContext();
     BlasTmp tmp = {nullptr, nullptr, nullptr};
     if (onDevice()) {
-      Module &M = *B.GetInsertBlock()->getModule();
       Function *F = B.GetInsertBlock()->getParent();
       IRBuilder<> AllocaB(&F->getEntryBlock().front());
-      Type *ptrTy = getInt8PtrTy(Ctx);
-      Type *sizeTy = count->getType();
-      AllocaInst *slot = AllocaB.CreateAlloca(ptrTy, nullptr, name + ".slot");
-      uint64_t elemSize = M.getDataLayout().getTypeAllocSize(fpType);
-      Value *bytes = B.CreateMul(count, ConstantInt::get(sizeTy, elemSize));
-      FunctionType *FT = FunctionType::get(Type::getInt32Ty(Ctx),
-                                           {slot->getType(), sizeTy}, false);
-      B.CreateCall(M.getOrInsertFunction("cudaMalloc", FT), {slot, bytes});
-      tmp.raw = B.CreateLoad(ptrTy, slot, name);
-      tmp.arg = castToBlasType(B, tmp.raw, vecType);
-      return tmp;
-    }
-    CallInst *malloccall = nullptr;
-    tmp.raw = CreateAllocation(B, fpType, count, name, &malloccall);
-    if (malloccall) {
-      tmp.ident = MDNode::getDistinct(
-          Ctx, {ConstantAsMetadata::get(ConstantInt::getTrue(Ctx))});
-      malloccall->setMetadata("enzyme_cache_alloc",
-                              MDNode::get(Ctx, {tmp.ident}));
+      tmp.raw = CreateBlasTmp(B, AllocaB, /*onDevice=*/true, fpType, count,
+                              name, tmp.ident);
+    } else {
+      tmp.raw = CreateBlasTmp(B, B, /*onDevice=*/false, fpType, count, name,
+                              tmp.ident);
     }
     tmp.arg = castToBlasType(B, tmp.raw, vecType);
     return tmp;
   }
 
   void freeTmp(IRBuilder<> &B, const BlasTmp &tmp) const {
-    LLVMContext &Ctx = B.getContext();
-    if (onDevice()) {
-      Module &M = *B.GetInsertBlock()->getModule();
-      FunctionType *FT =
-          FunctionType::get(Type::getInt32Ty(Ctx), {tmp.raw->getType()}, false);
-      B.CreateCall(M.getOrInsertFunction("cudaFree", FT), {tmp.raw});
-      return;
-    }
-    CallInst *freecall = CreateDealloc(B, tmp.raw);
-    if (freecall && tmp.ident)
-      freecall->setMetadata("enzyme_cache_free", MDNode::get(Ctx, {tmp.ident}));
+    FreeBlasTmp(B, onDevice(), tmp.raw, tmp.ident);
   }
 };
 } // namespace

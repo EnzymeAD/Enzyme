@@ -255,6 +255,19 @@ llvm::Value *CreateAllocation(llvm::IRBuilder<> &B, llvm::Type *T,
                               llvm::Instruction **ZeroMem = nullptr,
                               bool isDefault = false);
 llvm::CallInst *CreateDealloc(llvm::IRBuilder<> &B, llvm::Value *ToFree);
+
+/// Allocates a temporary of \p Count elements of \p T for the derivative of a
+/// BLAS call: with cudaMalloc if \p onDevice, because cuBLAS takes its vectors
+/// and matrices in device memory, and with CreateAllocation otherwise. Any
+/// alloca this needs is created by \p AllocaB. \p Ident receives the tag that
+/// pairs a host allocation with its free.
+llvm::Value *CreateBlasTmp(llvm::IRBuilder<> &B, llvm::IRBuilder<> &AllocaB,
+                           bool onDevice, llvm::Type *T, llvm::Value *Count,
+                           const llvm::Twine &Name, llvm::MDNode *&Ident);
+/// Frees a temporary created by CreateBlasTmp.
+void FreeBlasTmp(llvm::IRBuilder<> &B, bool onDevice, llvm::Value *Tmp,
+                 llvm::MDNode *Ident);
+
 void ZeroMemory(llvm::IRBuilder<> &Builder, llvm::Type *T, llvm::Value *obj,
                 bool isTape);
 

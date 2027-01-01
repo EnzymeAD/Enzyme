@@ -7,10 +7,12 @@
 // Reverse mode of gemm scalar derivatives (FrobInnerProd / getorInsertInnerProd):
 // tests rectangular CBLAS RowMajor and ColMajor (fast path & strided loop),
 // Fortran dgemm_, cuBLAS v2 (cublasDgemm_v2 / cublasDdot_v2), and legacy cuBLAS
-// (cublasDgemm / cublasDdot) in one translation unit.
+// (cublasDgemm / cublasDdot) in one translation unit. Under cuBLAS the
+// temporary product of the alpha rule must be device memory.
 
 #include "../test_utils.h"
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 void __enzyme_autodiff(void *, ...);
@@ -26,6 +28,21 @@ typedef struct {
 
 static cublasHandle expected_handle = {42};
 static int cublas_dot_calls = 0;
+
+// The device allocator, standing in for the one of CUDA.
+static int cuda_allocs = 0, cuda_live = 0;
+__attribute__((noinline)) int cudaMalloc(void **devPtr, size_t size) {
+  *devPtr = malloc(size ? size : 1);
+  assert(*devPtr != NULL);
+  cuda_allocs++;
+  cuda_live++;
+  return 0;
+}
+__attribute__((noinline)) int cudaFree(void *devPtr) {
+  free(devPtr);
+  cuda_live--;
+  return 0;
+}
 
 static int idx2(int row_major, int r, int c, int ld) {
   return row_major ? r * ld + c : c * ld + r;
@@ -306,6 +323,7 @@ static void check_colmajor_abi(int mode, int ta, int tb, int m, int n, int k,
   memcpy(dC_run, dC, sizeof(double) * c_sz);
 
   int before_dots = cublas_dot_calls;
+  int before_allocs = cuda_allocs;
   if (mode == 0) {
     int cta = ta ? 'T' : 'N', ctb = tb ? 'T' : 'N';
     __enzyme_autodiff((void *)wrap_fortran, enzyme_const, cta, enzyme_const,
@@ -314,6 +332,8 @@ static void check_colmajor_abi(int mode, int ta, int tb, int m, int n, int k,
                       enzyme_const, lda, enzyme_const, B, enzyme_const, ldb,
                       enzyme_dup, &beta, &dbeta, enzyme_dup, C_run, dC_run,
                       enzyme_const, ldc);
+    // The temporary product is host memory.
+    assert(cuda_allocs == before_allocs);
   } else if (mode == 1) {
     int cta = ta ? CUBLAS_OP_T : CUBLAS_OP_N;
     int ctb = tb ? CUBLAS_OP_T : CUBLAS_OP_N;
@@ -335,6 +355,11 @@ static void check_colmajor_abi(int mode, int ta, int tb, int m, int n, int k,
                       enzyme_dup, &beta, &dbeta, enzyme_dup, C_run, dC_run,
                       enzyme_const, ldc);
     assert(cublas_dot_calls > before_dots);
+  }
+  if (mode != 0) {
+    // cuBLAS was given its temporary product in device memory, since freed.
+    assert(cuda_allocs > before_allocs);
+    assert(cuda_live == 0);
   }
   APPROX_EQ(dalpha, expected_dalpha, 1e-10);
   APPROX_EQ(dbeta, expected_dbeta, 1e-10);
