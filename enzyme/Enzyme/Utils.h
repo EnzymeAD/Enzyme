@@ -2997,15 +2997,6 @@ void callScalarZero(llvm::IRBuilder<> &B, BlasInfo blas,
                     llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                     llvm::Value *cond = nullptr);
 
-/// Compute `y += alpha * op(A) * conj(x)` for complex matrices/vectors.
-/// \p args are [layout/handle,] trans, m, n, alpha, A, lda, x, incx, y, incy.
-void callConjGemv(llvm::IRBuilder<> &B, BlasInfo blas,
-                  llvm::StringRef calledName, llvm::Type *blasFPType,
-                  llvm::Type *blasIntType, llvm::Type *vecType,
-                  llvm::ArrayRef<llvm::Value *> args,
-                  llvm::ArrayRef<llvm::OperandBundleDef> bundles,
-                  llvm::Value *cond = nullptr);
-
 /// Reverse-mode complex `gemv` adjoint w.r.t. `A`.
 /// \p args are [layout/handle,] transa, m, n, alpha, x, incx, dy, incy, dA,
 /// ldda.
@@ -3065,17 +3056,6 @@ void callHpmvRevA(llvm::IRBuilder<> &B, BlasInfo blas,
                   llvm::ArrayRef<llvm::Value *> args,
                   llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                   llvm::Value *cond = nullptr);
-
-/// Reverse-mode `her` (!isHer2, real scalar) or `her2` (isHer2, complex scalar)
-/// adjoint w.r.t. `alpha`.
-/// \p args are [layout/handle,] uplo, n, dA, ldda, x, incx[, y, incy].
-llvm::Value *callHerRevAlphaImpl(llvm::IRBuilder<> &B, BlasInfo blas,
-                                 llvm::StringRef calledName,
-                                 llvm::Type *blasFPType,
-                                 llvm::Type *blasIntType, llvm::Type *vecType,
-                                 llvm::ArrayRef<llvm::Value *> args,
-                                 llvm::ArrayRef<llvm::OperandBundleDef> bundles,
-                                 bool isHer2, llvm::Value *cond = nullptr);
 
 /// Reverse-mode complex `symm` (!isHerm) or `hemm` (isHerm) adjoint w.r.t. `A`
 /// via `syr2k`/`her2k` with diagonal preservation.

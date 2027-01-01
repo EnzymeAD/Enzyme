@@ -93,6 +93,17 @@ entry:
   ret double %r
 }
 
+define void @f_cblas_zher2(i32 %layout, i32 %uplo, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda) {
+entry:
+  call void @cblas_zher2(i32 %layout, i32 %uplo, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
+  ret void
+}
+define void @rev_cblas_zher2(i32 %layout, i32 %uplo, i32 %n, ptr %al, ptr %dal, ptr %x, ptr %dx, i32 %incx, ptr %y, ptr %dy, i32 %incy, ptr %A, ptr %dA, i32 %lda) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_cblas_zher2, metadata !"enzyme_const", i32 %layout, metadata !"enzyme_const", i32 %uplo, metadata !"enzyme_const", i32 %n, metadata !"enzyme_dup", ptr %al, ptr %dal, metadata !"enzyme_dup", ptr %x, ptr %dx, metadata !"enzyme_const", i32 %incx, metadata !"enzyme_dup", ptr %y, ptr %dy, metadata !"enzyme_const", i32 %incy, metadata !"enzyme_dup", ptr %A, ptr %dA, metadata !"enzyme_const", i32 %lda)
+  ret void
+}
+
 define void @f_cblas_zsymm(i32 %layout, i32 %side, i32 %uplo, i32 %m, i32 %n, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc) {
 entry:
   call void @cblas_zsymm(i32 %layout, i32 %side, i32 %uplo, i32 %m, i32 %n, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
@@ -210,12 +221,27 @@ entry:
 
 ; CHECK-LABEL: define internal { double } @diffef_cblas_zher(
 ; CHECK: call void @cblas_zher(
-; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr %byref.fp.a{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx,
-; CHECK: call double @__enzyme_real_dotc_cblas_z_
-; dX + dX^H is the stored triangle of dX with its diagonal doubled, so the
-; adjoints that apply it are one call between two scalings of that diagonal.
+; dX + dX^H is the stored triangle of dX with its diagonal doubled, so both the
+; alpha and x adjoints are hemv between two scalings of that diagonal.
+; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr %byref.constant.fp.0.5{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %[[HX:.+]], i32 1)
+; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call fast double @cblas_ddot(
 ; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %byref.to.complex{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
+; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+
+; CHECK-LABEL: define internal void @diffef_cblas_zher2(
+; CHECK: call void @cblas_zher2(
+; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %[[HX2:.+]], i32 1)
+; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zdotc_sub(i32 %n, ptr %[[HX2]], i32 1, ptr %y, i32 %incy,
+; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %byref.conj{{[^,]*}}, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %y, i32 %incy, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
+; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zdscal(i32 %n, double 2.000000e+00, ptr %"A'", i32 %{{[^,)]+}})
+; CHECK: call void @cblas_zhemv(i32 %layout, i32 %uplo, i32 %n, ptr{{( readonly)?}} %al, ptr %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"y'", i32 %incy)
 ; CHECK: call void @cblas_zdscal(i32 %n, double 5.000000e-01, ptr %"A'", i32 %{{[^,)]+}})
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zsymm(
