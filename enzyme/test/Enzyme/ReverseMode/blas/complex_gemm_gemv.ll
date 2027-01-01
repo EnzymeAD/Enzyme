@@ -214,21 +214,25 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zgeru(
 ; CHECK: call void @cblas_zgeru(i32 %layout, i32 %m, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
-; CHECK: call void @cblas_zgemv(i32 %layout, i32 113, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %"A'", i32 %lda, ptr %x, i32 %incx, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 1)
+; alpha and y share dA^H x in one gemv; dy is conjugated around axpy(alpha, dA^H x, dy).
+; CHECK: call void @cblas_zgemv(i32 %layout, i32 113, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %"A'", i32 %lda, ptr %x, i32 %incx, ptr %byref.constant.fp.0.0, ptr %[[DAHX:.+]], i32 1)
+; CHECK: call void @cblas_dscal(i32 %n, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
+; CHECK: call void @cblas_zaxpy(i32 %{{[^,]+}}, ptr{{( readonly)?}} %al, ptr %[[DAHX]], i32 1, ptr %"y'", i32 %incy)
+; CHECK: call void @cblas_dscal(i32 %n, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
+; CHECK: call void @cblas_zdotu_sub(i32 %{{[^,]+}}, ptr %y, i32 %incy, ptr %[[DAHX]], i32 1,
 ; CHECK: call void @cblas_zcopy(i32 %n, ptr %y, i32 %incy, ptr %[[CY:.+]], i32 1)
 ; CHECK: call void @cblas_dscal(i32 %n, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
 ; CHECK: call void @cblas_zgemv(i32 %layout, i32 111, i32 %m, i32 %n, ptr{{( readonly)?}} %byref.conj, ptr{{( readonly)?}} %"A'", i32 %lda, ptr %[[CY]], i32 1, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
-; dy += conj(alpha) dA^T conj(x) <=> conj(dy) += alpha dA^H x, with no temporary.
-; CHECK-NOT: @malloc
-; CHECK: call void @cblas_dscal(i32 %n, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
-; CHECK: call void @cblas_zgemv(i32 %layout, i32 113, i32 %m, i32 %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"y'", i32 %incy)
-; CHECK: call void @cblas_dscal(i32 %n, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
+; CHECK-NOT: call void @cblas_zgemv(
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zgerc(
 ; CHECK: call void @cblas_zgerc(i32 %layout, i32 %m, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
-; CHECK: call void @cblas_zgemv(i32 %layout, i32 111, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %"A'", i32 %lda, ptr %y, i32 %incy, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 1)
-; CHECK: call void @cblas_zgemv(i32 %layout, i32 111, i32 %m, i32 %n, ptr %byref.conj, ptr %"A'", i32 %lda, ptr %y, i32 %incy, ptr %byref.constant.fp.1.0{{.*}}, ptr %"x'", i32 %incx)
+; alpha and x share dA y in one gemv.
+; CHECK: call void @cblas_zgemv(i32 %layout, i32 111, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %"A'", i32 %lda, ptr %y, i32 %incy, ptr %byref.constant.fp.0.0, ptr %[[DAY:.+]], i32 1)
+; CHECK: call void @cblas_zaxpy(i32 %{{[^,]+}}, ptr %byref.conj{{[^,]*}}, ptr %[[DAY]], i32 1, ptr %"x'", i32 %incx)
+; CHECK: call void @cblas_zdotc_sub(i32 %{{[^,]+}}, ptr %x, i32 %incx, ptr %[[DAY]], i32 1,
 ; CHECK: call void @cblas_zgemv(i32 %layout, i32 113, i32 %m, i32 %n, ptr %al, ptr %"A'", i32 %lda, ptr %x, i32 %incx, ptr %byref.constant.fp.1.0{{.*}}, ptr %"y'", i32 %incy)
+; CHECK-NOT: call void @cblas_zgemv(
 
 ; CHECK-LABEL: define internal void @diffef_cublas_zgeru(
 ; CHECK: call i32 @cublasZgeru_v2(ptr %h, i32 %m, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
@@ -250,10 +254,11 @@ entry:
 
 ; CHECK-LABEL: define internal { double } @diffef_cblas_dger(
 ; CHECK: call void @cblas_dger(i32 %layout, i32 %m, i32 %n, double %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
-; CHECK: call void @cblas_dgemv(i32 %layout, i32 111, i32 %m, i32 %n, double 1.000000e+00, ptr %"A'", i32 %lda, ptr %y, i32 %incy, double 0.000000e+00, ptr %{{.+}}, i32 1)
-; CHECK: call fast double @cblas_ddot(i32 %m, ptr {{(nocapture readonly|readonly captures\(none\))}} %x, i32 %incx, ptr {{(nocapture readonly|readonly captures\(none\))}} %{{.+}}, i32 1)
-; CHECK: call void @cblas_dgemv(i32 %layout, i32 111, i32 %m, i32 %n, double %al, ptr %"A'", i32 %lda, ptr %y, i32 %incy, double 1.000000e+00, ptr %"x'", i32 %incx)
+; CHECK: call void @cblas_dgemv(i32 %layout, i32 111, i32 %m, i32 %n, double 1.000000e+00, ptr %"A'", i32 %lda, ptr %y, i32 %incy, double 0.000000e+00, ptr %[[DDAY:.+]], i32 1)
+; CHECK: call void @cblas_daxpy(i32 %{{[^,]+}}, double %al, ptr %[[DDAY]], i32 1, ptr %"x'", i32 %incx)
+; CHECK: call fast double @cblas_ddot(i32 %{{[^,]+}}, ptr {{(nocapture readonly|readonly captures\(none\))}} %x, i32 %incx, ptr {{(nocapture readonly|readonly captures\(none\))}} %[[DDAY]], i32 1)
 ; CHECK: call void @cblas_dgemv(i32 %layout, i32 112, i32 %m, i32 %n, double %al, ptr %"A'", i32 %lda, ptr %x, i32 %incx, double 1.000000e+00, ptr %"y'", i32 %incy)
+; CHECK-NOT: call void @cblas_dgemv(
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zgemm_rm(
 ; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
