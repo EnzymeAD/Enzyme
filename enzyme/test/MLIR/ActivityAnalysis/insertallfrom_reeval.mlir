@@ -9,7 +9,7 @@
 //
 // CHECK-LABEL: func.func @reeval_val_from_op(
 // CHECK: %[[A:.*]] = llvm.alloca %{{.*}} x f64 {enzyme.ici = true, enzyme.res_icv0 = false}
-// CHECK: %[[B:.*]] = llvm.alloca %{{.*}} x f64 {enzyme.ici = true, enzyme.res_icv0 = false}
+// CHECK: %[[B:.*]] = llvm.alloca %{{.*}} x f64 {enzyme.ici = true, enzyme.res_icv0 = true}
 // CHECK: llvm.store %[[B]], %arg0 {enzyme.ici = true} : !llvm.ptr, !llvm.ptr
 // CHECK: llvm.store %arg1, %[[B]] {enzyme.ici = true} : f64, !llvm.ptr
 // CHECK: llvm.store %arg1, %[[A]] {enzyme.ici = false} : f64, !llvm.ptr
