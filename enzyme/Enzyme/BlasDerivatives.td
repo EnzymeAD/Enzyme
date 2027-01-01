@@ -935,16 +935,11 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                         /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
                             (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
                             (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
-                        /*A*/ (Seq<["tmp", "is_left", "side", "m", "n"], []>
+                        /*A*/ (Seq<[], []>
                                 (TriConj<""> $layout, $uplo, (ISelect (is_left $side), $m, $n), (Shadow $A)),
                                 (MatConj<""> $layout, $m, $n, (Shadow $C)),
-                                (BlasCall<"copy">
-                                  (ISelect (is_left $side), $m, $n),
-                                  (First (Shadow $A)),
-                                  (Add $lda, ConstantInt<1>),
-                                  use<"tmp">,
-                                  ConstantInt<1>
-                                ),
+                                // As for symv: syr2k counts the diagonal twice.
+                                (BlasCall<"scal"> (ISelect (is_left $side), $m, $n), Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                 (BlasCall<"syr2k">
                                 $layout,
                                 $uplo,
@@ -957,22 +952,7 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                                 Constant<"1.0">,
                                 (Shadow $A)
                                 ),
-                                (BlasCall<"axpy">
-                                  (ISelect (is_left $side), $m, $n),
-                                  Constant<"-1">,
-                                  (First (Shadow $A)),
-                                  (Add $lda, ConstantInt<1>),
-                                  use<"tmp">,
-                                  ConstantInt<1>
-                                ),
-                                (BlasCall<"axpy">
-                                  (ISelect (is_left $side), $m, $n),
-                                  Constant<"0.5">,
-                                  use<"tmp">,
-                                  ConstantInt<1>,
-                                  (First (Shadow $A)),
-                                  (Add $lda, ConstantInt<1>)
-                                ),
+                                (BlasCall<"scal"> (ISelect (is_left $side), $m, $n), Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                 (MatConj<""> $layout, $m, $n, (Shadow $C)),
                                 (TriConj<""> $layout, $uplo, (ISelect (is_left $side), $m, $n), (Shadow $A))
                             ),
@@ -1093,23 +1073,13 @@ def symv: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $A, $lda, $x, $incx, $
                           ),
                         /*A*/ (IfComplex
                           (SymvRevA<""> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
-                          (Seq<["tmp", "vector", "n"], []>
+                          (Seq<[], []>
                             // syr2 adds alpha * (x * dy^T + dy * x^T), which counts
-                            // the diagonal twice. Save the diagonal to take
-                            // half of what syr2 adds to it back out.
-                            (BlasCall<"copy"> $n, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-
-                            (BlasCall<"syr2">
-                              $layout,
-                              $uplo,
-                              $n,
-                              $alpha,
-                              $x,
-                              (Shadow $y),
-                              (Shadow $A)
-                            ),
-                            (BlasCall<"axpy"> $n, Constant<"-1">, (First (Shadow $A)), (Add $lda, ConstantInt<1>), use<"tmp">, ConstantInt<1>),
-                            (BlasCall<"axpy"> $n, Constant<"0.5">, use<"tmp">, ConstantInt<1>, (First (Shadow $A)), (Add $lda, ConstantInt<1>))
+                            // the diagonal twice: doubling the diagonal before and
+                            // halving it after leaves it with a single count.
+                            (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                            (BlasCall<"syr2"> $layout, $uplo, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
+                            (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>))
                           )),
                         /*x*/ (Seq<[], []>
                           (VecConj<""> $n, (Shadow $y)),

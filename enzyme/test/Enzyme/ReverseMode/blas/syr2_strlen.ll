@@ -19,4 +19,6 @@ entry:
 }
 
 ; CHECK: define internal void @diffef(
+; CHECK: call void @dscal_64_(ptr %n, ptr %byref.constant.fp.2.0, ptr %"A'", ptr %byref.Add)
 ; CHECK: call void @dsyr2_64_(ptr %uplo, ptr %n, ptr %alpha, ptr %x, ptr %incx, ptr %"y'", ptr %incy, ptr %"A'", ptr %lda, i64 1)
+; CHECK: call void @dscal_64_(ptr %n, ptr %byref.constant.fp.0.5, ptr %"A'", ptr %byref.Add{{[0-9]+}})

@@ -268,16 +268,15 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zsymm(
 ; CHECK: call void @cblas_zsymm(
-; dA uses the real syr2k rule bracketed by TriConj(dA) and MatConj(dC), with
-; only the O(k) saved-diagonal temporary and no m x n copy of B.
-; CHECK: call noalias nonnull ptr @malloc(
+; dA uses the real syr2k rule bracketed by TriConj(dA) and MatConj(dC). The
+; diagonal, which syr2k counts twice, is doubled before and halved after, so
+; there is no temporary.
 ; CHECK-NOT: @malloc
 ; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.c.im{{[^,]*}}, i32 2)
 ; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
-; CHECK: call void @cblas_zcopy(
+; CHECK: call void @cblas_zscal(i32 %{{[^,]+}}, ptr %byref.constant.fp.2.0{{[^,]*}}, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %B, i32 %ldb, ptr{{( readonly)?}} %"C'", i32 %ldc, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)
-; CHECK: call void @cblas_zaxpy(
-; CHECK: call void @cblas_zaxpy(
+; CHECK: call void @cblas_zscal(i32 %{{[^,]+}}, ptr %byref.constant.fp.0.5{{[^,]*}}, ptr %"A'", i32 %{{[^,)]+}})
 ; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
 ; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.c.im{{[^,]*}}, i32 2)
 ; dB += conj(alpha A conj(dC)): symm between conjugations of dC and dB, with no

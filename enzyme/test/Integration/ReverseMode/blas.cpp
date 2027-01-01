@@ -488,12 +488,11 @@ static void symvTests() {
 
         inDerivative = true;
 
-        double *tmp = (double *)foundCalls[1].pout_arg1;
-        inputs[4] = BlasInfo(tmp, N, 1);
-        cblas_dcopy(N, dA, lda + 1, tmp, 1);
+        // The diagonal of dA is doubled before and halved after syr2, which
+        // counts it twice.
+        cblas_dscal(N, 2.0, dA, lda + 1);
         cblas_dsyr2(layout, uplo, N, alpha, B, incB, dC, incC, dA, lda);
-        cblas_daxpy(N, -1, dA, lda + 1, tmp, 1);
-        cblas_daxpy(N, 0.5, tmp, 1, dA, lda + 1);
+        cblas_dscal(N, 0.5, dA, lda + 1);
 
         // dY = beta * dY
         cblas_dscal(N, beta, dC, incC);
@@ -533,12 +532,11 @@ static void symvTests() {
     
             inDerivative = true;
 
-            double *tmp = (double *)foundCalls[1].pout_arg1;
-            inputs[4] = BlasInfo(tmp, N, 1);
-            cblas_dcopy(N, dA, lda + 1, tmp, 1);
+            // The diagonal of dA is doubled before and halved after syr2, which
+            // counts it twice.
+            cblas_dscal(N, 2.0, dA, lda + 1);
             cblas_dsyr2(layout, uplo, N, alpha, B, incB, dC, incC, dA, lda);
-            cblas_daxpy(N, -1, dA, lda + 1, tmp, 1);
-            cblas_daxpy(N, 0.5, tmp, 1, dA, lda + 1);
+            cblas_dscal(N, 0.5, dA, lda + 1);
 
             cblas_dsymv(layout, uplo, N, alpha, A, lda, dC, incC, 1.0, dB, incB);
     
@@ -590,12 +588,11 @@ static void symvTests() {
 
             inDerivative = true;
 
-            double *tmp = (double *)foundCalls[3].pout_arg1;
-            inputs[3] = BlasInfo(tmp, N, 1);
-            cblas_dcopy(N, dA, lda + 1, tmp, 1);
+            // The diagonal of dA is doubled before and halved after syr2, which
+            // counts it twice.
+            cblas_dscal(N, 2.0, dA, lda + 1);
             cblas_dsyr2(layout, uplo, N, alpha, B_cache, 1, dC, incC, dA, lda);
-            cblas_daxpy(N, -1, dA, lda + 1, tmp, 1);
-            cblas_daxpy(N, 0.5, tmp, 1, dA, lda + 1);
+            cblas_dscal(N, 0.5, dA, lda + 1);
 
             cblas_dsymv(layout, uplo, N, alpha, A_cache, N, dC, incC, 1.0, dB, incB);
     
@@ -2031,10 +2028,9 @@ static void symmTests() {
             inDerivative = true;
 
 
-            assert(foundCalls[1].type == CallType::COPY);
-            double *tmp = (double *)foundCalls[1].pout_arg1;
-			cblas_dcopy(is_left(side) ? M : N, dA, lda+1, tmp, 1);
-			inputs[3] = BlasInfo(tmp, is_left(side) ? M : N, 1);
+            // The diagonal of dA is doubled before and halved after syr2k,
+            // which counts it twice.
+            cblas_dscal(is_left(side) ? M : N, 2.0, dA, lda + 1);
 
             //  ssyr2k(uplo, 'n', m, n, alpha,B,ldb,Ca,ldc, 1.0,Aa,lda)
             //  ssyr2k(uplo,'t', n,m, alpha,B,ldb,Ca,ldc, 1.0,Aa,lda)
@@ -2052,8 +2048,7 @@ static void symmTests() {
                           dA,
                           lda);
 
-            cblas_daxpy(is_left(side) ? M : N, -1, dA, lda+1, tmp, 1);
-            cblas_daxpy(is_left(side) ? M : N, 0.5, tmp, 1, dA, lda+1);
+            cblas_dscal(is_left(side) ? M : N, 0.5, dA, lda + 1);
             
             cblas_dsymm(layout, side, uplo, M, N, alpha, A, lda, dC, incC, 1.0, dB, incB);
         
@@ -2116,10 +2111,9 @@ static void symmTests() {
             //cblas_dscal(1, 0.0, dA, lda);
 
 
-            //assert(foundCalls[1].type == CallType::COPY);
-            double *tmp = (double *)foundCalls[3].pout_arg1;
-			cblas_dcopy(is_left(side) ? M : N, dA, lda+1, tmp, 1);
-			inputs[3] = BlasInfo(tmp, is_left(side) ? M : N, 1);
+            // The diagonal of dA is doubled before and halved after syr2k,
+            // which counts it twice.
+            cblas_dscal(is_left(side) ? M : N, 2.0, dA, lda + 1);
 
             //  ssyr2k(uplo, 'n', m, n, alpha,B,ldb,Ca,ldc, 1.0,Aa,lda)
             //  ssyr2k(uplo,'t', n,m, alpha,B,ldb,Ca,ldc, 1.0,Aa,lda)
@@ -2137,8 +2131,7 @@ static void symmTests() {
                           dA,
                           lda);
 
-            cblas_daxpy(is_left(side) ? M : N, -1, dA, lda+1, tmp, 1);
-            cblas_daxpy(is_left(side) ? M : N, 0.5, tmp, 1, dA, lda+1);
+            cblas_dscal(is_left(side) ? M : N, 0.5, dA, lda + 1);
             
             cblas_dsymm(layout, side, uplo, M, N, alpha, cacheA, is_left(side) ? M : N, dC, incC, 1.0, dB, incB);
         
