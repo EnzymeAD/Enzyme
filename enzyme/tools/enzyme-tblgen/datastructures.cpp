@@ -94,6 +94,11 @@ bool isArgUsed(Rule *rule, StringRef toFind, const DagInit *toSearch,
                const DenseMap<size_t, ArgType> &argTypesFull) {
   auto Def = cast<DefInit>(toSearch->getOperator())->getDef();
 
+  // The operands of a GuardedSeq only run if its req arguments are active,
+  // whose own rules use the same arguments.
+  if (Def->isSubClassOf("GuardedSeq"))
+    return false;
+
   // shadow is unrelated, ignore it
   // However, consider the extra added inc.
   if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {

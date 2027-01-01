@@ -1865,6 +1865,8 @@ void if_rule_condition_inner(const TGPattern &pattern, const DagInit *ruleDag,
                              llvm::StringSet<> &seen) {
   auto opName = ruleDag->getOperator()->getAsString();
   auto Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq"))
+    return;
   if (opName == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (ruleDag->getNumArgs() != 1)
       PrintFatalError(pattern.getLoc(), "only single op shadow supported");
@@ -2496,24 +2498,36 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
   }
 
   if (Def->isSubClassOf("GuardedSeq")) {
-    assert(forward && "only implemented for forward mode");
-    std::string gCond = (condVar + "_g").str();
+    const auto req = Def->getValueAsListOfStrings("req");
+    // In reverse mode the operands update the shadow of req, and are skipped
+    // if it is inactive at runtime.
+    if (!forward &&
+        (req.size() != 1 || !isVecLikeArg(pattern.getTypeOfArg(req[0]))))
+      PrintFatalError(pattern.getLoc(),
+                      "a reverse-mode GuardedSeq takes one vector or matrix");
+    std::string gCond = forward ? (condVar + "_g").str() : "";
     os << "        {\n";
     os << "      // GuardedSeq\n";
     os << "      if (";
-    const auto req = Def->getValueAsListOfStrings("req");
     for (size_t i = 0; i < req.size(); i++)
       os << (i ? " && " : "") << "d_" << req[i];
     os << ") {\n";
-    emit_fwd_cond(gCond, condVar, req, os);
-    os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    if (forward) {
+      emit_fwd_cond(gCond, condVar, req, os);
+      os << "        if (!isKnownFalse(" << gCond << ")) {\n";
+    } else {
+      emit_runtime_condition(ruleDag, req[0], "        ", "Builder2", os);
+    }
     for (size_t i = 0; i < ruleDag->getNumArgs(); i++)
       emit_dag(patternMap, forward,
                i == ruleDag->getNumArgs() - 1 ? resultVarName : llvm::Twine(),
                cast<DagInit>(ruleDag->getArg(i)),
                argName + "_" + std::to_string(i), os, argName, actArg, pattern,
-               runtimeChecked, vars, gCond);
-    os << "        }\n";
+               runtimeChecked || !forward, vars, gCond);
+    if (forward)
+      os << "        }\n";
+    else
+      emit_runtime_continue(ruleDag, req[0], "        ", "Builder2", os);
     os << "      }\n";
     os << "        }\n";
     return;
