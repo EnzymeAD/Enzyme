@@ -120,6 +120,11 @@ llvm::cl::opt<bool> EnzymeArgMemTypeDisambig(
     "enzyme-argmem-type-disambig", cl::init(true), cl::Hidden,
     cl::desc("Use type analysis to disambiguate argmem-only call writes from "
              "loads of disjoint scalar or pointer types"));
+
+llvm::cl::opt<bool> EnzymeFreshGenericMemoryNoAlias(
+    "enzyme-fresh-genericmemory-noalias", cl::init(true), cl::Hidden,
+    cl::desc("Prove non-aliasing between loads and writes to strictly "
+             "uncaptured fresh heap or Julia GenericMemory buffers"));
 }
 
 #define addAttribute addAttributeAtIndex
@@ -9896,6 +9901,230 @@ bool overwritesToMemoryReadByLoop(
   return true;
 }
 
+/// If every memory location written through `ptr` belongs to a freshly
+/// allocated heap object (an allocation call itself, or, when
+/// EnzymeJuliaAddrLoad is set, the data buffer loaded from offset ptrsize of a
+/// fresh Julia GenericMemory or !enzymejl_empty_memory singleton), appends all
+/// underlying `(alloc, viaDataPtr)` pairs to `allocs` and returns true.
+static bool collectFreshWriteAllocations(
+    llvm::Value *ptr, llvm::TargetLibraryInfo &TLI,
+    llvm::SmallVectorImpl<std::pair<llvm::Instruction *, bool>> &allocs) {
+  using namespace llvm;
+  auto leaves = getBaseObjects(ptr, /*offsetAllowed=*/true);
+  if (leaves.empty())
+    return false;
+  for (Value *Obj : leaves) {
+    auto *I = dyn_cast<Instruction>(Obj);
+    if (!I)
+      return false;
+    if (isAllocationCall(I, TLI) || isJuliaMemoryAllocation(I)) {
+      allocs.emplace_back(I, false);
+      continue;
+    }
+    if (EnzymeJuliaAddrLoad) {
+      if (auto *LI = dyn_cast<LoadInst>(I)) {
+        if (LI->isVolatile() || !LI->getType()->isPointerTy())
+          return false;
+        const DataLayout &DL = LI->getModule()->getDataLayout();
+        Value *memPtr = LI->getPointerOperand();
+        APInt offset(DL.getIndexTypeSizeInBits(memPtr->getType()), 0);
+        memPtr = memPtr->stripAndAccumulateConstantOffsets(
+            DL, offset, /*AllowNonInbounds=*/true);
+        if (offset != DL.getPointerSize(0))
+          return false;
+        auto memBases = getBaseObjects(memPtr, /*offsetAllowed=*/false);
+        if (memBases.empty())
+          return false;
+        for (Value *B : memBases) {
+          if (auto *GV = dyn_cast<GlobalVariable>(B)) {
+            if (GV->getMetadata("enzymejl_empty_memory"))
+              continue;
+            return false;
+          }
+          if (auto *MI = dyn_cast<Instruction>(B);
+              MI && isJuliaMemoryAllocation(MI)) {
+            allocs.emplace_back(MI, true);
+            continue;
+          }
+          return false;
+        }
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+/// Returns true if `alloc` (a fresh heap allocation, including a Julia
+/// GenericMemory) and any pointer loaded from it never escape to memory, a
+/// return, or any non-GC call, while collecting every SSA value derived from
+/// `alloc` or its loaded data pointers into `derived`. When `viaDataPtr` is
+/// true, also requires that no write mutates the `GenericMemory` header itself.
+static bool collectUncapturedHeapAllocDerivedValues(
+    llvm::Instruction *alloc, bool viaDataPtr, llvm::TargetLibraryInfo &TLI,
+    llvm::SmallPtrSetImpl<llvm::Value *> &derived) {
+  using namespace llvm;
+  const DataLayout &DL = alloc->getModule()->getDataLayout();
+  SmallPtrSet<Value *, 16> seen[2];
+  SmallVector<std::pair<Value *, bool>, 16> todo;
+  todo.emplace_back(alloc, false);
+  while (!todo.empty()) {
+    auto [V, isDataPtr] = todo.pop_back_val();
+    if (!seen[isDataPtr].insert(V).second)
+      continue;
+    derived.insert(V);
+    for (User *U : V->users()) {
+      auto *UI = dyn_cast<Instruction>(U);
+      if (!UI)
+        return false;
+      if (isa<CastInst, GetElementPtrInst, PHINode>(UI)) {
+        if (isa<PtrToIntInst>(UI))
+          return false;
+        todo.emplace_back(UI, isDataPtr);
+        continue;
+      }
+      if (auto *SI = dyn_cast<SelectInst>(UI)) {
+        if (SI->getCondition() != V)
+          todo.emplace_back(SI, isDataPtr);
+        continue;
+      }
+      if (isa<ICmpInst>(UI))
+        continue;
+      if (auto *SI = dyn_cast<StoreInst>(UI)) {
+        if (SI->getValueOperand() == V)
+          return false;
+        if (viaDataPtr && !isDataPtr) {
+          // A store to the GenericMemory object itself is only safe if it is
+          // provably disjoint from the data-pointer field [ptrsize, 2*ptrsize)
+          // (e.g., Julia's length initialization `store i64 %len, ptr %mem` at
+          // offset 0).
+          Value *dstPtr = SI->getPointerOperand();
+          APInt off(DL.getIndexTypeSizeInBits(dstPtr->getType()), 0);
+          dstPtr = dstPtr->stripAndAccumulateConstantOffsets(
+              DL, off, /*AllowNonInbounds=*/true);
+          auto storeSize =
+              DL.getTypeStoreSize(SI->getValueOperand()->getType());
+          uint64_t ptrSize = DL.getPointerSize(0);
+          if (storeSize.isScalable() || off.isNegative() ||
+              getBaseObject(dstPtr, /*offsetAllowed=*/false) != alloc)
+            return false;
+          uint64_t offVal = off.getZExtValue();
+          uint64_t sizeVal = storeSize.getFixedValue();
+          if (!((offVal <= ptrSize && sizeVal <= ptrSize - offVal) ||
+                offVal >= 2 * ptrSize))
+            return false;
+        }
+        continue;
+      }
+      if (isa<MemSetInst>(UI)) {
+        if (viaDataPtr && !isDataPtr)
+          return false;
+        continue;
+      }
+      if (auto *MTI = dyn_cast<MemTransferInst>(UI)) {
+        if (!isDataPtr && (viaDataPtr || MTI->getRawSource() == V))
+          return false;
+        continue;
+      }
+      if (auto *LI = dyn_cast<LoadInst>(UI)) {
+        if (!isDataPtr) {
+          if (LI->getType()->isPointerTy()) {
+            todo.emplace_back(LI, true);
+            continue;
+          }
+          // Non-pointer loads that provably cannot carry a pointer value:
+          // floating-point values, integers narrower than a pointer, or the
+          // length field at offset 0 of a Julia GenericMemory.
+          if (LI->getType()->isFPOrFPVectorTy() ||
+              (LI->getType()->isIntOrIntVectorTy() &&
+               LI->getType()->getScalarSizeInBits() <
+                   DL.getPointerSizeInBits(0)))
+            continue;
+          if (isJuliaMemoryAllocation(alloc) && LI->getType()->isIntegerTy()) {
+            Value *loadPtr = LI->getPointerOperand();
+            APInt off(DL.getIndexTypeSizeInBits(loadPtr->getType()), 0);
+            loadPtr = loadPtr->stripAndAccumulateConstantOffsets(
+                DL, off, /*AllowNonInbounds=*/true);
+            if (off.isZero() &&
+                getBaseObject(loadPtr, /*offsetAllowed=*/false) == alloc)
+              continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (auto *CB = dyn_cast<CallBase>(UI)) {
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
+          continue;
+        if (auto *II = dyn_cast<IntrinsicInst>(CB)) {
+          auto ID = II->getIntrinsicID();
+          if (ID == Intrinsic::assume
+#if LLVM_VERSION_MAJOR >= 13
+              || ID == Intrinsic::experimental_noalias_scope_decl
+#endif
+#if LLVM_VERSION_MAJOR >= 20
+              || ID == Intrinsic::fake_use
+#endif
+          )
+            continue;
+        }
+        StringRef name = getFuncNameFromCall(CB);
+        if (isJuliaWriteBarrier(name) ||
+            name == "llvm.julia.gc_preserve_begin" ||
+            name == "llvm.julia.gc_preserve_end")
+          continue;
+        if (name == "julia.gc_loaded") {
+          if (CB->getArgOperand(1) == V)
+            todo.emplace_back(CB, isDataPtr);
+          continue;
+        }
+        return false;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Returns true if `maybeWriter` only writes to strictly uncaptured fresh heap
+/// allocations (or fresh Julia GenericMemory data buffers / 0-byte
+/// !enzymejl_empty_memory singletons) that cannot produce `loadPtr`.
+static bool writesOnlyUncapturedFreshMemoryDisjointFromRead(
+    llvm::Value *loadPtr, llvm::Instruction *maybeWriter, llvm::Value *storePtr,
+    llvm::TargetLibraryInfo &TLI) {
+  using namespace llvm;
+  if (!EnzymeFreshGenericMemoryNoAlias)
+    return false;
+  if (auto *SI = dyn_cast<StoreInst>(maybeWriter)) {
+    if (SI->isVolatile())
+      return false;
+  } else if (auto *MI = dyn_cast<MemIntrinsic>(maybeWriter)) {
+    if (MI->isVolatile())
+      return false;
+  } else {
+    return false;
+  }
+
+  SmallVector<std::pair<Instruction *, bool>, 4> allocs;
+  if (!collectFreshWriteAllocations(storePtr, TLI, allocs))
+    return false;
+  if (allocs.empty())
+    return true;
+
+  for (auto [alloc, viaDataPtr] : allocs) {
+    SmallPtrSet<Value *, 16> derived;
+    if (!collectUncapturedHeapAllocDerivedValues(alloc, viaDataPtr, TLI,
+                                                 derived))
+      return false;
+    if (derived.count(loadPtr))
+      return false;
+  }
+  return true;
+}
+
 bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                               llvm::TargetLibraryInfo &TLI, ScalarEvolution &SE,
                               llvm::LoopInfo &LI, llvm::DominatorTree &DT,
@@ -9997,11 +10226,15 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
     }
   }
 
-  if (loadPtr && storePtr)
+  if (loadPtr && storePtr) {
     if (auto alias = arePointersGuaranteedNoAlias(TLI, AA, DT, LI, loadPtr,
                                                   storePtr, true))
       if (*alias)
         return false;
+    if (writesOnlyUncapturedFreshMemoryDisjointFromRead(loadPtr, maybeWriter,
+                                                        storePtr, TLI))
+      return false;
+  }
 
   if (!overwritesToMemoryReadByLoop(SE, LI, DT, maybeReader, LoadBegin, LoadEnd,
                                     maybeWriter, StoreBegin, StoreEnd, scope))
