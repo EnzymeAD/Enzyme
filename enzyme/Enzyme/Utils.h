@@ -263,10 +263,11 @@ llvm::CallInst *CreateDealloc(llvm::IRBuilder<> &B, llvm::Value *ToFree);
 /// pairs a host allocation with its free.
 llvm::Value *CreateBlasTmp(llvm::IRBuilder<> &B, llvm::IRBuilder<> &AllocaB,
                            bool onDevice, llvm::Type *T, llvm::Value *Count,
-                           const llvm::Twine &Name, llvm::MDNode *&Ident);
+                           const llvm::Twine &Name, llvm::MDNode *&Ident,
+                           bool guaranteedFree = true);
 /// Frees a temporary created by CreateBlasTmp.
 void FreeBlasTmp(llvm::IRBuilder<> &B, bool onDevice, llvm::Value *Tmp,
-                 llvm::MDNode *Ident);
+                 llvm::MDNode *Ident, bool markCacheFree = false);
 
 void ZeroMemory(llvm::IRBuilder<> &Builder, llvm::Type *T, llvm::Value *obj,
                 bool isTape);

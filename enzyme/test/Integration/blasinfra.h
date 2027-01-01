@@ -2035,6 +2035,17 @@ __attribute__((noinline)) cublasStatus_t cublasDcopy(cublasHandle_t *handle,
   return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
 }
 
+__attribute__((noinline)) cublasStatus_t cudaMalloc(void **devPtr,
+                                                    size_t size) {
+  *devPtr = malloc(size ? size : 1);
+  return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
+}
+
+__attribute__((noinline)) cublasStatus_t cudaFree(void *devPtr) {
+  free(devPtr);
+  return cublasStatus_t::CUBLAS_STATUS_SUCCESS;
+}
+
 __attribute__((noinline)) cublasStatus_t cudaMemset(void *dst, int value,
                                                     size_t size) {
   calls.push_back((BlasCall){ABIType::CUBLAS,

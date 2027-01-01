@@ -357,8 +357,9 @@ static void check_colmajor_abi(int mode, int ta, int tb, int m, int n, int k,
     assert(cublas_dot_calls > before_dots);
   }
   if (mode != 0) {
-    // cuBLAS was given its temporary product in device memory, since freed.
-    assert(cuda_allocs > before_allocs);
+    // cuBLAS was given both the cached C and the temporary product in device
+    // memory, both since freed.
+    assert(cuda_allocs == before_allocs + 2);
     assert(cuda_live == 0);
   }
   APPROX_EQ(dalpha, expected_dalpha, 1e-10);
