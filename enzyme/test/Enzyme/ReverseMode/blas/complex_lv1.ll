@@ -307,8 +307,10 @@ entry:
 ; CHECK:         store <2 x double> zeroinitializer, ptr %"res'", align 8
 
 ; CHECK-LABEL: define internal void @diffef_dznrm2(ptr %n, ptr %x, ptr %"x'", ptr %incx, double %differeturn)
+; CHECK:         %r = call double @dznrm2_(ptr %n, ptr %x, ptr %incx)
 ; CHECK:       invertentry:
-; CHECK:         %[[NRM:.+]] = call fast double @dznrm2_(ptr %n, ptr %x, ptr %incx)
+; CHECK-NOT:     @dznrm2_(
+; CHECK:         store double %r, ptr %byref.primal.ret, align 8
 ; CHECK:         %[[DIV:.+]] = fdiv fast double %[[DR:.+]], %[[NRM_L:.+]]
 ; CHECK-NEXT:    %[[ISZ:.+]] = fcmp fast oeq double %[[NRM_L]], 0.000000e+00
 ; CHECK-NEXT:    %[[SAFE:.+]] = select fast i1 %[[ISZ]], double 0.000000e+00, double %[[DIV]]
@@ -317,10 +319,10 @@ entry:
 ; CHECK-NEXT:    call void @zaxpy_(ptr %n, ptr %byref.to.complex, ptr %x, ptr %incx, ptr %"x'", ptr %incx)
 
 ; CHECK-LABEL: define internal void @diffef_cblas_dznrm2(i32 %n, ptr %x, ptr %"x'", i32 %incx, double %differeturn)
+; CHECK:         %r = call double @cblas_dznrm2(i32 %n, ptr %x, i32 %incx)
 ; CHECK:       invertentry:
-; CHECK:         %[[CNRM:.+]] = call fast double @cblas_dznrm2(i32 %n, ptr %x, i32 %incx)
-; CHECK-NEXT:    %[[CDIV:.+]] = fdiv fast double %[[CDR:.+]], %[[CNRM]]
-; CHECK-NEXT:    %[[CISZ:.+]] = fcmp fast oeq double %[[CNRM]], 0.000000e+00
+; CHECK:         %[[CDIV:.+]] = fdiv fast double %[[CDR:.+]], %r
+; CHECK-NEXT:    %[[CISZ:.+]] = fcmp fast oeq double %r, 0.000000e+00
 ; CHECK-NEXT:    %[[CSAFE:.+]] = select fast i1 %[[CISZ]], double 0.000000e+00, double %[[CDIV]]
 ; CHECK-NEXT:    %to.complex = insertelement <2 x double> zeroinitializer, double %[[CSAFE]], i64 0
 ; CHECK-NEXT:    store <2 x double> %to.complex, ptr %byref.to.complex, align 16

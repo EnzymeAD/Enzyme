@@ -227,11 +227,11 @@ static void nrm2Tests() {
   foundCalls = calls;
   init();
 
-  my_dnrm2(N, A, incA);
+  // The reverse pass scales by the norm that the call returned.
+  double tmp = my_dnrm2(N, A, incA);
 
   inDerivative = true;
 
-  double tmp = cblas_dnrm2(N, A, incA);
   cblas_daxpy(N, 1.0 / tmp, A, incA, dA, incA);
 
   checkTest(Test);

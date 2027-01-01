@@ -4,7 +4,7 @@
 
 ; The norm is not differentiable at zero. Its forward derivative dot(x, dx) /
 ; nrm2(x) used to divide zero by zero there; it is now taken to be zero, as
-; in ChainRules.
+; in ChainRules. The norm is the one the call returned, which is kept here.
 
 declare double @__enzyme_fwddiff(...)
 declare i32 @printf(ptr, ...)
@@ -62,9 +62,9 @@ define i32 @main() {
 ; EXEC: 1.400000 0.000000
 
 ; CHECK-LABEL: define internal double @fwddiffef(i32 %n, ptr nocapture readonly %x, ptr nocapture %"x'")
+; CHECK-NEXT: %r = call double @cblas_dnrm2(i32 %n, ptr %x, i32 1)
 ; CHECK-NEXT: %[[DOT:.+]] = call fast double @cblas_ddot(i32 %n, ptr %x, i32 1, ptr %"x'", i32 1)
-; CHECK-NEXT: %[[NRM:.+]] = call fast double @cblas_dnrm2(i32 %n, ptr %x, i32 1)
-; CHECK-NEXT: %[[DIV:.+]] = fdiv fast double %[[DOT]], %[[NRM]]
-; CHECK-NEXT: %[[ISZERO:.+]] = fcmp fast oeq double %[[NRM]], 0.000000e+00
+; CHECK-NEXT: %[[DIV:.+]] = fdiv fast double %[[DOT]], %r
+; CHECK-NEXT: %[[ISZERO:.+]] = fcmp fast oeq double %r, 0.000000e+00
 ; CHECK-NEXT: %[[RES:.+]] = select fast i1 %[[ISZERO]], double 0.000000e+00, double %[[DIV]]
-; CHECK: ret double %[[RES]]
+; CHECK-NEXT: ret double %[[RES]]

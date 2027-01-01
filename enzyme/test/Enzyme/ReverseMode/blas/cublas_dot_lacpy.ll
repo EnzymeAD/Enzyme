@@ -65,6 +65,8 @@ entry:
 ; CHECK: ret void
 
 ; CHECK-LABEL: define internal void @diffef_cublas_dnrm2(
-; CHECK: call fast double @cublas_dnrm2(ptr %h, ptr %n, ptr %x, ptr %incx)
+; CHECK: %r = call double @cublas_dnrm2(ptr %h, ptr %n, ptr %x, ptr %incx)
+; CHECK: invertentry:
+; CHECK-NOT: @cublas_dnrm2(
 ; CHECK: call void @cublas_daxpy(ptr %h, ptr %n,
 ; CHECK: ret void

@@ -252,10 +252,10 @@ static void nrm2Tests() {
     foundCalls = calls;
     init();
 
-    double dres = cblas_ddot(N, A, incA, dA, incA);
+    // The derivative divides by the norm that the call returned.
     double nres = my_dnrm2(N, A, incA);
+    double dres = cblas_ddot(N, A, incA, dA, incA);
     double trueRes = dres / nres;
-    my_dnrm2(N, A, incA);
 
     checkTest(Test);
 

@@ -1487,4 +1487,25 @@ void pushLoopyPHIPreheader(const GradientUtils *gutils, llvm::Value *V,
   }
 }
 
+bool is_blas_return_needed_in_reverse(const GradientUtils *gutils,
+                                      const CallInst *CI, DerivativeMode mode) {
+  // Forward mode keeps no value for later.
+  if (mode == DerivativeMode::ForwardMode ||
+      mode == DerivativeMode::ForwardModeError)
+    return false;
+  if (CI->getType()->isVoidTy())
+    return false;
+  auto blasMetaData =
+      extractBLAS(getFuncNameFromCall(const_cast<CallInst *>(CI)));
+  if (!blasMetaData)
+    return false;
+  if (gutils->isConstantInstruction(const_cast<CallInst *>(CI)))
+    return false;
+  BlasInfo blas = *blasMetaData;
+#define BLAS_RETURN_DIFF_USE
+#include "BlasDiffUse.inc"
+#undef BLAS_RETURN_DIFF_USE
+  return false;
+}
+
 } // namespace DifferentialUseAnalysis

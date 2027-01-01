@@ -90,6 +90,12 @@ def BlasConj : MagicInst;
 def ToComplex : MagicInst;
 def IfComplex;
 
+// (PrimalRet): the scalar the call being differentiated returned, where its
+// derivative can read it (the call is kept in forward mode, or its value is
+// kept for the reverse pass), and a recomputation of the primal call
+// otherwise. A forward rule that reads it is emitted after the call.
+def PrimalRet : MagicInst;
+
 // Vector inner product: lowers to BlasCall<"dot"> on real types, and to
 // callDotC / callRealDotC on complex types (avoiding the Fortran zdotc_ ABI
 // hazard).
@@ -619,9 +625,9 @@ let supportsComplexReverse = 1, ret = [real_fp], complexLetters = ["sc", "dz"] i
 def nrm2 : CallBlasPattern<(Op $n, $x, $incx),
                   [],[len, vinc<["n"]>],
                   [
-                  (BlasCall<"axpy"> $n, (ToComplex (BRealFDivOrZero DiffeRet, (BlasCall<"nrm2"> $n, $x))), $x, (Shadow $x))
+                  (BlasCall<"axpy"> $n, (ToComplex (BRealFDivOrZero DiffeRet, (PrimalRet))), $x, (Shadow $x))
                   ],
-                  (BFDivOrZero (RealDotC<""> $n, $x, (Shadow $x)), (BlasCall<"nrm2"> $n, $x))
+                  (BFDivOrZero (RealDotC<""> $n, $x, (Shadow $x)), (PrimalRet))
                   >;
 
 
