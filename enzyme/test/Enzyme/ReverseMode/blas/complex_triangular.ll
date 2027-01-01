@@ -114,8 +114,12 @@ entry:
 ; CHECK: call void @ztrmv_(
 ; CHECK: call void @__enzyme_conj_axpy_z_
 ; CHECK: call void @zaxpy_(
-; CHECK: call void @ztrmv_(ptr{{( readonly)?}} %uplo, ptr %dir.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
-; CHECK: call void @ztrmv_(ptr{{( readonly)?}} %uplo, ptr %byref.trans.N{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
+; The adjoint of op(A) is applied by a single call, between conjugations of dx
+; that only run if trans is 'T'.
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @ztrmv_(ptr{{( readonly)?}} %uplo, ptr %byref.transpose.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
+; CHECK-NOT: call void @ztrmv_(
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
 
 ; CHECK-LABEL: define internal void @diffef_cublas_ztrmv(
 ; CHECK: call i32 @cublasZtrmv_v2(
@@ -125,14 +129,19 @@ entry:
 ; CHECK: call void @cublasDscal_v2(
 ; CHECK: call void @cublasZgeru_v2(
 ; CHECK: call void @cublasZaxpy_v2(
-; CHECK: call i32 @cublasZtrmv_v2(ptr %h, i32 %uplo, i32 %dir.trans{{[^,]*}}, i32 %diag, i32 %n, ptr{{( readonly)?}} %A, i32 %lda, ptr %"x'", i32 %incx)
-; CHECK: call void @cublasDscal_v2(
-; CHECK: call i32 @cublasZtrmv_v2(ptr %h, i32 %uplo, i32 0, i32 %diag, i32 %n, ptr{{( readonly)?}} %A, i32 %lda, ptr %"x'", i32 %incx)
+; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
+; CHECK: call {{(void|i32)}} @cublasZtrmv_v2(ptr %h, i32 %uplo, i32 %{{[^,]+}}, i32 %diag, i32 %n, ptr{{( readonly)?}} %A, i32 %lda, ptr %"x'", i32 %incx)
+; CHECK-NOT: @cublasZtrmv_v2(
+; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
 
 ; CHECK-LABEL: define internal void @diffef_ztrsv(
 ; CHECK: call void @ztrsv_(
-; CHECK: call void @ztrsv_(ptr{{( readonly)?}} %uplo, ptr %dir.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
-; CHECK: call void @ztrsv_(ptr{{( readonly)?}} %uplo, ptr %byref.trans.N{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
+; The adjoint of op(A) is applied by a single call, between conjugations of dx
+; that only run if trans is 'T'.
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @ztrsv_(ptr{{( readonly)?}} %uplo, ptr %byref.transpose.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"x'", ptr{{( readonly)?}} %incx
+; CHECK-NOT: call void @ztrsv_(
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
 ; CHECK: call void @__enzyme_conj_axpy_z_
 ; CHECK: call void @zaxpy_(
 
@@ -141,8 +150,10 @@ entry:
 ; CHECK: call void @__enzyme_conj_axpy_cblas_z_
 ; CHECK: call void @cblas_zaxpy(
 ; CHECK: call void @__enzyme_tri_rank_k_blk_cblas_z_
-; CHECK: call void @cblas_ztrmm(i32 %layout, i32 %side, i32 %uplo, i32 %dir.trans{{[^,]*}}, i32 %diag, i32 %m, i32 %n, ptr %byref.conj.alpha{{[^,]*}}, ptr{{( readonly)?}} %A, i32 %lda, ptr %"B'", i32 %ldb)
-; CHECK: call void @cblas_ztrmm(i32 %layout, i32 %side, i32 %uplo, i32 111, i32 %diag, i32 %m, i32 %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_ztrmm(i32 %layout, i32 %side, i32 %uplo, i32 %{{[^,]+}}, i32 %diag, i32 %m, i32 %n, ptr %byref.conj{{[^,]*}}, ptr{{( readonly)?}} %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK-NOT: call void @cblas_ztrmm(
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
 
 ; CHECK-LABEL: define internal void @diffef_ztrsm(
 ; CHECK: call void @ztrsm_(
@@ -153,8 +164,10 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_ztrsm.1(
 ; CHECK: call void @ztrsm_(
-; CHECK: call void @ztrsm_(ptr{{( readonly)?}} %side, ptr{{( readonly)?}} %uplo, ptr %dir.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %m, ptr{{( readonly)?}} %n, ptr %byref.conj.alpha{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'", ptr{{( readonly)?}} %ldb
-; CHECK: call void @ztrsm_(ptr{{( readonly)?}} %side, ptr{{( readonly)?}} %uplo, ptr %byref.trans.N{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %m, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'", ptr{{( readonly)?}} %ldb
+; CHECK: call void @dscal_(ptr %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @ztrsm_(ptr{{( readonly)?}} %side, ptr{{( readonly)?}} %uplo, ptr %byref.transpose.tr{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %m, ptr{{( readonly)?}} %n, ptr %byref.conj{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'", ptr{{( readonly)?}} %ldb
+; CHECK-NOT: call void @ztrsm_(
+; CHECK: call void @dscal_(ptr %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
 
 ; CHECK-LABEL: define internal void @diffef_cublas_ztrsm(
 ; CHECK: call i32 @cublasZtrsm_v2(
@@ -167,8 +180,10 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_ztrtrs(
 ; CHECK: call void @ztrtrs_(
-; CHECK: call void @ztrsv_(ptr{{( readonly)?}} %uplo, ptr %dir.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'",
-; CHECK: call void @ztrsm_(ptr %byref.side.L{{[^,]*}}, ptr{{( readonly)?}} %uplo, ptr %dir.trans{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %nrhs, ptr %byref.fp.one{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'", ptr{{( readonly)?}} %ldb
+; CHECK: call void @dscal_(ptr %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @ztrsv_(ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %byref.transpose.tr{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'",
+; CHECK: call void @ztrsm_(ptr %byref.side.L{{[^,]*}}, ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %byref.transpose.tr{{[^,]*}}, ptr{{( readonly)?}} %diag, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %nrhs, ptr %byref.fp.one{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr %"B'", ptr{{( readonly)?}} %ldb
+; CHECK: call void @dscal_(ptr %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
 ; CHECK: call void @__enzyme_conj_axpy_z_
 ; CHECK: call void @zaxpy_(
 ; CHECK: call void @__enzyme_tri_rank_k_blk_z_
