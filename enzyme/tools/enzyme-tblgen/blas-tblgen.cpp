@@ -1138,15 +1138,20 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
           PrintFatalError(pattern.getLoc(),
                           "only 3-arg MatLD operands supported");
         const auto layoutName = Dag->getArgNameStr(0);
-        const auto mName = Dag->getArgNameStr(1);
-        const auto nName = Dag->getArgNameStr(2);
-        os << "({ Value *res = arg_" << mName << ";\n"
-           << "if (cblas && arg_" << mName << " != arg_" << nName
-           << " && !isa<UndefValue>(arg_" << layoutName << ")) {\n"
+        os << "({ SmallVector<Value *, 1> m_ar, n_ar;\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 1, os, vars);
+        os << ") m_ar.push_back(tmp);\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 2, os, vars);
+        os << ") n_ar.push_back(tmp);\n"
+           << "assert(m_ar.size() == 1 && n_ar.size() == 1);\n"
+           << "Value *res = m_ar[0];\n"
+           << "if (cblas && m_ar[0] != n_ar[0] && !isa<UndefValue>(arg_"
+           << layoutName << ")) {\n"
            << "  Value *isRM = Builder2.CreateICmpEQ(arg_" << layoutName
            << ", ConstantInt::get(type_" << layoutName << ", 101));\n"
-           << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
-           << mName << ");\n"
+           << "  res = CreateSelect(Builder2, isRM, n_ar[0], m_ar[0]);\n"
            << "}\n"
            << "SmallVector<Value *, 1>{res}; })";
         return;
@@ -1181,6 +1186,24 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
               "julia_decl_type, allocationBuilder, \"eff.len\");\n"
            << "}\n"
            << "SmallVector<Value *, 1>{res}; })";
+        return;
+      }
+      if (Def->getName() == "BlasConjIfNotC") {
+        if (Dag->getNumArgs() != 2)
+          PrintFatalError(pattern.getLoc(),
+                          "BlasConjIfNotC expects (scalar, trans)");
+        const auto transName = Dag->getArgNameStr(1);
+        os << "({ SmallVector<Value *, 1> carg;\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 0, os, vars);
+        os << ") carg.push_back(tmp);\n"
+           << "assert(carg.size() == 1);\n"
+           << "Value *unless = blas.isComplex() ? is_conj_trans(Builder2, arg_"
+           << transName << ", byRef, cublas) : nullptr;\n"
+           << "SmallVector<Value *, 1> res = {blas.isComplex() ? "
+              "emitBlasConjArg(Builder2, fpType, carg[0], allocationBuilder, "
+              "\"conj\", unless) : carg[0]};\n"
+           << "res; })";
         return;
       }
       if (Def->getName() == "is_left") {
@@ -2324,7 +2347,8 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
   if (Def->isSubClassOf("FrobInnerProd")) {
-    assert(ruleDag->getNumArgs() == 5 && "FrobInnerProd expects 5 arguments");
+    assert((ruleDag->getNumArgs() == 5 || ruleDag->getNumArgs() == 6) &&
+           "FrobInnerProd expects 5 or 6 arguments");
     if (forward)
       emit_if_rule_condition(pattern, ruleDag, "", "      ", os);
     os << "        {\n";
@@ -2388,6 +2412,26 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     os << "      if (" << resultVarName << " && blas.isComplex())\n"
        << "        " << resultVarName << " = emitBlasConj(Builder2, "
        << resultVarName << ");\n";
+    return;
+  }
+
+  if (Def->getName() == "BlasConjIfNotC") {
+    assert(ruleDag->getNumArgs() == 2 && "BlasConjIfNotC expects (dag, trans)");
+    const auto transName = ruleDag->getArgNameStr(1);
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_conj", os,
+             argName, actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      if (" << resultVarName << " && blas.isComplex()) {\n"
+       << "        Value *isC = is_conj_trans(Builder2, arg_" << transName
+       << ", byRef, cublas);\n"
+       << "        auto *CI = dyn_cast<ConstantInt>(isC);\n"
+       << "        if (!CI || CI->isZero()) {\n"
+       << "          Value *conjVal = emitBlasConj(Builder2, " << resultVarName
+       << ");\n"
+       << "          " << resultVarName << " = CreateSelect(Builder2, isC, "
+       << resultVarName << ", conjVal);\n"
+       << "        }\n"
+       << "      }\n";
     return;
   }
 

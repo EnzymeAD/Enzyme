@@ -88,6 +88,8 @@ def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
 // (BlasConj $alpha, $trans): as above, but alpha itself if trans is 'T'.
 // (BlasConj $alpha, $trans, $ifN): as above, and alpha itself if ifN is not 'N'.
 def BlasConj : MagicInst;
+// (BlasConjIfNotC x, $trans): conj(x) on complex types unless $trans is 'C'.
+def BlasConjIfNotC : MagicInst;
 def ToComplex : MagicInst;
 def IfComplex;
 // (NonEmptyLen $m, $n, len): 0 when m <= 0 or n <= 0, otherwise len.
@@ -848,9 +850,21 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                   [cblas_layout, trans, trans, len, len, len, fp, mld<["transa", "m", "k"]>, mld<["transb", "k", "n"]>, fp, mld<["m", "n"]>],
                   [
                   
-                  /* alpha */ (Seq<["AB", "product", "m", "n"], []>
-                      (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, Constant<"1.0">, $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
-                      (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
+                  /* alpha */ (Seq<["T", "product", "k", "n"], [], ["B"]>
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, (HermTrans $transb)), $m, $n, (Shadow $C)),
+                      (BlasCall<"gemm"> $layout, (Rows $transb,
+                                                    (Concat transpose<"transa">, $transb, $k, $n),
+                                                    (Concat (HermTrans $transb), $transa, $n, $k)),
+                                                  $m, Constant<"1.0">,
+                                                  (Rows $transb,
+                                                    (Concat $A, (ld $A, $transa, $lda, $k, $m), (Shadow $C)),
+                                                    (Concat (Shadow $C), $A, (ld $A, $transa, $lda, $k, $m))),
+                                                  Constant<"0.0">, use<"T">, (MatLD $layout, (Rows $transb, $k, $n), (Rows $transb, $n, $k))),
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, (HermTrans $transb)), $m, $n, (Shadow $C)),
+                      (MatConjIfTrans<""> $layout, (Rows $transb, $transa, $transb), (Rows $transb, (Concat $k, $n), (Concat $n, $k)), use<"T">, (MatLD $layout, (Rows $transb, $k, $n), (Rows $transb, $n, $k))),
+                      (GuardedSeq<["B"]>
+                        (MatAxpby<""> $layout, (Rows $transb, (Concat $k, $n), (Concat $n, $k)), (BlasConjIfNotC $alpha, $transb), use<"T">, (MatLD $layout, (Rows $transb, $k, $n), (Rows $transb, $n, $k)), (Shadow $B))),
+                      (BlasConjIfNotC (FrobInnerProd<""> $layout, (Rows $transb, $k, $n), (Rows $transb, $n, $k), $B, (ld $B, $transb, $ldb, $n, $k), use<"T">), $transb)),
                   // With H the conjugate transpose (the transpose on real types):
                   //   transa N: dA += conj(alpha) dC op(B)^H, which is the adjoint
                   //             of op(B), conjugated around the call if transb is 'T';
@@ -967,9 +981,14 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                           ["C"],
                           [cblas_layout, side, uplo, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, fp, mld<["m", "n"]>],
                    [
-                        /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
-                            (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
-                            (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
+                        /*alpha*/ (Seq<["T", "product", "m", "n"], [], ["B"]>
+                            (MatConj<""> $layout, $m, $n, (Shadow $C)),
+                            (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"0.0">, use<"T">, (MatLD $layout, $m, $n)),
+                            (MatConj<""> $layout, $m, $n, (Shadow $C)),
+                            (MatConj<""> $layout, $m, $n, use<"T">, (MatLD $layout, $m, $n)),
+                            (GuardedSeq<["B"]>
+                              (MatAxpby<""> $layout, $m, $n, (BlasConj $alpha), use<"T">, (MatLD $layout, $m, $n), (Shadow $B))),
+                            (BlasConj (FrobInnerProd<""> $layout, $m, $n, $B, (ld $B, Char<"N">, $ldb, $n, $m), use<"T">))),
                         /*A*/ (Seq<[], []>
                                 (TriConj<""> $layout, $uplo, (ISelect (is_left $side), $m, $n), (Shadow $A)),
                                 (MatConj<""> $layout, $m, $n, (Shadow $C)),
@@ -1018,9 +1037,11 @@ def hemm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                           ["C"],
                           [cblas_layout, side, uplo, len, len, fp, mld<["side", "m", "n"]>, mld<["m", "n"]>, fp, mld<["m", "n"]>],
                    [
-                        /*alpha*/ (Seq<["AB", "product", "m", "n"], []>
-                            (BlasCall<"hemm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
-                            (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), use<"AB">)),
+                        /*alpha*/ (Seq<["T", "product", "m", "n"], [], ["B"]>
+                            (BlasCall<"hemm"> $layout, $side, $uplo, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"0.0">, use<"T">, (MatLD $layout, $m, $n)),
+                            (GuardedSeq<["B"]>
+                              (MatAxpby<""> $layout, $m, $n, (BlasConj $alpha), use<"T">, (MatLD $layout, $m, $n), (Shadow $B))),
+                            (BlasConj (FrobInnerProd<""> $layout, $m, $n, $B, (ld $B, Char<"N">, $ldb, $n, $m), use<"T">))),
                         /*A*/ (HemmRevA<""> $layout, $side, $uplo, $m, $n, $alpha, $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $C), (Shadow $A)),
                         /*B*/ (BlasCall<"hemm"> $layout, $side, $uplo, $m, $n, (BlasConj $alpha), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), Constant<"1.0">, (Shadow $B)),
                         /*beta*/ (FrobInnerProd<""> $layout, $m, $n, (Shadow $C), input<"C">),

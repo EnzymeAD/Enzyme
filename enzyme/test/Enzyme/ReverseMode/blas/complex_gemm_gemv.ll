@@ -142,21 +142,18 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_zgemm(
 ; CHECK: call void @zgemm_(ptr %ta, ptr %tb, ptr %m, ptr %n, ptr %k, ptr %al, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %be, ptr %C, ptr %ldc, i64 1, i64 1)
-; CHECK: call void @zgemm_(ptr %ta, ptr %tb, ptr %m, ptr %n, ptr %k, ptr %byref.constant.fp.1.0, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, ptr %m, i64 1, i64 1)
+; alpha and B share one gemm T into a temporary, leaving only two reverse gemms
+; in total (shared alpha+B, and dA).
+; CHECK: call void @dscal_(
+; CHECK: call void @zgemm_(ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr{{( readonly)?}} %m, ptr %byref.constant.fp.1.0, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %byref.constant.fp.0.0, ptr %{{.+}}, ptr %{{[^,]+}}, i64 1, i64 1)
+; CHECK: call void @dscal_(
+; CHECK: call void @dscal_(
+; CHECK: call void @zaxpy_(
 ; CHECK: call fast <2 x double> @__enzyme_dotc_z_
-; Each of dA and dB takes one gemm, between conjugations of the shadows that
-; only run for the transposes whose adjoint BLAS cannot apply. Nothing is
-; allocated.
 ; CHECK-NOT: @malloc
 ; CHECK: call void @dscal_(
 ; CHECK: call void @dscal_(
 ; CHECK: call void @zgemm_(ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr{{( readonly)?}} %n, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", ptr{{( readonly)?}} %lda, i64 1, i64 1)
-; CHECK-NOT: call void @zgemm_(
-; CHECK: call void @dscal_(
-; CHECK: call void @dscal_(
-; CHECK: call void @dscal_(
-; CHECK: call void @dscal_(
-; CHECK: call void @zgemm_(ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr{{( readonly)?}} %m, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"B'", ptr{{( readonly)?}} %ldb, i64 1, i64 1)
 ; CHECK-NOT: call void @zgemm_(
 ; CHECK: call void @dscal_(
 ; CHECK: call void @dscal_(
@@ -165,17 +162,18 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cublas_zgemm(
 ; CHECK: call i32 @cublasZgemm_v2(ptr %h, i32 %ta, i32 %tb, i32 %m, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
-; CHECK: call void @cublasZdotc_v2(ptr %h, i32 %{{.+}}, ptr{{( readonly)?}} %{{.+}}, i32 1, ptr{{( readonly)?}} %"C'", i32 1, ptr %dot.res.{{.+}})
+; CHECK: call i32 @cudaMalloc(ptr %[[T_SLOT:.+]],
+; CHECK-NEXT: %[[T_DEV:.+]] = load ptr, ptr %[[T_SLOT]]
 ; CHECK-NOT: cudaMalloc
+; CHECK: call void @cublasDscal_v2(ptr %h,
+; CHECK: call {{(void|i32)}} @cublasZgemm_v2(ptr %h, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %m, ptr %byref.constant.fp.1.0, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.0.0, ptr %[[T_DEV]], i32 %{{[^,]+}})
+; CHECK: call void @cublasDscal_v2(ptr %h,
+; CHECK: call void @cublasDscal_v2(ptr %h,
+; CHECK: call void @cublasZgeam(ptr %h, i32 0, i32 0, i32 %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.conj{{[^,]*}}, ptr %[[T_DEV]], i32 %{{[^,]+}}, ptr %byref.fp.one{{[^,]*}}, ptr %"B'", i32 %ldb, ptr %"B'", i32 %ldb)
+; CHECK: call void @cublasZdotc_v2(ptr %h, i32 %{{.+}}, ptr{{( readonly)?}} %[[T_DEV]], i32 1, ptr{{( readonly)?}} %B, i32 1, ptr %dot.res.{{.+}})
 ; CHECK: call void @cublasDscal_v2(ptr %h,
 ; CHECK: call void @cublasDscal_v2(ptr %h,
 ; CHECK: call {{(void|i32)}} @cublasZgemm_v2(ptr %h, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %n, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)
-; CHECK-NOT: @cublasZgemm_v2(
-; CHECK: call void @cublasDscal_v2(ptr %h,
-; CHECK: call void @cublasDscal_v2(ptr %h,
-; CHECK: call void @cublasDscal_v2(ptr %h,
-; CHECK: call void @cublasDscal_v2(ptr %h,
-; CHECK: call {{(void|i32)}} @cublasZgemm_v2(ptr %h, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %m, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"B'", i32 %ldb)
 ; CHECK-NOT: @cublasZgemm_v2(
 ; CHECK: call void @cublasDscal_v2(ptr %h,
 ; CHECK: call void @cublasDscal_v2(ptr %h,
@@ -262,11 +260,12 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zgemm_rm(
 ; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
-; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %byref.constant.fp.1.0, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 %n)
+; CHECK-NOT: @cblas_dscal(
+; CHECK: call void @cblas_zgemm(i32 101, i32 113, i32 111, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %m, ptr %byref.constant.fp.1.0, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 %{{[^,]+}})
+; CHECK: call void @cblas_zaxpy(i32 %eff.inner.{{.+}}, ptr %byref.conj{{[^,]*}}, ptr %{{.+}}, i32 1, ptr %{{.+}}, i32 1)
 ; CHECK: call fast <2 x double> @__enzyme_dotc_cblas_z_
 ; CHECK-NOT: @cblas_dscal(
 ; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 113, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %n, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)
-; CHECK-NOT: @cblas_dscal(
-; CHECK: call void @cblas_zgemm(i32 101, i32 113, i32 111, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %m, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"B'", i32 %ldb)
+; CHECK-NOT: call void @cblas_zgemm(
 ; CHECK: call fast <2 x double> @__enzyme_dotc_cblas_z_
 ; CHECK: call void @cblas_zscal(i32 %eff.inner.{{.+}}, ptr{{( readonly)?}} %byref.conj{{[^,]*}}, ptr %{{.+}}, i32 1)
