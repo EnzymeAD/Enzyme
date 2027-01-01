@@ -115,12 +115,10 @@ entry:
 ; CHECK-DAG:   %ret = alloca double
 ; CHECK-DAG:   %byref.int.one = alloca i64
 ; CHECK-DAG:    %byref.constant.fp.1.0 = alloca double
-; CHECK-DAG:    %byref.constant.char.N = alloca i8, align 1
 ; CHECK-DAG:    %byref.constant.fp.0.0 = alloca double
 ; CHECK-DAG:   %byref.constant.int.1 = alloca i64
 ; CHECK-DAG:   %byref.constant.int.17 = alloca i64
 ; CHECK-DAG:   %byref.transpose.transa = alloca i8
-; CHECK-DAG:   %[[N9:.+]] = alloca i8, align 1
 ; CHECK-DAG:   %[[byrefconstantfp1:.+]] = alloca double
 ; CHECK:   %incy = alloca i64, i64 1, align 16
 ; CHECK-NEXT:   %1 = bitcast i64* %incy to i8*
@@ -176,7 +174,6 @@ entry:
 
 ; CHECK-NEXT:   store double 1.000000e+00, double* %byref.constant.fp.1.0
 ; CHECK-NEXT:   %fpcast.constant.fp.1.0 = bitcast double* %byref.constant.fp.1.0 to i8*
-; CHECK-NEXT:   store i8 78, i8* %byref.constant.char.N, align 1
 ; CHECK-NEXT:   store double 0.000000e+00, double* %byref.constant.fp.0.0
 ; CHECK-NEXT:   %fpcast.constant.fp.0.0 = bitcast double* %byref.constant.fp.0.0 to i8*
 ; CHECK-NEXT:   store i64 1, i64* %byref.constant.int.1
@@ -217,7 +214,6 @@ entry:
 ; CHECK-DAG:    %[[r6:.+]] = icmp eq i8 %ld.transa, 84
 ; CHECK-DAG:    %[[r7:.+]] = select i1 %[[r6]], i8 78, i8 %[[r5]]
 ; CHECK-NEXT:   store i8 %[[r7]], i8* %byref.transpose.transa
-; CHECK-NEXT:   store i8 78, i8* %[[N9]], align 1
 ; CHECK-NEXT:   store double 1.000000e+00, double* %[[byrefconstantfp1]]
 ; CHECK-NEXT:   %[[fpcast14:.+]] = bitcast double* %[[byrefconstantfp1]] to i8*
 ; CHECK-NEXT:   call void @dgemv_64_(i8* %byref.transpose.transa, i8* %m_p, i8* %n_p, i8* %alpha, i8* %A, i8* %lda_p, i8* %"y'", i8* %incy_p, i8* %[[fpcast14]], i8* %"x'", i8* %incx_p, i64 1)
