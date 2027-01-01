@@ -1123,13 +1123,14 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
             relDims.size() == 3 && typeMap.lookup(relDims[0]) == ArgType::side;
         bool hasLayout =
             typeMap.count(0) && typeMap.lookup(0) == ArgType::cblas_layout;
-        os << "{get_cached_mat_width(Builder2, ";
+        os << "(cache_" << matName
+           << " ? SmallVector<Value *, 1>{get_cached_mat_width(Builder2, ";
         rev_call_arg(forward, Dag, pattern, 1, os, vars);
         os << ", arg_" << ldName << ", arg_" << dim1Name << ", arg_" << dim2Name
-           << ", cache_" << matName << ", byRef, cublas";
+           << ", true, byRef, cublas";
         if (hasLayout && !isSideSquare)
           os << ", cblas ? arg_layout : nullptr";
-        os << ")}";
+        os << ")} : SmallVector<Value *, 1>{arg_" << ldName << "})";
         return;
       }
       if (Def->getName() == "MatLD") {
@@ -2817,6 +2818,10 @@ void emit_fwd_rewrite_rules(const StringMap<TGPattern> &patternMap,
   os << "    if (" << (activeRet ? "!cublasv2 && " : "")
      << "!gutils->isConstantValue(&call))\n";
   os << "      setDiffe(&call, dres, Builder2);\n";
+  if (containsDef(duals, "AfterPrimal")) {
+    os << "    if (Mode == DerivativeMode::ForwardModeSplit)\n"
+       << "      Builder2.SetInsertPoint(afterPrimal);\n";
+  }
   os << "  }\n";
 }
 

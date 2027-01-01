@@ -709,7 +709,7 @@ def trmv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   ],
                   // FWD: dx = op(A) dx + op(tri(dA)) x
                   (Seq<[], []>
-                    (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x)),
+                    (BlasCall<"trmv"> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x)),
                     (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"1.0">, (Shadow $A), $x, (Shadow $x))
                   )
                   >;
@@ -732,7 +732,7 @@ def trsv : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $A, $lda, $x, 
                   // FWD, after the primal: dx = op(A) \ (dx - op(tri(dA)) x)
                   (AfterPrimal
                     (TriVecMulAdd<""> $layout, $uplo, $trans, $diag, $n, Constant<"-1.0">, (Shadow $A), $x, (Shadow $x)),
-                    (BlasCall<"trsv"> $layout, $uplo, $trans, $diag, $n, $A, $lda, (Shadow $x))
+                    (BlasCall<"trsv"> $layout, $uplo, $trans, $diag, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $x))
                   )
                   >;
 // 
@@ -858,8 +858,8 @@ def gemm : CallBlasPattern<(Op $layout, $transa, $transb, $m, $n, $k, $alpha, $A
                     (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, $alpha, (Shadow $A),                                 $B, (ld $B, $transb, $ldb, $n, $k), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"gemm"> $layout, $transa, $transb, $m, $n, $k, (Shadow $alpha), $A, (ld $A, $transa, $lda, $k, $m), $B, (ld $B, $transb, $ldb, $n, $k), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C)))
                   )
@@ -886,9 +886,9 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                   // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
                   // (and multiplied from the right for side 'R').
                   (Seq<[], ["dalpha"]>
-                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
-                    (BlasCall<"trmm", "dalpha", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B)),
-                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $B))
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"dalpha"> $alpha, $alpha), (Shadow $B)),
+                    (BlasCall<"trmm", "dalpha", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"dalpha"> $alpha, Constant<"1.0">), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B))
                   )
                   >;
 
@@ -911,19 +911,19 @@ def trmm_oop : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n
                   // which is cleared if there is none.
                   (Seq<[], ["initC"]>
                     (GuardedSeq<["alpha", "B", "C"]>
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, $alpha, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C))),
-                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, $lda, (Shadow $C), (Shadow $C))
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, (ld $B, Char<"N">, $ldb, $n, $m), $alpha, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C))),
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $C), (Shadow $C))
                     ),
                     (FirstUse<"initC">
-                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, $lda, (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
                     ),
                     (FirstUse<"initC">
-                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
+                      (BlasCall<"trmm_oop"> $layout, $side, $uplo, $transa, $diag, $m, $n, (Shadow $alpha), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
                     ),
                     (FirstUse<"initC">
                       (MatAxpby<""> $layout, $m, $n, Constant<"0.0">, (FirstUse<"initC"> (Shadow $C), (Shadow $C)))
                     ),
-                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, $ldb, (Shadow $C))
+                    (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $C))
                   )
                   >;
 
@@ -991,8 +991,8 @@ def symm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                     (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, $alpha, (Shadow $A),                                 $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"symm"> $layout, $side, $uplo, $m, $n, (Shadow $alpha), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C)))
                   )
@@ -1016,8 +1016,8 @@ def hemm: CallBlasPattern<(Op $layout, $side, $uplo, $m, $n, $alpha, $A, $lda, $
                     (BlasCall<"hemm"> $layout, $side, $uplo, $m, $n, $alpha, (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (BlasCall<"hemm"> $layout, $side, $uplo, $m, $n, (Shadow $alpha), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
-                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (MatAxpby<""> $layout, $m, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $m), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (MatAxpby<""> $layout, $m, $n, $beta, (Shadow $C)))
                   )
@@ -1233,12 +1233,12 @@ def syr2k : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda
                     /* C     */ (TriMatAxpby<""> $layout, $uplo, $n, (BlasConj $beta), (Shadow $C))
                   ],
                   (Seq<[], ["beta1"]>
-                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, (Shadow $A), $B, $ldb, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
-                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $B), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
-                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, (Shadow $A), $B, (ld $B, $trans, $ldb, $k, $n), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $B), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, (ld $A, $trans, $lda, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
-                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $n), (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $n), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (TriMatAxpby<""> $layout, $uplo, $n, $beta, (Shadow $C)))
                   )
@@ -1256,11 +1256,11 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   /* C     */ (TriMatAxpby<""> $layout, $uplo, $n, (BlasConj $beta), (Shadow $C))
                   ],
                   (Seq<[], ["beta1"]>
-                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $A), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
-                    (BlasCall<"syrk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (BlasCall<"syr2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $A), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
+                    (BlasCall<"syrk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, (ld $A, $trans, $lda, $k, $n), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
-                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, $ldc, (Shadow $C))
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $n), (FirstUse<"beta1"> $beta, $beta), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (Shadow $beta), $C, (ld $C, Char<"N">, $ldc, $n, $n), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (TriMatAxpby<""> $layout, $uplo, $n, $beta, (Shadow $C)))
                   )
@@ -1284,11 +1284,11 @@ def herk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                       (HermZeroDiagImag<""> $layout, $n, (Shadow $C)))
                   ],
                   (Seq<[], ["beta1"]>
-                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, (ToComplex $alpha), $A, $lda, (Shadow $A), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
-                    (BlasCall<"herk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
+                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, (ToComplex $alpha), $A, (ld $A, $trans, $lda, $k, $n), (Shadow $A), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
+                    (BlasCall<"herk"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, (ld $A, $trans, $lda, $k, $n), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, $ldc, (FirstUse<"beta1"> (ToComplex $beta), (ToComplex $beta)), (Shadow $C)),
-                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, $ldc, (Shadow $C))
+                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, (ld $C, Char<"N">, $ldc, $n, $n), (FirstUse<"beta1"> (ToComplex $beta), (ToComplex $beta)), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, (ld $C, Char<"N">, $ldc, $n, $n), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex $beta), (Shadow $C))),
                     (HermZeroDiagImag<""> $layout, $n, (Shadow $C))
@@ -1317,12 +1317,12 @@ def her2k : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda
                       (HermZeroDiagImag<""> $layout, $n, (Shadow $C)))
                   ],
                   (Seq<[], ["beta1"]>
-                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, $alpha, (Shadow $A), $B, $ldb, (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
-                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda, (Shadow $B), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
-                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, $lda, $B, $ldb, (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
+                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, $alpha, (Shadow $A), $B, (ld $B, $trans, $ldb, $k, $n), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
+                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $B), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
+                    (BlasCall<"her2k"> $layout, $uplo, $trans, $n, $k, (Shadow $alpha), $A, (ld $A, $trans, $lda, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), (FirstUse<"beta1"> $beta, RealConstant<"1">), (Shadow $C)),
                     (FirstUse<"beta1">
-                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, $ldc, (FirstUse<"beta1"> (ToComplex $beta), (ToComplex $beta)), (Shadow $C)),
-                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, $ldc, (Shadow $C))
+                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, (ld $C, Char<"N">, $ldc, $n, $n), (FirstUse<"beta1"> (ToComplex $beta), (ToComplex $beta)), (Shadow $C)),
+                      (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex (Shadow $beta)), $C, (ld $C, Char<"N">, $ldc, $n, $n), (Shadow $C))
                     ),
                     (FirstUse<"beta1"> (TriMatAxpby<""> $layout, $uplo, $n, (ToComplex $beta), (Shadow $C))),
                     (HermZeroDiagImag<""> $layout, $n, (Shadow $C))
@@ -1413,8 +1413,8 @@ def trtrs : CallBlasPattern<(Op $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $l
                   ],
                   // FWD, after the primal: dX = op(A) \ (dB - op(tri(dA)) X)
                   (AfterPrimal
-                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B)),
-                    (TriSolve<""> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, $lda, (Shadow $B))
+                    (TriMatMulAdd<""> $layout, Char<"L">, $uplo, $trans, $diag, $n, $nrhs, Constant<"-1.0">, (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (Shadow $B)),
+                    (TriSolve<""> $layout, $uplo, $trans, $diag, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B))
                   )
                   >;
 
@@ -1482,15 +1482,15 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   // before the call overwrites it with X. If only B is active
                   // the scaling is left to the solve.
                   (Seq<[], ["scaled"]>
-                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, $ldb, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B)),
+                    (MatAxpby<""> $layout, $m, $n, (Shadow $alpha), $B, (ld $B, Char<"N">, $ldb, $n, $m), (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B)),
                     (FirstUse<"scaled">
                       (GuardedSeq<["A", "B"]>
                         (MatAxpby<""> $layout, $m, $n, (FirstUse<"scaled"> $alpha, $alpha), (Shadow $B))
                       )
                     ),
                     (AfterPrimal
-                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, $ldb, (Shadow $B), $alpha),
-                      (BlasCall<"trsm", "scaled", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, $lda, (Shadow $B))
+                      (TriMatMulAdd<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), $alpha),
+                      (BlasCall<"trsm", "scaled", "alpha"> $layout, $side, $uplo, $transa, $diag, $m, $n, (FirstUse<"scaled"> $alpha, Constant<"1.0">), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B))
                     )
                   )
                   >;
@@ -1503,7 +1503,7 @@ def potrf: CallBlasPattern<(Op $layout, $uplo, $n, $A, $lda, $info),
                     /* A     */ (PotrfRev<""> $layout, $uplo, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A))
                   ],
                   (AfterPrimal
-                    (PotrfFwd<""> $layout, $uplo, $n, $A, $lda, (Shadow $A), $info)
+                    (PotrfFwd<""> $layout, $uplo, $n, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A), $info)
                   )
                   >;
 
@@ -1521,10 +1521,10 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                   (AfterPrimal
                     (Seq<[], ["solved"]>
                       (GuardedSeq<["A", "B"]>
-                        (PotrsFwd<""> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $A), $B, $ldb, (FirstUse<"solved"> (Shadow $B), (Shadow $B)))
+                        (PotrsFwd<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (FirstUse<"solved"> (Shadow $B), (Shadow $B)))
                       ),
                       (FirstUse<"solved">
-                        (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, $lda, (Shadow $B), Alloca<1>)
+                        (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
                       )
                     )
                   )
