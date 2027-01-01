@@ -1995,6 +1995,9 @@ void cleanupInversionAllocs(DiffeGradientUtils *gutils, BasicBlock *entry) {
   }
 }
 
+static MDNode *getTapeTrueType(const Value *V, Instruction *origInst,
+                               const TypeResults &TR);
+
 void restoreCache(
     DiffeGradientUtils *gutils,
     const std::map<std::pair<Instruction *, CacheType>, int> &mapping,
@@ -2023,6 +2026,11 @@ void restoreCache(
             gutils->getFirstNonPHIOrPlaceholder(newi->getNextNode()));
         Value *nexti = gutils->cacheForReverse(BuilderZ, newi, found->second,
                                                /*replace*/ false);
+        // A mixed tape may have no type for the aggregate. Keep the known
+        // type of the restored value for the next differentiation.
+        if (auto *extract = dyn_cast<ExtractValueInst>(nexti))
+          if (auto *MD = getTapeTrueType(extract, &I, gutils->TR))
+            extract->setMetadata("enzyme_truetype", MD);
         newIToNextI.emplace_back(newi, nexti);
       } else {
         auto newi = gutils->getNewFromOriginal(static_cast<Value *>(&I));
