@@ -209,7 +209,7 @@ entry:
 ; CHECK-DAG:    %[[r41:.+]] = icmp eq i8 %ld.row.trans1, 78
 ; CHECK-NEXT:   %[[r42:.+]] = or i1 %[[r41]], %[[r40]]
 ; CHECK-NEXT:   %[[r43:.+]] = select i1 %[[r42]], i8* %m_p, i8* %n_p
-; CHECK:   call void @dscal_64_(i8* %[[r43]], i8* %beta_p, i8* %"y'", i8* %{{.+}})
+; CHECK:   call void @dscal_64_(i64* %byref.eff.len, i8* %beta_p, i8* %"y'", i8* %{{.+}})
 ; CHECK:   %[[r44:.+]] = bitcast double* %0 to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[r44]])
 ; CHECK-NEXT:   ret void

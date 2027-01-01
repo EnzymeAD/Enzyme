@@ -137,6 +137,11 @@ def ld : MagicInst;
 // ($n for CblasRowMajor, $m otherwise).
 def MatLD : MagicInst;
 
+// (NonEmptyLen $m, $n, len): effective vector length for Level-2 routines
+// (gemv, ger, geru, gerc) that quick-return when m <= 0 || n <= 0 (returns 0
+// when m <= 0 || n <= 0, else len).
+def NonEmptyLen : MagicInst;
+
 // placeholder name; when guardFlag and guardScalar are set on a forward-mode
 // call, skip the CPU call when that FirstUse flag has already been consumed
 // and both the scalar and its shadow (if active) are zero.
@@ -687,8 +692,8 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
                   /* alpha  */  (Seq<["Ax", "is_normal", "transa", "m", "n"], []>
                       (BlasCall<"gemv"> $layout, $transa, $m, $n, Constant<"1.0">, $A, (ld $A, Char<"N">, $lda, $n, $m), $x, Constant<"0.0">, use<"Ax">, ConstantInt<1>),
                       (IfComplex
-                        (DotC<""> (Rows $transa, $m, $n), use<"Ax">, ConstantInt<1>, (Shadow $y)),
-                        (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), use<"Ax">, ConstantInt<1>))),
+                        (DotC<""> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), use<"Ax">, ConstantInt<1>, (Shadow $y)),
+                        (BlasCall<"dot"> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), (Shadow $y), use<"Ax">, ConstantInt<1>))),
 
                   /* A      */  (IfComplex
                       (GemvRevA<""> $layout, $transa, $m, $n, $alpha, $x, (Shadow $y), (Shadow $A)),
@@ -700,16 +705,16 @@ def gemv : CallBlasPattern<(Op $layout, $transa, $m, $n, $alpha, $A, $lda, $x, $
                       (VecConjIfTrans<""> $transa, (Rows $transa, $n, $m), (Shadow $x)),
                       (VecConjIfTrans<""> $transa, (Rows $transa, $m, $n), (Shadow $y))),
                   /* beta   */  (IfComplex
-                      (DotC<""> (Rows $transa, $m, $n), input<"y">, (Shadow $y)),
-                      (BlasCall<"dot"> (Rows $transa, $m, $n), (Shadow $y), input<"y">)),
-                  /* y      */  (VecScal<""> (Rows $transa, $m, $n), (BlasConj $beta), (Shadow $y))
+                      (DotC<""> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), input<"y">, (Shadow $y)),
+                      (BlasCall<"dot"> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), (Shadow $y), input<"y">)),
+                  /* y      */  (VecScal<""> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), (BlasConj $beta), (Shadow $y))
                   ],
                   (Seq<[], ["beta1"]>
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,                   $A, (ld $A, Char<"N">, $lda, $n, $m),  (Shadow $x), (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, $alpha,          (Shadow $A),                                             $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
                     (BlasCall<"gemv"> $layout, $transa, $m, $n, (Shadow $alpha),          $A, (ld $A, Char<"N">, $lda, $n, $m),           $x, (FirstUse<"beta1"> $beta, Constant<"1">), (Shadow $y)),
-                    (FirstUse<"beta1"> (VecScal<""> (Rows $transa, $m, $n), $beta, (Shadow $y))),
-                    (BlasCall<"axpy"> (Rows $transa, $m, $n), (Shadow $beta), $y, (Shadow $y))
+                    (FirstUse<"beta1"> (VecScal<""> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), $beta, (Shadow $y))),
+                    (BlasCall<"axpy"> (NonEmptyLen $m, $n, (Rows $transa, $m, $n)), (Shadow $beta), $y, (Shadow $y))
                   )
                   >;
 
@@ -760,7 +765,7 @@ def ger : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A,
                   [
                   /* alpha */ (Seq<["dAy", "vector", "m"], []>
                       (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"dAy">, ConstantInt<1>),
-                      (BlasCall<"dot"> $m, $x, use<"dAy">, ConstantInt<1>)),
+                      (BlasCall<"dot"> (NonEmptyLen $m, $n, $m), $x, use<"dAy">, ConstantInt<1>)),
                   /* x     */ (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, $alpha, (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
                   /* y     */ (BlasCall<"gemv"> $layout, Char<"T">, $m, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
                   /* A     */ (InactiveArg)
@@ -779,7 +784,7 @@ def geru : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A
                   [
                   /* alpha */ (Seq<["dAHx", "vector", "n"], []>
                       (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"dAHx">, ConstantInt<1>),
-                      (BlasConj (DotU<""> $n, $y, use<"dAHx">, ConstantInt<1>))),
+                      (BlasConj (DotU<""> (NonEmptyLen $m, $n, $n), $y, use<"dAHx">, ConstantInt<1>))),
                   // dx += conj(alpha) dA conj(y);
                   // dy += conj(alpha) dA^T conj(x) <=> conj(dy) += alpha dA^H x.
                   /* x     */ (Seq<["cy", "vector", "n"], []>
@@ -806,7 +811,7 @@ def gerc : CallBlasPattern<(Op $layout, $m, $n, $alpha, $x, $incx, $y, $incy, $A
                   [
                   /* alpha */ (Seq<["dAy", "vector", "m"], []>
                       (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"dAy">, ConstantInt<1>),
-                      (DotC<""> $m, $x, use<"dAy">, ConstantInt<1>)),
+                      (DotC<""> (NonEmptyLen $m, $n, $m), $x, use<"dAy">, ConstantInt<1>)),
                   /* x     */ (BlasCall<"gemv"> $layout, Char<"N">, $m, $n, (BlasConj $alpha), (Shadow $A), $y, Constant<"1.0">, (Shadow $x)),
                   /* y     */ (BlasCall<"gemv"> $layout, Char<"C">, $m, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $y)),
                   /* A     */ (InactiveArg)

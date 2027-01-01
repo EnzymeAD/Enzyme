@@ -187,7 +187,7 @@ entry:
 ; CHECK-DAG:   %[[r40:.+]] = icmp eq i8 %ld.row.trans2, 78
 ; CHECK-NEXT:   %[[r41:.+]] = or i1 %[[r40]], %[[r39]]
 ; CHECK-NEXT:   %[[r42:.+]] = select i1 %[[r41]], i8* %m_p, i8* %n_p
-; CHECK-NEXT:   %[[r43:.+]] = call fast double @ddot_64_(i8* %[[r42]], i8* %"y'", i8* %incy_p, i8* %[[i12]], i64* %byref.int.one)
+; CHECK:   %[[r43:.+]] = call fast double @ddot_64_(i64* %byref.eff.len, i8* %"y'", i8* %incy_p, i8* %[[i12]], i64* %byref.int.one)
 ; CHECK-NEXT:   %[[r44:.+]] = bitcast i8* %"beta'" to double*
 ; CHECK-NEXT:   %[[r45:.+]] = load double, double* %[[r44]]
 ; CHECK-NEXT:   %[[r46:.+]] = fadd fast double %[[r45]], %[[r43]]
@@ -203,7 +203,7 @@ entry:
 ; CHECK-DAG:   %[[r48:.+]] = icmp eq i8 %ld.row.trans3, 78
 ; CHECK-NEXT:   %[[r49:.+]] = or i1 %[[r48]], %[[r47]]
 ; CHECK-NEXT:   %[[r50:.+]] = select i1 %[[r49]], i8* %m_p, i8* %n_p
-; CHECK:   call void @dscal_64_(i8* %[[r50]], i8* %beta, i8* %"y'", i8* %{{.+}})
+; CHECK:   call void @dscal_64_(i64* %byref.eff.len{{.+}}, i8* %beta, i8* %"y'", i8* %{{.+}})
 ; CHECK:   br label %invertentry.y.done
 
 ; CHECK: invertentry.y.done:                               ; preds = %__enzyme_vec_scal_d_64_

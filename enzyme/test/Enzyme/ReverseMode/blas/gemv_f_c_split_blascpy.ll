@@ -183,8 +183,8 @@ entry:
 ; CHECK-DAG:    %[[c2:.+]] = icmp eq i8 %ld.row.trans, 78
 ; CHECK-NEXT:   %[[c3:.+]] = or i1 %[[c2]], %[[c1]]
 ; CHECK-NEXT:   %[[r34:.+]] = select i1 %[[c3]], i8* %m_p, i8* %n_p
-; CHECK-NEXT:   store i64 1, i64* %byref.constant.int.17
-; CHECK-NEXT:   %[[r35:.+]] = call fast double @ddot_64_(i8* %[[r34]], i8* %"y'", i8* %incy_p, i8* %[[r19]], i64* %byref.constant.int.17)
+; CHECK:   store i64 1, i64* %byref.constant.int.17
+; CHECK-NEXT:   %[[r35:.+]] = call fast double @ddot_64_(i64* %byref.eff.len, i8* %"y'", i8* %incy_p, i8* %[[r19]], i64* %byref.constant.int.17)
 ; CHECK-NEXT:   %[[r36:.+]] = bitcast i8* %"alpha'" to double*
 ; CHECK-NEXT:   %[[r37:.+]] = load double, double* %[[r36]]
 ; CHECK-NEXT:   %[[r38:.+]] = fadd fast double %[[r37]], %[[r35]]
@@ -222,7 +222,7 @@ entry:
 ; CHECK-DAG:   %[[r40:.+]] = icmp eq i8 %[[ldrowtrans13:.+]], 78
 ; CHECK-NEXT:   %[[r41:.+]] = or i1 %[[r40]], %[[r39]]
 ; CHECK-NEXT:   %[[r42:.+]] = select i1 %[[r41]], i8* %m_p, i8* %n_p
-; CHECK-NEXT:   %[[r43:.+]] = call fast double @ddot_64_(i8* %[[r42]], i8* %"y'", i8* %incy_p, i8* %[[r21]], i64* %byref.int.one)
+; CHECK:   %[[r43:.+]] = call fast double @ddot_64_(i64* %byref.eff.len{{.+}}, i8* %"y'", i8* %incy_p, i8* %[[r21]], i64* %byref.int.one)
 ; CHECK-NEXT:   %[[r44:.+]] = bitcast i8* %"beta'" to double*
 ; CHECK-NEXT:   %[[r45:.+]] = load double, double* %[[r44]]
 ; CHECK-NEXT:   %[[r46:.+]] = fadd fast double %[[r45]], %[[r43]]
@@ -232,7 +232,7 @@ entry:
 ; CHECK-DAG:   %[[r48:.+]] = icmp eq i8 %[[ldrowtrans14]], 78
 ; CHECK-NEXT:   %[[r49:.+]] = or i1 %[[r48]], %[[r47]]
 ; CHECK-NEXT:   %[[r50:.+]] = select i1 %[[r49]], i8* %m_p, i8* %n_p
-; CHECK:   call void @dscal_64_(i8* %[[r50]], i8* %beta, i8* %"y'", i8* %{{.+}})
+; CHECK:   call void @dscal_64_(i64* %byref.eff.len{{.+}}, i8* %beta, i8* %"y'", i8* %{{.+}})
 ; CHECK:   %[[r51:.+]] = bitcast double* %tape.ext.x to i8*
 ; CHECK-NEXT:   tail call void @free(i8* nonnull %[[r51]])
 ; CHECK-NEXT:   %[[r52:.+]] = bitcast double* %tape.ext.y1 to i8*

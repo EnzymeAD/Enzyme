@@ -251,7 +251,7 @@ entry:
 ; CHECK-LABEL: define internal { double } @diffef_cblas_dger(
 ; CHECK: call void @cblas_dger(i32 %layout, i32 %m, i32 %n, double %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
 ; CHECK: call void @cblas_dgemv(i32 %layout, i32 111, i32 %m, i32 %n, double 1.000000e+00, ptr %"A'", i32 %lda, ptr %y, i32 %incy, double 0.000000e+00, ptr %{{.+}}, i32 1)
-; CHECK: call fast double @cblas_ddot(i32 %m, ptr {{(nocapture readonly|readonly captures\(none\))}} %x, i32 %incx, ptr {{(nocapture readonly|readonly captures\(none\))}} %{{.+}}, i32 1)
+; CHECK: call fast double @cblas_ddot(i32 %{{.+}}, ptr {{(nocapture readonly|readonly captures\(none\))}} %x, i32 %incx, ptr {{(nocapture readonly|readonly captures\(none\))}} %{{.+}}, i32 1)
 ; CHECK: call void @cblas_dgemv(i32 %layout, i32 111, i32 %m, i32 %n, double %al, ptr %"A'", i32 %lda, ptr %y, i32 %incy, double 1.000000e+00, ptr %"x'", i32 %incx)
 ; CHECK: call void @cblas_dgemv(i32 %layout, i32 112, i32 %m, i32 %n, double %al, ptr %"A'", i32 %lda, ptr %x, i32 %incx, double 1.000000e+00, ptr %"y'", i32 %incy)
 

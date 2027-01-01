@@ -1151,6 +1151,38 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << "SmallVector<Value *, 1>{res}; })";
         return;
       }
+      if (Def->getName() == "NonEmptyLen") {
+        if (Dag->getNumArgs() != 3)
+          PrintFatalError(pattern.getLoc(),
+                          "NonEmptyLen expects (m, n, len) arguments");
+        const auto mName = Dag->getArgNameStr(0);
+        const auto nName = Dag->getArgNameStr(1);
+        os << "({ SmallVector<Value *, 1> lenArgs;\n"
+           << "for (auto tmp : ";
+        rev_call_arg(forward, Dag, pattern, 2, os, vars);
+        os << ") lenArgs.push_back(tmp);\n"
+           << "assert(lenArgs.size() == 1);\n"
+           << "Value *res = lenArgs[0];\n"
+           << "Value *mV = load_if_ref(Builder2, intType, arg_" << mName
+           << ", byRef);\n"
+           << "Value *nV = load_if_ref(Builder2, intType, arg_" << nName
+           << ", byRef);\n"
+           << "auto *mCI = dyn_cast<ConstantInt>(mV);\n"
+           << "auto *nCI = dyn_cast<ConstantInt>(nV);\n"
+           << "if (!mCI || !mCI->getValue().isStrictlyPositive() || !nCI || "
+              "!nCI->getValue().isStrictlyPositive()) {\n"
+           << "  Value *zeroI = ConstantInt::get(intType, 0);\n"
+           << "  Value *mEmpty = Builder2.CreateICmpSLE(mV, zeroI);\n"
+           << "  Value *nEmpty = Builder2.CreateICmpSLE(nV, zeroI);\n"
+           << "  Value *empty = Builder2.CreateOr(mEmpty, nEmpty);\n"
+           << "  Value *lenV = load_if_ref(Builder2, intType, res, byRef);\n"
+           << "  Value *effL = Builder2.CreateSelect(empty, zeroI, lenV);\n"
+           << "  res = to_blas_callconv(Builder2, effL, byRef, cublas, "
+              "julia_decl_type, allocationBuilder, \"eff.len\");\n"
+           << "}\n"
+           << "SmallVector<Value *, 1>{res}; })";
+        return;
+      }
       if (Def->getName() == "is_left") {
         if (Dag->getNumArgs() != 1)
           PrintFatalError(pattern.getLoc(), "only 1-arg ld operands supported");
