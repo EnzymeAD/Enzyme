@@ -137,6 +137,28 @@ entry:
   ret void
 }
 
+define void @f_cblas_zsyrk(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %be, ptr %C, i32 %ldc) {
+entry:
+  call void @cblas_zsyrk(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %be, ptr %C, i32 %ldc)
+  ret void
+}
+define void @rev_cblas_zsyrk(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %dal, ptr %A, ptr %dA, i32 %lda, ptr %be, ptr %C, ptr %dC, i32 %ldc) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_cblas_zsyrk, metadata !"enzyme_const", i32 %layout, metadata !"enzyme_const", i32 %uplo, metadata !"enzyme_const", i32 %tr, metadata !"enzyme_const", i32 %n, metadata !"enzyme_const", i32 %k, metadata !"enzyme_dup", ptr %al, ptr %dal, metadata !"enzyme_dup", ptr %A, ptr %dA, metadata !"enzyme_const", i32 %lda, metadata !"enzyme_const", ptr %be, metadata !"enzyme_dup", ptr %C, ptr %dC, metadata !"enzyme_const", i32 %ldc)
+  ret void
+}
+
+define void @f_cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc) {
+entry:
+  call void @cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
+  ret void
+}
+define void @rev_cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, ptr %al, ptr %dal, ptr %A, ptr %dA, i32 %lda, ptr %B, ptr %dB, i32 %ldb, ptr %be, ptr %C, ptr %dC, i32 %ldc) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_cblas_zsyr2k, metadata !"enzyme_const", i32 %layout, metadata !"enzyme_const", i32 %uplo, metadata !"enzyme_const", i32 %tr, metadata !"enzyme_const", i32 %n, metadata !"enzyme_const", i32 %k, metadata !"enzyme_dup", ptr %al, ptr %dal, metadata !"enzyme_dup", ptr %A, ptr %dA, metadata !"enzyme_const", i32 %lda, metadata !"enzyme_dup", ptr %B, ptr %dB, metadata !"enzyme_const", i32 %ldb, metadata !"enzyme_const", ptr %be, metadata !"enzyme_dup", ptr %C, ptr %dC, metadata !"enzyme_const", i32 %ldc)
+  ret void
+}
+
 define void @f_cblas_zherk(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, double %al, ptr %A, i32 %lda, double %be, ptr %C, i32 %ldc) {
 entry:
   call void @cblas_zherk(i32 %layout, i32 %uplo, i32 %tr, i32 %n, i32 %k, double %al, ptr %A, i32 %lda, double %be, ptr %C, i32 %ldc)
@@ -246,7 +268,18 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zsymm(
 ; CHECK: call void @cblas_zsymm(
-; CHECK: call void @cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %trans{{[^,]*}}, i32 %k{{[^,]*}}, i32 %p{{[^,]*}}, ptr %byref.conj.alpha{{[^,]*}}, ptr{{( readonly)?}} %"C'", i32 %ldc,
+; dA uses the real syr2k rule bracketed by TriConj(dA) and MatConj(dC), with
+; only the O(k) saved-diagonal temporary and no m x n copy of B.
+; CHECK: call noalias nonnull ptr @malloc(
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.c.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_zcopy(
+; CHECK: call void @cblas_zsyr2k(i32 %layout, i32 %uplo, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %B, i32 %ldb, ptr{{( readonly)?}} %"C'", i32 %ldc, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)
+; CHECK: call void @cblas_zaxpy(
+; CHECK: call void @cblas_zaxpy(
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %conj.c.im{{[^,]*}}, i32 2)
 ; dB += conj(alpha A conj(dC)): symm between conjugations of dC and dB, with no
 ; temporary.
 ; CHECK-NOT: @malloc
@@ -270,6 +303,38 @@ entry:
 ; CHECK: call void @cublasDscal_v2(
 ; CHECK: call void @cublasDcopy_v2(
 ; CHECK: call void @cublasZhemm_v2(ptr %h, i32 %side, i32 %uplo, i32 %m, i32 %n, ptr %byref.conj{{[^,]*}}, ptr %A, i32 %lda, ptr %"C'", i32 %ldc,
+
+; CHECK-LABEL: define internal void @diffef_cblas_zsyrk(
+; CHECK: call void @cblas_zsyrk(
+; Alpha rule allocates one W buffer (no second conjRhs copy) and uses dotu.
+; CHECK: call noalias nonnull ptr @malloc(
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %rka.cc.c.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_zsymm(i32 %layout, i32 %side{{[^,]*}}, i32 %uplo, i32 %mat.m{{[^,]*}}, i32 %mat.n{{[^,]*}}, ptr %byref.fp.sc{{[^,]*}}, ptr %"C'", i32 %ldc, ptr{{( readonly)?}} %A, i32 %lda,
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %rka.cc2.c.im{{[^,]*}}, i32 2)
+; CHECK: call <2 x double> @__enzyme_dotu_cblas_z_
+; CHECK: call void @free(
+; A rule conjugates tri(dC) and dA in place with no allocation at all.
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %syrk.cc.c.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %syrk.ca.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_zsymm(i32 %layout, i32 %side{{[^,]*}}, i32 %uplo, i32 %symm.m{{[^,]*}}, i32 %symm.n{{[^,]*}}, ptr{{( readonly)?}} %al, ptr %"C'", i32 %ldc, ptr{{( readonly)?}} %A, i32 %lda, ptr %byref.fp.one{{[^,]*}}, ptr %"A'", i32 %lda)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %syrk.ca2.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %syrk.cc2.c.im{{[^,]*}}, i32 2)
+
+; CHECK-LABEL: define internal void @diffef_cblas_zsyr2k(
+; CHECK: call void @cblas_zsyr2k(
+; CHECK: call noalias nonnull ptr @malloc(
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %rka.cc.c.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_zsymm(i32 %layout, i32 %side{{[^,]*}}, i32 %uplo, i32 %mat.m{{[^,]*}}, i32 %mat.n{{[^,]*}}, ptr %byref.fp.sc{{[^,]*}}, ptr %"C'", i32 %ldc, ptr{{( readonly)?}} %B, i32 %ldb,
+; CHECK: call void @cblas_dscal(i32 %{{[^,]+}}, double -1.000000e+00, ptr %rka.cc2.c.im{{[^,]*}}, i32 2)
+; CHECK: call <2 x double> @__enzyme_dotu_cblas_z_
+; CHECK: call void @free(
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_zsymm(i32 %layout, i32 %side{{[^,]*}}, i32 %uplo, i32 %symm.m{{[^,]*}}, i32 %symm.n{{[^,]*}}, ptr{{( readonly)?}} %al, ptr %"C'", i32 %ldc, ptr{{( readonly)?}} %B, i32 %ldb, ptr %byref.fp.one{{[^,]*}}, ptr %"A'", i32 %lda)
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_zsymm(i32 %layout, i32 %side{{[^,]*}}, i32 %uplo, i32 %symm.m{{[^,]*}}, i32 %symm.n{{[^,]*}}, ptr{{( readonly)?}} %al, ptr %"C'", i32 %ldc, ptr{{( readonly)?}} %A, i32 %lda, ptr %byref.fp.one{{[^,]*}}, ptr %"B'", i32 %ldb)
 
 ; CHECK-LABEL: define internal { double, double } @diffef_cblas_zherk(
 ; CHECK: call void @cblas_zherk(

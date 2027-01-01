@@ -3183,56 +3183,6 @@ static void emitBlasConjMatInPlace(IRBuilder<> &B, const BlasHelperABI &abi,
   endBlasFor(B, OJ);
 }
 
-/// Copies `conj(src)` (m x n with leading dimension `ldSrcVal`) into contiguous
-/// `dst` (leading dimension `inner = rowMajor ? n : m`). Works on CPU and GPU.
-static Value *emitBlasConjMatCopy(IRBuilder<> &B, const BlasHelperABI &abi,
-                                  Value *lead, Value *layout, Value *mVal,
-                                  Value *nVal, Value *src, Value *ldSrcVal,
-                                  Value *dst, const Twine &tag) {
-  Type *fpType = abi.fpType;
-  IntegerType *intType = abi.intType;
-  Function *F = B.GetInsertBlock()->getParent();
-  LLVMContext &Ctx = F->getContext();
-  Value *one = ConstantInt::get(intType, 1);
-  Value *rowMajor =
-      layout ? B.CreateICmpEQ(layout, ConstantInt::get(layout->getType(), 101))
-             : B.getFalse();
-  Value *inner = B.CreateSelect(rowMajor, nVal, mVal, tag + ".inner");
-  Value *outer = B.CreateSelect(rowMajor, mVal, nVal, tag + ".outer");
-  Value *smul =
-      B.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, inner, outer);
-  Value *total = B.CreateExtractValue(smul, 0);
-  Value *fits = B.CreateNot(B.CreateExtractValue(smul, 1));
-  Value *sameLd = B.CreateICmpEQ(ldSrcVal, inner);
-  Value *contig = B.CreateAnd(fits, sameLd);
-  Value *effInner = B.CreateSelect(contig, total, inner, tag + ".eff.in");
-  Value *effOuter = B.CreateSelect(contig, one, outer, tag + ".eff.out");
-
-  IntegerType *idxTy =
-      intType->getBitWidth() < 64 ? Type::getInt64Ty(Ctx) : intType;
-  Value *effOutExt =
-      idxTy != intType ? B.CreateSExt(effOuter, idxTy) : effOuter;
-  Value *inExt = idxTy != intType ? B.CreateSExt(inner, idxTy) : inner;
-  Value *ldExt = idxTy != intType ? B.CreateSExt(ldSrcVal, idxTy) : ldSrcVal;
-  Value *srcPtr = asBlasElemPtr(B, src, fpType);
-  Value *dstPtr = asBlasElemPtr(B, dst, fpType);
-  Value *idxZero = ConstantInt::get(idxTy, 0);
-  Value *blasEffInner = abi.intArg(B, effInner, tag + ".ein");
-  Value *blasOne = abi.intArg(B, one, tag + ".one");
-
-  BlasForLoop OJ = beginBlasFor(B, idxZero, effOutExt, 1, tag + ".j");
-  Value *srcCol = B.CreateMul(OJ.iv, ldExt);
-  Value *dstCol = B.CreateMul(OJ.iv, inExt);
-  Value *sp =
-      castToBlasType(B, B.CreateGEP(fpType, srcPtr, srcCol), abi.vecType);
-  Value *dp =
-      castToBlasType(B, B.CreateGEP(fpType, dstPtr, dstCol), abi.vecType);
-  abi.call(B, "copy", 0, lead, {blasEffInner, sp, blasOne, dp, blasOne});
-  emitBlasConjInPlace(B, abi, lead, effInner, dp, one, tag);
-  endBlasFor(B, OJ);
-  return inner;
-}
-
 /// Conjugates the referenced triangle of a k x k complex matrix in place
 /// (skipping the diagonal when diagShift == 1), one contiguous slice at a time
 /// via real `scal` of the same BLAS library. Works on CPU and GPU.
@@ -3320,6 +3270,52 @@ void callConjInPlace(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
                            "conj");
   else
     emitBlasConjInPlace(WB, abi, lead, dim0Val, data, stepVal, "conj");
+  WB.CreateBr(exit);
+  ReturnInst::Create(Ctx, exit);
+  verifyBlasHelper(F);
+}
+
+void callTriConjInPlace(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                        Type *blasFPType, Type *blasIntType, Type *vecType,
+                        ArrayRef<Value *> args,
+                        ArrayRef<OperandBundleDef> bundles, Value *cond) {
+  const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
+                          blasIntType, vecType);
+  assert(blas.isComplex() && "only complex data can be conjugated");
+  const bool byRef = abi.byRef();
+  const unsigned off = abi.hasLeadArg() ? 1 : 0;
+  assert(args.size() == off + 4 &&
+         "TriConj expects [layout/handle,] uplo, n, A, lda");
+  const BlasArgAccess S =
+      byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
+  SmallVector<BlasArgAccess, 5> acc;
+  if (off)
+    acc.push_back(BlasArgAccess::Value);
+  acc.append({S, S, BlasArgAccess::ReadWrite, S});
+  Function *F =
+      getOrInsertBlasHelper(B, abi, "__enzyme_tri_conj", args, bundles, cond,
+                            acc, /*mayAllocTmp=*/false);
+  if (!F)
+    return;
+
+  IntegerType *intType = abi.intType;
+  LLVMContext &Ctx = F->getContext();
+  Value *lead = off ? F->getArg(0) : nullptr;
+  unsigned idx = off;
+  Value *uplo = F->getArg(idx++);
+  Value *n = F->getArg(idx++);
+  Value *mat = F->getArg(idx++);
+  Value *lda = F->getArg(idx++);
+
+  BasicBlock *entry = BasicBlock::Create(Ctx, "entry", F);
+  BasicBlock *exit = BasicBlock::Create(Ctx, "exit", F);
+  IRBuilder<> WB(entry);
+  Value *lower = is_lower(WB, uplo, byRef, abi.cublas());
+  Value *nVal = load_if_ref(WB, intType, n, byRef);
+  Value *ldaVal = load_if_ref(WB, intType, lda, byRef);
+  emitBlasConjTriInPlace(WB, abi, lead, abi.cblas() ? lead : nullptr, lower,
+                         ConstantInt::get(intType, 0), nVal, mat, ldaVal,
+                         "conj");
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
   verifyBlasHelper(F);
@@ -4078,18 +4074,17 @@ void callHpmvRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   verifyBlasHelper(F);
 }
 
-void callSymHermMatRevAImpl(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
-                            Type *blasFPType, Type *blasIntType, Type *vecType,
-                            ArrayRef<Value *> args,
-                            ArrayRef<OperandBundleDef> bundles, bool isHerm,
-                            Value *cond) {
+void callHemmRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
+                  Type *blasFPType, Type *blasIntType, Type *vecType,
+                  ArrayRef<Value *> args, ArrayRef<OperandBundleDef> bundles,
+                  Value *cond) {
   const BlasHelperABI abi(B.getContext(), blas, calledName, blasFPType,
                           blasIntType, vecType);
   const bool byRef = abi.byRef();
   const unsigned off = abi.hasLeadArg() ? 1 : 0;
   assert(args.size() == off + 11 &&
-         "SymHermMatRevA expects [layout/handle,] side, uplo, m, n, alpha, B, "
-         "ldb, dC, lddc, dA, ldda");
+         "HemmRevA expects [layout/handle,] side, uplo, m, n, alpha, B, ldb, "
+         "dC, lddc, dA, ldda");
   const BlasArgAccess S =
       byRef ? BlasArgAccess::ReadOnly : BlasArgAccess::Value;
   const BlasArgAccess SF =
@@ -4099,9 +4094,8 @@ void callSymHermMatRevAImpl(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
     acc.push_back(BlasArgAccess::Value);
   acc.append({S, S, S, S, SF, BlasArgAccess::ReadOnly, S,
               BlasArgAccess::ReadOnly, S, BlasArgAccess::ReadWrite, S});
-  Function *F = getOrInsertBlasHelper(
-      B, abi, isHerm ? "__enzyme_hemm_rev_a" : "__enzyme_symm_rev_a", args,
-      bundles, cond, acc, /*mayAllocTmp=*/true);
+  Function *F = getOrInsertBlasHelper(B, abi, "__enzyme_hemm_rev_a", args,
+                                      bundles, cond, acc, /*mayAllocTmp=*/true);
   if (!F)
     return;
 
@@ -4109,7 +4103,6 @@ void callSymHermMatRevAImpl(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   IntegerType *intType = abi.intType;
   const bool cublas = abi.cublas();
   Value *lead = off ? F->getArg(0) : nullptr;
-  Value *layout = abi.cblas() ? lead : nullptr;
   unsigned idx = off;
   Value *side = F->getArg(idx++);
   Value *uplo = F->getArg(idx++);
@@ -4155,41 +4148,24 @@ void callSymHermMatRevAImpl(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
 
   Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
   Value *kSz = WB.CreateZExtOrTrunc(kVal, sizeTy);
-  BlasTmp oldDiag = abi.allocTmp(WB, kSz, isHerm ? "hemm.old" : "symm.old");
+  BlasTmp oldDiag = abi.allocTmp(WB, kSz, "hemm.old");
   emitBlasSaveDiag(WB, abi, lead, kArg, dA, lddaVal, oldDiag.arg, "save");
 
   Type *flagTy = uplo->getType();
   Value *opN = abi.transCharArg(WB, flagTy, 'N');
-  Value *opAlt = abi.transCharArg(WB, flagTy, isHerm ? 'C' : 'T');
-  Value *trans = WB.CreateSelect(left, opN, opAlt, "trans");
+  Value *opC = abi.transCharArg(WB, flagTy, 'C');
+  Value *trans = WB.CreateSelect(left, opN, opC, "trans");
   Value *conjAlpha = emitBlasConjArg(WB, fpType, alpha, AllocaB, "conj.alpha");
 
-  if (isHerm) {
-    // Left:  conj(alpha)*dC*B^H + alpha*B*dC^H -> her2k('N', conj(alpha), dC,
-    // B) Right: alpha*dC^H*B + conj(alpha)*B^H*dC -> her2k('C', alpha, dC, B)
-    Value *effAlpha = WB.CreateSelect(left, conjAlpha, alpha, "eff.alpha");
-    Value *rOne = abi.realFpArg(WB, 1.0, "r.one");
-    abi.call(WB, "her2k", 2, lead,
-             {uplo, trans, kArg, pArg, effAlpha, dC, lddc, Bmat, ldb, rOne, dA,
-              ldda});
-    emitBlasRestoreHermDiag(WB, abi, lead, kArg, dA, lddaVal, oldDiag.arg,
-                            "rest");
-  } else {
-    Value *ldbVal = load_if_ref(WB, intType, ldb, byRef);
-    Value *mSz = WB.CreateZExtOrTrunc(mVal, sizeTy);
-    Value *nSz = WB.CreateZExtOrTrunc(nVal, sizeTy);
-    BlasTmp conjB = abi.allocTmp(WB, WB.CreateMul(mSz, nSz), "symm.cb");
-    Value *ldConjBVal = emitBlasConjMatCopy(WB, abi, lead, layout, mVal, nVal,
-                                            Bmat, ldbVal, conjB.arg, "cb");
-    Value *ldConjB = abi.intArg(WB, ldConjBVal, "cb.ld");
-    Value *fpOne = abi.fpArg(WB, 1.0, "fp.one");
-    abi.call(WB, "syr2k", 2, lead,
-             {uplo, trans, kArg, pArg, conjAlpha, dC, lddc, conjB.arg, ldConjB,
-              fpOne, dA, ldda});
-    emitBlasRestoreSymDiag(WB, abi, lead, kArg, dA, lddaVal, oldDiag.arg,
-                           "rest");
-    abi.freeTmp(WB, conjB);
-  }
+  // Left:  conj(alpha)*dC*B^H + alpha*B*dC^H -> her2k('N', conj(alpha), dC, B)
+  // Right: alpha*dC^H*B + conj(alpha)*B^H*dC -> her2k('C', alpha, dC, B)
+  Value *effAlpha = WB.CreateSelect(left, conjAlpha, alpha, "eff.alpha");
+  Value *rOne = abi.realFpArg(WB, 1.0, "r.one");
+  abi.call(
+      WB, "her2k", 2, lead,
+      {uplo, trans, kArg, pArg, effAlpha, dC, lddc, Bmat, ldb, rOne, dA, ldda});
+  emitBlasRestoreHermDiag(WB, abi, lead, kArg, dA, lddaVal, oldDiag.arg,
+                          "rest");
   abi.freeTmp(WB, oldDiag);
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
@@ -4424,22 +4400,15 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
 
   // Compute W = scale * D * rhs (left) or scale * rhs * D (right) where D has
   // doubled diagonal:
-  //   - syrk/syr2k: rhs = conj(B) (or B if real), inner prod <A, W>
-  //   - herk:       rhs = A, inner prod Re(<A, W>)
-  //   - her2k:      rhs = A, inner prod <W, B> ('N') or conj(<W, B>) ('C')
+  //   - real syrk/syr2k:    rhs = B, inner prod <A, W>
+  //   - complex syrk/syr2k: conjugate tri(dC) around symm so W = conj(S) * B
+  //                         (no copy of conj(B)), then conj(sum A_ij * W_ij)
+  //   - herk:               rhs = A, inner prod Re(<A, W>)
+  //   - her2k:              rhs = A, inner prod <W, B> ('N') or conj(<W, B>)
+  //                         ('C')
   Value *rhsMat = isHerm ? A : Bmat;
   Value *rhsLd = isHerm ? lda : ldb;
-  BlasTmp conjRhs;
-  const bool needConjRhs = !isHerm && isComplex;
-  if (needConjRhs) {
-    conjRhs = abi.allocTmp(WB, nkSz, "rka.crhs");
-    Value *rhsLdVal = load_if_ref(WB, intType, rhsLd, byRef);
-    Value *crLdVal =
-        emitBlasConjMatCopy(WB, abi, lead, layout, matMVal, matNVal, rhsMat,
-                            rhsLdVal, conjRhs.arg, "cr");
-    rhsLd = abi.intArg(WB, crLdVal, "cr.ld");
-    rhsMat = conjRhs.arg;
-  }
+  const bool conjSymBracket = !isHerm && isComplex;
 
   if (isHerm) {
     emitBlasScaleRealDiag(WB, abi, lead, n, dC, lddcVal, 2.0, "d2");
@@ -4448,6 +4417,12 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
               fpZero, W.arg, ldW});
     emitBlasScaleRealDiag(WB, abi, lead, n, dC, lddcVal, 0.5, "d05");
   } else {
+    Value *lower = nullptr;
+    if (conjSymBracket) {
+      lower = is_lower(WB, uplo, byRef, cublas);
+      emitBlasConjTriInPlace(WB, abi, lead, layout, lower, zero, nVal, dC,
+                             lddcVal, "rka.cc");
+    }
     Value *diagInc = WB.CreateAdd(lddcVal, one, "diag.inc");
     Value *blasDiagInc = abi.intArg(WB, diagInc, "diag.inc");
     Value *fpTwo = abi.fpArg(WB, 2.0, "fp.two");
@@ -4457,9 +4432,10 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
              {side, uplo, matMArg, matNArg, scaleArg, dC, lddc, rhsMat, rhsLd,
               fpZero, W.arg, ldW});
     abi.call(WB, "scal", 0, lead, {n, fpHalf, dC, blasDiagInc});
+    if (conjSymBracket)
+      emitBlasConjTriInPlace(WB, abi, lead, layout, lower, zero, nVal, dC,
+                             lddcVal, "rka.cc2");
   }
-  if (needConjRhs)
-    abi.freeTmp(WB, conjRhs);
 
   // Pair W (contiguous, ld = innerVal) with partner matrix (A for syrk/syr2k/
   // herk; B for her2k).
@@ -4468,9 +4444,10 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
   Value *partnerLdVal = load_if_ref(WB, intType, partnerLd, byRef);
 
   // Compute Frobenius inner product over outerVal slices of length innerVal:
-  //   - syrk/syr2k/herk: sum conj(partner) * W   (first=partner, second=W)
-  //   - her2k:           sum conj(W) * partner   (first=W, second=partner),
-  //                      conjugated when trans == 'C'.
+  //   - real syrk/syr2k, herk: sum conj(partner) * W (first=partner, second=W)
+  //   - complex syrk/syr2k:    conj(sum partner * W) (unconjugated dot)
+  //   - her2k:                 sum conj(W) * partner (first=W, second=partner),
+  //                            conjugated when trans == 'C'.
   const bool wFirst = isHerm && isRank2K;
   Value *blasInner = abi.intArg(WB, innerVal, "inner");
   Value *blasOne = abi.intArg(WB, one, "one");
@@ -4497,7 +4474,7 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
     else
       part = callDotC(WB, abi.blas, abi.calledName, abi.blasFPType,
                       abi.blasIntType, abi.vecType, dotArgs, {},
-                      /*isConj=*/true);
+                      /*isConj=*/!conjSymBracket);
   } else {
     part = emitRealDotCall(WB, abi, lead, blasInner, first, blasOne, second,
                            blasOne, "rka");
@@ -4507,7 +4484,9 @@ Value *callRankKRevAlphaImpl(IRBuilder<> &B, BlasInfo blas,
   endBlasFor(WB, FL);
 
   Value *total = WB.CreateLoad(retTy, accSlot);
-  if (isHerm && isRank2K) {
+  if (conjSymBracket) {
+    total = emitBlasConj(WB, total);
+  } else if (isHerm && isRank2K) {
     Value *conjTotal = emitBlasConj(WB, total);
     total = WB.CreateSelect(normal, total, conjTotal, "rka.res");
   }
@@ -6436,7 +6415,7 @@ void callSyrkRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   const bool isComplex = isa<FixedVectorType>(abi.fpType);
   Function *F =
       getOrInsertBlasHelper(B, abi, "__enzyme_syrk_rev_a", args, bundles, cond,
-                            acc, /*mayAllocTmp=*/isComplex);
+                            acc, /*mayAllocTmp=*/false);
   if (!F)
     return;
 
@@ -6496,36 +6475,34 @@ void callSyrkRevA(IRBuilder<> &B, BlasInfo blas, StringRef calledName,
   Value *fpTwo = abi.fpArg(WB, 2.0, "fp.two");
   Value *fpHalf = abi.fpArg(WB, 0.5, "fp.half");
 
-  Value *effAlpha = alpha;
-  Value *rhsMat = A;
-  Value *rhsLd = lda;
-  BlasTmp conjA;
-  if (isComplex) {
-    IRBuilder<> AllocaB(&F->getEntryBlock().front());
-    effAlpha = emitBlasConjArg(WB, fpType, alpha, AllocaB, "conj.alpha");
-    Type *sizeTy = F->getParent()->getDataLayout().getIntPtrType(Ctx);
-    Value *nSz = WB.CreateZExtOrTrunc(nVal, sizeTy);
-    Value *kSz = WB.CreateZExtOrTrunc(kVal, sizeTy);
-    conjA = abi.allocTmp(WB, WB.CreateMul(nSz, kSz), "syrk.ca");
-    Value *mVal = WB.CreateSelect(normal, nVal, kVal);
-    Value *nMatVal = WB.CreateSelect(normal, kVal, nVal);
-    Value *ldaVal = load_if_ref(WB, intType, lda, byRef);
-    Value *caLdVal = emitBlasConjMatCopy(WB, abi, lead, layout, mVal, nMatVal,
-                                         A, ldaVal, conjA.arg, "ca");
-    rhsLd = abi.intArg(WB, caLdVal, "ca.ld");
-    rhsMat = conjA.arg;
-  }
-
   // dC + dC^T equals the symmetric matrix stored in tri(dC) with its diagonal
   // doubled. Scale the diagonal by 2 around symm and restore it by 0.5 so that
   // the entire update stays in multi-threaded BLAS on both CPU and cuBLAS.
+  // On complex types, dA += conj(alpha) * (dC + dC^T) * conj(A) is equivalent
+  // to conj(dA) += alpha * conj(dC + dC^T) * A, avoiding a copy of conj(A).
+  Value *lower = nullptr, *mVal = nullptr, *nMatVal = nullptr,
+        *lddaVal = nullptr;
+  if (isComplex) {
+    lower = is_lower(WB, uplo, byRef, cublas);
+    mVal = WB.CreateSelect(normal, nVal, kVal);
+    nMatVal = WB.CreateSelect(normal, kVal, nVal);
+    lddaVal = load_if_ref(WB, intType, ldda, byRef);
+    emitBlasConjTriInPlace(WB, abi, lead, layout, lower, zero, nVal, dC,
+                           lddcVal, "syrk.cc");
+    emitBlasConjMatInPlace(WB, abi, lead, layout, mVal, nMatVal, dA, lddaVal,
+                           "syrk.ca");
+  }
   abi.call(WB, "scal", 0, lead, {n, fpTwo, dC, blasDiagInc});
-  abi.call(WB, "symm", 2, lead,
-           {side, uplo, symmM, symmN, effAlpha, dC, lddc, rhsMat, rhsLd, fpOne,
-            dA, ldda});
+  abi.call(
+      WB, "symm", 2, lead,
+      {side, uplo, symmM, symmN, alpha, dC, lddc, A, lda, fpOne, dA, ldda});
   abi.call(WB, "scal", 0, lead, {n, fpHalf, dC, blasDiagInc});
-  if (isComplex)
-    abi.freeTmp(WB, conjA);
+  if (isComplex) {
+    emitBlasConjMatInPlace(WB, abi, lead, layout, mVal, nMatVal, dA, lddaVal,
+                           "syrk.ca2");
+    emitBlasConjTriInPlace(WB, abi, lead, layout, lower, zero, nVal, dC,
+                           lddcVal, "syrk.cc2");
+  }
 
   WB.CreateBr(exit);
   ReturnInst::Create(Ctx, exit);
