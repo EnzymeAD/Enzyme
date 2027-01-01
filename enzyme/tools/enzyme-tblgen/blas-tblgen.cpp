@@ -694,7 +694,6 @@ void extract_input_mat(StringRef name, const std::vector<StringRef> &actName,
      << "                  : Builder2.CreateExtractValue(cacheval, "
         "{cacheidx}, \"tape.ext."
      << name << "\");\n"
-     << "      free_input_" << name << " = input_" << name << ";\n"
      << "      if (type_" << name << "->isIntegerTy()) {\n"
      << "        input_" << name << " = Builder2.CreatePtrToInt(input_" << name
      << ", type_" << name << ");\n"
@@ -846,57 +845,26 @@ SmallString<80> ValueType_helper(const TGPattern &pattern, ssize_t actPos,
   const auto typeMap = pattern.getArgTypeMap();
   SmallString<80> valueTypes{};
 
-  // start with 1 since layout is only used for cblas (!byRef)
-
-  for (size_t pos = 1; pos < nameVec.size();) {
+  // Skip layout (pos 0) for level 2/3 patterns, as it only exists for CBLAS.
+  const size_t startPos = pattern.isBLASLevel2or3() ? 1 : 0;
+  for (size_t pos = startPos; pos < nameVec.size(); pos++) {
     auto name = nameVec[pos];
     auto ty = typeMap.lookup(pos);
+    const bool isAct = actPos == -1 || (actPos >= 0 && pos == (size_t)actPos);
 
-    if (pos > 1) {
+    if (pos > startPos)
       valueTypes.append(", ");
-    }
 
-    if (ty == ArgType::len) {
+    if (ty == ArgType::len || ty == ArgType::vincInc || ty == ArgType::mldLD ||
+        is_char_arg(ty) || ty == ArgType::info) {
       valueTypes.append("ValueType::Primal");
-    } else if (ty == ArgType::fp) {
-      auto floatName = nameVec[pos];
-      if (pos == actPos || actPos == -1) {
-        valueTypes.append("ValueType::Both");
-      } else {
-        valueTypes.append((Twine("cache_") + floatName +
-                           " ? ValueType::Both : ValueType::Both")
-                              .str());
-      }
-    } else if (ty == ArgType::vincData) {
-      const auto nextName = nameVec[pos + 1];
-      // Check that the next should be an increment
-      assert(typeMap.lookup(pos + 1) == ArgType::vincInc);
-      auto shadowRes =
-          (!ruleDag || hasAdjoint(pattern, ruleDag, name) || actPos == pos)
-              ? "ValueType::Both"
-              : "ValueType::Primal";
-      const auto vecName = nameVec[pos];
-      if (pos == actPos || actPos == -1) {
-        valueTypes.append(shadowRes);
-        valueTypes.append(", ValueType::Primal");
-      } else {
-        valueTypes.append("cache_");
-        valueTypes.append(vecName);
-        valueTypes.append(" ? ");
-        valueTypes.append(shadowRes);
-        valueTypes.append(" : ");
-        valueTypes.append(shadowRes);
-      }
-      pos++; // extra inc, since vector cover two args (vincInc+vincData)
+    } else if (ty == ArgType::fp || ty == ArgType::real_fp) {
+      valueTypes.append("ValueType::Both");
+    } else if (!ruleDag || hasAdjoint(pattern, ruleDag, name) || isAct) {
+      valueTypes.append("ValueType::Both");
     } else {
-      // TODO
-      if (!ruleDag || hasAdjoint(pattern, ruleDag, name) || actPos == pos) {
-        valueTypes.append("ValueType::Both");
-      } else {
-        valueTypes.append("ValueType::Primal");
-      }
+      valueTypes.append("ValueType::Primal");
     }
-    pos++;
   }
   return valueTypes;
 }
@@ -2644,9 +2612,7 @@ void emit_fwd_rewrite_rules(const StringMap<TGPattern> &patternMap,
                             const TGPattern &pattern, raw_ostream &os) {
   os << "  /* fwd-rewrite */                                 \n"
      << "  if (Mode == DerivativeMode::ForwardMode ||        \n"
-     << "      Mode == DerivativeMode::ForwardModeSplit) {   \n"
-     << "                                                    \n"
-     << "    auto callval = call.getCalledOperand();       \n\n";
+     << "      Mode == DerivativeMode::ForwardModeSplit) {   \n\n";
 
   // just make this const one available now to have less variable name repition
   os << "Value * const_one = to_blas_callconv(Builder2, "

@@ -531,9 +531,7 @@ if (pattern.cacheAfterPrimal()) {
     if (ty == ArgType::vincData) {
       assert(typeMap.lookup(i+1) == ArgType::vincInc);
       auto vecName = nameVec[i];
-      auto incName = nameVec[i+1];
       os
-<< "  Value *true_" << incName << " = arg_" << incName << ";\n"
 << "  Value *free_" << vecName << " = nullptr;\n";
     } else if (ty == ArgType::ap) {
       auto apName = nameVec[i];
@@ -541,10 +539,7 @@ if (pattern.cacheAfterPrimal()) {
     } else if (ty == ArgType::mldData) {
       assert(typeMap.lookup(i+1) == ArgType::mldLD);
       auto vecName = nameVec[i];
-      auto ldName = nameVec[i+1];
       os
-<< "  Value *true_" << ldName << " = arg_" << ldName << ";\n"
-<< "  Value *" << ldName << " = true_" << ldName << ";\n"
 << "  Value *free_" << vecName << " = nullptr;\n";
      
     }
@@ -555,8 +550,7 @@ if (pattern.cacheAfterPrimal()) {
         seen |= inps.find(name) != inps.end();
     }
     if (seen) {
-      os << "  Value *input_" << name << " = nullptr;\n"
-         << "  Value *free_input_" << name << " = nullptr;\n";
+      os << "  Value *input_" << name << " = nullptr;\n";
     }
   }
 
