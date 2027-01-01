@@ -53,9 +53,12 @@ entry:
 ; CHECK-NEXT:   %byref.one.i = alloca i64, align 8
 ; CHECK-NEXT:   %byref.eff.inner.i = alloca i64, align 8
 ; CHECK-NEXT:   %byref.copy.garbage = alloca i8
+; CHECK-NEXT:   %byref.ld.min1 = alloca i64, align 8
 ; CHECK-NEXT:   %ret = alloca double
 ; CHECK-NEXT:   %byref.int.one = alloca i64
 ; CHECK-NEXT:   %byref.transpose.transb = alloca i8
+; CHECK-NEXT:   %[[ldmin1_a:.+]] = alloca i64, align 8
+; CHECK-NEXT:   %[[ldmin1_b:.+]] = alloca i64, align 8
 ; CHECK-NEXT:   %byref.constant.fp.1.0 = alloca double, align 8
 ; CHECK-NEXT:   %transa = alloca i8, align 1
 ; CHECK-NEXT:   %transb = alloca i8, align 1
@@ -100,7 +103,13 @@ entry:
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   %cache.B = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   store i8 0, i8* %byref.copy.garbage
-; CHECK-NEXT:   call void @dlacpy_64_(i8* %byref.copy.garbage, i8* %[[z3]], i8* %[[z4]], i8* %B, i8* %ldb_p, double* %cache.B, i8* %[[z3]], i64 1)
+; CHECK-NEXT:   %[[c0:.+]] = bitcast i8* %[[z3]] to i64*
+; CHECK-NEXT:   %[[c1:.+]] = load i64, i64* %[[c0]]
+; CHECK-NEXT:   %[[c2:.+]] = icmp slt i64 %[[c1]], 1
+; CHECK-NEXT:   %[[c3:.+]] = select i1 %[[c2]], i64 1, i64 %[[c1]]
+; CHECK-NEXT:   store i64 %[[c3]], i64* %byref.ld.min1
+; CHECK-NEXT:   %[[z3c:.+]] = bitcast i64* %byref.ld.min1 to i8*
+; CHECK-NEXT:   call void @dlacpy_64_(i8* %byref.copy.garbage, i8* %[[z3]], i8* %[[z4]], i8* %B, i8* %ldb_p, double* %cache.B, i8* %[[z3c]], i64 1)
 ; CHECK-NEXT:   call void @dgemm_64_(i8* %transa, i8* %transb, i8* %m_p, i8* %n_p, i8* %k_p, i8* %alpha_p, i8* %A, i8* %lda_p, i8* %B, i8* %ldb_p, i8* %beta_p, i8* %C, i8* %ldc_p, i64 1, i64 1)
 ; CHECK-NEXT:   %ptr = bitcast i8* %B to double*
 ; CHECK-NEXT:   store double 0.000000e+00, double* %ptr, align 8
@@ -132,19 +141,31 @@ entry:
 ; CHECK-DAG:   %[[r17:.+]] = icmp eq i8 %loaded.trans1, 110
 ; CHECK-NEXT:   %[[r18:.+]] = or i1 %[[r17]], %[[r16]]
 ; CHECK-NEXT:   %[[r19:.+]] = select i1 %[[r18]], i8* %k_p, i8* %n_p
-; CHECK-NEXT:   %loaded.trans2 = load i8, i8* %transb, align 1
-; CHECK-NEXT:   %[[a38:.+]] = icmp eq i8 %loaded.trans2, 78
-; CHECK-NEXT:   %[[a39:.+]] = icmp eq i8 %loaded.trans2, 110
+; CHECK-NEXT:   %[[c4:.+]] = bitcast i8* %[[r19]] to i64*
+; CHECK-NEXT:   %[[c5:.+]] = load i64, i64* %[[c4]]
+; CHECK-NEXT:   %[[c6:.+]] = icmp slt i64 %[[c5]], 1
+; CHECK-NEXT:   %[[c7:.+]] = select i1 %[[c6]], i64 1, i64 %[[c5]]
+; CHECK-NEXT:   store i64 %[[c7]], i64* %[[ldmin1_a]]
+; CHECK-NEXT:   %[[r19c:.+]] = bitcast i64* %[[ldmin1_a]] to i8*
+; CHECK-NEXT:   %[[loaded_t2:.+]] = load i8, i8* %transb, align 1
+; CHECK-NEXT:   %[[a38:.+]] = icmp eq i8 %[[loaded_t2]], 78
+; CHECK-NEXT:   %[[a39:.+]] = icmp eq i8 %[[loaded_t2]], 110
 ; CHECK-NEXT:   %[[a40:.+]] = or i1 %[[a39]], %[[a38]]
 ; CHECK-NEXT:   %[[a41:.+]] = select i1 %[[a40]], i8* %k_p, i8* %n_p
-; CHECK-NEXT:   %ld.row.trans3 = load i8, i8* %transa, align 1
-; CHECK-NEXT:   %[[a42:.+]] = icmp eq i8 %ld.row.trans3, 110
-; CHECK-NEXT:   %[[a43:.+]] = icmp eq i8 %ld.row.trans3, 78
+; CHECK-NEXT:   %[[c8:.+]] = bitcast i8* %[[a41]] to i64*
+; CHECK-NEXT:   %[[c9:.+]] = load i64, i64* %[[c8]]
+; CHECK-NEXT:   %[[c10:.+]] = icmp slt i64 %[[c9]], 1
+; CHECK-NEXT:   %[[c11:.+]] = select i1 %[[c10]], i64 1, i64 %[[c9]]
+; CHECK-NEXT:   store i64 %[[c11]], i64* %[[ldmin1_b]]
+; CHECK-NEXT:   %[[a41c:.+]] = bitcast i64* %[[ldmin1_b]] to i8*
+; CHECK-NEXT:   %[[ldrowt3:.+]] = load i8, i8* %transa, align 1
+; CHECK-NEXT:   %[[a42:.+]] = icmp eq i8 %[[ldrowt3]], 110
+; CHECK-NEXT:   %[[a43:.+]] = icmp eq i8 %[[ldrowt3]], 78
 ; CHECK-NEXT:   %[[a44:.+]] = or i1 %[[a43]], %[[a42]]
 ; CHECK-NEXT:   %[[a45:.+]] = select i1 %[[a44]], i8* %"C'", i8* %[[a10]]
-; CHECK-NEXT:   %[[a46:.+]] = select i1 %[[a44]], i8* %ldc_p, i8* %[[r19]]
+; CHECK-NEXT:   %[[a46:.+]] = select i1 %[[a44]], i8* %ldc_p, i8* %[[r19c]]
 ; CHECK-NEXT:   %[[a47:.+]] = select i1 %[[a44]], i8* %[[a10]], i8* %"C'"
-; CHECK-NEXT:   %[[a48:.+]] = select i1 %[[a44]], i8* %[[a41]], i8* %ldc_p
+; CHECK-NEXT:   %[[a48:.+]] = select i1 %[[a44]], i8* %[[a41c]], i8* %ldc_p
 ; CHECK-NEXT:   store double 1.000000e+00, double* %byref.constant.fp.1.0, align 8
 ; CHECK-NEXT:   %fpcast.constant.fp.1.0 = bitcast double* %byref.constant.fp.1.0 to i8*
 ; CHECK-NEXT:   call void @dgemm_64_(i8* %[[a30]], i8* %[[a31]], i8* %[[a32]], i8* %[[a33]], i8* %n_p, i8* %alpha_p, i8* %[[a45]], i8* %[[a46]], i8* %[[a47]], i8* %[[a48]], i8* %fpcast.constant.fp.1.0, i8* %"A'", i8* %lda_p, i64 1, i64 1)

@@ -54,7 +54,9 @@ entry:
 ; CHECK-NEXT:   %mallocsize = mul nuw nsw i32 %0, 8
 ; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize), !enzyme_cache_alloc ![[alloc1:[0-9]+]]
 ; CHECK-NEXT:   %cache.A = bitcast i8* %malloccall to double*
-; CHECK-NEXT:   call void @cblas_dlacpy(i32 101, i8 0, i32 %N, i32 %N, double* %K, i32 %N, double* %cache.A, i32 %N)
+; CHECK-NEXT:   %[[lt0:.+]] = icmp slt i32 %N, 1
+; CHECK-NEXT:   %[[ld0:.+]] = select i1 %[[lt0]], i32 1, i32 %N
+; CHECK-NEXT:   call void @cblas_dlacpy(i32 101, i8 0, i32 %N, i32 %N, double* %K, i32 %N, double* %cache.A, i32 %[[ld0]])
 ; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i32 %N, 8
 ; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i32 %mallocsize1), !enzyme_cache_alloc ![[alloc2:[0-9]+]]
 ; CHECK-NEXT:   %[[i2:.+]] = load i8**, i8*** %malloccall2_cache, align 8, !dereferenceable ![[deref1:[0-9]+]], !invariant.group !2

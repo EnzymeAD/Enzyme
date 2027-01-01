@@ -3176,11 +3176,19 @@ llvm::Value *isBlasFPNonZero(llvm::IRBuilder<> &B, llvm::Type *fpType,
                              llvm::Type *blasFPType, llvm::Value *alpha,
                              llvm::Value *dalpha);
 
+llvm::Value *clampBlasLD(llvm::IRBuilder<> &B, llvm::Value *ld,
+                         llvm::IntegerType *intType, bool byRef, bool cublas,
+                         llvm::IntegerType *julia_decl_type,
+                         llvm::IRBuilder<> &entryBuilder);
+
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
                                   llvm::Value *arg_ld, llvm::Value *dim_1,
                                   llvm::Value *dim_2, bool cacheMat, bool byRef,
-                                  bool cublas, llvm::Value *layout = nullptr);
+                                  bool cublas, llvm::IntegerType *intType,
+                                  llvm::IntegerType *julia_decl_type,
+                                  llvm::IRBuilder<> &entryBuilder,
+                                  llvm::Value *layout = nullptr);
 
 template <typename T>
 static inline void append(llvm::SmallVectorImpl<T> &vec) {}

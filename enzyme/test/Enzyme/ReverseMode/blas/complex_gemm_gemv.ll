@@ -142,7 +142,7 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_zgemm(
 ; CHECK: call void @zgemm_(ptr %ta, ptr %tb, ptr %m, ptr %n, ptr %k, ptr %al, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %be, ptr %C, ptr %ldc, i64 1, i64 1)
-; CHECK: call void @zgemm_(ptr %ta, ptr %tb, ptr %m, ptr %n, ptr %k, ptr %byref.constant.fp.1.0, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, ptr %m, i64 1, i64 1)
+; CHECK: call void @zgemm_(ptr %ta, ptr %tb, ptr %m, ptr %n, ptr %k, ptr %byref.constant.fp.1.0, ptr %A, ptr %lda, ptr %B, ptr %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, ptr %byref.ld.min1, i64 1, i64 1)
 ; CHECK: call fast <2 x double> @__enzyme_dotc_z_
 ; Each of dA and dB takes one gemm, between conjugations of the shadows that
 ; only run for the transposes whose adjoint BLAS cannot apply. Nothing is
@@ -257,7 +257,9 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cblas_zgemm_rm(
 ; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
-; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %byref.constant.fp.1.0, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 %n)
+; CHECK: %[[LT:.+]] = icmp slt i32 %n, 1
+; CHECK-NEXT: %[[LD:.+]] = select i1 %[[LT]], i32 1, i32 %n
+; CHECK-NEXT: call void @cblas_zgemm(i32 101, i32 111, i32 111, i32 %m, i32 %n, i32 %k, ptr %byref.constant.fp.1.0, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %byref.constant.fp.0.0, ptr %{{.+}}, i32 %[[LD]])
 ; CHECK: call fast <2 x double> @__enzyme_dotc_cblas_z_
 ; CHECK-NOT: @cblas_dscal(
 ; CHECK: call void @cblas_zgemm(i32 101, i32 111, i32 113, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %n, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)

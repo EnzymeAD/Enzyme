@@ -1127,7 +1127,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << " ? SmallVector<Value *, 1>{get_cached_mat_width(Builder2, ";
         rev_call_arg(forward, Dag, pattern, 1, os, vars);
         os << ", arg_" << ldName << ", arg_" << dim1Name << ", arg_" << dim2Name
-           << ", true, byRef, cublas";
+           << ", true, byRef, cublas, intType, julia_decl_type, "
+              "allocationBuilder";
         if (hasLayout && !isSideSquare)
           os << ", cblas ? arg_layout : nullptr";
         os << ")} : SmallVector<Value *, 1>{arg_" << ldName << "})";
@@ -1148,6 +1149,8 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
            << "  res = CreateSelect(Builder2, isRM, arg_" << nName << ", arg_"
            << mName << ");\n"
            << "}\n"
+           << "res = clampBlasLD(Builder2, res, intType, byRef, cublas, "
+              "julia_decl_type, allocationBuilder);\n"
            << "SmallVector<Value *, 1>{res}; })";
         return;
       }

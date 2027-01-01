@@ -266,7 +266,7 @@ entry:
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: %[[tmpAB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: call void @daxpy_64_(
-; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, ptr %lda, ptr %[[tmpAB]], ptr %m, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, ptr %lda, ptr %[[tmpAB]], ptr %byref.ld.min1{{[^,]*}}, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call fast double @ddot_64_(ptr %byref.mat.size{{[^,]*}}, ptr %"B'", ptr %byref.constant.one{{[^,]*}}, ptr %[[tmpAB]], ptr %byref.constant.one{{[^)]*}})
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[tmpAB]])
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
@@ -294,7 +294,7 @@ entry:
 ; CHECK: %[[owB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: store i8 82, ptr %side
 ; CHECK: %[[owAB:.+]] = {{(tail )?}}call {{.*}}@malloc(
-; CHECK: call void @dtrsm_64_(ptr %byref.side, ptr %byref.uplo, ptr %byref.transa, ptr %byref.diag, ptr %byref.m, ptr %byref.n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %[[owA]], ptr %{{.+}}, ptr %[[owAB]], ptr %byref.m, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsm_64_(ptr %byref.side, ptr %byref.uplo, ptr %byref.transa, ptr %byref.diag, ptr %byref.m, ptr %byref.n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %[[owA]], ptr %byref.ld.min1{{[^,]*}}, ptr %[[owAB]], ptr %byref.ld.min1{{[^,]*}}, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call fast double @ddot_64_(
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[owAB]])
 ; CHECK: call void @__enzyme_tri_rank_k_blk_d_64_{{[^\(]*}}(
@@ -313,8 +313,8 @@ entry:
 ; CHECK: call i32 @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
 ; CHECK: call i32 @cudaMalloc(ptr %[[CU_AB_SLOT:.+]],
 ; CHECK-NEXT: %[[CU_AB:.+]] = load ptr, ptr %[[CU_AB_SLOT]]
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %[[CU_INB]], i32 %m, ptr %byref.constant.fp.0.0, ptr %[[CU_AB]], i32 %m, ptr %[[CU_AB]], i32 %m)
-; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %[[CU_AB]], i32 %m)
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %[[CU_INB]], i32 %{{[^,]+}}, ptr %byref.constant.fp.0.0, ptr %[[CU_AB]], i32 %[[CU_LD:[^,]+]], ptr %[[CU_AB]], i32 %[[CU_LD]])
+; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %[[CU_AB]], i32 %{{[^,)]+}})
 ; CHECK: call void @cublasDdot_v2(
 ; CHECK: call i32 @cudaFree(ptr %[[CU_AB]])
 ; CHECK: call {{(void|i32)}} @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)

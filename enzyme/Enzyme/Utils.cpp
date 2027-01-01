@@ -11742,27 +11742,54 @@ llvm::Value *transpose(std::string floatType, IRBuilder<> &B, llvm::Value *V,
 // } else {
 //   ld_A = arg_lda;
 // }
+llvm::Value *clampBlasLD(llvm::IRBuilder<> &B, llvm::Value *ld,
+                         llvm::IntegerType *intType, bool byRef, bool cublas,
+                         llvm::IntegerType *julia_decl_type,
+                         llvm::IRBuilder<> &entryBuilder) {
+  if (!byRef) {
+    if (auto *CI = llvm::dyn_cast<llvm::ConstantInt>(ld))
+      if (CI->getValue().isStrictlyPositive())
+        return ld;
+    llvm::Value *one = llvm::ConstantInt::get(ld->getType(), 1);
+    llvm::Value *ltOne = B.CreateICmpSLT(ld, one);
+    return CreateSelect(B, ltOne, one, ld);
+  }
+  llvm::Value *ldVal = load_if_ref(B, intType, ld, /*byRef=*/true);
+  llvm::Value *one = llvm::ConstantInt::get(intType, 1);
+  llvm::Value *ltOne = B.CreateICmpSLT(ldVal, one);
+  llvm::Value *clamped = CreateSelect(B, ltOne, one, ldVal);
+  llvm::Value *res = to_blas_callconv(B, clamped, /*byRef=*/true, cublas,
+                                      julia_decl_type, entryBuilder, "ld.min1");
+  if (res->getType() != ld->getType() && res->getType()->isPointerTy() &&
+      ld->getType()->isPointerTy())
+    res = B.CreatePointerCast(res, ld->getType());
+  return res;
+}
+
 llvm::Value *get_cached_mat_width(llvm::IRBuilder<> &B,
                                   llvm::ArrayRef<llvm::Value *> trans,
                                   llvm::Value *arg_ld, llvm::Value *dim1,
                                   llvm::Value *dim2, bool cacheMat, bool byRef,
-                                  bool cublas, llvm::Value *layout) {
+                                  bool cublas, llvm::IntegerType *intType,
+                                  llvm::IntegerType *julia_decl_type,
+                                  llvm::IRBuilder<> &entryBuilder,
+                                  llvm::Value *layout) {
   if (!cacheMat)
     return arg_ld;
 
   assert(trans.size() == 1);
-  if (dim1 == dim2)
-    return dim1;
-
-  llvm::Value *useDim2 = is_normal(B, trans[0], byRef, cublas);
-  if (layout && !llvm::isa<llvm::UndefValue>(layout)) {
-    llvm::Value *isRM =
-        B.CreateICmpEQ(layout, llvm::ConstantInt::get(layout->getType(), 101));
-    useDim2 = B.CreateXor(useDim2, isRM);
+  llvm::Value *width = dim1;
+  if (dim1 != dim2) {
+    llvm::Value *useDim2 = is_normal(B, trans[0], byRef, cublas);
+    if (layout && !llvm::isa<llvm::UndefValue>(layout)) {
+      llvm::Value *isRM = B.CreateICmpEQ(
+          layout, llvm::ConstantInt::get(layout->getType(), 101));
+      useDim2 = B.CreateXor(useDim2, isRM);
+    }
+    width = CreateSelect(B, useDim2, dim2, dim1);
   }
-  llvm::Value *width = CreateSelect(B, useDim2, dim2, dim1);
-
-  return width;
+  return clampBlasLD(B, width, intType, byRef, cublas, julia_decl_type,
+                     entryBuilder);
 }
 
 llvm::Value *transpose(std::string floatType, llvm::IRBuilder<> &B,
