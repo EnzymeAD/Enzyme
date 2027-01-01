@@ -1727,10 +1727,10 @@ void rev_call_args(bool forward, Twine argName, const TGPattern &pattern,
   os << "        }\n";
   if (ty == ArgType::fp) {
     os << "           if (cublasv2) " << argName
-       << ".push_back(Builder2.CreateAlloca(fpType));\n";
+       << ".push_back(allocationBuilder.CreateAlloca(fpType));\n";
   } else if (ty == ArgType::real_fp) {
     os << "           if (cublasv2) " << argName
-       << ".push_back(Builder2.CreateAlloca(realFpType));\n";
+       << ".push_back(allocationBuilder.CreateAlloca(realFpType));\n";
   }
 }
 

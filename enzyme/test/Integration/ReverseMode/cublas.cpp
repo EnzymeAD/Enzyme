@@ -98,7 +98,7 @@ static void scal2Tests() {
   // which is copied before scal overwrites it.
   assert(foundCalls.size() > 2);
   double *A_cache = (double *)foundCalls[0].pout_arg1;
-  cublasDcopy(handle, N, A, incA, A_cache, 1);
+  cublasDcopy_v2(handle, N, A, incA, A_cache, 1);
   inputs[4] = BlasInfo(A_cache, N, 1);
 
   my_dscal_v2(handle, N, alpha, A, incA);

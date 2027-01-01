@@ -166,7 +166,7 @@ entry:
 ; CHECK-LABEL: define internal void @diffef_cublas_zgemm(
 ; CHECK: call i32 @cublasZgemm_v2(ptr %h, i32 %ta, i32 %tb, i32 %m, i32 %n, i32 %k, ptr %al, ptr %A, i32 %lda, ptr %B, i32 %ldb, ptr %be, ptr %C, i32 %ldc)
 ; CHECK: call void @cublasZdotc_v2(ptr %h, i32 %{{.+}}, ptr{{( readonly)?}} %{{.+}}, i32 1, ptr{{( readonly)?}} %"C'", i32 1, ptr %dot.res.{{.+}})
-; CHECK-NOT: @cudaMalloc(ptr %conj
+; CHECK-NOT: cudaMalloc
 ; CHECK: call void @cublasDscal_v2(ptr %h,
 ; CHECK: call void @cublasDscal_v2(ptr %h,
 ; CHECK: call {{(void|i32)}} @cublasZgemm_v2(ptr %h, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %{{[^,]+}}, i32 %n, ptr %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %{{[^,]+}}, i32 %{{[^,]+}}, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"A'", i32 %lda)
@@ -203,7 +203,7 @@ entry:
 ; CHECK: call i32 @cublasZgerc_v2(ptr %h, i32 %m, i32 %n, ptr %byref.conj.alpha.n.{{.+}}, ptr{{( readonly)?}} %"y'", i32 %incy, ptr{{( readonly)?}} %x, i32 %incx, ptr %"A'", i32 %lda)
 ; CHECK: call i32 @cublasZgerc_v2(ptr %h, i32 %m, i32 %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %x, i32 %incx, ptr{{( readonly)?}} %"y'", i32 %incy, ptr %"A'", i32 %lda)
 ; CHECK: call i32 @cublasZgeru_v2(ptr %h, i32 %m, i32 %n, ptr %byref.conj.alpha.t.{{.+}}, ptr %conj.x.{{.+}}, i32 1, ptr{{( readonly)?}} %"y'", i32 %incy, ptr %"A'", i32 %lda)
-; CHECK-NOT: @cudaMalloc
+; CHECK-NOT: cudaMalloc
 ; CHECK: call void @cublasDscal_v2(ptr %h, i32 %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
 ; CHECK: call void @cublasDscal_v2(ptr %h, i32 %{{[^,]+}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, i32 %conj.inc2{{[^,)]*}})
 ; CHECK: call {{(void|i32)}} @cublasZgemv_v2(ptr %h, i32 %{{[^,]+}}, i32 %m, i32 %n, ptr %byref.conj{{[^,]*}}, ptr{{( readonly)?}} %A, i32 %lda, ptr{{( readonly)?}} %"y'", i32 %incy, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
@@ -232,12 +232,13 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_cublas_zgeru(
 ; CHECK: call i32 @cublasZgeru_v2(ptr %h, i32 %m, i32 %n, ptr %al, ptr %x, i32 %incx, ptr %y, i32 %incy, ptr %A, i32 %lda)
-; CHECK: call i32 @cudaMalloc(ptr %mat_cy.slot,
-; CHECK: call void @cublasZcopy_v2(ptr %h, i32 %n, ptr{{( readonly)?}} %y, i32 %incy, ptr %mat_cy, i32 1)
+; CHECK: call i32 @cudaMalloc(ptr %[[CY_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[CY_DEV:.+]] = load ptr, ptr %[[CY_SLOT]]
+; CHECK: call void @cublasZcopy_v2(ptr %h, i32 %n, ptr{{( readonly)?}} %y, i32 %incy, ptr %[[CY_DEV]], i32 1)
 ; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n,
-; CHECK: call {{(void|i32)}} @cublasZgemv_v2(ptr %h, i32 0, i32 %m, i32 %n, ptr{{( readonly)?}} %byref.conj, ptr{{( readonly)?}} %"A'", i32 %lda, ptr %mat_cy, i32 1, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
-; CHECK: call i32 @cudaFree(ptr %mat_cy)
-; CHECK-NOT: @cudaMalloc
+; CHECK: call {{(void|i32)}} @cublasZgemv_v2(ptr %h, i32 0, i32 %m, i32 %n, ptr{{( readonly)?}} %byref.conj, ptr{{( readonly)?}} %"A'", i32 %lda, ptr %[[CY_DEV]], i32 1, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", i32 %incx)
+; CHECK: call i32 @cudaFree(ptr %[[CY_DEV]])
+; CHECK-NOT: cudaMalloc
 ; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n,
 ; CHECK: call {{(void|i32)}} @cublasZgemv_v2(ptr %h, i32 2, i32 %m, i32 %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %"A'", i32 %lda, ptr{{( readonly)?}} %x, i32 %incx, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"y'", i32 %incy)
 ; CHECK: call void @cublasDscal_v2(ptr %h, i32 %n,

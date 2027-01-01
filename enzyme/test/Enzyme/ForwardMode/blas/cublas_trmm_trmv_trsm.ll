@@ -108,7 +108,7 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: cublasDcopy
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %{{.+}}, ptr %"C'", i32 %ldc, ptr %{{.+}}, ptr %"C'", i32 %ldc, ptr %"C'", i32 %ldc)
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDtrmm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 0, i32 %m.eff{{[^,]*}}, i32 %n.eff{{[^,]*}}, ptr %alpha, ptr %{{.+}}, i32 %lda, ptr %{{.+}}, i32 %ldb, ptr %[[TMP_A:.+]], i32 %m.eff{{[^,]*}})
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0, i32 %m.eff{{[^,]*}}, i32 %n.eff{{[^,]*}}, ptr %{{.+}}, ptr %[[TMP_A]], i32 %m.eff{{[^,]*}}, ptr %{{.+}}, ptr %[[DC_A:.+]], i32 %ldc, ptr %[[DC_A]], i32 %ldc)
 ; CHECK: call i32 @cudaFree(ptr %[[TMP_A]])
@@ -122,7 +122,7 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %"alpha'", ptr %B, i32 %ldb, ptr %alpha, ptr %"B'", i32 %ldb, ptr %"C'", i32 %ldc)
 ; CHECK: call {{.*}}@cublasDtrmm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %{{.+}}, ptr %A, i32 %lda, ptr %"C'", i32 %ldc, ptr %"C'", i32 %ldc)
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDtrmm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 0,
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0,
 ; CHECK: call i32 @cudaFree(
@@ -140,7 +140,7 @@ entry:
 ; CHECK: define internal void @[[TRMM64]](
 ; CHECK: call {{.*}}@cublasDgeam_64(
 ; CHECK: call {{.*}}@cublasDtrmm_v2_64(
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDtrmm_v2_64(
 ; CHECK: call {{.*}}@cublasDgeam_64(
 ; CHECK: call i32 @cudaFree(
@@ -151,7 +151,7 @@ entry:
 ; CHECK: define internal void @[[TRMV_AX]](
 ; CHECK-NOT: @malloc
 ; CHECK: call {{.*}}@cublasDtrmv_v2(ptr %h, i32 %uplo, i32 %trans, i32 %diag, i32 %n, ptr %A, i32 %lda, ptr %"x'", i32 %incx)
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDcopy_v2(ptr %h, i32 %n, ptr %x, i32 %incx,
 ; CHECK: call {{.*}}@cublasDtrmv_v2(ptr %h, i32 %uplo, i32 %trans, i32 0,
 ; CHECK: call {{.*}}@cublasDaxpy_v2(ptr %h,
@@ -167,7 +167,7 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %"alpha'", ptr %B, i32 %ldb, ptr %alpha, ptr %"B'", i32 %ldb, ptr %"B'", i32 %ldb)
 ; CHECK: call i32 @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDtrmm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 0,
 ; CHECK: call {{.*}}@cublasDgeam(ptr %h, i32 0, i32 0,
 ; CHECK: call i32 @cudaFree(

@@ -158,7 +158,7 @@ entry:
 
 ; CHECK: define internal void @[[CUBLAS]](
 ; CHECK: call i32 @cublasDtrsv_v2(
-; CHECK: call i32 @cudaMalloc(
+; CHECK: call ptr @__enzyme_cudaMalloc_64(
 ; CHECK: call {{.*}}@cublasDcopy_v2(
 ; CHECK: call {{.*}}@cublasDtrmv_v2(ptr %h, i32 %uplo, i32 %trans, i32 0,
 ; CHECK: call {{.*}}@cublasDaxpy_v2(

@@ -62,20 +62,25 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_scal(
 ; CHECK-NOT: @malloc
-; CHECK: call i32 @cudaMalloc(ptr %cache.x.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.x = load ptr, ptr %cache.x.slot
-; CHECK: call i32 @cublasDcopy(ptr %h, i32 %n, ptr %x, i32 %incx, ptr %cache.x, i32 1)
-; CHECK: call i32 @cudaFree(ptr %cache.x)
+; CHECK: call i32 @cudaMalloc(ptr %[[SCAL_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[SCAL_CACHE:.+]] = load ptr, ptr %[[SCAL_SLOT]]
+; CHECK: call i32 @cublasDcopy_v2(ptr %h, i32 %n, ptr %x, i32 %incx, ptr %[[SCAL_CACHE]], i32 1)
+; CHECK: call i32 @cudaFree(ptr %[[SCAL_CACHE]])
 ; CHECK-NOT: @free
 ; CHECK: ret void
+
+; CHECK-LABEL: define internal noalias ptr @__enzyme_cudaMalloc_64(
+; CHECK: call i32 @cudaMalloc(ptr %slot, i64 %{{.+}})
+; CHECK-NEXT: %ptr = load ptr, ptr %slot
+; CHECK-NEXT: ret ptr %ptr
 
 ; CHECK-LABEL: define internal void @diffef_spmv_ow(
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: llvm.memcpy
-; CHECK: call i32 @cudaMalloc(ptr %cache.ap.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.ap = load ptr, ptr %cache.ap.slot
-; CHECK: call i32 @cublasDcopy(ptr %h, i32 %{{.+}}, ptr %ap, i32 1, ptr %cache.ap, i32 1)
-; CHECK: call i32 @cudaFree(ptr %cache.ap)
+; CHECK: call i32 @cudaMalloc(ptr %[[SPMV_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[SPMV_CACHE:.+]] = load ptr, ptr %[[SPMV_SLOT]]
+; CHECK: call i32 @cublasDcopy_v2(ptr %h, i32 %{{.+}}, ptr %ap, i32 1, ptr %[[SPMV_CACHE]], i32 1)
+; CHECK: call i32 @cudaFree(ptr %[[SPMV_CACHE]])
 ; CHECK-NOT: @free
 ; CHECK: ret void
 
@@ -83,10 +88,10 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: @cublasDlacpy
 ; CHECK-NOT: @__enzyme_memcpy
-; CHECK: call i32 @cudaMalloc(ptr %cache.A.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.A = load ptr, ptr %cache.A.slot
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %A, i32 %lda, ptr %byref.cache.zero, ptr %cache.A, i32 %m, ptr %cache.A, i32 %m)
-; CHECK: call i32 @cudaFree(ptr %cache.A)
+; CHECK: call i32 @cudaMalloc(ptr %[[GEMV_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[GEMV_CACHE:.+]] = load ptr, ptr %[[GEMV_SLOT]]
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %A, i32 %lda, ptr %byref.cache.zero, ptr %[[GEMV_CACHE]], i32 %m, ptr %[[GEMV_CACHE]], i32 %m)
+; CHECK: call i32 @cudaFree(ptr %[[GEMV_CACHE]])
 ; CHECK-NOT: @free
 ; CHECK: ret void
 
@@ -94,13 +99,13 @@ entry:
 ; CHECK-NOT: @malloc
 ; CHECK-NOT: @cublas_dlacpy
 ; CHECK-NOT: @__enzyme_memcpy
-; CHECK: call i32 @cudaMalloc(ptr %cache.A.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.A = load ptr, ptr %cache.A.slot
-; CHECK: call void @cublas_dgeam(ptr %h, ptr %byref.trans.N.i, ptr %byref.trans.N.i, ptr %m, ptr %n, ptr %byref.cache.one, ptr %A, ptr %lda, ptr %byref.cache.zero, ptr %cache.A, ptr %m, ptr %cache.A, ptr %m, i32 1, i32 1)
-; CHECK: call i32 @cudaMalloc(ptr %cache.x.slot, i64 %{{.+}})
-; CHECK-NEXT: %cache.x = load ptr, ptr %cache.x.slot
-; CHECK: call void @cublas_dcopy(ptr %h, ptr %{{.+}}, ptr %x, ptr %incx, ptr %cache.x, ptr %{{.+}})
-; CHECK: call i32 @cudaFree(ptr %cache.A)
-; CHECK: call i32 @cudaFree(ptr %cache.x)
+; CHECK: call i32 @cudaMalloc(ptr %[[FGEMV_A_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[FGEMV_A:.+]] = load ptr, ptr %[[FGEMV_A_SLOT]]
+; CHECK: call void @cublas_dgeam(ptr %h, ptr %byref.trans.N.i, ptr %byref.trans.N.i, ptr %m, ptr %n, ptr %byref.cache.one, ptr %A, ptr %lda, ptr %byref.cache.zero, ptr %[[FGEMV_A]], ptr %m, ptr %[[FGEMV_A]], ptr %m, i32 1, i32 1)
+; CHECK: call i32 @cudaMalloc(ptr %[[FGEMV_X_SLOT:.+]], i64 %{{.+}})
+; CHECK-NEXT: %[[FGEMV_X:.+]] = load ptr, ptr %[[FGEMV_X_SLOT]]
+; CHECK: call void @cublas_dcopy(ptr %h, ptr %{{.+}}, ptr %x, ptr %incx, ptr %[[FGEMV_X]], ptr %{{.+}})
+; CHECK: call i32 @cudaFree(ptr %[[FGEMV_A]])
+; CHECK: call i32 @cudaFree(ptr %[[FGEMV_X]])
 ; CHECK-NOT: @free
 ; CHECK: ret void
