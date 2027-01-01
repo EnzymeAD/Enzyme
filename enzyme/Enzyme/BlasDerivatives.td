@@ -442,6 +442,24 @@ class TriSolve<string _tmp> : BlasHelper<"callTriSolve"> {
   string unused = _tmp;
 }
 
+// (PotrsSolve $layout, $uplo, $n, $nrhs, A, lda, dB, info):
+// Solves (F F^H) X = dB in place in dB, dispatching to two trsv calls when
+// nrhs == 1 and potrs otherwise.
+class PotrsSolve<string _tmp> : BlasHelper<"callPotrsSolve"> {
+  string unused = _tmp;
+}
+
+// (TriMatMul / TriMatSolve $layout, $side, $uplo, trans, $diag, $m, $n,
+//  alpha, A, lda, dB):
+// Computes dB := alpha * op(A) * dB (or dB * op(A)), or solves op(A) X =
+// alpha * dB in place, dispatching single-vector shapes to trmv / trsv on CPU.
+class TriMatMul<string _tmp> : BlasHelper<"callTriMatOp", [], ["/*isSolve=*/false"]> {
+  string unused = _tmp;
+}
+class TriMatSolve<string _tmp> : BlasHelper<"callTriMatOp", [], ["/*isSolve=*/true"]> {
+  string unused = _tmp;
+}
+
 // (PotrsRev $layout, $uplo, $n, $nrhs, $A, lda, $B, ldb, dB, dA):
 // Combined reverse-mode adjoint w.r.t. A and B for the Cholesky solve
 // F F^H X = B (F = L or U^H), using post-primal X stored in B.
@@ -880,7 +898,7 @@ def trmm : CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $a
                     /* A      */ (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, $alpha, (Shadow $B), input<"B">, (MatLD $layout, $m, $n), (Shadow $A)),
                     /* B   */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
-                        (BlasCall<"trmm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (TriMatMul<""> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)))
                   ],
                   // FWD: dB = op(A) (alpha dB + dalpha B) + alpha op(tri(dA)) B
@@ -1474,7 +1492,7 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
                     /* B     */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
-                        (BlasCall<"trsm"> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (TriMatSolve<""> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, (BlasConj $alpha, $transa), $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B))),
                   ],
                   // FWD: dX = op(A) \ (alpha dB + dalpha B - op(tri(dA)) X)
@@ -1514,7 +1532,7 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                   [cblas_layout, uplo, len, len, mld<["uplo", "n", "n"]>, mld<["n", "nrhs"]>, info],
                   [
                     /* A */ (PotrsRev<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (Shadow $B), (Shadow $A)),
-                    /* B */ (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
+                    /* B */ (PotrsSolve<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
                   ],
                   // FWD, after the primal (with F = L for 'L', F = U^H for 'U'):
                   // dX = F^{-H} (F^{-1} (dB - dF (F^H X)) - dF^H X)
@@ -1524,7 +1542,7 @@ def potrs: CallBlasPattern<(Op $layout, $uplo, $n, $nrhs, $A, $lda, $B, $ldb, $i
                         (PotrsFwd<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $A), $B, (ld $B, Char<"N">, $ldb, $nrhs, $n), (FirstUse<"solved"> (Shadow $B), (Shadow $B)))
                       ),
                       (FirstUse<"solved">
-                        (BlasCall<"potrs"> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
+                        (PotrsSolve<""> $layout, $uplo, $n, $nrhs, $A, (ld $A, Char<"N">, $lda, $n, $n), (Shadow $B), Alloca<1>)
                       )
                     )
                   )

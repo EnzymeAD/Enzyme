@@ -154,13 +154,15 @@ define void @test_cblas_zpotrs_AB(i32 %layout, i32 %uplo, i32 %n, i32 %nrhs, ptr
 ; CHECK: call void @ztrmv_64_(
 ; CHECK: ret void
 
-; Complex zpotrs reverse (B only): single reverse zpotrs_64_.
+; Complex zpotrs reverse (B only): single-RHS ztrsv_64_ fast path and multi-RHS zpotrs_64_.
 ; CHECK-LABEL: define internal void @diffef_zpotrs_B(
 ; CHECK-NOT: zher2k_64_
 ; CHECK-NOT: ztrsm_64_
 ; CHECK: call void @zpotrs_64_(
+; CHECK: call void @ztrsv_64_(
+; CHECK: call void @ztrsv_64_(
 ; CHECK: call void @zpotrs_64_(
-; CHECK-NEXT: ret void
+; CHECK: ret void
 
 ; CHECK-LABEL: define internal void @diffef_cpotrs(
 ; CHECK: call void @cpotrs_(

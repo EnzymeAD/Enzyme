@@ -153,14 +153,15 @@ entry:
 ; CHECK-LABEL: define void @active_cublas_alpha(
 ; CHECK: call void @[[CUBLAS_ALPHA:diffef_cublas[^ (]*]](
 
-; Active B only: single reverse dtrsm_64_ with alpha, no copy/gemm/axpy.
+; Active B only: single-RHS dtrsv_64_ fast path and multi-RHS dtrsm_64_, no copy/gemm/axpy.
 ; CHECK: define internal void @[[B_ONLY]](
 ; CHECK-NOT: dcopy_64_
 ; CHECK-NOT: dgemm_64_
 ; CHECK-NOT: daxpy_64_
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK-NEXT: ret void
+; CHECK: call void @dtrsv_64_(
+; CHECK: ret void
 
 ; Active A + B: primal dtrsm_64_, then single in-place TriSolveAdjA (no dcopy, single reverse dtrsm(1.0) on dB, TriRankKUpdate, dscal by alpha).
 ; CHECK: define internal void @[[AB]](
@@ -316,7 +317,7 @@ entry:
 ; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %[[CU_AB]], i32 %m)
 ; CHECK: call void @cublasDdot_v2(
 ; CHECK: call i32 @cudaFree(ptr %[[CU_AB]])
-; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK: call {{(void|i32)}} @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
 ; CHECK: call i32 @cudaFree(ptr %[[CU_INB]])
 ; CHECK-NOT: @free(
 ; CHECK: ret void

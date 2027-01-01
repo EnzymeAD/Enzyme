@@ -67,13 +67,15 @@ define void @active_rt(ptr %uplo, ptr %n, ptr %nrhs, ptr %A, ptr %dA, ptr %lda, 
 ; CHECK-NOT: dpotrs_64_
 ; CHECK: ret void
 
-; Active B only: single reverse dpotrs_64_.
+; Active B only: single-RHS trsv fast path and multi-RHS dpotrs_64_.
 ; CHECK: define internal void @[[BONLY]](
 ; CHECK-NOT: dsyr2k_64_
 ; CHECK-NOT: dtrsm_64_
 ; CHECK: call void @dpotrs_64_(
+; CHECK: call void @dtrsv_64_(
+; CHECK: call void @dtrsv_64_(
 ; CHECK: call void @dpotrs_64_(
-; CHECK-NEXT: ret void
+; CHECK: ret void
 
 ; Overwritten B and uplo: cached AFTER primal dpotrs_64_.
 ; CHECK: define internal void @[[OW]](
