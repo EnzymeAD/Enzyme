@@ -654,7 +654,7 @@ def : CallPattern<(Op $x, $integral_part_ptr),
                     (InactiveArg)
                   ],
                   (ForwardFromSummedReverse),
-                  [ReadOnly, NoUnwind]
+                  [WriteOnly, NoUnwind]
                   >;
 
 def : CallPattern<(Op $x),
