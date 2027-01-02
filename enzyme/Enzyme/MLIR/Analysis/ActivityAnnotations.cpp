@@ -649,22 +649,24 @@ void enzyme::DenseActivityAnnotationAnalysis::processCallToSummarizedFunc(
       // Traverse the points-to sets.
       AliasClassSet current = argumentClasses[pseudoClass.getArgNumber()];
       unsigned depth = pseudoClass.getDepth();
+      bool skipped = false;
       while (depth > 0) {
         AliasClassSet next;
         if (current.isUndefined()) {
-          // Activity annotations requires converged pointer info. If the alias
-          // class is undefined, this could be because (1) the points-to info
-          // hasn't _yet_ been computed (in which case we bail out here
-          // expecting to be called again with more complete info), or (2) if
-          // the points-to info has converged, this signifies reading from
-          // uninitialized memory. This is UB, so we assume it never happens.
-          return;
+          // Skip only this entry so already-resolved entries still propagate.
+          // If points-to has not converged yet, the solver revisits this call
+          // once `p2sets` updates; if it has converged, this entry represents
+          // reading uninitialized memory.
+          skipped = true;
+          break;
         }
         for (DistinctAttr currentClass : current.getElements())
           (void)next.join(p2sets->getPointsTo(currentClass));
         std::swap(current, next);
         depth--;
       }
+      if (skipped)
+        continue;
 
       (void)callerDestClasses.join(current);
     } else {
