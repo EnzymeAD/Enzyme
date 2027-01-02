@@ -57,6 +57,11 @@ llvm::cl::opt<bool> EnzymeRewriteAccumulators(
     "enzyme-rewrite-accumulators", cl::init(true), cl::Hidden,
     cl::desc("Rewrite a loop-carried counter whose step is an inner loop's "
              "trip count into a closed form of the induction variable"));
+
+llvm::cl::opt<uint64_t> EnzymeMaxRectCacheSize(
+    "enzyme-max-rect-cache", cl::init(4096), cl::Hidden,
+    cl::desc("Maximum rectangular iteration count when hoisting a cache for "
+             "an affine-bounded inner loop to an enclosing preheader"));
 }
 
 CacheUtility::~CacheUtility() {}
@@ -1094,6 +1099,18 @@ bool CacheUtility::getContext(BasicBlock *BB, LoopContext &loopContext,
                                  loopContexts[L].preheader->getTerminator());
     loopContexts[L].dynamic = false;
     loopContexts[L].maxLimit = LimitVar;
+    if (!loopContexts[L].allocLimit) {
+      if (auto *AR = dyn_cast<SCEVAddRecExpr>(Limit)) {
+        if (AR->isAffine() && isa<SCEVConstant>(AR->getStart()) &&
+            isa<SCEVConstant>(AR->getStepRecurrence(SE)) &&
+            AR->getLoop() != L && AR->getLoop()->contains(L)) {
+          APInt Max = SE.getUnsignedRangeMax(AR);
+          if (Max.ult(EnzymeMaxRectCacheSize))
+            loopContexts[L].constMaxLimit =
+                ConstantInt::get(CanonicalIV->getContext(), Max);
+        }
+      }
+    }
   } else {
     // TODO if assumeDynamicLoopOfSizeOne(L), only lazily allocate the scope
     // cache
@@ -1571,6 +1588,31 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
       // allocation preheader. This is null if it was not legal to compute
       limitMinus1 = unwrapM(limit, allocationBuilder, prevMap,
                             UnwrapMode::AttemptFullUnwrap);
+
+      // For a small affine-bounded (e.g. triangular) inner loop inside
+      // statically constant outer loops of the same chunk, bound the stride by
+      // constMaxLimit so we allocate one flat rectangular buffer instead of a
+      // jagged array of inner-loop allocations (capped at
+      // EnzymeMaxRectCacheSize elements).
+      if (limitMinus1 == nullptr && !extraSize && contexts[i].constMaxLimit &&
+          allocationPreheaders[i] != contexts[i].preheader) {
+        uint64_t total = contexts[i].constMaxLimit->getZExtValue() + 1;
+        bool canHoist = true;
+        for (unsigned j = i + 1;
+             j < contexts.size() &&
+             allocationPreheaders[j] == allocationPreheaders[i];
+             ++j) {
+          auto *outerLim = dyn_cast<ConstantInt>(limits[j]);
+          if (contexts[j].dynamic || !outerLim || outerLim->isZero() ||
+              !outerLim->getValue().ule(EnzymeMaxRectCacheSize / total)) {
+            canHoist = false;
+            break;
+          }
+          total *= outerLim->getZExtValue();
+        }
+        if (canHoist)
+          limitMinus1 = contexts[i].constMaxLimit;
+      }
 
       // We have a loop with static bounds, but whose limit is not available
       // to be computed at the current loop preheader (such as the innermost

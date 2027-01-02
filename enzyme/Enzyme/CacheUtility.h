@@ -93,6 +93,10 @@ struct LoopContext {
   /// An overriding allocation limit size.
   AssertingReplacingVH allocLimit;
 
+  /// Constant upper bound on maxLimit for an affine inner loop (such as a
+  /// triangular loop) so small caches can be hoisted as a flat rectangle.
+  llvm::ConstantInt *constMaxLimit = nullptr;
+
   /// All blocks this loop exits too
   llvm::SmallPtrSet<llvm::BasicBlock *, 8> exitBlocks;
 
