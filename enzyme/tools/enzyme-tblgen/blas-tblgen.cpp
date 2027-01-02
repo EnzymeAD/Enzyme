@@ -3024,7 +3024,7 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     PrintFatalError(pattern.getLoc(),
                     "ruleOrder must name each active argument");
   }
-  StringMap<std::string> combinedUpdaters;
+  StringMap<SmallVector<std::string, 2>> combinedUpdaters;
   os << "      auto bb_name = Builder2.GetInsertBlock()->getName();\n";
   for (size_t i : ruleOrder) {
     std::string extraCond;
@@ -3036,26 +3036,37 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
     const auto ty = typeMap.lookup(actArg);
     const auto opName = ruleDag->getOperator()->getAsString();
 
-    const std::string combinedUpdater = combinedUpdaters.lookup(name);
-    if (!combinedUpdater.empty()) {
+    const auto updatersIt = combinedUpdaters.find(name);
+    const bool hasCombinedUpdaters =
+        updatersIt != combinedUpdaters.end() && !updatersIt->second.empty();
+    if (hasCombinedUpdaters) {
       if (!extraCond.empty())
         extraCond += " && ";
-      extraCond +=
-          "(!active_" + combinedUpdater + " || gutils->runtimeActivity)";
+      extraCond += "(gutils->runtimeActivity || (";
+      for (size_t j = 0; j < updatersIt->second.size(); j++) {
+        if (j > 0)
+          extraCond += " && ";
+        extraCond += "!active_" + updatersIt->second[j];
+      }
+      extraCond += "))";
     }
 
     emit_if_rule_condition(pattern, ruleDag, name, "      ", os, extraCond);
-    if (!combinedUpdater.empty()) {
+    if (hasCombinedUpdaters) {
       os << "        Value *saved_rt_inactive_" << name
-         << " = lane_rt_inactive_" << name << ";\n"
-         << "        if (gutils->runtimeActivity && active_" << combinedUpdater
-         << " && cacheMode &&\n"
-         << "            lane_rt_inactive_" << combinedUpdater << ")\n"
-         << "          lane_rt_inactive_" << name << " = Builder2.CreateOr(\n"
-         << "              lane_rt_inactive_" << name
-         << ", Builder2.CreateNot(lane_rt_inactive_" << combinedUpdater
-         << "),\n"
-         << "              \"rt.skip." << name << "\");\n";
+         << " = lane_rt_inactive_" << name << ";\n";
+      for (const std::string &updater : updatersIt->second) {
+        os << "        if (gutils->runtimeActivity && active_" << updater
+           << " && cacheMode && lane_rt_inactive_" << updater << ") {\n"
+           << "          Value *updater_active = Builder2.CreateNot("
+              "lane_rt_inactive_"
+           << updater << ", \"rt.skip." << name << '.' << updater << "\");\n"
+           << "          lane_rt_inactive_" << name << " = lane_rt_inactive_"
+           << name << " ? Builder2.CreateOr(lane_rt_inactive_" << name
+           << ", updater_active, \"rt.skip." << name
+           << "\") : updater_active;\n"
+           << "        }\n";
+      }
     }
     os << "        Value *toadd = nullptr;\n";
     StringMap<Twine> vars;
@@ -3096,19 +3107,15 @@ void emit_rev_rewrite_rules(const StringMap<TGPattern> &patternMap,
          << "          }\n"
          << "        }\n";
     }
-    if (!combinedUpdater.empty())
+    if (hasCombinedUpdaters)
       os << "        lane_rt_inactive_" << name << " = saved_rt_inactive_"
          << name << ";\n";
     os << "      }\n";
     if (auto *opDef = dyn_cast<DefInit>(ruleDag->getOperator())) {
       const auto *def = opDef->getDef();
       if (def->getValue("alsoUpdates")) {
-        for (StringRef updated : def->getValueAsListOfStrings("alsoUpdates")) {
-          if (!combinedUpdaters.try_emplace(updated, name).second)
-            PrintFatalError(pattern.getLoc(),
-                            "Multiple rules declare alsoUpdates for " +
-                                Twine(updated));
-        }
+        for (StringRef updated : def->getValueAsListOfStrings("alsoUpdates"))
+          combinedUpdaters[updated].push_back(name);
       }
     }
   }

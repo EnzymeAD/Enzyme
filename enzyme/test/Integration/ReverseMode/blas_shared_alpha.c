@@ -124,6 +124,44 @@ __attribute__((noinline)) void cblas_dtrmm(int layout, int side, int uplo,
     for (int i = 0; i < m; i++)
       B[idx_cm(i, j, ldb)] = tmp[i + j * m];
 }
+__attribute__((noinline)) void cblas_dtrsv(int layout, int uplo, int trans,
+                                           int diag, int n, const double *A,
+                                           int lda, double *x, int incx) {
+  if (layout != CblasColMajor)
+    abort();
+  int upper = uplo == CblasUpper, tr = trans != CblasNoTrans;
+  int unit = diag == CblasUnit;
+  int back = (upper && !tr) || (!upper && tr);
+  for (int step = 0; step < n; step++) {
+    int i = back ? (n - 1 - step) : step;
+    double s = x[i * incx];
+    for (int j = back ? i + 1 : 0; j < (back ? n : i); j++) {
+      double a = tr ? A[idx_cm(j, i, lda)] : A[idx_cm(i, j, lda)];
+      s -= a * x[j * incx];
+    }
+    x[i * incx] = unit ? s : s / A[idx_cm(i, i, lda)];
+  }
+}
+__attribute__((noinline)) void cblas_dtrsm(int layout, int side, int uplo,
+                                           int trans, int diag, int m, int n,
+                                           double alpha, const double *A,
+                                           int lda, double *B, int ldb) {
+  if (layout != CblasColMajor)
+    abort();
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < m; i++)
+      B[idx_cm(i, j, ldb)] *= alpha;
+  if (side == CblasLeft) {
+    for (int j = 0; j < n; j++)
+      cblas_dtrsv(layout, uplo, trans, diag, m, A, lda, &B[idx_cm(0, j, ldb)],
+                  1);
+  } else {
+    int tr_flip = trans == CblasNoTrans ? CblasTrans : CblasNoTrans;
+    for (int i = 0; i < m; i++)
+      cblas_dtrsv(layout, uplo, tr_flip, diag, n, A, lda, &B[idx_cm(i, 0, ldb)],
+                  ldb);
+  }
+}
 
 __attribute__((noinline)) void cblas_zdotc_sub(int n, const void *x, int incx,
                                                const void *y, int incy,
@@ -517,10 +555,146 @@ static void test_complex_zgemm_and_ztrmm() {
   }
 }
 
+static void f_trsm(int side, int uplo, int trans, int diag, int m, int n,
+                   const double *alpha, const double *A, double *B,
+                   double *out) {
+  cblas_dtrsm(CblasColMajor, side, uplo, trans, diag, m, n, *alpha, A, 4, B, 4);
+  double s = 0.0;
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < m; i++)
+      s += (0.8 - 0.3 * i + 0.5 * j) * B[idx_cm(i, j, 4)];
+  *out = s;
+}
+
+static void test_real_trsm_and_runtime_act() {
+  double A[16], B0[16];
+  for (int i = 0; i < 16; i++) {
+    A[i] = 0.2 + 0.13 * ((i * 5) % 7) - 0.04 * i;
+    B0[i] = -0.3 + 0.19 * ((i * 3) % 5) + 0.05 * i;
+  }
+  for (int i = 0; i < 4; i++)
+    A[idx_cm(i, i, 4)] = 2.0 + 0.3 * i;
+  const int sides[2] = {CblasLeft, CblasRight};
+  const int uplos[2] = {CblasUpper, CblasLower};
+  const int trs[2] = {CblasNoTrans, CblasTrans};
+  const double als[2] = {1.3, 0.0};
+  const double h = 1e-6;
+  // Multi-RHS (3x2) and single-RHS (3x1 / 1x3 -> trsv path) with alpha != 0 and
+  // alpha == 0.
+  for (int s = 0; s < 2; s++)
+    for (int u = 0; u < 2; u++)
+      for (int t = 0; t < 2; t++)
+        for (int nr = 1; nr <= 2; nr++)
+          for (int ai = 0; ai < 2; ai++) {
+            int m = sides[s] == CblasLeft ? 3 : nr;
+            int n = sides[s] == CblasLeft ? nr : 3;
+            double alpha = als[ai], dalpha = 0.0, dA[16] = {0}, B[16],
+                   dB[16] = {0}, out = 0.0, dout = 1.0;
+            for (int i = 0; i < 16; i++)
+              B[i] = B0[i];
+            __enzyme_autodiff((void *)f_trsm, enzyme_const, sides[s],
+                              enzyme_const, uplos[u], enzyme_const, trs[t],
+                              enzyme_const, CblasNonUnit, enzyme_const, m,
+                              enzyme_const, n, enzyme_dup, &alpha, &dalpha,
+                              enzyme_dup, A, dA, enzyme_dup, B, dB, enzyme_dup,
+                              &out, &dout);
+            double Bp[16], Bm[16], op = 0.0, om = 0.0;
+            double ap = alpha + h, am = alpha - h;
+            for (int i = 0; i < 16; i++)
+              Bp[i] = Bm[i] = B0[i];
+            f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &ap, A, Bp,
+                   &op);
+            f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &am, A, Bm,
+                   &om);
+            APPROX_EQ(dalpha, (op - om) / (2 * h), 1e-6);
+            int k = sides[s] == CblasLeft ? m : n;
+            int upper = uplos[u] == CblasUpper;
+            for (int j = 0; j < k; j++)
+              for (int i = 0; i < k; i++)
+                if ((upper && i <= j) || (!upper && i >= j)) {
+                  double Ap[16], Am[16];
+                  for (int q = 0; q < 16; q++) {
+                    Ap[q] = Am[q] = A[q];
+                    Bp[q] = Bm[q] = B0[q];
+                  }
+                  Ap[idx_cm(i, j, 4)] += h;
+                  Am[idx_cm(i, j, 4)] -= h;
+                  f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &alpha,
+                         Ap, Bp, &op);
+                  f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &alpha,
+                         Am, Bm, &om);
+                  APPROX_EQ(dA[idx_cm(i, j, 4)], (op - om) / (2 * h), 1e-6);
+                }
+            for (int j = 0; j < n; j++)
+              for (int i = 0; i < m; i++) {
+                for (int q = 0; q < 16; q++)
+                  Bp[q] = Bm[q] = B0[q];
+                Bp[idx_cm(i, j, 4)] += h;
+                Bm[idx_cm(i, j, 4)] -= h;
+                f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &alpha,
+                       A, Bp, &op);
+                f_trsm(sides[s], uplos[u], trs[t], CblasNonUnit, m, n, &alpha,
+                       A, Bm, &om);
+                APPROX_EQ(dB[idx_cm(i, j, 4)], (op - om) / (2 * h), 1e-6);
+              }
+          }
+
+  // Test all 4 runtime-activity combinations of (alpha, A) with active B.
+  for (int act_al = 0; act_al < 2; act_al++)
+    for (int act_a = 0; act_a < 2; act_a++) {
+      double alpha = 1.2, dalpha = 0.0, dA[16] = {0}, B[16], dB[16] = {0},
+             out = 0.0, dout = 1.0;
+      for (int i = 0; i < 16; i++)
+        B[i] = B0[i];
+      __enzyme_autodiff((void *)f_trsm, enzyme_runtime_activity, enzyme_const,
+                        CblasLeft, enzyme_const, CblasUpper, enzyme_const,
+                        CblasNoTrans, enzyme_const, CblasNonUnit, enzyme_const,
+                        3, enzyme_const, 2, enzyme_dup, &alpha,
+                        act_al ? &dalpha : &alpha, enzyme_dup, A,
+                        act_a ? dA : A, enzyme_dup, B, dB, enzyme_dup, &out,
+                        &dout);
+      double Bp[16], Bm[16], op = 0.0, om = 0.0;
+      if (act_al) {
+        double ap = alpha + h, am = alpha - h;
+        for (int i = 0; i < 16; i++)
+          Bp[i] = Bm[i] = B0[i];
+        f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &ap, A,
+               Bp, &op);
+        f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &am, A,
+               Bm, &om);
+        APPROX_EQ(dalpha, (op - om) / (2 * h), 1e-6);
+      }
+      if (act_a) {
+        double Ap[16], Am[16];
+        for (int q = 0; q < 16; q++) {
+          Ap[q] = Am[q] = A[q];
+          Bp[q] = Bm[q] = B0[q];
+        }
+        Ap[idx_cm(0, 1, 4)] += h;
+        Am[idx_cm(0, 1, 4)] -= h;
+        f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &alpha,
+               Ap, Bp, &op);
+        f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &alpha,
+               Am, Bm, &om);
+        APPROX_EQ(dA[idx_cm(0, 1, 4)], (op - om) / (2 * h), 1e-6);
+      }
+      for (int q = 0; q < 16; q++)
+        Bp[q] = Bm[q] = B0[q];
+      Bp[idx_cm(1, 0, 4)] += h;
+      Bm[idx_cm(1, 0, 4)] -= h;
+      f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &alpha, A,
+             Bp, &op);
+      f_trsm(CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, 3, 2, &alpha, A,
+             Bm, &om);
+      APPROX_EQ(dB[idx_cm(1, 0, 4)], (op - om) / (2 * h), 1e-6);
+    }
+}
+
 int main() {
   test_real_gemv();
   test_real_gemm_and_runtime_act();
   test_real_trmm();
   test_complex_zgemm_and_ztrmm();
+  test_real_trsm_and_runtime_act();
   return 0;
 }

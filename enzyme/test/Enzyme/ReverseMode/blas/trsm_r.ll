@@ -105,6 +105,12 @@ entry:
   ret void
 }
 
+define void @rtact_alpha_AB(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %dalpha, ptr %A, ptr %dA, ptr %lda, ptr %B, ptr %dB, ptr %ldb) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_real, metadata !"enzyme_runtime_activity", metadata !"enzyme_const", ptr %side, metadata !"enzyme_const", ptr %uplo, metadata !"enzyme_const", ptr %trans, metadata !"enzyme_const", ptr %diag, metadata !"enzyme_const", ptr %m, metadata !"enzyme_const", ptr %n, metadata !"enzyme_dup", ptr %alpha, ptr %dalpha, metadata !"enzyme_dup", ptr %A, ptr %dA, metadata !"enzyme_const", ptr %lda, metadata !"enzyme_dup", ptr %B, ptr %dB, metadata !"enzyme_const", ptr %ldb)
+  ret void
+}
+
 define void @f_cublas(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb) {
 entry:
   %st = call i32 @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
@@ -149,6 +155,9 @@ entry:
 
 ; CHECK-LABEL: define void @active_alpha_ow_AB(
 ; CHECK: call void @[[ALPHA_OW:diffef_overwrite[^ (]*]](
+
+; CHECK-LABEL: define void @rtact_alpha_AB(
+; CHECK: call void @[[RTACT_ALPHA:diffef_real[^ (]*]](
 
 ; CHECK-LABEL: define void @active_cublas_alpha(
 ; CHECK: call void @[[CUBLAS_ALPHA:diffef_cublas[^ (]*]](
@@ -258,18 +267,19 @@ entry:
 ; CHECK: define internal void @__enzyme_tri_rank_k_rec_cblas_d_{{[^\(]*}}(
 ; CHECK: call void @cblas_dgemm(i32 %{{.+}},
 
-; Active alpha + B (const A): pre-primal cache of B before dtrsm_64_, temporary
-; AB solved with alpha = 1, dot with dB into dalpha, reverse dtrsm_64_ on dB,
-; and both temporary and pre-primal cache freed.
+; Active alpha + B (const A): pre-primal cache of B before dtrsm_64_, single
+; in-place solve on dB (dispatching single-RHS to dtrsv_64_) with alpha = 1,
+; dot with cached B_in into dalpha, scale dB by alpha, and free B_in (no
+; temporary AB allocation or second solve).
 ; CHECK: define internal void @[[ALPHA_ONLY]](
 ; CHECK: %[[inB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
-; CHECK: %[[tmpAB:.+]] = {{(tail )?}}call {{.*}}@malloc(
-; CHECK: call void @daxpy_64_(
-; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, ptr %lda, ptr %[[tmpAB]], ptr %m, i64 1, i64 1, i64 1, i64 1)
-; CHECK: call fast double @ddot_64_(ptr %byref.mat.size{{[^,]*}}, ptr %"B'", ptr %byref.constant.one{{[^,]*}}, ptr %[[tmpAB]], ptr %byref.constant.one{{[^)]*}})
-; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[tmpAB]])
-; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK-NOT: @malloc(
+; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %byref.transpose.transa, ptr %diag, ptr %m, ptr %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, ptr %lda, ptr %"B'", ptr %ldb, i64 1, i64 1, i64 1, i64 1)
+; CHECK: call void @dtrsv_64_(
+; CHECK: call fast double @ddot_64_(ptr %byref.mat.size{{[^,]*}}, ptr %"B'", ptr %byref.constant.one{{[^,]*}}, ptr %[[inB]], ptr %byref.constant.one{{[^)]*}})
+; CHECK: call void @dscal_64_(
+; CHECK-NOT: dtrsm_64_
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[inB]])
 ; CHECK-NEXT: ret void
 
@@ -282,7 +292,8 @@ entry:
 ; CHECK: ret void
 
 ; Dual pre-primal (input B) + post-primal (A and X = B) caching when flags/A/B
-; are overwritten after dtrsm_64_ and alpha, A, and B are all active.
+; are overwritten after dtrsm_64_ and alpha, A, and B are all active: single
+; in-place solve on dB shared by dalpha, dA (TriRankKUpdate), and dB scaling.
 ; CHECK: define internal void @[[ALPHA_OW]](
 ; CHECK: %[[owInB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: call void @dtrsm_64_(ptr %side, ptr %uplo, ptr %trans, ptr %diag, ptr %m, ptr %n, ptr %alpha, ptr %A, ptr %lda, ptr %B, ptr %ldb, i64 1, i64 1, i64 1, i64 1)
@@ -293,31 +304,41 @@ entry:
 ; CHECK: %[[owA:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: %[[owB:.+]] = {{(tail )?}}call {{.*}}@malloc(
 ; CHECK: store i8 82, ptr %side
-; CHECK: %[[owAB:.+]] = {{(tail )?}}call {{.*}}@malloc(
-; CHECK: call void @dtrsm_64_(ptr %byref.side, ptr %byref.uplo, ptr %byref.transa, ptr %byref.diag, ptr %byref.m, ptr %byref.n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %[[owA]], ptr %{{.+}}, ptr %[[owAB]], ptr %byref.m, i64 1, i64 1, i64 1, i64 1)
+; CHECK-NOT: @malloc(
+; CHECK: call void @dtrsm_64_(ptr %byref.side, ptr %byref.uplo, ptr %byref.transpose.transa, ptr %byref.diag, ptr %byref.m, ptr %byref.n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %[[owA]], ptr %{{.+}}, ptr %"B'", ptr %byref.ldb, i64 1, i64 1, i64 1, i64 1)
 ; CHECK: call fast double @ddot_64_(
-; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[owAB]])
 ; CHECK: call void @__enzyme_tri_rank_k_blk_d_64_{{[^\(]*}}(
+; CHECK: call void @dscal_64_(
+; CHECK-NOT: dtrsm_64_
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[owInB]])
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[owA]])
 ; CHECK: {{(tail )?}}call void @free(ptr nonnull %[[owB]])
 ; CHECK: ret void
 
-; cuBLAS active alpha: pre-primal cache, temporary AB, copy, solve, dot, and
-; frees all stay on the device (no host malloc/free).
+; Runtime activity with active alpha, A, and B: standalone A skips when alpha
+; is runtime-active, and standalone B skips when either alpha or A is
+; runtime-active.
+; CHECK: define internal void @[[RTACT_ALPHA]](
+; CHECK: %rt.skip.A.alpha = xor i1 %rt.inactive.alpha, true
+; CHECK: %rt.skip.A = or i1 %rt.inactive.A, %rt.skip.A.alpha
+; CHECK: %rt.skip.B.alpha = xor i1 %rt.inactive.alpha, true
+; CHECK: %rt.skip.B = or i1 %rt.inactive.B, %rt.skip.B.alpha
+; CHECK: %rt.skip.B.A = xor i1 %rt.inactive.A, true
+; CHECK: %rt.skip.B{{[0-9]+}} = or i1 %rt.skip.B, %rt.skip.B.A
+
+; cuBLAS active alpha: pre-primal cache, single in-place solve on dB, dot, scale,
+; and free all stay on the device (no temporary AB allocation, no host malloc/free).
 ; CHECK: define internal void @[[CUBLAS_ALPHA]](
 ; CHECK-NOT: @malloc(
 ; CHECK: call i32 @cudaMalloc(ptr %[[CU_INB_SLOT:.+]],
 ; CHECK-NEXT: %[[CU_INB:.+]] = load ptr, ptr %[[CU_INB_SLOT]]
 ; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.cache.one, ptr %B, i32 %ldb, ptr %byref.cache.zero, ptr %[[CU_INB]], i32 %m, ptr %[[CU_INB]], i32 %m)
 ; CHECK: call i32 @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
-; CHECK: call i32 @cudaMalloc(ptr %[[CU_AB_SLOT:.+]],
-; CHECK-NEXT: %[[CU_AB:.+]] = load ptr, ptr %[[CU_AB_SLOT]]
-; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %[[CU_INB]], i32 %m, ptr %byref.constant.fp.0.0, ptr %[[CU_AB]], i32 %m, ptr %[[CU_AB]], i32 %m)
-; CHECK: call void @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %[[CU_AB]], i32 %m)
+; CHECK-NOT: @cudaMalloc(
+; CHECK: call {{(void|i32)}} @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK-NOT: cublasDtrsm_v2(
 ; CHECK: call void @cublasDdot_v2(
-; CHECK: call i32 @cudaFree(ptr %[[CU_AB]])
-; CHECK: call {{(void|i32)}} @cublasDtrsm_v2(ptr %h, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK: call void @cublasDgeam(ptr %h, i32 0, i32 0, i32 %m, i32 %n, ptr %byref.fp.zero{{[^,]*}}, ptr %"B'", i32 %ldb, ptr %alpha, ptr %"B'", i32 %ldb, ptr %"B'", i32 %ldb)
 ; CHECK: call i32 @cudaFree(ptr %[[CU_INB]])
 ; CHECK-NOT: @free(
 ; CHECK: ret void
