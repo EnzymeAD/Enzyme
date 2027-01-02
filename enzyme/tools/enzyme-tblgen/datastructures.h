@@ -1,6 +1,7 @@
 #ifndef ENZYME_TBLGEN_DATASTRUCT_H
 #define ENZYME_TBLGEN_DATASTRUCT_H 1
 
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -94,7 +95,7 @@ void fillArgs(const Record *r, SmallVectorImpl<std::string> &args,
 
 void fillArgUserMap(ArrayRef<Rule> rules, ArrayRef<std::string> nameVec,
                     ArrayRef<size_t> activeArgs,
-                    DenseMap<size_t, DenseSet<size_t>> &argUsers);
+                    DenseMap<size_t, SmallSetVector<size_t, 4>> &argUsers);
 
 /// A single Blas function, including replacement rules. E.g. scal, axpy, ...
 class TGPattern {
@@ -122,7 +123,7 @@ private:
   SmallVector<Rule, 3> rules;
 
   /// Based on an argument name, which rules use this argument?
-  DenseMap<size_t, DenseSet<size_t>> argUsers;
+  DenseMap<size_t, SmallSetVector<size_t, 4>> argUsers;
 
   /// For matrix or vactor types, helps to find the length argument(s)
   DenseMap<size_t, SmallVector<size_t, 3>> relatedLengths;
@@ -132,7 +133,7 @@ public:
   SmallVector<size_t, 3> getRelatedLengthArgs(size_t arg,
                                               bool hideuplo = false) const;
   bool isBLASLevel2or3() const;
-  const DenseMap<size_t, DenseSet<size_t>> &getArgUsers() const;
+  const DenseMap<size_t, SmallSetVector<size_t, 4>> &getArgUsers() const;
   StringRef getName() const;
   ArrayRef<std::string> getArgNames() const;
   const StringMap<size_t> &getArgNameMap() const;

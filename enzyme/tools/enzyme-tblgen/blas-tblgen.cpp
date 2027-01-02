@@ -1899,10 +1899,12 @@ void emit_if_rule_condition(const TGPattern &pattern, const DagInit *ruleDag,
     os << "active_" << name;
     seenAnd = true;
   }
-  for (auto name : seen.keys()) {
+  SmallVector<StringRef, 8> seenNames(seen.keys().begin(), seen.keys().end());
+  llvm::sort(seenNames);
+  for (StringRef seenName : seenNames) {
     if (seenAnd)
       os << " && ";
-    os << "d_" << name.str();
+    os << "d_" << seenName;
     seenAnd = true;
   }
   if (extraCond.size()) {
