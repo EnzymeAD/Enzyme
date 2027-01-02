@@ -91,6 +91,8 @@ StringSet<> get_all_input_mats(const TGPattern &pattern) {
 
 static void collect_shadow_args(const DagInit *ruleDag, StringSet<> &shadows) {
   auto *Def = cast<DefInit>(ruleDag->getOperator())->getDef();
+  if (Def->isSubClassOf("GuardedSeq"))
+    return;
   if (Def->getName() == "Shadow" || Def->isSubClassOf("Shadow")) {
     if (ruleDag->getNumArgs() == 1 && ruleDag->getArgName(0))
       shadows.insert(ruleDag->getArgName(0)->getAsUnquotedString());

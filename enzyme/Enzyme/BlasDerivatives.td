@@ -1517,13 +1517,18 @@ def trsm: CallBlasPattern<(Op $layout, $side, $uplo, $transa, $diag, $m, $n, $al
                   ["B"],
                   [cblas_layout, side, uplo, trans, diag, len, len, fp, mld<["side", "m", "n"]>, mld<["m","n"]>],
                   [
-                    // dalpha += <op(A)^{-1} B, dB>, solving with alpha = 1 in
-                    // a temporary from the B that the call was given (exact at
-                    // alpha == 0).
-                    /* alpha */ (Seq<["AB", "product", "m", "n"], []>
-                        (MatAxpby<""> $layout, $m, $n, Constant<"1.0">, input<"B">, (MatLD $layout, $m, $n), Constant<"0.0">, use<"AB">, (MatLD $layout, $m, $n)),
-                        (BlasCall<"trsm"> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), use<"AB">, (MatLD $layout, $m, $n)),
-                        (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), use<"AB">)),
+                    // Solve W = op(A)^{-H} dB (left) or dB op(A)^{-H} (right)
+                    // in place in dB: dalpha = <B_in, W> (exact at alpha == 0),
+                    // dA -= tri(W X^H) (and transposed/right variants), and
+                    // dB = conj(alpha) W.
+                    /* alpha */ (Seq<[], [], ["A", "B"]>
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (TriMatSolve<""> $layout, $side, $uplo, transpose<"transa">, $diag, $m, $n, Constant<"1.0">, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), (Shadow $B)),
+                        (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
+                        (KeepResult (FrobInnerProd<""> $layout, $m, $n, (Shadow $B), input<"B">)),
+                        (GuardedSeq<["A"]>
+                          (TriRankKUpdate<""> $layout, $side, $uplo, $transa, $diag, $m, $n, Constant<"-1.0">, (Shadow $B), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $A))),
+                        (MatAxpby<""> $layout, $m, $n, (BlasConj $alpha), (Shadow $B))),
                     /* A     */ (TriSolveAdjA<""> $layout, $side, $uplo, $transa, transpose<"transa">, $diag, $m, $n, $alpha, $A, (ld $A, (side_to_trans $side), $lda, $n, $m), $B, (ld $B, Char<"N">, $ldb, $n, $m), (Shadow $B), (Shadow $A)),
                     /* B     */ (Seq<[], []>
                         (MatConjIfTrans<""> $layout, $transa, $m, $n, (Shadow $B)),
