@@ -1987,10 +1987,23 @@ void cleanupInversionAllocs(DiffeGradientUtils *gutils, BasicBlock *entry) {
 
   (IRBuilder<>(gutils->inversionAllocs)).CreateUnreachable();
   DeleteDeadBlock(gutils->inversionAllocs);
-  for (auto BBs : gutils->reverseBlocks) {
-    if (pred_begin(BBs.second.front()) == pred_end(BBs.second.front())) {
-      (IRBuilder<>(BBs.second.front())).CreateUnreachable();
-      DeleteDeadBlock(BBs.second.front());
+  SmallPtrSet<BasicBlock *, 8> reverseEntries;
+  for (const auto &BBs : gutils->reverseBlocks)
+    reverseEntries.insert(BBs.second.front());
+
+  bool deletedAny = true;
+  while (deletedAny) {
+    deletedAny = false;
+    SmallVector<BasicBlock *, 4> deadBlocks;
+    for (BasicBlock &BB : *gutils->newFunc) {
+      if (reverseEntries.count(&BB) && pred_begin(&BB) == pred_end(&BB))
+        deadBlocks.push_back(&BB);
+    }
+    for (BasicBlock *BB : deadBlocks) {
+      reverseEntries.erase(BB);
+      (IRBuilder<>(BB)).CreateUnreachable();
+      DeleteDeadBlock(BB);
+      deletedAny = true;
     }
   }
 }
@@ -4058,14 +4071,14 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
   }
 
   if (inLoop && BB == loopContext.header) {
-    std::map<BasicBlock *, SmallVector<BasicBlock *, 4>> targetToPreds;
+    MapVector<BasicBlock *, SmallVector<BasicBlock *, 4>> targetToPreds;
     for (auto pred : predecessors(BB)) {
       if (pred == loopContext.preheader)
         continue;
       targetToPreds[gutils->getReverseOrLatchMerge(pred, BB)].push_back(pred);
     }
 
-    assert(targetToPreds.size() &&
+    assert(targetToPreds.size() == 1 &&
            "only loops with one backedge are presently supported");
 
     Value *av = phibuilder.CreateLoad(loopContext.var->getType(),
@@ -6670,12 +6683,16 @@ llvm::Function *EnzymeLogic::CreateBatch(RequestContext context,
       new InstructionBatcher(tobatch, NewF, width, vectorizedValues,
                              originalToNewFn, toVectorize, *this);
 
-  for (auto val : toVectorize) {
-    if (auto inst = dyn_cast<Instruction>(val)) {
-      batcher->visit(inst);
+  for (BasicBlock &BB : *tobatch) {
+    for (Instruction &I : BB) {
+      if (!toVectorize.count(&I))
+        continue;
+      batcher->visit(&I);
       if (batcher->hasError)
         break;
     }
+    if (batcher->hasError)
+      break;
   }
 
   if (batcher->hasError) {
