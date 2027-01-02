@@ -296,6 +296,8 @@ def InlineEnzymeIntoRegionPass : Pass<"inline-enzyme-regions"> {
 def OutlineEnzymeFromRegionPass : Pass<"outline-enzyme-regions"> {
   let summary = "Outlines enzyme.autodiff_region ops into enzyme.autodiff ops.";
   let dependentDialects = [
+    "arith::ArithDialect",
+    "memref::MemRefDialect",
     "func::FuncDialect"
   ];
 }

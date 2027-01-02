@@ -12,16 +12,18 @@
 //===----------------------------------------------------------------------===//
 #include "Dialect/Ops.h"
 #include "Interfaces/AutoDiffOpInterface.h"
+#include "Interfaces/AutoDiffTypeInterface.h"
+#include "Interfaces/Utils.h"
 #include "Passes/Passes.h"
 
+#include "mlir/Analysis/AliasAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 
@@ -33,7 +35,6 @@ namespace enzyme {
 } // namespace enzyme
 } // namespace mlir
 
-namespace {
 constexpr static llvm::StringLiteral kFnAttrsName = "fn_attrs";
 
 static StringRef getFunctionTypeAttrName(Operation *operation) {
@@ -91,6 +92,7 @@ static void deserializeFunctionAttributes(DiffRegionOp op,
   outlinedFunc->setAttrs(fnAttrs);
 }
 
+namespace {
 struct InlineEnzymeAutoDiff : public OpRewritePattern<enzyme::AutoDiffOp> {
   using OpRewritePattern<enzyme::AutoDiffOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(enzyme::AutoDiffOp op,
@@ -147,6 +149,7 @@ struct InlineEnzymeForwardDiff
     return success();
   }
 };
+} // namespace
 
 // Based on
 // https://github.com/llvm/llvm-project/blob/665da0a1649814471739c41a702e0e9447316b20/mlir/lib/Dialect/GPU/Transforms/KernelOutlining.cpp
@@ -233,6 +236,205 @@ static LogicalResult sinkOperationsIntoRegionOp(
   return success();
 }
 
+static bool isMutableBuffer(Type type) {
+  if (auto iface = dyn_cast<enzyme::AutoDiffTypeInterface>(type))
+    return iface.isMutable();
+  return isa<BaseMemRefType, LLVM::LLVMPointerType>(type);
+}
+
+/// Check that two buffers have the same offsets, sizes and strides.
+/// LocalAliasAnalysis can report MustAlias for different subviews.
+static bool sameView(Value lhs, Value rhs) {
+  while (auto cast = lhs.getDefiningOp<memref::CastOp>())
+    lhs = cast.getSource();
+  while (auto cast = rhs.getDefiningOp<memref::CastOp>())
+    rhs = cast.getSource();
+  if (lhs == rhs)
+    return true;
+  Operation *a = lhs.getDefiningOp(), *b = rhs.getDefiningOp();
+  return a && b && isa<memref::SubViewOp, memref::GetGlobalOp>(a) &&
+         OperationEquivalence::isEquivalentTo(
+             a, b, OperationEquivalence::Flags::IgnoreLocations);
+}
+
+namespace {
+struct RegionBuffer {
+  Value view;
+  SmallVector<Value> captures;
+  BlockArgument primal;
+  Value shadow;
+  bool written = false;
+  bool escapes = false;
+
+  /// Collect effects on the buffer through both direct uses and views
+  /// created inside the region.
+  LogicalResult collectEffects(Operation *regionOp, Value root) {
+    SmallVector<Value> worklist{root};
+    while (!worklist.empty()) {
+      Value value = worklist.pop_back_val();
+      for (Operation *user : value.getUsers()) {
+        if (!regionOp->isProperAncestor(user))
+          continue;
+        if (auto viewOp = dyn_cast<ViewLikeOpInterface>(user)) {
+          if (viewOp.getViewSource() != value)
+            return user->emitError("unsupported secondary buffer use in view");
+          worklist.push_back(viewOp.getViewDest());
+          continue;
+        }
+        if (isa<enzyme::YieldOp>(user)) {
+          escapes = true;
+          continue;
+        }
+        if (isa<memref::DimOp, memref::RankOp>(user))
+          continue;
+
+        // A stored pointer, forwarded block argument or unknown call may
+        // expose the shadow beyond the lifetime of the outlined call.
+        auto iface = dyn_cast<MemoryEffectOpInterface>(user);
+        if (!iface || llvm::any_of(user->getResultTypes(), isMutableBuffer))
+          return user->emitError(
+              "cannot determine effects on AD region buffer");
+        SmallVector<MemoryEffects::EffectInstance> effects;
+        iface.getEffects(effects);
+        bool accessed = false;
+        for (auto &effect : effects) {
+          if (!effect.getValue())
+            return user->emitError("unknown memory effect on AD region buffer");
+          if (effect.getValue() != value)
+            continue;
+          if (!isa<MemoryEffects::Read, MemoryEffects::Write>(
+                  effect.getEffect()))
+            return user->emitError(
+                "expected only reads and writes to AD region buffer");
+          accessed = true;
+          written |= isa<MemoryEffects::Write>(effect.getEffect());
+        }
+        if (!accessed)
+          return user->emitError("unsupported use of AD region buffer");
+      }
+    }
+    return success();
+  }
+};
+} // namespace
+
+/// Plan substitutions before allocating shadows. All captures of the same
+/// mutable view share one activity.
+static LogicalResult planBufferCaptures(Operation *op, Region &body,
+                                        ValueRange inputs,
+                                        ArrayRef<enzyme::Activity> activities,
+                                        uint64_t width,
+                                        const SetVector<Value> &freeValues,
+                                        DenseMap<Value, Value> &replacements,
+                                        DenseSet<Value> &needsShadow) {
+  SmallVector<RegionBuffer> buffers;
+  auto getBuffer = [&](Value value) -> RegionBuffer & {
+    for (RegionBuffer &buffer : buffers)
+      if (sameView(buffer.view, value))
+        return buffer;
+    buffers.emplace_back();
+    buffers.back().view = value;
+    return buffers.back();
+  };
+
+  for (Value value : freeValues) {
+    if (!isMutableBuffer(value.getType()))
+      continue;
+    RegionBuffer &buffer = getBuffer(value);
+    buffer.captures.push_back(value);
+    if (failed(buffer.collectEffects(op, value)))
+      return failure();
+  }
+  if (buffers.empty())
+    return success();
+
+  if (activities.size() != body.getNumArguments())
+    return op->emitError("expected one activity per region argument");
+  unsigned index = 0;
+  for (auto [arg, activity] :
+       llvm::zip_equal(body.getArguments(), activities)) {
+    bool duplicated = activity == enzyme::Activity::enzyme_dup ||
+                      activity == enzyme::Activity::enzyme_dupnoneed;
+    if (index + 1 + duplicated > inputs.size())
+      return op->emitError("missing primal or shadow operand");
+    Value input = inputs[index++];
+    Value shadow = duplicated ? inputs[index++] : Value();
+    if (!isMutableBuffer(input.getType()))
+      continue;
+    RegionBuffer &buffer = getBuffer(input);
+    if (!shadow && activity != enzyme::Activity::enzyme_const &&
+        activity != enzyme::Activity::enzyme_constnoneed)
+      return op->emitError("differentiable buffer requires a duplicated input");
+    if (buffer.primal && buffer.shadow != shadow)
+      return op->emitError("conflicting shadows for aliased primal buffers");
+    buffer.primal = arg;
+    buffer.shadow = shadow;
+    if (failed(buffer.collectEffects(op, arg)))
+      return failure();
+  }
+
+  AliasAnalysis aa(op->getParentOp());
+  for (auto [i, buffer] : llvm::enumerate(buffers)) {
+    if (buffer.captures.empty())
+      continue;
+    // Captures precede primal-only buffers. Check each relevant pair once.
+    for (const RegionBuffer &other : ArrayRef(buffers).drop_front(i + 1)) {
+      if (!buffer.written && !other.written && !buffer.shadow && !other.shadow)
+        continue;
+      if (!aa.alias(buffer.view, other.view).isNo() &&
+          enzyme::oputils::mayAlias(buffer.view, other.view))
+        return op->emitError("ambiguous alias between AD region buffers");
+    }
+    Value representative = buffer.view;
+    if (buffer.shadow) {
+      representative = buffer.primal;
+    } else if (buffer.written) {
+      if (buffer.primal)
+        return op->emitError(
+            "cannot write to a capture aliasing a constant primal");
+      if (buffer.escapes)
+        return op->emitError(
+            "temporary shadow of captured buffer would escape");
+      auto type = dyn_cast<MemRefType>(buffer.view.getType());
+      if (!type || !type.getLayout().isIdentity() || width != 1)
+        return op->emitError("temporary shadow requires a ranked "
+                             "identity-layout memref and width one");
+      auto element =
+          dyn_cast<enzyme::AutoDiffTypeInterface>(type.getElementType());
+      if (!element || element.isMutable())
+        return op->emitError("cannot zero-initialize captured buffer shadow");
+      needsShadow.insert(buffer.view);
+    }
+    for (Value capture : buffer.captures) {
+      if (capture == representative)
+        continue;
+      if (representative.getType() != capture.getType() &&
+          !memref::CastOp::areCastCompatible(representative.getType(),
+                                             capture.getType()))
+        return op->emitError("incompatible views of captured buffer");
+      replacements[capture] = representative;
+    }
+  }
+  return success();
+}
+
+static Value createTemporaryShadow(OpBuilder &builder, Operation *op,
+                                   Value value) {
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(op);
+  Location loc = op->getLoc();
+  auto type = cast<MemRefType>(value.getType());
+  SmallVector<Value> sizes;
+  for (int64_t i = 0; i < type.getRank(); ++i)
+    if (type.isDynamicDim(i))
+      sizes.push_back(memref::DimOp::create(builder, loc, value, i));
+  Value shadow = memref::AllocOp::create(builder, loc, type, sizes);
+  enzyme::FillZeroOp::create(builder, loc, shadow);
+  builder.setInsertionPointAfter(op);
+  memref::DeallocOp::create(builder, loc, shadow);
+  return shadow;
+}
+
 template <typename DiffRegionOp>
 static FailureOr<func::FuncOp> outlineAutoDiffFunc(
     DiffRegionOp op, StringRef funcName, SmallVectorImpl<Value> &inputs,
@@ -258,25 +460,27 @@ static FailureOr<func::FuncOp> outlineAutoDiffFunc(
   llvm::SetVector<Value> freeValues;
   getUsedValuesDefinedAbove(autodiffRegion, freeValues);
 
-  llvm::SmallVector<Value> primalValuesAbove = op.getPrimalInputs();
-  llvm::SmallVector<Value> blockArgs(autodiffRegion.getArguments());
-  for (Value value : llvm::make_early_inc_range(freeValues)) {
-    bool isPrimal = false;
-    for (auto [pval, bval] : llvm::zip(primalValuesAbove, blockArgs)) {
-      if (value == pval) {
-        isPrimal = true;
-        for (OpOperand &use : llvm::make_early_inc_range(value.getUses())) {
-          if (op->isProperAncestor(use.getOwner()))
-            use.assign(bval);
-        }
-        freeValues.remove(value);
-      }
-    }
+  DenseMap<Value, Value> replacements;
+  DenseSet<Value> needsShadow;
+  if (failed(planBufferCaptures(op, autodiffRegion, inputs, argActivities,
+                                op.getWidth(), freeValues, replacements,
+                                needsShadow)))
+    return failure();
 
-    if (!isPrimal) {
-      inputs.push_back(value);
-      argTypes.push_back(value.getType());
-      argLocs.push_back(value.getLoc());
+  // Immutable captures always have a separate constant role, even when the
+  // same SSA value also supplies a differentiated block argument.
+  SmallVector<Value> captures;
+  for (Value value : freeValues) {
+    if (replacements.count(value))
+      continue;
+    captures.push_back(value);
+    inputs.push_back(value);
+    argTypes.push_back(value.getType());
+    argLocs.push_back(value.getLoc());
+    if (needsShadow.contains(value)) {
+      inputs.push_back(createTemporaryShadow(builder, op, value));
+      argActivities.push_back(enzyme::Activity::enzyme_dup);
+    } else {
       argActivities.push_back(enzyme::Activity::enzyme_const);
     }
   }
@@ -289,7 +493,7 @@ static FailureOr<func::FuncOp> outlineAutoDiffFunc(
   auto outlinedFunc = func::FuncOp::create(builder, loc, funcName, fnType);
   outlinedFunc.setPrivate();
   Region &outlinedBody = outlinedFunc.getBody();
-  deserializeFunctionAttributes(op, outlinedFunc, freeValues.size());
+  deserializeFunctionAttributes(op, outlinedFunc, captures.size());
 
   // Copy over the function body.
   IRMapping map;
@@ -298,9 +502,18 @@ static FailureOr<func::FuncOp> outlineAutoDiffFunc(
   unsigned originalArgCount = autodiffRegion.getNumArguments();
   for (const auto &arg : autodiffRegion.getArguments())
     map.map(arg, entryBlock->getArgument(arg.getArgNumber()));
-  for (const auto &operand : enumerate(freeValues))
+  for (const auto &operand : enumerate(captures))
     map.map(operand.value(),
             entryBlock->getArgument(originalArgCount + operand.index()));
+  for (Value capture : freeValues) {
+    if (Value replacement = replacements.lookup(capture)) {
+      Value arg = map.lookup(replacement);
+      if (arg.getType() != capture.getType())
+        arg = memref::CastOp::create(builder, capture.getLoc(),
+                                     capture.getType(), arg);
+      map.map(capture, arg);
+    }
+  }
   autodiffRegion.cloneInto(&outlinedBody, map);
 
   // Replace the terminators with returns
@@ -325,9 +538,9 @@ static FailureOr<func::FuncOp> outlineAutoDiffFunc(
   return outlinedFunc;
 }
 
-LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
-                                          StringRef funcName,
-                                          OpBuilder &builder) {
+static LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
+                                                 StringRef funcName,
+                                                 OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
   builder.setInsertionPointAfter(op->getParentOfType<SymbolOpInterface>());
 
@@ -344,6 +557,8 @@ LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
           return false;
         }
       });
+  if (numSeeds > op.getInputs().size())
+    return op.emitError("missing reverse seed operands");
   size_t numPrimalsAndShadows = op.getInputs().size() - numSeeds;
   SmallVector<Value> primalsAndShadows(
       op.getInputs().begin(), op.getInputs().begin() + numPrimalsAndShadows);
@@ -378,9 +593,9 @@ LogicalResult outlineEnzymeAutoDiffRegion(enzyme::AutoDiffRegionOp op,
   return success();
 }
 
-LogicalResult outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
-                                             StringRef funcName,
-                                             OpBuilder &builder) {
+static LogicalResult
+outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
+                               StringRef funcName, OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
   builder.setInsertionPointAfter(op->getParentOfType<SymbolOpInterface>());
 
@@ -398,9 +613,6 @@ LogicalResult outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
   if (failed(outlinedFunc))
     return failure();
 
-  SmallVector<Value> allInputs;
-  allInputs.append(primalsAndShadows);
-
   builder.setInsertionPoint(op);
   ArrayAttr argActivityAttr = builder.getArrayAttr(llvm::map_to_vector(
       argActivities, [&op](enzyme::Activity actv) -> Attribute {
@@ -415,6 +627,7 @@ LogicalResult outlineEnzymeForwardDiffRegion(enzyme::ForwardDiffRegionOp op,
   return success();
 }
 
+namespace {
 struct InlineEnzymeIntoRegion
     : public enzyme::impl::InlineEnzymeIntoRegionPassBase<
           InlineEnzymeIntoRegion> {
@@ -433,32 +646,32 @@ struct OutlineEnzymeFromRegion
     : public enzyme::impl::OutlineEnzymeFromRegionPassBase<
           OutlineEnzymeFromRegion> {
   void runOnOperation() override {
-    SmallVector<enzyme::AutoDiffRegionOp> toOutlineRev;
-    getOperation()->walk(
-        [&](enzyme::AutoDiffRegionOp op) { toOutlineRev.push_back(op); });
-
-    SmallVector<enzyme::ForwardDiffRegionOp> toOutlineFwd;
-    getOperation()->walk(
-        [&](enzyme::ForwardDiffRegionOp op) { toOutlineFwd.push_back(op); });
+    // Outlining erases the original region and all its children. Process
+    // nested regions first, regardless of their differentiation mode, so that
+    // every boundary keeps its own capture activities and no saved operation
+    // points into an already erased parent.
+    SmallVector<Operation *> toOutline;
+    getOperation()->walk<WalkOrder::PostOrder>([&](Operation *op) {
+      if (isa<enzyme::AutoDiffRegionOp, enzyme::ForwardDiffRegionOp>(op))
+        toOutline.push_back(op);
+    });
 
     OpBuilder builder(getOperation());
     unsigned increment = 0;
-    for (auto regionOp : toOutlineRev) {
+    for (Operation *regionOp : toOutline) {
       auto symbol = regionOp->getParentOfType<SymbolOpInterface>();
+      auto reverseOp = dyn_cast<enzyme::AutoDiffRegionOp>(regionOp);
       std::string defaultName =
-          (Twine(symbol.getName(), "_to_diff") + Twine(increment)).str();
-      if (failed(outlineEnzymeAutoDiffRegion(regionOp, defaultName, builder)))
-        return signalPassFailure();
-
-      ++increment;
-    }
-
-    for (auto regionOp : toOutlineFwd) {
-      auto symbol = regionOp->getParentOfType<SymbolOpInterface>();
-      std::string defaultName =
-          (Twine(symbol.getName(), "_to_fwddiff") + Twine(increment)).str();
-      if (failed(
-              outlineEnzymeForwardDiffRegion(regionOp, defaultName, builder)))
+          (Twine(symbol.getName(), reverseOp ? "_to_diff" : "_to_fwddiff") +
+           Twine(increment))
+              .str();
+      LogicalResult result =
+          reverseOp
+              ? outlineEnzymeAutoDiffRegion(reverseOp, defaultName, builder)
+              : outlineEnzymeForwardDiffRegion(
+                    cast<enzyme::ForwardDiffRegionOp>(regionOp), defaultName,
+                    builder);
+      if (failed(result))
         return signalPassFailure();
 
       ++increment;

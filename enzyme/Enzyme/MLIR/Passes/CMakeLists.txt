@@ -44,6 +44,7 @@ add_mlir_dialect_library(
   LINK_LIBS
   PUBLIC
   MLIRAffineDialect
+  MLIRAnalysis
   MLIRArithDialect
   MLIRArithUtils
   MLIRAsyncDialect
