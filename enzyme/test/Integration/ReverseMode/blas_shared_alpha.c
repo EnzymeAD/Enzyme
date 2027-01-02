@@ -9,19 +9,12 @@
 // trmm, and complex gemm and trmm, including alpha == 0, the transposes
 // ('N'/'T'/'C'), and runtime activity.
 
-#include "../test_utils.h"
+#include "../blas_complex_inline.h"
 
-#include <complex.h>
-
-extern int enzyme_const;
-extern int enzyme_dup;
-extern int enzyme_out;
 extern int enzyme_runtime_activity;
 
 void __enzyme_autodiff(void *, ...);
 double __enzyme_autodiff_d(void *, ...);
-
-typedef double _Complex c64;
 
 enum {
   CblasRowMajor = 101,
@@ -39,28 +32,6 @@ enum {
 
 static inline int idx_cm(int i, int j, int ld) { return i + j * ld; }
 
-__attribute__((noinline)) double cblas_ddot(int n, const double *x, int incx,
-                                            const double *y, int incy) {
-  double s = 0.0;
-  for (int i = 0; i < n; i++)
-    s += x[i * incx] * y[i * incy];
-  return s;
-}
-__attribute__((noinline)) void cblas_dscal(int n, double a, double *x,
-                                           int incx) {
-  for (int i = 0; i < n; i++)
-    x[i * incx] *= a;
-}
-__attribute__((noinline)) void cblas_daxpy(int n, double a, const double *x,
-                                           int incx, double *y, int incy) {
-  for (int i = 0; i < n; i++)
-    y[i * incy] += a * x[i * incx];
-}
-__attribute__((noinline)) void cblas_dcopy(int n, const double *x, int incx,
-                                           double *y, int incy) {
-  for (int i = 0; i < n; i++)
-    y[i * incy] = x[i * incx];
-}
 __attribute__((noinline)) void cblas_dgemv(int layout, int trans, int m, int n,
                                            double alpha, const double *A,
                                            int lda, const double *x, int incx,
@@ -125,37 +96,6 @@ __attribute__((noinline)) void cblas_dtrmm(int layout, int side, int uplo,
       B[idx_cm(i, j, ldb)] = tmp[i + j * m];
 }
 
-__attribute__((noinline)) void cblas_zdotc_sub(int n, const void *x, int incx,
-                                               const void *y, int incy,
-                                               void *res) {
-  const c64 *cx = (const c64 *)x, *cy = (const c64 *)y;
-  c64 s = 0.0;
-  for (int i = 0; i < n; i++)
-    s += conj(cx[i * incx]) * cy[i * incy];
-  *(c64 *)res = s;
-}
-__attribute__((noinline)) void cblas_zscal(int n, const void *a, void *x,
-                                           int incx) {
-  c64 ca = *(const c64 *)a;
-  c64 *cx = (c64 *)x;
-  for (int i = 0; i < n; i++)
-    cx[i * incx] *= ca;
-}
-__attribute__((noinline)) void cblas_zaxpy(int n, const void *a, const void *x,
-                                           int incx, void *y, int incy) {
-  c64 ca = *(const c64 *)a;
-  const c64 *cx = (const c64 *)x;
-  c64 *cy = (c64 *)y;
-  for (int i = 0; i < n; i++)
-    cy[i * incy] += ca * cx[i * incx];
-}
-__attribute__((noinline)) void cblas_zcopy(int n, const void *x, int incx,
-                                           void *y, int incy) {
-  const c64 *cx = (const c64 *)x;
-  c64 *cy = (c64 *)y;
-  for (int i = 0; i < n; i++)
-    cy[i * incy] = cx[i * incx];
-}
 __attribute__((noinline)) void
 cblas_zgemm(int layout, int ta, int tb, int m, int n, int k, const void *alpha,
             const void *A, int lda, const void *B, int ldb, const void *beta,
@@ -167,20 +107,22 @@ cblas_zgemm(int layout, int ta, int tb, int m, int n, int k, const void *alpha,
   c64 *cC = (c64 *)C;
   for (int j = 0; j < n; j++)
     for (int i = 0; i < m; i++) {
-      c64 s = 0.0;
+      c64 s = {0.0, 0.0};
       for (int p = 0; p < k; p++) {
         c64 a = ta == CblasNoTrans ? cA[idx_cm(i, p, lda)]
                                    : cA[idx_cm(p, i, lda)];
         if (ta == CblasConjTrans)
-          a = conj(a);
+          a = c64_conj(a);
         c64 b = tb == CblasNoTrans ? cB[idx_cm(p, j, ldb)]
                                    : cB[idx_cm(j, p, ldb)];
         if (tb == CblasConjTrans)
-          b = conj(b);
-        s += a * b;
+          b = c64_conj(b);
+        s = c64_add(s, c64_mul(a, b));
       }
-      c64 prev = be == 0.0 ? 0.0 : be * cC[idx_cm(i, j, ldc)];
-      cC[idx_cm(i, j, ldc)] = al * s + prev;
+      c64 prev = (be.re == 0.0 && be.im == 0.0)
+                     ? (c64){0.0, 0.0}
+                     : c64_mul(be, cC[idx_cm(i, j, ldc)]);
+      cC[idx_cm(i, j, ldc)] = c64_add(c64_mul(al, s), prev);
     }
 }
 __attribute__((noinline)) void
@@ -196,22 +138,22 @@ cblas_ztrmm(int layout, int side, int uplo, int trans, int diag, int m, int n,
   int tr = trans != CblasNoTrans, unit = diag == CblasUnit;
   for (int j = 0; j < n; j++)
     for (int i = 0; i < m; i++) {
-      c64 s = 0.0;
+      c64 s = {0.0, 0.0};
       int kdim = left ? m : n;
       for (int p = 0; p < kdim; p++) {
         int r = left ? (tr ? p : i) : (tr ? j : p);
         int c = left ? (tr ? i : p) : (tr ? p : j);
-        c64 a = 0.0;
+        c64 a = {0.0, 0.0};
         if (r == c)
-          a = unit ? 1.0 : cA[idx_cm(r, c, lda)];
+          a = unit ? (c64){1.0, 0.0} : cA[idx_cm(r, c, lda)];
         else if ((upper && r < c) || (!upper && r > c))
           a = cA[idx_cm(r, c, lda)];
         if (trans == CblasConjTrans)
-          a = conj(a);
+          a = c64_conj(a);
         c64 b = left ? cB[idx_cm(p, j, ldb)] : cB[idx_cm(i, p, ldb)];
-        s += a * b;
+        s = c64_add(s, c64_mul(a, b));
       }
-      tmp[i + j * m] = al * s;
+      tmp[i + j * m] = c64_mul(al, s);
     }
   for (int j = 0; j < n; j++)
     for (int i = 0; i < m; i++)
@@ -254,13 +196,13 @@ static double f_trmm(int side, int uplo, int trans, int diag, double alpha,
 // 4. Complex zgemm (all 9 transa x transb combinations, active alpha, A, B, C)
 static void f_zgemm(int ta, int tb, const c64 *alpha, const c64 *A,
                     const c64 *B, c64 *C, double *out) {
-  c64 beta = 0.3 - 0.4 * I;
+  c64 beta = {0.3, -0.4};
   cblas_zgemm(CblasColMajor, ta, tb, 2, 3, 2, alpha, A, 3, B, 4, &beta, C, 3);
   double s = 0.0;
   for (int j = 0; j < 3; j++)
     for (int i = 0; i < 2; i++) {
-      c64 w = (0.4 + 0.2 * i) + (-0.3 + 0.5 * j) * I;
-      s += creal(conj(w) * C[idx_cm(i, j, 3)]);
+      c64 w = {0.4 + 0.2 * i, -0.3 + 0.5 * j};
+      s += c64_mul(c64_conj(w), C[idx_cm(i, j, 3)]).re;
     }
   *out = s;
 }
@@ -272,8 +214,8 @@ static void f_ztrmm(int side, int uplo, int trans, int diag, const c64 *alpha,
   double s = 0.0;
   for (int j = 0; j < 3; j++)
     for (int i = 0; i < 2; i++) {
-      c64 w = (0.6 - 0.2 * i) + (0.1 + 0.4 * j) * I;
-      s += creal(conj(w) * B[idx_cm(i, j, 4)]);
+      c64 w = {0.6 - 0.2 * i, 0.1 + 0.4 * j};
+      s += c64_mul(c64_conj(w), B[idx_cm(i, j, 4)]).re;
     }
   *out = s;
 }
@@ -422,16 +364,16 @@ static void test_real_trmm() {
 static void test_complex_zgemm_and_ztrmm() {
   c64 A[16], B0[16], C0[16];
   for (int i = 0; i < 16; i++) {
-    A[i] = (0.3 + 0.11 * ((i * 5) % 7)) + (-0.2 + 0.13 * ((i * 3) % 5)) * I;
-    B0[i] = (-0.4 + 0.17 * ((i * 7) % 5)) + (0.25 - 0.09 * i) * I;
-    C0[i] = (0.1 + 0.05 * i) + (-0.15 + 0.04 * i) * I;
+    A[i] = (c64){0.3 + 0.11 * ((i * 5) % 7), -0.2 + 0.13 * ((i * 3) % 5)};
+    B0[i] = (c64){-0.4 + 0.17 * ((i * 7) % 5), 0.25 - 0.09 * i};
+    C0[i] = (c64){0.1 + 0.05 * i, -0.15 + 0.04 * i};
   }
   const int trs[3] = {CblasNoTrans, CblasTrans, CblasConjTrans};
   const double h = 1e-6;
   for (int ta = 0; ta < 3; ta++)
     for (int tb = 0; tb < 3; tb++) {
-      c64 alpha = 0.7 - 0.5 * I, dalpha = 0.0;
-      c64 C[16], dC[16] = {0}, dA[16] = {0}, dB[16] = {0};
+      c64 alpha = {0.7, -0.5}, dalpha = {0.0, 0.0};
+      c64 C[16], dC[16] = {{0}}, dA[16] = {{0}}, dB[16] = {{0}};
       for (int i = 0; i < 16; i++)
         C[i] = C0[i];
       double out = 0.0, dout = 1.0;
@@ -441,43 +383,43 @@ static void test_complex_zgemm_and_ztrmm() {
                         &dout);
       c64 Cp[16], Cm[16];
       double op = 0, om = 0;
-      c64 ap = alpha + h, am = alpha - h;
+      c64 ap = {alpha.re + h, alpha.im}, am = {alpha.re - h, alpha.im};
       for (int i = 0; i < 16; i++)
         Cp[i] = Cm[i] = C0[i];
       f_zgemm(trs[ta], trs[tb], &ap, A, B0, Cp, &op);
       f_zgemm(trs[ta], trs[tb], &am, A, B0, Cm, &om);
-      APPROX_EQ(creal(dalpha), (op - om) / (2 * h), 1e-6);
-      ap = alpha + h * I;
-      am = alpha - h * I;
+      APPROX_EQ(dalpha.re, (op - om) / (2 * h), 1e-6);
+      ap = (c64){alpha.re, alpha.im + h};
+      am = (c64){alpha.re, alpha.im - h};
       for (int i = 0; i < 16; i++)
         Cp[i] = Cm[i] = C0[i];
       f_zgemm(trs[ta], trs[tb], &ap, A, B0, Cp, &op);
       f_zgemm(trs[ta], trs[tb], &am, A, B0, Cm, &om);
-      APPROX_EQ(cimag(dalpha), (op - om) / (2 * h), 1e-6);
+      APPROX_EQ(dalpha.im, (op - om) / (2 * h), 1e-6);
       // Spot-check B[0, 0] real & imag
       c64 Bp[16], Bm[16];
       for (int i = 0; i < 16; i++) {
         Bp[i] = Bm[i] = B0[i];
         Cp[i] = Cm[i] = C0[i];
       }
-      Bp[0] += h;
-      Bm[0] -= h;
+      Bp[0].re += h;
+      Bm[0].re -= h;
       f_zgemm(trs[ta], trs[tb], &alpha, A, Bp, Cp, &op);
       f_zgemm(trs[ta], trs[tb], &alpha, A, Bm, Cm, &om);
-      APPROX_EQ(creal(dB[0]), (op - om) / (2 * h), 1e-6);
+      APPROX_EQ(dB[0].re, (op - om) / (2 * h), 1e-6);
       for (int i = 0; i < 16; i++) {
         Bp[i] = Bm[i] = B0[i];
         Cp[i] = Cm[i] = C0[i];
       }
-      Bp[0] += h * I;
-      Bm[0] -= h * I;
+      Bp[0].im += h;
+      Bm[0].im -= h;
       f_zgemm(trs[ta], trs[tb], &alpha, A, Bp, Cp, &op);
       f_zgemm(trs[ta], trs[tb], &alpha, A, Bm, Cm, &om);
-      APPROX_EQ(cimag(dB[0]), (op - om) / (2 * h), 1e-6);
+      APPROX_EQ(dB[0].im, (op - om) / (2 * h), 1e-6);
     }
 
   for (int t = 0; t < 3; t++) {
-    c64 alpha = -0.6 + 0.8 * I, dalpha = 0.0, B[16], dB[16] = {0};
+    c64 alpha = {-0.6, 0.8}, dalpha = {0.0, 0.0}, B[16], dB[16] = {{0}};
     for (int i = 0; i < 16; i++)
       B[i] = B0[i];
     double out = 0.0, dout = 1.0;
@@ -487,33 +429,33 @@ static void test_complex_zgemm_and_ztrmm() {
                       A, enzyme_dup, B, dB, enzyme_dup, &out, &dout);
     c64 Bp[16], Bm[16];
     double op = 0, om = 0;
-    c64 ap = alpha + h, am = alpha - h;
+    c64 ap = {alpha.re + h, alpha.im}, am = {alpha.re - h, alpha.im};
     for (int i = 0; i < 16; i++)
       Bp[i] = Bm[i] = B0[i];
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &ap, A, Bp, &op);
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &am, A, Bm, &om);
-    APPROX_EQ(creal(dalpha), (op - om) / (2 * h), 1e-6);
-    ap = alpha + h * I;
-    am = alpha - h * I;
+    APPROX_EQ(dalpha.re, (op - om) / (2 * h), 1e-6);
+    ap = (c64){alpha.re, alpha.im + h};
+    am = (c64){alpha.re, alpha.im - h};
     for (int i = 0; i < 16; i++)
       Bp[i] = Bm[i] = B0[i];
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &ap, A, Bp, &op);
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &am, A, Bm, &om);
-    APPROX_EQ(cimag(dalpha), (op - om) / (2 * h), 1e-6);
+    APPROX_EQ(dalpha.im, (op - om) / (2 * h), 1e-6);
     for (int i = 0; i < 16; i++)
       Bp[i] = Bm[i] = B0[i];
-    Bp[0] += h;
-    Bm[0] -= h;
+    Bp[0].re += h;
+    Bm[0].re -= h;
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &alpha, A, Bp, &op);
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &alpha, A, Bm, &om);
-    APPROX_EQ(creal(dB[0]), (op - om) / (2 * h), 1e-6);
+    APPROX_EQ(dB[0].re, (op - om) / (2 * h), 1e-6);
     for (int i = 0; i < 16; i++)
       Bp[i] = Bm[i] = B0[i];
-    Bp[0] += h * I;
-    Bm[0] -= h * I;
+    Bp[0].im += h;
+    Bm[0].im -= h;
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &alpha, A, Bp, &op);
     f_ztrmm(CblasLeft, CblasUpper, trs[t], CblasNonUnit, &alpha, A, Bm, &om);
-    APPROX_EQ(cimag(dB[0]), (op - om) / (2 * h), 1e-6);
+    APPROX_EQ(dB[0].im, (op - om) / (2 * h), 1e-6);
   }
 }
 
