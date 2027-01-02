@@ -11698,3 +11698,592 @@ void GradientUtils::replaceAndRemoveUnwrapCacheFor(llvm::Value *A,
     erase(I);
   }
 }
+
+static llvm::Value *resolveBlasRefScalar(llvm::Value *ptr, llvm::Type *valTy,
+                                         llvm::Instruction *at,
+                                         llvm::AAResults &AA,
+                                         llvm::TargetLibraryInfo &TLI,
+                                         uint64_t byteSize) {
+  if (!ptr || !ptr->getType()->isPointerTy())
+    return nullptr;
+  llvm::Value *stripped = ptr->stripPointerCasts();
+  if (auto *GV = llvm::dyn_cast<llvm::GlobalVariable>(stripped)) {
+    if (!GV->isConstant() || !GV->hasDefinitiveInitializer())
+      return nullptr;
+    llvm::Constant *Init = GV->getInitializer();
+    if (auto *CI = llvm::dyn_cast<llvm::ConstantInt>(Init))
+      return CI;
+    if (auto *CDS = llvm::dyn_cast<llvm::ConstantDataSequential>(Init)) {
+      if (CDS->getElementByteSize() == byteSize && CDS->getNumElements() > 0 &&
+          valTy->isIntegerTy())
+        return llvm::ConstantInt::get(valTy, CDS->getElementAsInteger(0));
+    }
+    return nullptr;
+  }
+  llvm::MemoryLocation loc(ptr, llvm::LocationSize::precise(byteSize));
+  unsigned steps = 0;
+  for (llvm::Instruction *I = at->getPrevNode(); I && steps < 64;
+       I = I->getPrevNode(), ++steps) {
+    if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(I)) {
+      if (SI->getPointerOperand()->stripPointerCasts() == stripped &&
+          SI->isSimple() && SI->getValueOperand()->getType() == valTy)
+        return SI->getValueOperand();
+    }
+    if (I->mayWriteToMemory() && writesToMemoryReadBy(AA, TLI, loc, I))
+      return nullptr;
+  }
+  return nullptr;
+}
+
+static llvm::Value *canonicalizeBlasCacheScalar(
+    llvm::Value *origVal, llvm::Type *valTy, bool byRef, llvm::Instruction *at,
+    llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+    const llvm::DataLayout &DL, std::pair<llvm::Value *, uint64_t> &rawRefField,
+    llvm::SmallVectorImpl<std::pair<llvm::Value *, uint64_t>> &refLocs,
+    bool &ok) {
+  if (!origVal)
+    return nullptr;
+  if (!byRef) {
+    if (auto *CI = llvm::dyn_cast<llvm::ConstantInt>(origVal))
+      return llvm::ConstantInt::get(valTy, CI->getSExtValue());
+    return origVal;
+  }
+  if (!origVal->getType()->isPointerTy()) {
+    ok = false;
+    return nullptr;
+  }
+  uint64_t byteSize = DL.getTypeStoreSize(valTy);
+  rawRefField = {origVal, byteSize};
+  if (llvm::Value *V =
+          resolveBlasRefScalar(origVal, valTy, at, AA, TLI, byteSize)) {
+    if (auto *CI = llvm::dyn_cast<llvm::ConstantInt>(V))
+      return llvm::ConstantInt::get(valTy, CI->getSExtValue());
+    return V;
+  }
+  refLocs.push_back({origVal, byteSize});
+  return origVal;
+}
+
+static int classifyBlasTransNormal(llvm::ConstantInt *CI, bool cublas,
+                                   bool byRef) {
+  int64_t v = CI->getSExtValue();
+  if (cublas && !byRef)
+    return v == 0 ? 1 : ((v == 1 || v == 2) ? 0 : -1);
+  switch (v) {
+  case 'N':
+  case 'n':
+  case 111:
+    return 1;
+  case 'T':
+  case 't':
+  case 'C':
+  case 'c':
+  case 112:
+  case 113:
+    return 0;
+  default:
+    return -1;
+  }
+}
+
+static int classifyBlasSideLeft(llvm::ConstantInt *CI, bool cublas,
+                                bool byRef) {
+  int64_t v = CI->getSExtValue();
+  if (cublas && !byRef)
+    return v == 0 ? 1 : (v == 1 ? 0 : -1);
+  switch (v) {
+  case 'L':
+  case 'l':
+  case 141:
+    return 1;
+  case 'R':
+  case 'r':
+  case 142:
+    return 0;
+  default:
+    return -1;
+  }
+}
+
+static bool canonicalizeBlasCacheKey(
+    const GradientUtils::BlasArrayCacheKey &raw, llvm::CallInst *at,
+    llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+    const llvm::DataLayout &DL, GradientUtils::BlasArrayCacheKey &out) {
+  if (!raw.origPtr || !raw.origPtr->getType()->isPointerTy() || !raw.fpType ||
+      !raw.intType)
+    return false;
+  out = raw;
+  out.modeClass = -1;
+  out.rawRefFields = {};
+  out.refScalarLocs.clear();
+  llvm::Type *charTy = llvm::Type::getInt8Ty(at->getContext());
+  bool ok = true;
+  out.dim0 = canonicalizeBlasCacheScalar(raw.dim0, raw.intType, raw.byRef, at,
+                                         AA, TLI, DL, out.rawRefFields[0],
+                                         out.refScalarLocs, ok);
+  out.dim1 = canonicalizeBlasCacheScalar(raw.dim1, raw.intType, raw.byRef, at,
+                                         AA, TLI, DL, out.rawRefFields[1],
+                                         out.refScalarLocs, ok);
+  out.stride = canonicalizeBlasCacheScalar(raw.stride, raw.intType, raw.byRef,
+                                           at, AA, TLI, DL, out.rawRefFields[2],
+                                           out.refScalarLocs, ok);
+  if (raw.layout) {
+    llvm::Type *layTy = raw.layout->getType();
+    if (auto *CI = llvm::dyn_cast<llvm::ConstantInt>(raw.layout)) {
+      int64_t lv = CI->getSExtValue();
+      // Normalize CblasColMajor (102) to nullptr so it matches Fortran/default.
+      out.layout = (lv == 102) ? nullptr : llvm::ConstantInt::get(layTy, lv);
+    } else {
+      out.layout = raw.layout;
+    }
+  }
+  if (raw.uplo) {
+    llvm::Type *uTy = raw.byRef ? charTy : raw.uplo->getType();
+    out.uplo =
+        canonicalizeBlasCacheScalar(raw.uplo, uTy, raw.byRef, at, AA, TLI, DL,
+                                    out.rawRefFields[3], out.refScalarLocs, ok);
+    if (auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(out.uplo)) {
+      int64_t uv = CI->getSExtValue();
+      if (uv == 'U' || uv == 'u' || uv == 121)
+        out.uplo = llvm::ConstantInt::get(charTy, 'U');
+      else if (uv == 'L' || uv == 'l' || uv == 122)
+        out.uplo = llvm::ConstantInt::get(charTy, 'L');
+    }
+  }
+  if (raw.modeFlag) {
+    llvm::Type *fTy = raw.byRef ? charTy : raw.modeFlag->getType();
+    out.modeFlag = canonicalizeBlasCacheScalar(raw.modeFlag, fTy, raw.byRef, at,
+                                               AA, TLI, DL, out.rawRefFields[4],
+                                               out.refScalarLocs, ok);
+    if (auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(out.modeFlag)) {
+      if (out.kind == GradientUtils::BlasArrayCacheKey::Kind::Vec) {
+        int cls = classifyBlasTransNormal(CI, out.cublas, out.byRef);
+        if (cls >= 0) {
+          out.dim0 = cls ? out.dim0 : out.dim1;
+          out.dim1 = nullptr;
+          out.modeFlag = nullptr;
+          out.modeClass = cls ? 0 : 1;
+        }
+      } else if (out.kind == GradientUtils::BlasArrayCacheKey::Kind::Mat) {
+        if (out.isSide) {
+          int cls = classifyBlasSideLeft(CI, out.cublas, out.byRef);
+          if (cls >= 0) {
+            llvm::Value *sideDim = cls ? out.dim0 : out.dim1;
+            out.dim0 = sideDim;
+            out.dim1 = sideDim;
+            out.modeFlag = nullptr;
+            out.isSide = false;
+            out.modeClass = cls ? 2 : 3;
+          }
+        } else {
+          int cls = classifyBlasTransNormal(CI, out.cublas, out.byRef);
+          if (cls >= 0) {
+            if (!cls)
+              std::swap(out.dim0, out.dim1);
+            out.modeFlag = nullptr;
+            out.modeClass = cls ? 0 : 1;
+          }
+        }
+      }
+    }
+  }
+  return ok;
+}
+
+static bool blasCacheKeyCovers(const GradientUtils::BlasArrayCacheKey &provider,
+                               const GradientUtils::BlasArrayCacheKey &user) {
+  if (provider.kind != user.kind || provider.origPtr != user.origPtr ||
+      provider.fpType != user.fpType || provider.cublas != user.cublas ||
+      provider.dim0 != user.dim0 || provider.dim1 != user.dim1 ||
+      provider.stride != user.stride || provider.layout != user.layout ||
+      provider.modeFlag != user.modeFlag || provider.isSide != user.isSide)
+    return false;
+  // A full-matrix provider (uplo == nullptr) covers any triangular consumer;
+  // a triangular provider only covers a matching triangle.
+  if (provider.uplo && provider.uplo != user.uplo)
+    return false;
+  return true;
+}
+
+static bool instMayWriteAnyLoc(llvm::Instruction *I, llvm::AAResults &AA,
+                               llvm::TargetLibraryInfo &TLI,
+                               llvm::ArrayRef<llvm::MemoryLocation> locs) {
+  if (!I->mayWriteToMemory())
+    return false;
+  for (const llvm::MemoryLocation &loc : locs)
+    if (writesToMemoryReadBy(AA, TLI, loc, I))
+      return true;
+  return false;
+}
+
+static bool mayWriteToLocationsBetween(
+    llvm::CallInst *call1, bool afterPrimal1, llvm::CallInst *call2,
+    bool afterPrimal2, llvm::ArrayRef<llvm::MemoryLocation> locs,
+    llvm::LoopInfo &LI, llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI) {
+  if (call1 == call2) {
+    if (afterPrimal1 == afterPrimal2)
+      return false;
+    if (!afterPrimal1 && afterPrimal2)
+      return instMayWriteAnyLoc(call1, AA, TLI, locs);
+    return true;
+  }
+
+  if (!afterPrimal1 && instMayWriteAnyLoc(call1, AA, TLI, locs))
+    return true;
+  if (afterPrimal2 && instMayWriteAnyLoc(call2, AA, TLI, locs))
+    return true;
+
+  llvm::BasicBlock *BB1 = call1->getParent();
+  llvm::BasicBlock *BB2 = call2->getParent();
+  bool sameLoop = (LI.getLoopFor(BB1) == LI.getLoopFor(BB2));
+  if (!sameLoop && instMayWriteAnyLoc(call2, AA, TLI, locs))
+    return true;
+
+  if (BB1 == BB2) {
+    for (llvm::Instruction *I = call1->getNextNode(); I != call2;
+         I = I->getNextNode()) {
+      if (!I)
+        return true;
+      if (instMayWriteAnyLoc(I, AA, TLI, locs))
+        return true;
+    }
+    return false;
+  }
+
+  llvm::Loop *commonLoop = LI.getLoopFor(BB1);
+  while (commonLoop && !commonLoop->contains(BB2))
+    commonLoop = commonLoop->getParentLoop();
+
+  for (llvm::Instruction *I = call1->getNextNode(); I; I = I->getNextNode())
+    if (instMayWriteAnyLoc(I, AA, TLI, locs))
+      return true;
+
+  llvm::SmallPtrSet<llvm::BasicBlock *, 16> fwdReachable;
+  llvm::SmallVector<llvm::BasicBlock *, 16> worklist;
+  for (llvm::BasicBlock *Succ : llvm::successors(BB1)) {
+    if (commonLoop && Succ == commonLoop->getHeader())
+      continue;
+    if (fwdReachable.insert(Succ).second)
+      worklist.push_back(Succ);
+  }
+  while (!worklist.empty()) {
+    llvm::BasicBlock *Cur = worklist.pop_back_val();
+    for (llvm::BasicBlock *Succ : llvm::successors(Cur)) {
+      if (commonLoop && Succ == commonLoop->getHeader())
+        continue;
+      if (fwdReachable.insert(Succ).second)
+        worklist.push_back(Succ);
+    }
+  }
+
+  for (llvm::Instruction *I = &BB2->front(); I != call2; I = I->getNextNode())
+    if (instMayWriteAnyLoc(I, AA, TLI, locs))
+      return true;
+
+  llvm::SmallPtrSet<llvm::BasicBlock *, 16> bwdReachable;
+  bool bb2ReachesSelf = false;
+  for (llvm::BasicBlock *Pred : llvm::predecessors(BB2)) {
+    if (Pred == BB2) {
+      bb2ReachesSelf = true;
+      continue;
+    }
+    if (fwdReachable.count(Pred) && bwdReachable.insert(Pred).second)
+      worklist.push_back(Pred);
+  }
+  while (!worklist.empty()) {
+    llvm::BasicBlock *Cur = worklist.pop_back_val();
+    for (llvm::BasicBlock *Pred : llvm::predecessors(Cur)) {
+      if (Pred == BB2) {
+        bb2ReachesSelf = true;
+        continue;
+      }
+      if (Pred == BB1)
+        continue;
+      if (fwdReachable.count(Pred) && bwdReachable.insert(Pred).second)
+        worklist.push_back(Pred);
+    }
+  }
+
+  if (bb2ReachesSelf) {
+    if (instMayWriteAnyLoc(call2, AA, TLI, locs))
+      return true;
+    for (llvm::Instruction *I = call2->getNextNode(); I; I = I->getNextNode())
+      if (instMayWriteAnyLoc(I, AA, TLI, locs))
+        return true;
+  }
+
+  for (llvm::BasicBlock *BB : bwdReachable) {
+    if (BB == BB1 || BB == BB2)
+      continue;
+    for (llvm::Instruction &I : *BB)
+      if (instMayWriteAnyLoc(&I, AA, TLI, locs))
+        return true;
+  }
+  return false;
+}
+
+static bool isConstGlobalPtr(llvm::Value *ptr) {
+  auto *GV = llvm::dyn_cast<llvm::GlobalVariable>(ptr->stripPointerCasts());
+  return GV && GV->isConstant();
+}
+
+static void buildHoistRefPtrRemap(
+    GradientUtils *gutils, const GradientUtils::BlasArrayCacheKey &earlierKey,
+    const GradientUtils::BlasArrayCacheKey &laterKey,
+    llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> &origRemap,
+    llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> &newRemap) {
+  if (!earlierKey.byRef || !laterKey.byRef)
+    return;
+  bool sameMode = (earlierKey.modeClass == laterKey.modeClass);
+  for (size_t s = 0; s < 5; ++s) {
+    llvm::Value *ePtr = laterKey.rawRefFields[s].first;
+    llvm::Value *kPtr = earlierKey.rawRefFields[s].first;
+    if (!ePtr || !kPtr || ePtr == kPtr || isConstGlobalPtr(ePtr))
+      continue;
+    if ((s == 0 || s == 1) && !sameMode)
+      continue;
+    if (s == 3 && earlierKey.uplo != laterKey.uplo)
+      continue;
+    if (s == 4 && (!sameMode || earlierKey.modeClass < 0))
+      continue;
+    llvm::Value *newEPtr = gutils->getNewFromOriginal(ePtr);
+    llvm::Value *newKPtr = gutils->getNewFromOriginal(kPtr);
+    if (!newEPtr || !newKPtr || newEPtr->getType() != newKPtr->getType())
+      continue;
+    if (origRemap.insert({ePtr, kPtr}).second)
+      newRemap.insert({newEPtr, newKPtr});
+  }
+}
+
+static void collectCacheMemoryLocations(
+    const GradientUtils::BlasArrayCacheKey &k1,
+    const GradientUtils::BlasArrayCacheKey &k2, bool includeK2RawRefs,
+    const llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> *remappedK2Refs,
+    llvm::SmallVectorImpl<llvm::MemoryLocation> &locs) {
+  locs.push_back(llvm::MemoryLocation::getBeforeOrAfter(k1.origPtr));
+  for (const auto &p : k1.refScalarLocs)
+    locs.push_back(
+        llvm::MemoryLocation(p.first, llvm::LocationSize::precise(p.second)));
+  for (const auto &p : k2.refScalarLocs)
+    locs.push_back(
+        llvm::MemoryLocation(p.first, llvm::LocationSize::precise(p.second)));
+  if (includeK2RawRefs) {
+    for (const auto &p : k2.rawRefFields) {
+      if (!p.first || isConstGlobalPtr(p.first))
+        continue;
+      if (remappedK2Refs && remappedK2Refs->count(p.first))
+        continue;
+      locs.push_back(
+          llvm::MemoryLocation(p.first, llvm::LocationSize::precise(p.second)));
+    }
+  }
+}
+
+static bool canHoistBlasCacheInsts(
+    llvm::ArrayRef<llvm::Instruction *> insts, llvm::Instruction *target,
+    const llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> &newRemap) {
+  if (insts.empty() || !target)
+    return false;
+  llvm::SmallPtrSet<const llvm::Instruction *, 16> moving(insts.begin(),
+                                                          insts.end());
+  llvm::BasicBlock *targetBB = target->getParent();
+  for (llvm::Instruction *I : insts) {
+    if (I->getParent() != targetBB || I->isTerminator() ||
+        llvm::isa<llvm::PHINode>(I))
+      return false;
+    for (llvm::Value *Op : I->operands()) {
+      auto it = newRemap.find(Op);
+      llvm::Value *effOp = (it != newRemap.end()) ? it->second : Op;
+      auto *OpI = llvm::dyn_cast<llvm::Instruction>(effOp);
+      if (!OpI || moving.count(OpI))
+        continue;
+      if (OpI->getParent() == targetBB && !OpI->comesBefore(target))
+        return false;
+    }
+  }
+  return true;
+}
+
+static bool isSameLoopPostDomPair(llvm::CallInst *first, llvm::CallInst *second,
+                                  llvm::DominatorTree &DT,
+                                  llvm::PostDominatorTree &PDT,
+                                  llvm::LoopInfo &LI) {
+  if (first == second)
+    return true;
+  if (!DT.dominates(first, second))
+    return false;
+  if (LI.getLoopFor(first->getParent()) != LI.getLoopFor(second->getParent()))
+    return false;
+  return PDT.dominates(second->getParent(), first->getParent());
+}
+
+llvm::Value *GradientUtils::tryReuseBlasArrayCache(
+    const BlasArrayCacheKey &rawKey, llvm::CallInst *call, unsigned slotId,
+    bool afterPrimal, llvm::IRBuilder<> &BuilderZ, bool &skipFree,
+    int &adoptedEntry) {
+  skipFree = false;
+  adoptedEntry = -1;
+  if ((mode != DerivativeMode::ReverseModeCombined &&
+       mode != DerivativeMode::ReverseModePrimal) ||
+      !OrigDT || !OrigLI || !OrigAA)
+    return nullptr;
+  if (mode == DerivativeMode::ReverseModePrimal && !OrigPDT)
+    return nullptr;
+
+  BlasArrayCacheKey key;
+  if (!canonicalizeBlasCacheKey(rawKey, call, *OrigAA, TLI,
+                                oldFunc->getParent()->getDataLayout(), key))
+    return nullptr;
+
+  for (size_t idx = 0; idx < blasArrayCaches.size(); ++idx) {
+    BlasArrayCacheEntry &entry = blasArrayCaches[idx];
+    if (!blasCacheKeyCovers(entry.key, key))
+      continue;
+
+    // Case 1: entry's owner dominates this call -> borrow entry.cachedBuf.
+    if (entry.ownerCall == call || OrigDT->dominates(entry.ownerCall, call)) {
+      llvm::Loop *ownerLoop = OrigLI->getLoopFor(entry.ownerCall->getParent());
+      if (ownerLoop && !ownerLoop->contains(call->getParent()))
+        continue;
+      bool replacesLastFwd = false;
+      if (mode == DerivativeMode::ReverseModePrimal) {
+        if (isSameLoopPostDomPair(entry.lastFwdOwner.first, call, *OrigDT,
+                                  *OrigPDT, *OrigLI))
+          replacesLastFwd = true;
+        else if (!isSameLoopPostDomPair(call, entry.lastFwdOwner.first, *OrigDT,
+                                        *OrigPDT, *OrigLI))
+          continue;
+      }
+      llvm::SmallVector<llvm::MemoryLocation, 8> locs;
+      collectCacheMemoryLocations(entry.key, key, /*includeK2RawRefs=*/false,
+                                  /*remappedK2Refs=*/nullptr, locs);
+      if (mayWriteToLocationsBetween(entry.ownerCall, entry.afterPrimal, call,
+                                     afterPrimal, locs, *OrigLI, *OrigAA, TLI))
+        continue;
+      skipFree = true;
+      if (mode == DerivativeMode::ReverseModePrimal) {
+        blasCacheSkipFreeRev.insert({call, slotId});
+        if (replacesLastFwd) {
+          blasCacheSkipFreeFwd.insert(entry.lastFwdOwner);
+          entry.lastFwdOwner = {call, slotId};
+        } else {
+          blasCacheSkipFreeFwd.insert({call, slotId});
+        }
+      }
+      return entry.cachedBuf;
+    }
+
+    // Case 2: same-BB earlier call visited after a later call (AdjointGenerator
+    // iterates instructions in reverse order within each block) -> hoist
+    // entry's alloc+copy to BuilderZ and transfer reverse ownership here.
+    if (call->getParent() == entry.ownerCall->getParent() &&
+        call->comesBefore(entry.ownerCall)) {
+      if (BuilderZ.GetInsertPoint() == BuilderZ.GetInsertBlock()->end())
+        continue;
+      llvm::Instruction *insertBefore = &*BuilderZ.GetInsertPoint();
+      llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> origRemap;
+      llvm::SmallDenseMap<llvm::Value *, llvm::Value *, 8> newRemap;
+      buildHoistRefPtrRemap(this, key, entry.key, origRemap, newRemap);
+      if (!canHoistBlasCacheInsts(entry.hoistInsts, insertBefore, newRemap))
+        continue;
+      llvm::SmallVector<llvm::MemoryLocation, 8> locs;
+      collectCacheMemoryLocations(key, entry.key, /*includeK2RawRefs=*/true,
+                                  &origRemap, locs);
+      if (mayWriteToLocationsBetween(call, afterPrimal, entry.ownerCall,
+                                     entry.afterPrimal, locs, *OrigLI, *OrigAA,
+                                     TLI))
+        continue;
+
+      for (llvm::Instruction *I : entry.hoistInsts) {
+        for (const auto &kv : newRemap)
+          I->replaceUsesOfWith(kv.first, kv.second);
+        I->moveBefore(insertBefore);
+      }
+      for (auto &rf : entry.key.rawRefFields) {
+        auto it = origRemap.find(rf.first);
+        if (it != origRemap.end())
+          rf.first = it->second;
+      }
+      for (int i = static_cast<int>(entry.freeInsts.size()) - 1; i >= 0; --i) {
+        if (entry.freeInsts[i]->use_empty())
+          entry.freeInsts[i]->eraseFromParent();
+      }
+      entry.freeInsts.clear();
+
+      if (mode == DerivativeMode::ReverseModePrimal) {
+        blasCacheSkipFreeRev.insert({entry.ownerCall, entry.ownerSlot});
+        blasCacheSkipFreeFwd.insert({call, slotId});
+      }
+      entry.ownerCall = call;
+      entry.ownerSlot = slotId;
+      entry.afterPrimal = afterPrimal;
+      adoptedEntry = static_cast<int>(idx);
+      skipFree = false;
+      return entry.cachedBuf;
+    }
+  }
+  return nullptr;
+}
+
+static void collectInstsAfter(llvm::BasicBlock *BB, llvm::Instruction *prevInst,
+                              llvm::IRBuilder<> &B,
+                              llvm::SmallVectorImpl<llvm::Instruction *> &out) {
+  out.clear();
+  if (!BB || B.GetInsertBlock() != BB)
+    return;
+  auto it = prevInst ? std::next(prevInst->getIterator()) : BB->begin();
+  for (; it != B.GetInsertPoint(); ++it)
+    out.push_back(&*it);
+}
+
+int GradientUtils::recordBlasArrayCache(
+    const BlasArrayCacheKey &rawKey, llvm::CallInst *call, unsigned slotId,
+    bool afterPrimal, llvm::Value *cachedBuf, llvm::BasicBlock *insBB,
+    llvm::Instruction *prevInst, llvm::IRBuilder<> &BuilderZ) {
+  if ((mode != DerivativeMode::ReverseModeCombined &&
+       mode != DerivativeMode::ReverseModePrimal) ||
+      !OrigDT || !OrigLI || !OrigAA || !cachedBuf ||
+      BuilderZ.GetInsertBlock() != insBB)
+    return -1;
+
+  BlasArrayCacheKey key;
+  if (!canonicalizeBlasCacheKey(rawKey, call, *OrigAA, TLI,
+                                oldFunc->getParent()->getDataLayout(), key))
+    return -1;
+
+  BlasArrayCacheEntry entry;
+  entry.key = std::move(key);
+  entry.ownerCall = call;
+  entry.ownerSlot = slotId;
+  entry.afterPrimal = afterPrimal;
+  entry.cachedBuf = cachedBuf;
+  collectInstsAfter(insBB, prevInst, BuilderZ, entry.hoistInsts);
+  entry.lastFwdOwner = {call, slotId};
+  int idx = static_cast<int>(blasArrayCaches.size());
+  blasArrayCaches.push_back(std::move(entry));
+  return idx;
+}
+
+void GradientUtils::setBlasArrayCacheFreeInsts(int entryIdx,
+                                               llvm::BasicBlock *freeBB,
+                                               llvm::Instruction *prevFree,
+                                               llvm::IRBuilder<> &Builder2) {
+  if (entryIdx < 0 || static_cast<size_t>(entryIdx) >= blasArrayCaches.size())
+    return;
+  collectInstsAfter(freeBB, prevFree, Builder2,
+                    blasArrayCaches[entryIdx].freeInsts);
+}
+
+bool GradientUtils::shouldSkipBlasArrayCacheFree(
+    DerivativeMode mode, const AugmentedReturn *augmenteddata,
+    llvm::CallInst *call, unsigned slotId, bool localSkip) const {
+  if (mode == DerivativeMode::ReverseModeCombined)
+    return localSkip;
+  if (!augmenteddata)
+    return false;
+  if (mode == DerivativeMode::ReverseModeGradient)
+    return augmenteddata->blasCacheSkipFreeRev.count({call, slotId}) != 0;
+  if (mode == DerivativeMode::ForwardModeSplit)
+    return augmenteddata->blasCacheSkipFreeFwd.count({call, slotId}) != 0;
+  return false;
+}

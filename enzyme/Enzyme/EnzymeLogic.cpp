@@ -3727,6 +3727,10 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       unnecessaryValues.begin(), unnecessaryValues.end());
   AugmentedCachedFunctions.find(tup)->second.primalKnownRecomputeHeuristic =
       gutils->knownRecomputeHeuristic;
+  AugmentedCachedFunctions.find(tup)->second.blasCacheSkipFreeRev =
+      gutils->blasCacheSkipFreeRev;
+  AugmentedCachedFunctions.find(tup)->second.blasCacheSkipFreeFwd =
+      gutils->blasCacheSkipFreeFwd;
   AugmentedCachedFunctions.find(tup)->second.isComplete = true;
 
   for (auto pair : gfnusers) {

@@ -222,6 +222,23 @@ void emit_beginning(const TGPattern &pattern, raw_ostream &os) {
      << "  (void)realFpType;\n";
 }
 
+static void emit_free_blas_cache_slot(raw_ostream &os, StringRef suffix,
+                                      unsigned slotId) {
+  os << "      if (cache_" << suffix
+     << " && !gutils->shouldSkipBlasArrayCacheFree(Mode, augmentedReturn, "
+        "&call, "
+     << slotId << ", skip_free_" << suffix << ")) {\n"
+     << "        BasicBlock *freeBB = Builder2.GetInsertBlock();\n"
+     << "        Instruction *prevFree = Builder2.GetInsertPoint() == "
+        "freeBB->begin() ? nullptr : "
+        "&*std::prev(Builder2.GetInsertPoint());\n"
+     << "        FreeBlasTmp(Builder2, cublas, free_" << suffix
+     << ", nullptr, /*markCacheFree=*/true);\n"
+     << "        gutils->setBlasArrayCacheFreeInsts(cache_entry_" << suffix
+     << ", freeBB, prevFree, Builder2);\n"
+     << "      }\n";
+}
+
 void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
   os << "  if (Mode == DerivativeMode::ReverseModeCombined ||\n"
      << "      Mode == DerivativeMode::ReverseModeGradient ||\n"
@@ -234,25 +251,16 @@ void emit_free_and_ending(const TGPattern &pattern, raw_ostream &os) {
     auto allInputs = get_all_input_mats(pattern);
     for (size_t argIdx : pattern.getActiveArgs()) {
       if (isVecLikeArg(typeMap.lookup(argIdx)) &&
-          allInputs.count(nameVec[argIdx])) {
-        auto name = nameVec[argIdx];
-        os << "      if (cache_input_" << name << ") {\n"
-           << "        FreeBlasTmp(Builder2, cublas, free_input_" << name
-           << ", nullptr, /*markCacheFree=*/true);\n"
-           << "      }\n";
-      }
+          allInputs.count(nameVec[argIdx]))
+        emit_free_blas_cache_slot(os, "input_" + nameVec[argIdx],
+                                  static_cast<unsigned>(argIdx * 2 + 1));
     }
   }
 
   for (size_t i = 0; i < nameVec.size(); i++) {
     auto ty = typeMap.lookup(i);
-    if (isVecLikeArg(ty)) {
-      auto name = nameVec[i];
-      os << "      if (cache_" << name << ") {\n"
-         << "        FreeBlasTmp(Builder2, cublas, free_" << name
-         << ", nullptr, /*markCacheFree=*/true);\n"
-         << "      }\n";
-    }
+    if (isVecLikeArg(ty))
+      emit_free_blas_cache_slot(os, nameVec[i], static_cast<unsigned>(i * 2));
   }
 
   os << "    }\n"
