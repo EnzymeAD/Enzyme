@@ -106,6 +106,22 @@ private:
   /// activity.
   llvm::SmallPtrSet<Value, 1> DeducingPointers;
 
+  /// Shared use-activity memoization state owned by an UP|DOWN analyzer and
+  /// shared with its direct DOWN-only hypothesis analyzers.
+  struct UseActivityCache {
+    /// `(Value, UseActivity)` pairs unconditionally proven to have no active
+    /// uses under the owning analyzer (monotone as constants grow).
+    llvm::DenseSet<std::pair<Value, uint8_t>> knownInactiveFromUsers;
+
+    /// Values with a witnessed `UseActivity::None` pure/terminator chain to an
+    /// active function return under the current constant sets. Cleared when
+    /// new constant operations or values are inserted.
+    llvm::DenseSet<Value> knownActiveToReturn;
+  };
+
+  UseActivityCache ownUseCache;
+  UseActivityCache *useCache = &ownUseCache;
+
 public:
   /// Construct the analyzer from the a previous set of constant and active
   /// values and whether returns are active. The all arguments of the functions
@@ -153,7 +169,10 @@ private:
         directions(directions), ConstantOperations(Other.ConstantOperations),
         ActiveOperations(Other.ActiveOperations),
         ConstantValues(Other.ConstantValues), ActiveValues(Other.ActiveValues),
-        AssumedActiveValues(Other.AssumedActiveValues) {
+        AssumedActiveValues(Other.AssumedActiveValues),
+        useCache((directions == DOWN && Other.directions == (UP | DOWN))
+                     ? Other.useCache
+                     : &ownUseCache) {
     // DeducingPointers(Other.DeducingPointers) {
     assert(directions != 0);
     assert((directions & Other.directions) == directions);

@@ -3083,6 +3083,64 @@ bool mlir::enzyme::ActivityAnalyzer::isOperationInactiveFromOrigin(
   return true;
 }
 
+struct UseSearchFrame {
+  Value parent;
+  mlir::enzyme::ActivityAnalyzer::UseActivity ua;
+  Value::user_iterator next;
+  Value::user_iterator end;
+  bool edgeFromParentClean;
+};
+
+struct UseSearchContext {
+  using UseActivity = mlir::enzyme::ActivityAnalyzer::UseActivity;
+
+  bool canUseActiveReturnCache;
+  const ScopedPtrSet<Value, 4> &constantValues;
+  const llvm::SmallPtrSetImpl<Value> &allocaSet;
+  const llvm::DenseSet<std::pair<Value, uint8_t>> &knownInactiveFromUsers;
+  llvm::DenseSet<Value> &knownActiveToReturn;
+  llvm::DenseSet<std::pair<Value, uint8_t>> visitedValues;
+  SmallVector<UseSearchFrame> worklist;
+
+  bool isInRootConstantValues(Value val) const {
+    return constantValues.count(val) && !constantValues.isLocalOnly(val);
+  }
+
+  void recordActiveReturnWitness() {
+    if (!allocaSet.empty() || !canUseActiveReturnCache)
+      return;
+    for (auto it = worklist.rbegin(); it != worklist.rend(); ++it) {
+      if (it->ua != UseActivity::None || isInRootConstantValues(it->parent))
+        break;
+      knownActiveToReturn.insert(it->parent);
+      if (!it->edgeFromParentClean)
+        break;
+    }
+  }
+
+  bool pushUsers(Value val, UseActivity ua, bool edgeClean) {
+    if (allocaSet.empty()) {
+      if (knownInactiveFromUsers.contains({val, static_cast<uint8_t>(ua)}))
+        return false;
+      if (canUseActiveReturnCache && ua == UseActivity::None &&
+          knownActiveToReturn.contains(val)) {
+        if (edgeClean && !isInRootConstantValues(val))
+          recordActiveReturnWitness();
+        return true;
+      }
+    }
+    if (!visitedValues.insert({val, static_cast<uint8_t>(ua)}).second)
+      return false;
+    if (!val.use_empty()) {
+      worklist.push_back(UseSearchFrame{val, ua, val.user_begin(),
+                                        val.user_end(),
+                                        edgeClean && ua == UseActivity::None &&
+                                            !isInRootConstantValues(val)});
+    }
+    return false;
+  }
+};
+
 /// Is the value free of any active uses
 bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     MTypeResults const &TR, Value val, UseActivity PUA, Operation **FoundInst) {
@@ -3096,33 +3154,53 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     llvm::errs() << " <Value USESEARCH" << (int)directions << ">" << val
                  << " UA=" << (int)PUA << "\n";
 
+  // A child DOWN hypothesis that adds to at most one of ConstantOperations or
+  // ConstantValues cannot invalidate a pure isReadOnly/terminator witness path
+  // to an active function return whose values are absent from root
+  // ConstantValues.
+  bool canUseActiveReturnCache =
+      !FoundInst &&
+      (useCache == &ownUseCache || ConstantOperations.localEmpty() ||
+       ConstantValues.localEmpty());
+
+  bool isAllocaRoot =
+      static_cast<bool>(val.getDefiningOp<enzyme::AllocaLikeInterface>());
+  if (!isAllocaRoot) {
+    if (useCache->knownInactiveFromUsers.contains(
+            {val, static_cast<uint8_t>(PUA)}))
+      return true;
+    if (canUseActiveReturnCache && PUA == UseActivity::None &&
+        useCache->knownActiveToReturn.contains(val))
+      return false;
+  }
+
   bool seenuse = false;
-  struct UserFrame {
-    Value parent;
-    UseActivity ua;
-    Value::user_iterator next;
-    Value::user_iterator end;
-  };
-  std::deque<UserFrame> queue;
-  auto pushUsers = [&](Value v, UseActivity u) {
-    if (!v.use_empty())
-      queue.push_back(UserFrame{v, u, v.user_begin(), v.user_end()});
-  };
-  pushUsers(val, PUA);
-  llvm::DenseSet<std::tuple<Operation *, Value, UseActivity>> done;
+  bool usedHypothesisConstant = false;
+  llvm::SmallDenseSet<std::tuple<Operation *, Value, UseActivity>, 4>
+      skippedMemOps;
 
   llvm::SmallPtrSet<Value, 1> AllocaSet;
 
-  if (val.getDefiningOp<enzyme::AllocaLikeInterface>())
+  if (isAllocaRoot)
     AllocaSet.insert(val);
+
+  UseSearchContext search{canUseActiveReturnCache,
+                          ConstantValues,
+                          AllocaSet,
+                          useCache->knownInactiveFromUsers,
+                          useCache->knownActiveToReturn,
+                          {},
+                          {}};
+  if (search.pushUsers(val, PUA, /*edgeClean=*/false))
+    return false;
 
   // if (PUA == UseActivity::None && isAllocationCall(val, TLI))
   //   AllocaSet.insert(val);
 
-  while (!queue.empty()) {
-    UserFrame &frame = queue.front();
+  while (!search.worklist.empty()) {
+    UseSearchFrame &frame = search.worklist.back();
     if (frame.next == frame.end) {
-      queue.pop_front();
+      search.worklist.pop_back();
       continue;
     }
     Operation *a;
@@ -3132,18 +3210,12 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     ++frame.next;
     parent = frame.parent;
     UA = frame.ua;
-    if (!done.insert(std::make_tuple(a, parent, UA)).second)
+    if (!skippedMemOps.empty() &&
+        skippedMemOps.contains(std::make_tuple(a, parent, UA)))
       continue;
 
-    if (auto LI = dyn_cast<enzyme::LoadLikeInterface>(a)) {
-      if (UA == UseActivity::OnlyStores)
-        continue;
-      // if (UA == UseActivity::OnlyNonPointerStores ||
-      //     UA == UseActivity::AllStores) {
-      //   if (!TR.query(LI)[{-1}].isPossiblePointer())
-      //     continue;
-      // }
-    }
+    if (UA == UseActivity::OnlyStores && isa<enzyme::LoadLikeInterface>(a))
+      continue;
 
     if (UA != UseActivity::AllStores) {
       if (auto ifaceOp = dyn_cast<enzyme::ActivityOpInterface>(a)) {
@@ -3170,13 +3242,18 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
         if (UA == UseActivity::OnlyLoads) {
           continue;
         }
-        if (UA != UseActivity::AllStores &&
-            (ConstantValues.count(SI.getValue()) ||
-             // FIXME: this was a llvm::ConstantInt, should not be a hardcoded
-             // assumption that ints are not active.
-             (SI.getValue().getDefiningOp<LLVM::ConstantOp>() &&
-              isa<IntegerType>(SI.getValue().getType()))))
-          continue;
+        if (UA != UseActivity::AllStores) {
+          if (ConstantValues.count(SI.getValue())) {
+            if (ConstantValues.isLocalOnly(SI.getValue()))
+              usedHypothesisConstant = true;
+            continue;
+          }
+          // FIXME: this was a llvm::ConstantInt, should not be a hardcoded
+          // assumption that ints are not active.
+          if (SI.getValue().getDefiningOp<LLVM::ConstantOp>() &&
+              isa<IntegerType>(SI.getValue().getType()))
+            continue;
+        }
         if (UA == UseActivity::None) {
           // If storing into itself, all potential uses are taken care of
           // elsewhere in the recursion.
@@ -3250,13 +3327,15 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
             if (EnzymePrintActivity)
               llvm::errs() << "      -- continuing indirect store from " << val
                            << " into:\n";
-            done.insert(std::make_tuple(SI.getOperation(), SI.getValue(), UA));
+            skippedMemOps.insert(
+                std::make_tuple(SI.getOperation(), SI.getValue(), UA));
             for (Value TmpOrig : newAllocaSet) {
-              pushUsers(TmpOrig, UA);
+              AllocaSet.insert(TmpOrig);
+              if (search.pushUsers(TmpOrig, UA, /*edgeClean=*/false))
+                return false;
               if (EnzymePrintActivity)
                 for (Operation *u : TmpOrig.getUsers())
                   llvm::errs() << "         ** " << *u << '\n';
-              AllocaSet.insert(TmpOrig);
               shouldContinue = true;
             }
             continue;
@@ -3274,9 +3353,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
             break;
           }
           if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
-            done.insert(std::make_tuple(SI.getOperation(), SI.getAddr(), UA));
-            pushUsers(TmpOrig, UA);
+            skippedMemOps.insert(
+                std::make_tuple(SI.getOperation(), SI.getAddr(), UA));
             AllocaSet.insert(TmpOrig);
+            if (search.pushUsers(TmpOrig, UA, /*edgeClean=*/false))
+              return false;
             shouldContinue = true;
             break;
           }
@@ -3383,10 +3464,13 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
     //   continue;
 
     // This use is only active if specified
-    if (UA != UseActivity::AllStores) {
+    if (UA != UseActivity::AllStores && a->getNextNode() == nullptr) {
       if (auto termUsers = getPotentialTerminatorUsers(a, parent)) {
-        for (auto post : *termUsers)
-          pushUsers(post, UA);
+        bool cleanEdge = (UA == UseActivity::None);
+        for (Value post : *termUsers) {
+          if (search.pushUsers(post, UA, cleanEdge))
+            return false;
+        }
         continue;
       }
       if (isFunctionReturn(a)) {
@@ -3401,11 +3485,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           allConstant = false;
           break;
         }
-        if (allConstant) {
+        if (allConstant)
           continue;
-        } else {
-          return false;
-        }
+        if (UA == UseActivity::None)
+          search.recordActiveReturnWitness();
+        return false;
       }
     }
 
@@ -3458,9 +3542,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                 break;
               }
               if (TmpOrig.getDefiningOp<enzyme::AllocaLikeInterface>()) {
-                done.insert(std::make_tuple(a, a->getOperand(arg), UA));
-                pushUsers(TmpOrig, UA);
+                skippedMemOps.insert(
+                    std::make_tuple(a, a->getOperand(arg), UA));
                 AllocaSet.insert(TmpOrig);
+                if (search.pushUsers(TmpOrig, UA, /*edgeClean=*/false))
+                  return false;
                 shouldContinue = true;
                 break;
               }
@@ -3605,10 +3691,21 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
         continue;
       }
       if (UA != UseActivity::AllStores && ConstantOperations.count(I)) {
-        if (llvm::all_of(I->getResults(), [&](Value val) {
-              return isa<LLVM::LLVMVoidType, mlir::TokenType>(val.getType()) ||
-                     ConstantValues.count(val);
-            })) {
+        if (ConstantOperations.isLocalOnly(I))
+          usedHypothesisConstant = true;
+        bool allResultsConst = true;
+        for (Value resultVal : I->getResults()) {
+          if (isa<LLVM::LLVMVoidType, mlir::TokenType>(resultVal.getType()))
+            continue;
+          if (ConstantValues.count(resultVal)) {
+            if (ConstantValues.isLocalOnly(resultVal))
+              usedHypothesisConstant = true;
+            continue;
+          }
+          allResultsConst = false;
+          break;
+        }
+        if (allResultsConst) {
           if (EnzymePrintActivity) {
             llvm::errs() << "Value found constant inst use:" << val << " user "
                          << *I << "\n";
@@ -3656,8 +3753,10 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           }
         }
 
-        for (Value result : I->getResults())
-          pushUsers(result, NU);
+        for (Value result : I->getResults()) {
+          if (search.pushUsers(result, NU, /*edgeClean=*/false))
+            return false;
+        }
         continue;
       }
 
@@ -3673,8 +3772,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           NU = UseActivity::None;
         }
 
-        for (Value result : I->getResults())
-          pushUsers(result, NU);
+        bool cleanEdge = (UA == UseActivity::None && NU == UseActivity::None);
+        for (Value result : I->getResults()) {
+          if (search.pushUsers(result, NU, cleanEdge))
+            return false;
+        }
         continue;
       }
 
@@ -3687,6 +3789,11 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
                    << "\n";
     seenuse = true;
     break;
+  }
+
+  if (!seenuse && AllocaSet.empty() && !usedHypothesisConstant) {
+    for (const auto &entry : search.visitedValues)
+      useCache->knownInactiveFromUsers.insert(entry);
   }
 
   if (EnzymePrintActivity)
@@ -3868,7 +3975,8 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
 
 void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
     MTypeResults const &TR, Operation *I) {
-  ConstantOperations.insert(I);
+  if (ConstantOperations.insert(I))
+    useCache->knownActiveToReturn.clear();
   auto found = ReEvaluateValueIfInactiveOp.find(I);
   if (found == ReEvaluateValueIfInactiveOp.end())
     return;
@@ -3891,7 +3999,8 @@ void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
 
 void mlir::enzyme::ActivityAnalyzer::InsertConstantValue(MTypeResults const &TR,
                                                          Value V) {
-  ConstantValues.insert(V);
+  if (ConstantValues.insert(V))
+    useCache->knownActiveToReturn.clear();
   auto found = ReEvaluateValueIfInactiveValue.find(V);
   if (found != ReEvaluateValueIfInactiveValue.end()) {
     auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
