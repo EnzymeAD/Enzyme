@@ -10337,7 +10337,8 @@ static bool writesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
       return false;
 
     if (isCertainPrint(funcName) || isAllocationFunction(funcName, TLI) ||
-        isDeallocationFunction(funcName, TLI)) {
+        isDeallocationFunction(funcName, TLI) ||
+        isJuliaWriteBarrier(funcName)) {
       return false;
     }
 

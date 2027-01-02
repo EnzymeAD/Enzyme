@@ -670,7 +670,8 @@ struct CacheAnalysis {
 
         if (isCertainPrint(sfuncName) || isAllocationFunction(sfuncName, TLI) ||
             isDeallocationFunction(sfuncName, TLI) ||
-            isRustNoAllocShimFunction(sfuncName)) {
+            isRustNoAllocShimFunction(sfuncName) ||
+            isJuliaWriteBarrier(sfuncName)) {
           return false;
         }
 
