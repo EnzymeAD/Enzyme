@@ -10147,7 +10147,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   CallInst *nonRepeatableWritingCall = nullptr;
   SmallVector<Instruction *, 1> shadowPointerLoads;
 
-  std::set<std::pair<Instruction *, Value *>> seen;
+  SetVector<std::pair<Instruction *, Value *>> seen;
   SmallVector<std::pair<Instruction *, Value *>, 1> todo;
   for (auto U : V->users())
     if (auto I = dyn_cast<Instruction>(U))
@@ -10504,6 +10504,8 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
       }
     }
   }
+  if (rematerializableAllocations.find(V) == rematerializableAllocations.end())
+    rematerializableAllocationsOrder.push_back(V);
   rematerializableAllocations[V] = Rematerializer(
       loads, loadLikeCalls, stores, frees, outer, nonRepeatableWritingCall);
 }
@@ -10721,8 +10723,16 @@ int GradientUtils::getIndex(
   return it->second;
 }
 
+static void recordGuaranteedFree(GradientUtils &G, CallInst *alloc,
+                                 CallInst *freeCall) {
+  if (G.allocationsWithGuaranteedFree.find(alloc) ==
+      G.allocationsWithGuaranteedFree.end())
+    G.allocationsWithGuaranteedFreeOrder.push_back(alloc);
+  G.allocationsWithGuaranteedFree[alloc].insert(freeCall);
+}
+
 void GradientUtils::computeGuaranteedFrees() {
-  SmallPtrSet<CallInst *, 2> allocsToPromote;
+  SmallSetVector<CallInst *, 2> allocsToPromote;
 
   DenseMap<Metadata *, SmallVector<CallInst *>> cache_frees;
   for (auto &BB : *oldFunc) {
@@ -10770,7 +10780,7 @@ void GradientUtils::computeGuaranteedFrees() {
             }
 
             if (hasPDFree) {
-              allocationsWithGuaranteedFree[dc].insert(CI);
+              recordGuaranteedFree(*this, dc, CI);
             }
           }
         }
@@ -10783,7 +10793,7 @@ void GradientUtils::computeGuaranteedFrees() {
                       ->getValue())
                   ->isOne()) {
             for (auto otherCI : cache_frees[id]) {
-              allocationsWithGuaranteedFree[CI].insert(otherCI);
+              recordGuaranteedFree(*this, CI, otherCI);
             }
           }
         }
@@ -10791,7 +10801,7 @@ void GradientUtils::computeGuaranteedFrees() {
       if (isAllocationFunction(funcName, TLI)) {
         allocsToPromote.insert(CI);
         if (hasMetadata(CI, "enzyme_fromstack")) {
-          allocationsWithGuaranteedFree[CI].insert(CI);
+          recordGuaranteedFree(*this, CI, CI);
         }
         // TODO: special case object managed by the GC as it is automatically
         // freed.

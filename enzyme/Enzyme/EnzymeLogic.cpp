@@ -824,9 +824,15 @@ void calculateUnusedValuesInFunction(
                         ? DerivativeMode::ReverseModeGradient
                         : mode;
 
-  for (const auto &pair : gutils->allocationsWithGuaranteedFree) {
-    if (pair.second.size() == 0)
+  for (const WeakTrackingVH &VH : gutils->allocationsWithGuaranteedFreeOrder) {
+    auto *alloc = dyn_cast_or_null<CallInst>(static_cast<Value *>(VH));
+    if (!alloc)
       continue;
+    auto pairIt = gutils->allocationsWithGuaranteedFree.find(alloc);
+    if (pairIt == gutils->allocationsWithGuaranteedFree.end() ||
+        pairIt->second.empty())
+      continue;
+    const auto &pair = *pairIt;
 
     bool primalNeededInReverse =
         DifferentialUseAnalysis::is_value_needed_in_reverse<QueryType::Primal>(
@@ -859,7 +865,14 @@ void calculateUnusedValuesInFunction(
   }
   // Consider allocations which are being rematerialized, but do not
   // have a guaranteed free.
-  for (const auto &rmat : gutils->rematerializableAllocations) {
+  for (const WeakTrackingVH &VH : gutils->rematerializableAllocationsOrder) {
+    Value *allocVal = VH;
+    if (!allocVal)
+      continue;
+    auto rmatIt = gutils->rematerializableAllocations.find(allocVal);
+    if (rmatIt == gutils->rematerializableAllocations.end())
+      continue;
+    const auto &rmat = *rmatIt;
     if (isa<CallInst>(rmat.first) &&
         gutils->allocationsWithGuaranteedFree.count(cast<CallInst>(rmat.first)))
       continue;
@@ -1201,10 +1214,16 @@ void calculateUnusedValuesInFunction(
           StringRef funcName = CF ? CF->getName() : "";
           if (isa<MemTransferInst>(inst) || isa<StoreInst>(inst) ||
               isa<MemSetInst>(inst) || isJuliaWriteBarrier(funcName)) {
-            for (const auto &pair : gutils->rematerializableAllocations) {
-              if (pair.second.stores.count(inst)) {
+            for (const WeakTrackingVH &VH :
+                 gutils->rematerializableAllocationsOrder) {
+              Value *allocVal = VH;
+              if (!allocVal)
+                continue;
+              auto found = gutils->rematerializableAllocations.find(allocVal);
+              if (found != gutils->rematerializableAllocations.end() &&
+                  found->second.stores.count(inst)) {
                 if (DifferentialUseAnalysis::is_value_needed_in_reverse<
-                        QueryType::Primal>(gutils, pair.first, mode, PrimalSeen,
+                        QueryType::Primal>(gutils, allocVal, mode, PrimalSeen,
                                            oldUnreachable)) {
                   return UseReq::Need;
                 }
