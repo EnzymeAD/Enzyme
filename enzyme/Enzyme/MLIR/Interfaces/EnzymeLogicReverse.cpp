@@ -251,7 +251,7 @@ FunctionOpInterface MEnzymeLogic::CreateReverseDiff(
     mlir::Type addedType, MFnTypeInfo type_args,
     std::vector<bool> overwritten_args, void *augmented, bool omp,
     llvm::StringRef postpasses, bool verifyPostPasses, bool strongZero,
-    bool markReadonly) {
+    bool markReadonly, std::vector<bool> deadShadowArgs) {
 
   if (fn.getFunctionBody().empty()) {
     fn.emitError() << "cannot differentiate a function without a body: "
@@ -273,7 +273,8 @@ FunctionOpInterface MEnzymeLogic::CreateReverseDiff(
                           overwritten_args,
                           omp,
                           strongZero,
-                          markReadonly};
+                          markReadonly,
+                          deadShadowArgs};
 
   {
     auto cachedFn = ReverseCachedFunctions.find(tup);
@@ -295,6 +296,7 @@ FunctionOpInterface MEnzymeLogic::CreateReverseDiff(
     });
   }
   gutils->AtomicAdd = atomicAdd;
+  gutils->deadShadowArgs = std::move(deadShadowArgs);
 
   ReverseCachedFunctions[tup] = gutils->newFunc;
 
