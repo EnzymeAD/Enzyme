@@ -2109,6 +2109,7 @@ static void emitDerivatives(const RecordKeeper &recordKeeper, raw_ostream &os,
   const auto &patterns = recordKeeper.getAllDerivedDefinitions(patternNames);
 
   for (const Record *pattern : patterns) {
+    LLVMVersionGuard VersionGuard(os, pattern, intrinsic == CallDerivatives);
     auto tree = pattern->getValueAsDag("PatternToMatch");
 
     auto duals = pattern->getValueAsDag("ArgDuals");
@@ -3117,6 +3118,7 @@ void emitDiffUse(const RecordKeeper &recordKeeper, raw_ostream &os,
   const auto &patterns = recordKeeper.getAllDerivedDefinitions(patternNames);
 
   for (const Record *pattern : patterns) {
+    LLVMVersionGuard VersionGuard(os, pattern, intrinsic == CallDerivatives);
     auto tree = pattern->getValueAsDag("PatternToMatch");
 
     // Emit RewritePattern for Pattern.
