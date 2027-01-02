@@ -204,6 +204,293 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
   return isUncapturedLocalOrNoaliasArgMemory(getBaseObject(ptr), TLI);
 }
 
+/// Walk `V` back through pointer-preserving operations (casts, GEPs when
+/// `offsetAllowed`, `julia.gc_loaded`, phis, selects), collecting every leaf
+/// base object into `leaves` and every traversed Instruction into `chainInsts`.
+static void
+collectBaseObjectsAndChain(Value *V, bool offsetAllowed,
+                           SmallVectorImpl<Value *> &leaves,
+                           SmallVectorImpl<Instruction *> &chainInsts) {
+  SmallPtrSet<Value *, 8> seen;
+  SmallVector<Value *, 8> todo = {V};
+  while (!todo.empty()) {
+    Value *cur = todo.pop_back_val();
+    if (!seen.insert(cur).second)
+      continue;
+    if (auto *PN = dyn_cast<PHINode>(cur)) {
+      chainInsts.push_back(PN);
+      for (Value *inc : PN->incoming_values())
+        todo.push_back(inc);
+      continue;
+    }
+    if (auto *SI = dyn_cast<SelectInst>(cur)) {
+      chainInsts.push_back(SI);
+      todo.push_back(SI->getTrueValue());
+      todo.push_back(SI->getFalseValue());
+      continue;
+    }
+    Value *next = getBaseObject(cur, offsetAllowed);
+    if (next != cur) {
+      if (auto *I = dyn_cast<Instruction>(cur))
+        chainInsts.push_back(I);
+      todo.push_back(next);
+      continue;
+    }
+    leaves.push_back(cur);
+  }
+}
+
+/// If every memory location written through `ptr` belongs to a freshly
+/// allocated heap object (an allocation call itself, or, when
+/// EnzymeJuliaAddrLoad is set, the data buffer loaded from offset ptrsize of a
+/// fresh Julia GenericMemory or !enzymejl_empty_memory singleton), appends all
+/// underlying heap allocation instructions to `allocs` and all traversed
+/// instructions to `chainInsts`, and returns true.
+static bool
+collectFreshHeapAllocations(Value *ptr, TargetLibraryInfo &TLI,
+                            SmallVectorImpl<Instruction *> &allocs,
+                            SmallVectorImpl<Instruction *> &chainInsts) {
+  SmallVector<Value *, 4> leaves;
+  collectBaseObjectsAndChain(ptr, /*offsetAllowed*/ true, leaves, chainInsts);
+  if (leaves.empty())
+    return false;
+  for (Value *Obj : leaves) {
+    if (auto *I = dyn_cast<Instruction>(Obj)) {
+      if (isAllocationCall(I, TLI) || isJuliaMemoryAllocation(I)) {
+        allocs.push_back(I);
+        chainInsts.push_back(I);
+        continue;
+      }
+      if (EnzymeJuliaAddrLoad) {
+        if (auto *LI = dyn_cast<LoadInst>(Obj)) {
+          if (LI->isVolatile() || !LI->getType()->isPointerTy())
+            return false;
+          const DataLayout &DL = LI->getModule()->getDataLayout();
+          Value *memPtr = LI->getPointerOperand();
+          APInt offset(DL.getIndexTypeSizeInBits(memPtr->getType()), 0);
+          memPtr = memPtr->stripAndAccumulateConstantOffsets(
+              DL, offset, /*AllowNonInbounds*/ true);
+          if (offset != DL.getPointerSize())
+            return false;
+          chainInsts.push_back(LI);
+          SmallVector<Value *, 4> memBases;
+          collectBaseObjectsAndChain(memPtr, /*offsetAllowed*/ false, memBases,
+                                     chainInsts);
+          if (memBases.empty())
+            return false;
+          for (Value *B : memBases) {
+            if (auto *GV = dyn_cast<GlobalVariable>(B)) {
+              if (GV->getMetadata("enzymejl_empty_memory"))
+                continue;
+              return false;
+            }
+            if (auto *MI = dyn_cast<Instruction>(B);
+                MI && isJuliaMemoryAllocation(MI)) {
+              allocs.push_back(MI);
+              chainInsts.push_back(MI);
+              continue;
+            }
+            return false;
+          }
+          continue;
+        }
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+/// Whether `alloc` (a heap allocation, including a Julia GenericMemory) and any
+/// pointer loaded from it never escape to memory, a return, or any non-GC call.
+/// Such an allocation cannot be reached by any other callsite in the function.
+static bool isStrictlyUncapturedHeapAlloc(Instruction *alloc,
+                                          TargetLibraryInfo &TLI) {
+  const DataLayout &DL = alloc->getModule()->getDataLayout();
+  SmallPtrSet<Value *, 16> seen[2];
+  SmallVector<std::pair<Value *, bool>, 16> todo;
+  todo.emplace_back(alloc, false);
+  while (!todo.empty()) {
+    auto [V, isDataPtr] = todo.pop_back_val();
+    if (!seen[isDataPtr].insert(V).second)
+      continue;
+    for (User *U : V->users()) {
+      auto *UI = dyn_cast<Instruction>(U);
+      if (!UI)
+        return false;
+      if (isa<CastInst, GetElementPtrInst, PHINode>(UI)) {
+        if (isa<PtrToIntInst>(UI))
+          return false;
+        todo.emplace_back(UI, isDataPtr);
+        continue;
+      }
+      if (auto *SI = dyn_cast<SelectInst>(UI)) {
+        if (SI->getCondition() != V)
+          todo.emplace_back(SI, isDataPtr);
+        continue;
+      }
+      if (isa<ICmpInst>(UI))
+        continue;
+      if (auto *SI = dyn_cast<StoreInst>(UI)) {
+        if (SI->getValueOperand() == V)
+          return false;
+        continue;
+      }
+      if (isa<MemSetInst>(UI))
+        continue;
+      if (auto *MTI = dyn_cast<MemTransferInst>(UI)) {
+        if (!isDataPtr && MTI->getRawSource() == V)
+          return false;
+        continue;
+      }
+      if (auto *LI = dyn_cast<LoadInst>(UI)) {
+        if (!isDataPtr) {
+          if (LI->getType()->isPointerTy()) {
+            todo.emplace_back(LI, true);
+            continue;
+          }
+          // Non-pointer loads that provably cannot carry a pointer value:
+          // floating-point values, integers narrower than a pointer, or the
+          // length field at offset 0 of a Julia GenericMemory.
+          if (LI->getType()->isFPOrFPVectorTy() ||
+              (LI->getType()->isIntOrIntVectorTy() &&
+               LI->getType()->getScalarSizeInBits() <
+                   DL.getPointerSizeInBits(0)))
+            continue;
+          if (isJuliaMemoryAllocation(alloc) && LI->getType()->isIntegerTy()) {
+            Value *loadPtr = LI->getPointerOperand();
+            APInt off(DL.getIndexTypeSizeInBits(loadPtr->getType()), 0);
+            loadPtr = loadPtr->stripAndAccumulateConstantOffsets(
+                DL, off, /*AllowNonInbounds*/ true);
+            if (off.isZero() &&
+                getBaseObject(loadPtr, /*offsetAllowed*/ false) == alloc)
+              continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (auto *CB = dyn_cast<CallBase>(UI)) {
+        if (CB->isLifetimeStartOrEnd() ||
+            isDebugFunction(CB->getCalledFunction()) ||
+            isDeallocationCall(CB, TLI))
+          continue;
+        if (auto *II = dyn_cast<IntrinsicInst>(CB)) {
+          auto ID = II->getIntrinsicID();
+          if (ID == Intrinsic::assume
+#if LLVM_VERSION_MAJOR >= 13
+              || ID == Intrinsic::experimental_noalias_scope_decl
+#endif
+#if LLVM_VERSION_MAJOR >= 20
+              || ID == Intrinsic::fake_use
+#endif
+          )
+            continue;
+        }
+        StringRef name = getFuncNameFromCall(CB);
+        if (isJuliaWriteBarrier(name) ||
+            name == "llvm.julia.gc_preserve_begin" ||
+            name == "llvm.julia.gc_preserve_end")
+          continue;
+        if (name == "julia.gc_loaded") {
+          if (CB->getArgOperand(1) == V)
+            todo.emplace_back(CB, isDataPtr);
+          continue;
+        }
+        return false;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether `inst2` only writes to fresh heap memory (or fresh Julia
+/// GenericMemory data buffers) that could not have existed or been reachable
+/// when `callsite_op` executed.
+template <typename ComputeReachFn>
+static bool writesOnlyFreshMemoryUnreachableByCall(
+    Instruction *inst2, CallInst *callsite_op,
+    const SmallPtrSetImpl<BasicBlock *> &canReachCallsite,
+    ComputeReachFn &&ensureCanReach, DominatorTree &DT,
+    TargetLibraryInfo &TLI) {
+  SmallVector<Value *, 2> writePtrs;
+  if (auto *SI = dyn_cast<StoreInst>(inst2)) {
+    if (SI->isVolatile())
+      return false;
+    writePtrs.push_back(SI->getPointerOperand());
+  } else if (auto *II = dyn_cast<IntrinsicInst>(inst2)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::memset:
+    case Intrinsic::memcpy:
+    case Intrinsic::memmove:
+      if (auto *MI = dyn_cast<MemIntrinsic>(II); MI && MI->isVolatile())
+        return false;
+      writePtrs.push_back(II->getArgOperand(0));
+      break;
+    default:
+      return false;
+    }
+  } else if (auto *CB = dyn_cast<CallBase>(inst2)) {
+    if (!isLocalReadOnlyOrThrow(CB))
+      return false;
+    for (unsigned i = 0; i < CB->arg_size(); ++i) {
+      Value *arg = CB->getArgOperand(i);
+      if (!arg->getType()->isPointerTy() || isReadOnly(CB, i))
+        continue;
+      writePtrs.push_back(arg);
+    }
+  } else {
+    return false;
+  }
+
+  BasicBlock *callBB = callsite_op->getParent();
+  for (Value *ptr : writePtrs) {
+    SmallVector<Instruction *, 4> allocs;
+    SmallVector<Instruction *, 8> chainInsts;
+    if (!collectFreshHeapAllocations(ptr, TLI, allocs, chainInsts))
+      return false;
+    if (allocs.empty())
+      continue;
+
+    // Proof 2: every instruction in the chain (including allocations, loads,
+    // and phis) is strictly dominated by callsite_op, so even inside a loop
+    // containing callsite_op no prior-iteration allocation can enter ptr.
+    bool allChainDominated = true;
+    for (Instruction *I : chainInsts) {
+      if (I == callsite_op || !DT.dominates(callsite_op, I)) {
+        allChainDominated = false;
+        break;
+      }
+    }
+    if (allChainDominated)
+      continue;
+
+    // Proof 1: no underlying allocation can reach callsite_op in the CFG.
+    ensureCanReach();
+    bool callReachableFromSelf = canReachCallsite.count(callBB) != 0;
+    bool allSafe = true;
+    for (Instruction *alloc : allocs) {
+      BasicBlock *allocBB = alloc->getParent();
+      bool unreachableFromAlloc =
+          (allocBB != callBB && !canReachCallsite.count(allocBB)) ||
+          (allocBB == callBB && !callReachableFromSelf &&
+           callsite_op->comesBefore(alloc));
+      if (unreachableFromAlloc)
+        continue;
+      // Proof 3: allocation and any pointer loaded from it never escape and
+      // never reach any call in the function.
+      if (isStrictlyUncapturedHeapAlloc(alloc, TLI))
+        continue;
+      allSafe = false;
+      break;
+    }
+    if (!allSafe)
+      return false;
+  }
+  return true;
+}
+
 struct CacheAnalysis {
 
   const ValueMap<const CallInst *, SmallPtrSet<const CallInst *, 1>>
@@ -644,6 +931,26 @@ struct CacheAnalysis {
     }
 
     bool next_subsequent_inst_may_write = subsequent_calls_may_write;
+    SmallPtrSet<BasicBlock *, 16> canReachCallsite;
+    bool computedCanReach = false;
+    auto ensureCanReach = [&]() {
+      if (computedCanReach)
+        return;
+      computedCanReach = true;
+      BasicBlock *callBB = callsite_op->getParent();
+      SmallVector<BasicBlock *, 16> worklist;
+      for (BasicBlock *pred : predecessors(callBB)) {
+        if (canReachCallsite.insert(pred).second)
+          worklist.push_back(pred);
+      }
+      while (!worklist.empty()) {
+        BasicBlock *cur = worklist.pop_back_val();
+        for (BasicBlock *pred : predecessors(cur)) {
+          if (canReachCallsite.insert(pred).second)
+            worklist.push_back(pred);
+        }
+      }
+    };
 
     // Second, we check for memory modifications that can occur in the
     // continuation of the
@@ -696,6 +1003,14 @@ struct CacheAnalysis {
       if (auto CB = dyn_cast<CallBase>(inst2))
         if (isReadOnlyOrThrow(CB))
           return false;
+
+      // A write solely to fresh heap allocations (or fresh Julia GenericMemory
+      // data buffers) that could not have existed or been reachable when
+      // callsite_op ran cannot overwrite anything the callee read.
+      if (writesOnlyFreshMemoryUnreachableByCall(inst2, callsite_op,
+                                                 canReachCallsite,
+                                                 ensureCanReach, OrigDT, TLI))
+        return false;
 
       // A write to uncaptured local or noalias argument memory is not an
       // unknown write: the callee can only reach that memory through an
