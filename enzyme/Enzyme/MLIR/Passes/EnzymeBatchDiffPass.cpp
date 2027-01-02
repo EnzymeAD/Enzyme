@@ -53,9 +53,11 @@ struct BatchDiffPass : public enzyme::impl::BatchDiffPassBase<BatchDiffPass> {
     OpBuilder builder(op);
 
     op->walk([&](Block *blk) {
-      std::map<enzyme::batchutils::BatchDiffCacheKey,
-               SmallVector<enzyme::ForwardDiffOp>>
-          diffMergeSet;
+      std::map<enzyme::batchutils::BatchDiffCacheKey, size_t> keyToGroupIndex;
+      SmallVector<std::pair<enzyme::batchutils::BatchDiffCacheKey,
+                            SmallVector<enzyme::ForwardDiffOp>>,
+                  0>
+          diffMergeGroups;
 
       for (auto fwdOp : blk->getOps<enzyme::ForwardDiffOp>()) {
         auto fnOp = dyn_cast_or_null<FunctionOpInterface>(
@@ -66,14 +68,21 @@ struct BatchDiffPass : public enzyme::impl::BatchDiffPassBase<BatchDiffPass> {
         batchutils::BatchDiffCacheKey key =
             batchutils::createDiffCacheKey(fwdOp, fnOp);
 
-        diffMergeSet[key].push_back(fwdOp);
+        auto [it, inserted] =
+            keyToGroupIndex.try_emplace(key, diffMergeGroups.size());
+        if (inserted)
+          diffMergeGroups.emplace_back(
+              std::move(key), SmallVector<enzyme::ForwardDiffOp>{fwdOp});
+        else
+          diffMergeGroups[it->second].second.push_back(fwdOp);
       }
 
-      for (auto &pair : diffMergeSet) {
-        auto key = pair.first;
-        auto allDiffs = pair.second;
+      for (auto &[key, allDiffs] : diffMergeGroups) {
         if (allDiffs.size() < 2)
           continue;
+        // Refresh primal inputs in case an earlier merged group in this block
+        // replaced and erased an operation producing one of our inputs.
+        key.inputs = allDiffs.front().getPrimalInputs();
 
         // Collect inner effects of function
         if (!innerEffectCache.contains(key.function)) {
@@ -367,10 +376,13 @@ struct BatchDiffPass : public enzyme::impl::BatchDiffPassBase<BatchDiffPass> {
     OpBuilder builder(op);
 
     op->walk([&](Block *blk) {
-      // map tracking batchable AD calls
-      std::map<enzyme::batchutils::BatchDiffCacheKey,
-               SmallVector<enzyme::AutoDiffOp>>
-          diffMergeSet;
+      // Map tracking batchable AD calls in deterministic first-occurrence block
+      // order.
+      std::map<enzyme::batchutils::BatchDiffCacheKey, size_t> keyToGroupIndex;
+      SmallVector<std::pair<enzyme::batchutils::BatchDiffCacheKey,
+                            SmallVector<enzyme::AutoDiffOp>>,
+                  0>
+          diffMergeGroups;
 
       for (auto revOp : blk->getOps<enzyme::AutoDiffOp>()) {
         auto fnOp = dyn_cast_or_null<FunctionOpInterface>(
@@ -381,14 +393,21 @@ struct BatchDiffPass : public enzyme::impl::BatchDiffPassBase<BatchDiffPass> {
         batchutils::BatchDiffCacheKey key =
             batchutils::createDiffCacheKey(revOp, fnOp);
 
-        diffMergeSet[key].push_back(revOp);
+        auto [it, inserted] =
+            keyToGroupIndex.try_emplace(key, diffMergeGroups.size());
+        if (inserted)
+          diffMergeGroups.emplace_back(std::move(key),
+                                       SmallVector<enzyme::AutoDiffOp>{revOp});
+        else
+          diffMergeGroups[it->second].second.push_back(revOp);
       }
 
-      for (auto &pair : diffMergeSet) {
-        auto key = pair.first;
-        auto allDiffs = pair.second;
+      for (auto &[key, allDiffs] : diffMergeGroups) {
         if (allDiffs.size() < 2)
           continue;
+        // Refresh primal inputs in case an earlier merged group in this block
+        // replaced and erased an operation producing one of our inputs.
+        key.inputs = allDiffs.front().getPrimalInputs();
 
         // Collect inner effects of function
         if (!innerEffectCache.contains(key.function)) {
