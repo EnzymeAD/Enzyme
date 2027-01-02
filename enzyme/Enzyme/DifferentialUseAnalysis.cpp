@@ -170,15 +170,17 @@ bool DifferentialUseAnalysis::is_use_directly_needed_in_reverse(
         }
       }
     } else {
-      bool backwardsShadow = false;
-      bool forwardsShadow = true;
+      bool matched = false;
+      bool anyForwards = false;
       for (const auto &pair : gutils->backwardsOnlyShadows) {
         if (pair.second.stores.count(SI) &&
             !gutils->isConstantValue(pair.first)) {
-          backwardsShadow = true;
-          forwardsShadow = pair.second.primalInitialize;
+          matched = true;
+          anyForwards |= pair.second.primalInitialize;
         }
       }
+      bool backwardsShadow = matched;
+      bool forwardsShadow = matched ? anyForwards : true;
 
       // Preserve any non-floating point values that are stored in an active
       // backwards creation shadow.
