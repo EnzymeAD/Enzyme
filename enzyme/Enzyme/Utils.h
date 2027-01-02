@@ -3131,16 +3131,6 @@ callTriInnerProdImpl(llvm::IRBuilder<> &B, BlasInfo blas,
                      llvm::ArrayRef<llvm::OperandBundleDef> bundles,
                      bool hermDiag, llvm::Value *cond = nullptr);
 
-/// Reverse-mode `syrk`/`syr2k`/`herk`/`her2k` scalar `alpha` adjoint via an
-/// O(nk) temporary.
-/// \p args are [layout/handle,] uplo, trans, n, k, A, lda[, B, ldb], dC, lddc.
-llvm::Value *callRankKRevAlphaImpl(
-    llvm::IRBuilder<> &B, BlasInfo blas, llvm::StringRef calledName,
-    llvm::Type *blasFPType, llvm::Type *blasIntType, llvm::Type *vecType,
-    llvm::ArrayRef<llvm::Value *> args,
-    llvm::ArrayRef<llvm::OperandBundleDef> bundles, llvm::StringRef helperName,
-    bool isHerm, bool isRank2K, llvm::Value *cond = nullptr);
-
 static inline bool isKnownFalse(llvm::Value *V) {
   auto *CI = llvm::dyn_cast_or_null<llvm::ConstantInt>(V);
   return CI && CI->isZero();

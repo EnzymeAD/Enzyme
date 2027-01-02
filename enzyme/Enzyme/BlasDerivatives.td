@@ -79,7 +79,6 @@ class Binop<string _s, list<string> _tys> {
 }
 def Add : Binop<"Add", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
-def BRealFMul : Binop<"FMul", ["realFpType", "realFpType"]>;
 // Quotient that is zero where the divisor is zero; the divisor is evaluated
 // once.
 def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
@@ -92,6 +91,12 @@ def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
 def BlasConj : MagicInst;
 // (BlasConjIfNotC x, $trans): conj(x) on complex types unless $trans is 'C'.
 def BlasConjIfNotC : MagicInst;
+// (BlasConjIfC dag, $trans): conj(dag) on complex types only if $trans is 'C'.
+def BlasConjIfC;
+// (RealPart dag): extracts the real part of a complex scalar result.
+def RealPart;
+// (BlasHalf dag): halves a real or complex scalar result.
+def BlasHalf;
 def ToComplex : MagicInst;
 def IfComplex;
 // (KeepResult dag): in a Seq, dag gives the result of the Seq although it is
@@ -396,34 +401,6 @@ class TriInnerProd<string _tmp>
 }
 class HermTriInnerProd<string _tmp>
     : BlasHelper<"callTriInnerProdImpl", [], ["/*hermDiag=*/true"], 1> {
-  string unused = _tmp;
-}
-class SyrkRevAlpha<string _tmp>
-    : BlasHelper<"callRankKRevAlphaImpl", [],
-                 ["\"__enzyme_syrk_rev_alpha\"", "/*isHerm=*/false",
-                  "/*isRank2K=*/false"],
-                 1> {
-  string unused = _tmp;
-}
-class Syr2kRevAlpha<string _tmp>
-    : BlasHelper<"callRankKRevAlphaImpl", [],
-                 ["\"__enzyme_syr2k_rev_alpha\"", "/*isHerm=*/false",
-                  "/*isRank2K=*/true"],
-                 1> {
-  string unused = _tmp;
-}
-class HerkRevAlpha<string _tmp>
-    : BlasHelper<"callRankKRevAlphaImpl", [],
-                 ["\"__enzyme_herk_rev_alpha\"", "/*isHerm=*/true",
-                  "/*isRank2K=*/false"],
-                 1> {
-  string unused = _tmp;
-}
-class Her2kRevAlpha<string _tmp>
-    : BlasHelper<"callRankKRevAlphaImpl", [],
-                 ["\"__enzyme_her2k_rev_alpha\"", "/*isHerm=*/true",
-                  "/*isRank2K=*/true"],
-                 1> {
   string unused = _tmp;
 }
 
@@ -1078,11 +1055,13 @@ def syr : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
                     // With S = dA + dA^T, the stored triangle of dA with its
                     // diagonal doubled: dalpha += x^T S x / 2 and
                     // dx += alpha S x.
-                    /* alpha */ (Seq<["Sx", "vector", "n"], []>
+                    /* alpha */ (Seq<["Sx", "vector", "n"], [], ["x"]>
                                   (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-                                  (BlasCall<"symv"> $layout, $uplo, $n, Constant<"0.5">, (Shadow $A), $x, Constant<"0.0">, use<"Sx">, ConstantInt<1>),
+                                  (BlasCall<"symv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"Sx">, ConstantInt<1>),
                                   (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-                                  (BlasCall<"dot"> $n, $x, use<"Sx">, ConstantInt<1>)),
+                                  (GuardedSeq<["x"]>
+                                    (BlasCall<"axpy"> $n, $alpha, use<"Sx">, ConstantInt<1>, (Shadow $x))),
+                                  (BlasHalf (BlasCall<"dot"> $n, $x, use<"Sx">, ConstantInt<1>))),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"symv"> $layout, $uplo, $n, $alpha, (Shadow $A), $x, Constant<"1.0">, (Shadow $x)),
@@ -1102,10 +1081,12 @@ def syr2: CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $y, $incy, 
                   [
                     // With S as for syr: dalpha += x^T S y, dx += alpha S y
                     // and dy += alpha S x.
-                    /* alpha */ (Seq<["Sy", "vector", "n"], []>
+                    /* alpha */ (Seq<["Sy", "vector", "n"], [], ["x"]>
                                   (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"symv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $y, Constant<"0.0">, use<"Sy">, ConstantInt<1>),
                                   (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
+                                  (GuardedSeq<["x"]>
+                                    (BlasCall<"axpy"> $n, $alpha, use<"Sy">, ConstantInt<1>, (Shadow $x))),
                                   (BlasCall<"dot"> $n, $x, use<"Sy">, ConstantInt<1>)),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
@@ -1217,11 +1198,11 @@ def her : CallBlasPattern<(Op $layout, $uplo, $n, $alpha, $x, $incx, $A, $lda),
                     // dx += alpha H x.
                     /* alpha */ (Seq<["Hx", "vector", "n"], [], ["x"]>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
-                                  (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"0.5">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
+                                  (BlasCall<"hemv"> $layout, $uplo, $n, Constant<"1.0">, (Shadow $A), $x, Constant<"0.0">, use<"Hx">, ConstantInt<1>),
                                   (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (GuardedSeq<["x"]>
-                                    (BlasCall<"axpy"> $n, (ToComplex (BRealFMul RealConstant<"2.0">, $alpha)), use<"Hx">, ConstantInt<1>, (Shadow $x))),
-                                  (RealDotC<""> $n, $x, use<"Hx">, ConstantInt<1>)),
+                                    (BlasCall<"axpy"> $n, (ToComplex $alpha), use<"Hx">, ConstantInt<1>, (Shadow $x))),
+                                  (BlasHalf (RealDotC<""> $n, $x, use<"Hx">, ConstantInt<1>))),
                     /* x     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $A)), (Add $lda, ConstantInt<1>)),
                                   (BlasCall<"hemv"> $layout, $uplo, $n, (ToComplex $alpha), (Shadow $A), $x, Constant<"1.0">, (Shadow $x)),
@@ -1272,7 +1253,19 @@ def syr2k : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda
                   ["C"],
                   [cblas_layout, uplo, trans, len, len, fp, mld<["trans", "n", "k"]>, mld<["trans", "n", "k"]>, fp, mld<["n", "n"]>],
                   [
-                    /* alpha */ (Syr2kRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), (Shadow $C)),
+                    // With S = dC + dC^T, compute W = S * conj(B) (or conj(B) * S
+                    // for 'T') by conjugating tri(dC) around symm and W after:
+                    // dA += conj(alpha) * W and dalpha = conj(<W, A>).
+                    /* alpha */ (Seq<["W", "product", "n", "k"], [], ["A"]>
+                                  (TriConj<""> $layout, $uplo, $n, (Shadow $C)),
+                                  (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"symm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), Constant<"1.0">, (Shadow $C), $B, (ld $B, $trans, $ldb, $k, $n), Constant<"0.0">, use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                  (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (TriConj<""> $layout, $uplo, $n, (Shadow $C)),
+                                  (MatConj<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                  (GuardedSeq<["A"]>
+                                    (MatAxpby<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (BlasConj $alpha), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n)), (Shadow $A))),
+                                  (BlasConj (FrobInnerProd<""> $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n), $A, (ld $A, $trans, $lda, $k, $n), use<"W">))),
                     /* A     */ (SyrkRevA<""> $layout, $uplo, $trans, $n, $k, $alpha, $B, (ld $B, $trans, $ldb, $k, $n), (Shadow $C), (Shadow $A)),
                     /* B     */ (SyrkRevA<""> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C), (Shadow $B)),
                     /* beta  */ (TriInnerProd<""> $layout, $uplo, $n, (Shadow $C), input<"C">),
@@ -1295,7 +1288,19 @@ def syrk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   ["C"],
                   [cblas_layout, uplo, trans, len, len, fp, mld<["trans", "n", "k"]>, fp, mld<["n", "n"]>],
                   [
-                  /* alpha */ (SyrkRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C)),
+                  // With S = dC + dC^T, compute W = S * conj(A) (or conj(A) * S
+                  // for 'T') as for syr2k: dA += conj(alpha) * W and
+                  // dalpha = conj(<W, A>) / 2.
+                  /* alpha */ (Seq<["W", "product", "n", "k"], [], ["A"]>
+                                (TriConj<""> $layout, $uplo, $n, (Shadow $C)),
+                                (BlasCall<"scal"> $n, Constant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                (BlasCall<"symm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), Constant<"1.0">, (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"0.0">, use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                (BlasCall<"scal"> $n, Constant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                (TriConj<""> $layout, $uplo, $n, (Shadow $C)),
+                                (MatConj<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                (GuardedSeq<["A"]>
+                                  (MatAxpby<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (BlasConj $alpha), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n)), (Shadow $A))),
+                                (BlasHalf (BlasConj (FrobInnerProd<""> $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n), $A, (ld $A, $trans, $lda, $k, $n), use<"W">)))),
                   /* A     */
                   (SyrkRevA<""> $layout, $uplo, $trans, $n, $k, $alpha, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C), (Shadow $A)),
                   /* beta  */ (TriInnerProd<""> $layout, $uplo, $n, (Shadow $C), input<"C">),
@@ -1317,9 +1322,16 @@ def herk : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda,
                   ["C"],
                   [cblas_layout, uplo, trans, len, len, real_fp, mld<["trans", "n", "k"]>, real_fp, mld<["uplo", "n", "n"]>],
                   [
-                    /* alpha */ (HerkRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), (Shadow $C)),
                     // With H = dC + dC^H, the stored triangle of dC with its
-                    // diagonal doubled: dA += alpha H A, or alpha A H for 'C'.
+                    // diagonal doubled: W = H A (or A H for 'C'),
+                    // dA += alpha W and dalpha = Re(<W, A>) / 2.
+                    /* alpha */ (Seq<["W", "product", "n", "k"], [], ["A"]>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), Constant<"1.0">, (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"0.0">, use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (GuardedSeq<["A"]>
+                                    (MatAxpby<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (ToComplex $alpha), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n)), (Shadow $A))),
+                                  (BlasHalf (RealPart (FrobInnerProd<""> $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n), $A, (ld $A, $trans, $lda, $k, $n), use<"W">)))),
                     /* A     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
                                   (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (ToComplex $alpha), (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"1.0">, (Shadow $A)),
@@ -1346,9 +1358,17 @@ def her2k : CallBlasPattern<(Op $layout, $uplo, $trans, $n, $k, $alpha, $A, $lda
                   ["C"],
                   [cblas_layout, uplo, trans, len, len, fp, mld<["trans", "n", "k"]>, mld<["trans", "n", "k"]>, real_fp, mld<["uplo", "n", "n"]>],
                   [
-                    /* alpha */ (Her2kRevAlpha<""> $layout, $uplo, $trans, $n, $k, $A, (ld $A, $trans, $lda, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), (Shadow $C)),
-                    // With H as for herk: dA += conj(alpha) H B and
-                    // dB += alpha H A, or alpha B H and conj(alpha) A H for 'C'.
+                    // With H as for herk: W = H A (or A H for 'C'),
+                    // dB += alpha W (or conj(alpha) W for 'C'),
+                    // dalpha = <W, B> (or conj(<W, B>) for 'C'), and
+                    // dA += conj(alpha) H B (or alpha B H for 'C').
+                    /* alpha */ (Seq<["W", "product", "n", "k"], [], ["B"]>
+                                  (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), Constant<"1.0">, (Shadow $C), $A, (ld $A, $trans, $lda, $k, $n), Constant<"0.0">, use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n))),
+                                  (BlasCall<"rscal"> $n, RealConstant<"0.5">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
+                                  (GuardedSeq<["B"]>
+                                    (MatAxpby<""> $layout, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (Rows $trans, $alpha, (BlasConj $alpha)), use<"W">, (MatLD $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n)), (Shadow $B))),
+                                  (BlasConjIfC (FrobInnerProd<""> $layout, (Rows $trans, $n, $k), (Rows $trans, $k, $n), $B, (ld $B, $trans, $ldb, $k, $n), use<"W">), $trans)),
                     /* A     */ (Seq<[], []>
                                   (BlasCall<"rscal"> $n, RealConstant<"2.0">, (First (Shadow $C)), (Add $ldc, ConstantInt<1>)),
                                   (BlasCall<"hemm"> $layout, (trans_to_side $trans), $uplo, (Rows $trans, (Concat $n, $k), (Concat $k, $n)), (Rows $trans, (BlasConj $alpha), $alpha), (Shadow $C), $B, (ld $B, $trans, $ldb, $k, $n), Constant<"1.0">, (Shadow $A)),
