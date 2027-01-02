@@ -7,6 +7,8 @@
 
 declare void @cblas_dgemv(i32, i32, i32, i32, double, ptr, i32, ptr, i32, double, ptr, i32)
 declare void @cblas_dgemm(i32, i32, i32, i32, i32, i32, double, ptr, i32, ptr, i32, double, ptr, i32)
+declare void @cblas_dtrmm(i32, i32, i32, i32, i32, i32, i32, double, ptr, i32, ptr, i32)
+declare void @cblas_ztrmm(i32, i32, i32, i32, i32, i32, i32, ptr, ptr, i32, ptr, i32)
 declare void @__enzyme_autodiff(...)
 declare double @__enzyme_autodiff_d(...)
 
@@ -40,6 +42,30 @@ entry:
   ret double %r
 }
 
+define void @f_trmm(i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, double %alpha, ptr noalias %A, i32 %lda, ptr noalias %B, i32 %ldb) {
+entry:
+  call void @cblas_dtrmm(i32 102, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
+  ret void
+}
+
+define double @d_trmm_active_alpha(i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, double %alpha, ptr %A, i32 %lda, ptr %B, ptr %dB, i32 %ldb) {
+entry:
+  %r = call double (...) @__enzyme_autodiff_d(ptr @f_trmm, i32 %side, i32 %uplo, i32 %trans, i32 %diag, i32 %m, i32 %n, metadata !"enzyme_out", double %alpha, metadata !"enzyme_const", ptr %A, i32 %lda, metadata !"enzyme_dup", ptr %B, ptr %dB, i32 %ldb)
+  ret double %r
+}
+
+define void @f_ztrmm(i32 %side, i32 %uplo, i32 %diag, i32 %m, i32 %n, ptr noalias %alpha, ptr noalias %A, i32 %lda, ptr noalias %B, i32 %ldb) {
+entry:
+  call void @cblas_ztrmm(i32 102, i32 %side, i32 %uplo, i32 112, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %A, i32 %lda, ptr %B, i32 %ldb)
+  ret void
+}
+
+define void @d_ztrmm_active_alpha(i32 %side, i32 %uplo, i32 %diag, i32 %m, i32 %n, ptr %alpha, ptr %dalpha, ptr %A, i32 %lda, ptr %B, ptr %dB, i32 %ldb) {
+entry:
+  call void (...) @__enzyme_autodiff(ptr @f_ztrmm, i32 %side, i32 %uplo, i32 %diag, i32 %m, i32 %n, metadata !"enzyme_dup", ptr %alpha, ptr %dalpha, metadata !"enzyme_const", ptr %A, i32 %lda, metadata !"enzyme_dup", ptr %B, ptr %dB, i32 %ldb)
+  ret void
+}
+
 ; CHECK-LABEL: define internal { double } @diffef_gemv(
 ; CHECK: invertentry:
 ; CHECK: call void @cblas_dgemv(i32 102, i32 112, i32 %m, i32 %n, double 1.000000e+00, ptr %A, i32 %lda, ptr %"y'", i32 %incy, double 0.000000e+00, ptr %[[T:.+]], i32 1)
@@ -62,3 +88,22 @@ entry:
 ; CHECK: call fast double @cblas_ddot(
 ; CHECK: call void @cblas_dgemm(i32 102, i32 111, i32 112, i32 %{{.+}}, i32 %{{.+}}, i32 %n, double %alpha, ptr %{{.+}}, i32 %{{.+}}, ptr %{{.+}}, i32 %{{.+}}, double 1.000000e+00, ptr %"A'", i32 %lda)
 ; CHECK-NOT: call void @cblas_dgemm(
+
+; CHECK-LABEL: define internal { double } @diffef_trmm(
+; CHECK: invertentry:
+; trmm updates dB in place with a single trmm call and no temporary AB allocation.
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dtrmm(i32 102, i32 %side, i32 %uplo, i32 %{{.+}}, i32 %diag, i32 %m, i32 %n, double 1.000000e+00, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK-NOT: call void @cblas_dtrmm(
+; CHECK: call fast double @cblas_ddot(
+; CHECK: call void @cblas_dscal(
+
+; CHECK-LABEL: define internal void @diffef_ztrmm(
+; CHECK: invertentry:
+; CHECK-NOT: @malloc
+; CHECK: call void @cblas_dscal(i32 %conj.eff.in{{[^,]*}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
+; CHECK: call void @cblas_ztrmm(i32 102, i32 %side, i32 %uplo, i32 111, i32 %diag, i32 %m, i32 %n, ptr %byref.constant.fp.1.0, ptr %A, i32 %lda, ptr %"B'", i32 %ldb)
+; CHECK-NOT: call void @cblas_ztrmm(
+; CHECK: call void @cblas_dscal(i32 %conj.eff.in{{[^,]*}}, double -1.000000e+00, ptr %conj.im{{[^,]*}}, i32 2)
+; CHECK: call fast <2 x double> @__enzyme_dotc_cblas_z_
+; CHECK: call void @cblas_zscal(i32 %eff.inner{{[^,]*}}, ptr %byref.conj{{[^,]*}}, ptr %{{.+}}, i32 1)
