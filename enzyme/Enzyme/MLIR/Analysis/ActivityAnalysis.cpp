@@ -1033,7 +1033,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantOperation(MTypeResults const &TR,
       return true;
     } else if (directions == (UP | DOWN)) {
       for (Value operand : toredo) {
-        ReEvaluateOpIfInactiveValue[operand].insert(I);
+        reEvaluateOpIfInactiveValue[operand].insert(I);
       }
     }
   }
@@ -1045,7 +1045,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantOperation(MTypeResults const &TR,
                  << (int)directions << "):" << *I << "\n";
   if (noActiveWrite && (directions == (UP | DOWN)))
     for (Value result : I->getResults())
-      ReEvaluateOpIfInactiveValue[result].insert(I);
+      reEvaluateOpIfInactiveValue[result].insert(I);
   return false;
 }
 
@@ -1900,9 +1900,9 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
           insertConstantsFrom(TR, *UpHypothesis);
           return true;
         } else {
-          ReEvaluateValueIfInactiveValue[active].insert(Val);
+          reEvaluateValueIfInactiveValue[active].insert(Val);
           if (TmpOrig != Val) {
-            ReEvaluateValueIfInactiveValue[active].insert(TmpOrig);
+            reEvaluateValueIfInactiveValue[active].insert(TmpOrig);
           }
         }
       } else if (auto LI = TmpOrig.getDefiningOp<enzyme::LoadLikeInterface>()) {
@@ -2083,7 +2083,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
                   return true;
                 } else {
                   if (LoadReval && UA != UseActivity::AllStores) {
-                    ReEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
+                    reEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
                   }
                 }
               }
@@ -2106,7 +2106,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
               return true;
             }
             if (LoadReval && UA != UseActivity::AllStores) {
-              ReEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
+              reEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
             }
           }
         } else if (directions & DOWN) {
@@ -2124,7 +2124,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
               return true;
             } else {
               if (LoadReval && UA != UseActivity::AllStores) {
-                ReEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
+                reEvaluateValueIfInactiveOp[LoadReval].insert(TmpOrig);
               }
             }
           }
@@ -2204,11 +2204,11 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     Hypothesis->ActiveValues.insert(Val);
     Hypothesis->AssumedActiveValues.insert(Val);
     if (!getFunctionIfArgument(Val)) {
-      for (Value V : DeducingPointers) {
-        UpHypothesis->InsertConstantValue(TR, V);
+      for (Value v : deducingPointers) {
+        UpHypothesis->InsertConstantValue(TR, v);
       }
       if (UpHypothesis->isValueInactiveFromOrigin(TR, Val)) {
-        Hypothesis->DeducingPointers.insert(Val);
+        Hypothesis->deducingPointers.insert(Val);
         if (EnzymePrintActivity)
           llvm::errs() << " constant instruction hypothesis: " << Val << "\n";
       } else {
@@ -2477,7 +2477,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
               if ((mayWriteToMemory(op) &&
                    !Hypothesis->isConstantOperation(TR, op)) ||
                   llvm::any_of(op->getResults(), [&](Value V) -> bool {
-                    return !Hypothesis->DeducingPointers.count(V) &&
+                    return !Hypothesis->deducingPointers.count(V) &&
                            !Hypothesis->isConstantValue(TR, V) &&
                            TR.anyPointer(V);
                   })) {
@@ -2599,7 +2599,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         return true;
       // TODO have insertall dependence on this
       if (TmpOrig != Val)
-        ReEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
+        reEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
       return false;
     } else {
       // We now know that there isn't a matching active load/store pair in this
@@ -2620,9 +2620,9 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
 
       assert(UpHypothesis);
       // UpHypothesis.ConstantValues.insert(val);
-      if (DeducingPointers.size() == 0)
+      if (deducingPointers.size() == 0)
         UpHypothesis->insertConstantsFrom(TR, *Hypothesis);
-      // for (auto V : DeducingPointers) {
+      // for (auto V : deducingPointers) {
       //   UpHypothesis->InsertConstantValue(TR, V);
       // }
       assert(directions & UP);
@@ -2721,12 +2721,12 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
         if (ConstantValues.count(Val))
           return true;
         if (TmpOrig != Val)
-          ReEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
+          reEvaluateValueIfInactiveValue[TmpOrig].insert(Val);
         return false;
       } else {
         InsertConstantValue(TR, Val);
         insertConstantsFrom(TR, *Hypothesis);
-        if (DeducingPointers.size() == 0)
+        if (deducingPointers.size() == 0)
           insertConstantsFrom(TR, *UpHypothesis);
         insertConstantsFrom(TR, *DownHypothesis);
         return true;
@@ -2757,7 +2757,7 @@ bool mlir::enzyme::ActivityAnalyzer::isConstantValue(MTypeResults const &TR,
     } else {
       for (Value result : toredo) {
         if (result != Val)
-          ReEvaluateValueIfInactiveValue[result].insert(Val);
+          reEvaluateValueIfInactiveValue[result].insert(Val);
       }
     }
   }
@@ -3183,7 +3183,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
           bool shouldContinue = true;
           SmallVector<Value, 1> vtodo = {SI.getValue()};
           llvm::SmallPtrSet<Value, 1> seen;
-          llvm::SmallPtrSet<Value, 1> newAllocaSet;
+          llvm::SmallSetVector<Value, 1> newAllocaSet;
           while (vtodo.size()) {
             auto TmpOrig = vtodo.back();
             vtodo.pop_back();
@@ -3703,9 +3703,9 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
     assert(directions == DOWN);
 
   bool ignoreStoresInto = true;
-  auto key = std::make_pair(ignoreStoresInto, val);
-  if (StoredOrReturnedCache.find(key) != StoredOrReturnedCache.end()) {
-    return StoredOrReturnedCache[key];
+  auto key = std::make_pair(static_cast<char>(ignoreStoresInto), val);
+  if (storedOrReturnedCache.find(key) != storedOrReturnedCache.end()) {
+    return storedOrReturnedCache[key];
   }
 
   if (EnzymePrintActivity)
@@ -3713,7 +3713,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
                  << " ignoreStoresinto=" << ignoreStoresInto << ">" << val
                  << "\n";
 
-  StoredOrReturnedCache[key] = false;
+  storedOrReturnedCache[key] = false;
 
   for (Operation *a : val.getUsers()) {
     if (isa<enzyme::AllocaLikeInterface>(a)) {
@@ -3740,7 +3740,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
     if (auto termUsers = getPotentialTerminatorUsers(a, val)) {
       for (auto post : *termUsers)
         if (isValueActivelyStoredOrReturned(TR, post, outside)) {
-          return StoredOrReturnedCache[key] = true;
+          return storedOrReturnedCache[key] = true;
         }
       return false;
     }
@@ -3762,7 +3762,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
         llvm::errs() << " </ASOR" << (int)directions
                      << " ignoreStoresInto=" << ignoreStoresInto << ">"
                      << " active from-ret>" << val << "\n";
-      StoredOrReturnedCache[key] = true;
+      storedOrReturnedCache[key] = true;
       return true;
     }
 
@@ -3783,7 +3783,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
         if (!ignoreStoresInto) {
           // Active value stored into `val` (the pointer): `val` is active.
           if (!isConstantValue(TR, SI.getStoredValue())) {
-            StoredOrReturnedCache[key] = true;
+            storedOrReturnedCache[key] = true;
             if (EnzymePrintActivity)
               llvm::errs() << " </ASOR" << (int)directions
                            << " ignoreStoresInto=" << ignoreStoresInto
@@ -3796,7 +3796,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
       } else {
         // `val` is stored into active memory: active.
         if (!isConstantValue(TR, SI.getStoredPointer())) {
-          StoredOrReturnedCache[key] = true;
+          storedOrReturnedCache[key] = true;
           if (EnzymePrintActivity)
             llvm::errs() << " </ASOR" << (int)directions
                          << " ignoreStoresInto=" << ignoreStoresInto
@@ -3856,7 +3856,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
       llvm::errs() << " </ASOR" << (int)directions
                    << " ignoreStoresInto=" << ignoreStoresInto
                    << " active from-unknown>" << val << " - use=" << *a << "\n";
-    return StoredOrReturnedCache[key] = true;
+    return storedOrReturnedCache[key] = true;
   }
 
   if (EnzymePrintActivity)
@@ -3869,14 +3869,14 @@ bool mlir::enzyme::ActivityAnalyzer::isValueActivelyStoredOrReturned(
 void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
     MTypeResults const &TR, Operation *I) {
   ConstantOperations.insert(I);
-  auto found = ReEvaluateValueIfInactiveOp.find(I);
-  if (found == ReEvaluateValueIfInactiveOp.end())
+  auto found = reEvaluateValueIfInactiveOp.find(I);
+  if (found == reEvaluateValueIfInactiveOp.end() || found->second.empty())
     return;
-  auto set = std::move(ReEvaluateValueIfInactiveOp[I]);
-  ReEvaluateValueIfInactiveOp.erase(I);
+  auto set = std::move(found->second);
+  found->second.clear();
   for (Value toeval : set) {
     if (AssumedActiveValues.count(toeval)) {
-      ReEvaluateValueIfInactiveOp[I].insert(toeval);
+      reEvaluateValueIfInactiveOp[I].insert(toeval);
       continue;
     }
     if (!ActiveValues.count(toeval))
@@ -3892,13 +3892,13 @@ void mlir::enzyme::ActivityAnalyzer::InsertConstantOperation(
 void mlir::enzyme::ActivityAnalyzer::InsertConstantValue(MTypeResults const &TR,
                                                          Value V) {
   ConstantValues.insert(V);
-  auto found = ReEvaluateValueIfInactiveValue.find(V);
-  if (found != ReEvaluateValueIfInactiveValue.end()) {
-    auto set = std::move(ReEvaluateValueIfInactiveValue[V]);
-    ReEvaluateValueIfInactiveValue.erase(V);
+  auto found = reEvaluateValueIfInactiveValue.find(V);
+  if (found != reEvaluateValueIfInactiveValue.end() && !found->second.empty()) {
+    auto set = std::move(found->second);
+    found->second.clear();
     for (auto toeval : set) {
       if (AssumedActiveValues.count(toeval)) {
-        ReEvaluateValueIfInactiveValue[V].insert(toeval);
+        reEvaluateValueIfInactiveValue[V].insert(toeval);
         continue;
       }
       if (!ActiveValues.count(toeval))
@@ -3910,10 +3910,10 @@ void mlir::enzyme::ActivityAnalyzer::InsertConstantValue(MTypeResults const &TR,
       isConstantValue(TR, toeval);
     }
   }
-  auto found2 = ReEvaluateOpIfInactiveValue.find(V);
-  if (found2 != ReEvaluateOpIfInactiveValue.end()) {
-    auto set = std::move(ReEvaluateOpIfInactiveValue[V]);
-    ReEvaluateOpIfInactiveValue.erase(V);
+  auto found2 = reEvaluateOpIfInactiveValue.find(V);
+  if (found2 != reEvaluateOpIfInactiveValue.end() && !found2->second.empty()) {
+    auto set = std::move(found2->second);
+    found2->second.clear();
     for (auto toeval : set) {
       if (!ActiveOperations.count(toeval))
         continue;
