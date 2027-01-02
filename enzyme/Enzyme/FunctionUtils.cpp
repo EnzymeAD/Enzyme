@@ -44,6 +44,7 @@
 
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMapInfo.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
@@ -297,7 +298,7 @@ void RecursivelyReplaceAddressSpace(
   // Since MTI may have both source and dest replaced, we keep a list of the
   // ones being replaced to the current dst, src so we can still follow usage
   // chain.
-  DenseMap<MemTransferInst *, std::pair<Value *, Value *>> MTIReplacements;
+  MapVector<MemTransferInst *, std::pair<Value *, Value *>> MTIReplacements;
   while (Todo.size()) {
     auto cur = Todo.back();
     Todo.pop_back();
@@ -4340,8 +4341,9 @@ Function *PreProcessCache::preprocessForClone(Function *F,
 
       // Map of function edges to list of values possible
       std::map<std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
-               std::set<BasicBlock *>>
+               SmallSetVector<BasicBlock *, 2>>
           done;
+      SmallSetVector<BasicBlock *, 4> Preds;
       {
         std::deque<std::tuple<
             std::pair</*pred*/ BasicBlock *, /*successor*/ BasicBlock *>,
@@ -4366,6 +4368,7 @@ Function *PreProcessCache::preprocessForClone(Function *F,
           if (done[edge].count(target))
             continue;
           done[edge].insert(target);
+          Preds.insert(block);
 
           Loop *blockLoop = LI.getLoopFor(block);
 
@@ -4383,14 +4386,9 @@ Function *PreProcessCache::preprocessForClone(Function *F,
         }
       }
 
-      SmallPtrSet<BasicBlock *, 4> Preds;
-      for (auto &pair : done) {
-        Preds.insert(pair.first.first);
-      }
-
       for (auto BB : Preds) {
         bool illegal = false;
-        SmallPtrSet<BasicBlock *, 2> UnionSet;
+        SmallSetVector<BasicBlock *, 2> UnionSet;
         size_t numSuc = 0;
         for (BasicBlock *sucI : successors(BB)) {
           numSuc++;
@@ -5810,7 +5808,7 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
 
   if (auto P = isSum(cur)) {
     // map from operand, to number of counts
-    std::map<Value *, unsigned> operands;
+    MapVector<Value *, unsigned> operands;
     std::optional<APFloat> constval;
     bool changed = false;
     for (auto &v : callOperands(P)) {
@@ -8603,6 +8601,169 @@ std::optional<std::string> fixSparse_inner(Instruction *cur, llvm::Function &F,
   return {};
 }
 
+static int compareBasicBlocksInFunction(const BasicBlock *A,
+                                        const BasicBlock *B) {
+  if (A == B)
+    return 0;
+  if (!A || !B)
+    return A ? 1 : -1;
+  const Function *FA = A->getParent();
+  const Function *FB = B->getParent();
+  if (FA != FB) {
+    if (!FA || !FB)
+      return FA ? 1 : -1;
+    int cmp = FA->getName().compare(FB->getName());
+    if (cmp != 0)
+      return cmp;
+  }
+  if (FA) {
+    for (const BasicBlock &BB : *FA) {
+      if (&BB == A)
+        return -1;
+      if (&BB == B)
+        return 1;
+    }
+  }
+  return A->getName().compare(B->getName());
+}
+
+static int compareLoopsDeterministic(const Loop *A, const Loop *B) {
+  if (A == B)
+    return 0;
+  if (!A || !B)
+    return A ? 1 : -1;
+  return compareBasicBlocksInFunction(A->getHeader(), B->getHeader());
+}
+
+static int compareValuesDeterministic(const Value *A, const Value *B) {
+  if (A == B)
+    return 0;
+  if (!A || !B)
+    return A ? 1 : -1;
+  if (A->getValueID() != B->getValueID())
+    return A->getValueID() < B->getValueID() ? -1 : 1;
+  if (auto *ArgA = dyn_cast<Argument>(A)) {
+    auto *ArgB = cast<Argument>(B);
+    if (ArgA->getParent() != ArgB->getParent()) {
+      const Function *FA = ArgA->getParent();
+      const Function *FB = ArgB->getParent();
+      if (!FA || !FB)
+        return FA ? 1 : -1;
+      if (int cmp = FA->getName().compare(FB->getName()))
+        return cmp;
+    }
+    if (ArgA->getArgNo() != ArgB->getArgNo())
+      return ArgA->getArgNo() < ArgB->getArgNo() ? -1 : 1;
+    return 0;
+  }
+  if (auto *IA = dyn_cast<Instruction>(A)) {
+    auto *IB = cast<Instruction>(B);
+    if (IA->getParent() == IB->getParent())
+      return IA->comesBefore(IB) ? -1 : 1;
+    return compareBasicBlocksInFunction(IA->getParent(), IB->getParent());
+  }
+  if (auto *BA = dyn_cast<BasicBlock>(A))
+    return compareBasicBlocksInFunction(BA, cast<BasicBlock>(B));
+  if (auto *CA = dyn_cast<ConstantInt>(A)) {
+    auto *CB = cast<ConstantInt>(B);
+    if (CA->getBitWidth() != CB->getBitWidth())
+      return CA->getBitWidth() < CB->getBitWidth() ? -1 : 1;
+    if (CA->getValue() != CB->getValue())
+      return CA->getValue().ult(CB->getValue()) ? -1 : 1;
+    return 0;
+  }
+  if (auto *GA = dyn_cast<GlobalValue>(A))
+    return GA->getName().compare(cast<GlobalValue>(B)->getName());
+  if (auto *CEA = dyn_cast<ConstantExpr>(A)) {
+    auto *CEB = cast<ConstantExpr>(B);
+    if (CEA->getOpcode() != CEB->getOpcode())
+      return CEA->getOpcode() < CEB->getOpcode() ? -1 : 1;
+    if (CEA->getNumOperands() != CEB->getNumOperands())
+      return CEA->getNumOperands() < CEB->getNumOperands() ? -1 : 1;
+    for (unsigned i = 0, e = CEA->getNumOperands(); i < e; ++i) {
+      int cmp =
+          compareValuesDeterministic(CEA->getOperand(i), CEB->getOperand(i));
+      if (cmp != 0)
+        return cmp;
+    }
+  }
+  if (int cmp = A->getName().compare(B->getName()))
+    return cmp;
+  std::string SA, SB;
+  raw_string_ostream OSA(SA), OSB(SB);
+  A->print(OSA);
+  B->print(OSB);
+  return OSA.str().compare(OSB.str());
+}
+
+static int compareSCEVsDeterministic(const SCEV *A, const SCEV *B) {
+  if (A == B)
+    return 0;
+  if (!A || !B)
+    return A ? 1 : -1;
+  if (A->getSCEVType() != B->getSCEVType())
+    return A->getSCEVType() < B->getSCEVType() ? -1 : 1;
+  if (auto *CA = dyn_cast<SCEVConstant>(A)) {
+    auto *CB = cast<SCEVConstant>(B);
+    const APInt &VA = CA->getAPInt();
+    const APInt &VB = CB->getAPInt();
+    if (VA.getBitWidth() != VB.getBitWidth())
+      return VA.getBitWidth() < VB.getBitWidth() ? -1 : 1;
+    if (VA != VB)
+      return VA.ult(VB) ? -1 : 1;
+    return 0;
+  }
+  if (auto *UA = dyn_cast<SCEVUnknown>(A))
+    return compareValuesDeterministic(UA->getValue(),
+                                      cast<SCEVUnknown>(B)->getValue());
+  if (auto *ARA = dyn_cast<SCEVAddRecExpr>(A)) {
+    auto *ARB = cast<SCEVAddRecExpr>(B);
+    int cmp = compareLoopsDeterministic(ARA->getLoop(), ARB->getLoop());
+    if (cmp != 0)
+      return cmp;
+  }
+  if (auto *NA = dyn_cast<SCEVNAryExpr>(A)) {
+    auto *NB = cast<SCEVNAryExpr>(B);
+    if (NA->getNumOperands() != NB->getNumOperands())
+      return NA->getNumOperands() < NB->getNumOperands() ? -1 : 1;
+    for (unsigned i = 0, e = NA->getNumOperands(); i < e; ++i) {
+      int cmp = compareSCEVsDeterministic(NA->getOperand(i), NB->getOperand(i));
+      if (cmp != 0)
+        return cmp;
+    }
+    return 0;
+  }
+  if (auto *DA = dyn_cast<SCEVUDivExpr>(A)) {
+    auto *DB = cast<SCEVUDivExpr>(B);
+    int cmp = compareSCEVsDeterministic(DA->getLHS(), DB->getLHS());
+    if (cmp != 0)
+      return cmp;
+    return compareSCEVsDeterministic(DA->getRHS(), DB->getRHS());
+  }
+  if (auto *CastA = dyn_cast<SCEVCastExpr>(A)) {
+    auto *CastB = cast<SCEVCastExpr>(B);
+    unsigned BitWidthA = CastA->getType()->getScalarSizeInBits();
+    unsigned BitWidthB = CastB->getType()->getScalarSizeInBits();
+    if (BitWidthA != BitWidthB)
+      return BitWidthA < BitWidthB ? -1 : 1;
+    return compareSCEVsDeterministic(CastA->getOperand(), CastB->getOperand());
+  }
+  if (isa<SCEVCouldNotCompute>(A))
+    return 0;
+  if (A->getType()->isIntOrIntVectorTy() &&
+      B->getType()->isIntOrIntVectorTy()) {
+    unsigned BitWidthA = A->getType()->getScalarSizeInBits();
+    unsigned BitWidthB = B->getType()->getScalarSizeInBits();
+    if (BitWidthA != BitWidthB)
+      return BitWidthA < BitWidthB ? -1 : 1;
+  }
+  std::string SA, SB;
+  raw_string_ostream OSA(SA), OSB(SB);
+  A->print(OSA);
+  B->print(OSB);
+  return OSA.str().compare(OSB.str());
+}
+
 class Constraints;
 raw_ostream &operator<<(raw_ostream &os, const Constraints &c);
 
@@ -8819,24 +8980,16 @@ return true;
     if (ty > rhs.ty) {
       return false;
     }
-    if (node < rhs.node) {
-      return true;
-    }
-    if (node > rhs.node) {
-      return false;
-    }
+    if (int cmp = compareSCEVsDeterministic(node, rhs.node))
+      return cmp < 0;
     if (isEqual < rhs.isEqual) {
       return true;
     }
     if (isEqual > rhs.isEqual) {
       return false;
     }
-    if (Loop < rhs.Loop) {
-      return true;
-    }
-    if (Loop > rhs.Loop) {
-      return false;
-    }
+    if (int cmp = compareLoopsDeterministic(Loop, rhs.Loop))
+      return cmp < 0;
     if (values.size() < rhs.values.size()) {
       return true;
     }
@@ -8850,14 +9003,6 @@ return true;
         return false;
     }
     return false;
-  }
-  unsigned hash() const {
-    unsigned res = 5 * (unsigned)ty +
-                   DenseMapInfo<const SCEV *>::getHashValue(node) + isEqual;
-    res = llvm::detail::combineHashValue(res, (unsigned)(size_t)Loop);
-    for (auto v : values)
-      res = llvm::detail::combineHashValue(res, v->hash());
-    return res;
   }
   bool operator!=(const Constraints &rhs) const { return !(*this == rhs); }
   static InnerTy all() {
@@ -9972,11 +10117,11 @@ void fixSparseIndices(llvm::Function &F, llvm::FunctionAnalysisManager &FAM,
   }
 
   // block, bound, scev for indexset
-  std::map<Loop *,
-           std::pair<std::pair<PHINode *, PHINode *>,
-                     SmallVector<std::pair<BasicBlock *,
-                                           std::shared_ptr<const Constraints>>,
-                                 1>>>
+  MapVector<Loop *,
+            std::pair<std::pair<PHINode *, PHINode *>,
+                      SmallVector<std::pair<BasicBlock *,
+                                            std::shared_ptr<const Constraints>>,
+                                  1>>>
       forSparsification;
 
   SmallVector<Instruction *, 1> Assumptions;
