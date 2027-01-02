@@ -195,17 +195,16 @@ entry:
 ; CHECK-LABEL: define internal void @diffef_zsymv(
 ; CHECK: call void @zcopy_(
 ; CHECK: call void @zsymv_(
-; CHECK: call void @zsymv_(ptr %uplo, ptr %n, ptr %byref.constant.fp.1.0
+; alpha and x share T = conj(A conj(dy)) via one symv, then dx += conj(alpha) T
+; and dalpha += <x, T>.
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @zsymv_(ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr{{( readonly)?}} %"y'", ptr{{( readonly)?}} %incy, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %{{.+}}, ptr %byref.constant.int.1{{[^,]*}}, i64 1)
+; CHECK-NOT: call void @zsymv_(
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
+; CHECK: call void @zaxpy_(ptr{{( readonly)?}} %n, ptr %byref.conj{{[^,]*}}, ptr %{{.+}}, ptr %byref.constant.int.1{{[^,]*}}, ptr %"x'", ptr{{( readonly)?}} %incx)
 ; CHECK: call void @zaxpy_(ptr %byref.s.len{{[^,]*}}, ptr %symv.sc{{[^,]*}},
 ; CHECK: call void @__enzyme_conj_axpy_z_
-; dx += conj(alpha A conj(dy)): symv between conjugations of dy and dx, with no
-; temporary.
-; CHECK-NOT: @malloc
-; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
-; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
-; CHECK: call void @zsymv_(ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %al, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr{{( readonly)?}} %"y'", ptr{{( readonly)?}} %incy, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr %"x'", ptr{{( readonly)?}} %incx
-; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
-; CHECK: call void @dscal_(ptr %byref.conj.n{{[^,]*}}, ptr %byref.conj.neg1{{[^,]*}}, ptr %conj.im{{[^,]*}}, ptr %byref.conj.inc2{{[^,)]*}})
 ; CHECK: call void @zscal_(ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %byref.conj{{[^,]*}}, ptr %"y'"
 
 ; CHECK-LABEL: define internal void @diffef_cublas_zsymv(
@@ -221,8 +220,10 @@ entry:
 
 ; CHECK-LABEL: define internal void @diffef_zhemv(
 ; CHECK: call void @zhemv_(
+; CHECK: call void @zhemv_(ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %n, ptr %byref.constant.fp.1.0{{[^,]*}}, ptr{{( readonly)?}} %A, ptr{{( readonly)?}} %lda, ptr{{( readonly)?}} %"y'", ptr{{( readonly)?}} %incy, ptr %byref.constant.fp.0.0{{[^,]*}}, ptr %{{.+}}, ptr %byref.constant.int.1{{[^,]*}}, i64 1)
+; CHECK-NOT: call void @zhemv_(
+; CHECK: call void @zaxpy_(ptr{{( readonly)?}} %n, ptr %byref.conj{{[^,]*}}, ptr %{{.+}}, ptr %byref.constant.int.1{{[^,]*}}, ptr %"x'", ptr{{( readonly)?}} %incx)
 ; CHECK: call void @zher2_(ptr{{( readonly)?}} %uplo, ptr{{( readonly)?}} %n, ptr %byref.conj.alpha{{[^,]*}}, ptr{{( readonly)?}} %"y'", ptr{{( readonly)?}} %incy, ptr{{( readonly)?}} %x, ptr{{( readonly)?}} %incx, ptr %"A'", ptr{{( readonly)?}} %lda
-; CHECK: call void @zhemv_(ptr %uplo, ptr %n, ptr %byref.conj{{[^,]*}}, ptr %A, ptr %lda, ptr %"y'", ptr %incy,
 ; CHECK: call void @zscal_(ptr{{( readonly)?}} %n, ptr{{( readonly)?}} %byref.conj{{[^,]*}}, ptr %"y'"
 
 ; CHECK-LABEL: define internal void @diffef_zhpmv(

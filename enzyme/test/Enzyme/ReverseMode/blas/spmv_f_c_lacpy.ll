@@ -52,7 +52,7 @@ entry:
 ; CHECK-DAG:   %byref.constant.fp.0.0 = alloca double
 ; CHECK-DAG:   %byref.constant.int.1 = alloca i64
 ; CHECK-DAG:   %byref.constant.int.16 = alloca i64
-; CHECK-DAG:   %[[fp107:.+]] = alloca double
+; CHECK-DAG:   %byref.constant.int.17 = alloca i64
 ; CHECK:   %uplo = alloca i8, align 1
 ; CHECK-NEXT:   %n = alloca i64, align 16
 ; CHECK-NEXT:   %n_p = bitcast i64* %n to i8*
@@ -108,9 +108,11 @@ entry:
 ; CHECK-NEXT:   store double 0.000000e+00, double* %byref.constant.fp.0.0
 ; CHECK-NEXT:   %fpcast.constant.fp.0.0 = bitcast double* %byref.constant.fp.0.0 to i8*
 ; CHECK-NEXT:   store i64 1, i64* %byref.constant.int.1
-; CHECK-NEXT:   call void bitcast (void (i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i64)* @dspmv_64_ to void (i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i64*, i64)*)(i8* %uplo, i8* %n_p, i8* %fpcast.constant.fp.1.0, i8* %[[i10]], i8* %X, i8* %incx_p, i8* %fpcast.constant.fp.0.0, i8* %[[i9]], i64* %byref.constant.int.1, i64 1)
+; CHECK-NEXT:   call void bitcast (void (i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i64)* @dspmv_64_ to void (i8*, i8*, i8*, i8*, i8*, i8*, i8*, i8*, i64*, i64)*)(i8* %uplo, i8* %n_p, i8* %fpcast.constant.fp.1.0, i8* %[[i10]], i8* %"Y'", i8* %incy_p, i8* %fpcast.constant.fp.0.0, i8* %[[i9]], i64* %byref.constant.int.1, i64 1)
 ; CHECK-NEXT:   store i64 1, i64* %byref.constant.int.16
-; CHECK-NEXT:   %[[i13:.+]] = call fast double @ddot_64_(i8* %n_p, i8* %"Y'", i8* %incy_p, i8* %[[i9]], i64* %byref.constant.int.16)
+; CHECK-NEXT:   call void @daxpy_64_(i8* %n_p, i8* %alpha, i8* %[[i9]], i64* %byref.constant.int.16, i8* %"X'", i8* %incx_p)
+; CHECK-NEXT:   store i64 1, i64* %byref.constant.int.17
+; CHECK-NEXT:   %[[i13:.+]] = call fast double @ddot_64_(i8* %n_p, i8* %X, i8* %incx_p, i8* %[[i9]], i64* %byref.constant.int.17)
 ; CHECK-NEXT:   %[[i14:.+]] = bitcast i8* %"alpha'" to double*
 ; CHECK-NEXT:   %[[i15:.+]] = load double, double* %[[i14]]
 ; CHECK-NEXT:   %[[i16:.+]] = fadd fast double %[[i15]], %[[i13]]
@@ -154,9 +156,6 @@ entry:
 ; CHECK-NEXT:   br i1 %[[done]], label %__enzyme_spmv_diag_d_64__p0_p0_p0_p0_p0_p0_p0_p0.exit, label %loop.i
 
 ; CHECK: __enzyme_spmv_diag_d_64__p0_p0_p0_p0_p0_p0_p0_p0.exit: ; preds = %invertentry, %loop.i
-; CHECK-NEXT:   store double 1.000000e+00, double* %[[fp107]]
-; CHECK-NEXT:   %[[fp108:.+]] = bitcast double* %[[fp107]] to i8*
-; CHECK-NEXT:   call void @dspmv_64_(i8* %uplo, i8* %n_p, i8* %alpha, i8* %[[i10]], i8* %"Y'", i8* %incy_p, i8* %[[fp108]], i8* %"X'", i8* %incx_p, i64 1)
 ; CHECK-NEXT:   %[[i32:.+]] = call fast double @ddot_64_(i8* %n_p, i8* %"Y'", i8* %incy_p, i8* %[[i11]], i64* %byref.int.one)
 ; CHECK-NEXT:   %[[i33:.+]] = bitcast i8* %"beta'" to double*
 ; CHECK-NEXT:   %[[i34:.+]] = load double, double* %[[i33]]
