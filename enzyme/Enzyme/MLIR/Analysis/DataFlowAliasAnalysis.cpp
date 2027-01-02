@@ -956,14 +956,15 @@ void enzyme::AliasAnalysis::createImplicitArgDereference(
                                                  pseudoClass.getArgNumber(),
                                                  pseudoClass.getDepth() + 1);
     DistinctAttr derefClass =
-        originalClasses.getOriginalClass(readResult, pseudoDeref);
+        originalClasses.getOriginalClassForReferenced(readResult, pseudoDeref);
     propagateIfChanged(result, result->join(AliasClassLattice::single(
                                    readResult, derefClass)));
-    // The read source points to the dereferenced class
+    // Attach the dereferenced class to the specific source class being
+    // dereferenced so sibling aliased arguments keep their own classes.
     auto *pointsToState = getOrCreate<PointsToSets>(
         getProgramPointBefore(&parent.getCallableRegion()->front()));
     propagateIfChanged(pointsToState,
-                       pointsToState->insert(source->getAliasClassesObject(),
+                       pointsToState->insert(AliasClassSet(srcClass),
                                              AliasClassSet(derefClass)));
   }
 }
