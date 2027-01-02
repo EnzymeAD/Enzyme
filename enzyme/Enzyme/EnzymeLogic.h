@@ -132,6 +132,12 @@ public:
   std::set<const llvm::Value *> primalUnnecessaryValues;
   std::map<const llvm::Value *, bool> primalKnownRecomputeHeuristic;
 
+  //! BLAS array cache slots `(origCall, slotId)` whose free is skipped in
+  //! ReverseModeGradient or ForwardModeSplit because the buffer is shared with
+  //! another BLAS call.
+  std::set<std::pair<llvm::CallInst *, unsigned>> blasCacheSkipFreeRev;
+  std::set<std::pair<llvm::CallInst *, unsigned>> blasCacheSkipFreeFwd;
+
   bool isComplete;
 
   //! The `enzyme_truetype` of the tape, if every byte of it is known.

@@ -247,13 +247,79 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os,
       continue;
     const std::string cacheFlag =
         inputOnly ? ("cache_input_" + name) : ("cache_" + name);
+    const std::string skipFreeVar =
+        inputOnly ? ("skip_free_input_" + name) : ("skip_free_" + name);
+    const std::string cacheEntryVar =
+        inputOnly ? ("cache_entry_input_" + name) : ("cache_entry_" + name);
     const std::string allocLabel =
         inputOnly ? ("cache.input." + name) : ("cache." + name);
+    const unsigned slotId = static_cast<unsigned>(argIdx * 2 + (inputOnly ? 1 : 0));
+    const char *afterPrimalStr =
+        (pattern.cacheAfterPrimal() && !inputOnly) ? "true" : "false";
     auto dimensions = pattern.getRelatedLengthArgs(argIdx);
+
+    os
+<< "    if (" << cacheFlag << ") {\n"
+<< "      GradientUtils::BlasArrayCacheKey cacheKey;\n"
+<< "      cacheKey.origPtr = orig_" << name << ";\n"
+<< "      cacheKey.fpType = fpType;\n"
+<< "      cacheKey.intType = intType;\n"
+<< "      cacheKey.cublas = cublas;\n"
+<< "      cacheKey.byRef = byRef;\n";
+    if (ty == ArgType::ap) {
+      os
+<< "      cacheKey.kind = GradientUtils::BlasArrayCacheKey::Kind::Packed;\n"
+<< "      cacheKey.dim0 = orig_" << nameVec[dimensions[0]] << ";\n";
+    } else if (ty == ArgType::vincData) {
+      assert(typeMap.lookup(argIdx+1) == ArgType::vincInc &&
+             "expected increment argument after vector pointer");
+      os
+<< "      cacheKey.kind = GradientUtils::BlasArrayCacheKey::Kind::Vec;\n"
+<< "      cacheKey.stride = orig_" << nameVec[argIdx+1] << ";\n";
+      if (dimensions.size() == 3) {
+        os
+<< "      cacheKey.modeFlag = orig_" << nameVec[dimensions[0]] << ";\n"
+<< "      cacheKey.dim0 = orig_" << nameVec[dimensions[1]] << ";\n"
+<< "      cacheKey.dim1 = orig_" << nameVec[dimensions[2]] << ";\n";
+      } else {
+        os
+<< "      cacheKey.dim0 = orig_" << nameVec[dimensions[0]] << ";\n";
+      }
+    } else {
+      assert(ty == ArgType::mldData && "expected matrix data argument");
+      assert(typeMap.lookup(argIdx+1) == ArgType::mldLD &&
+             "expected leading dimension argument after matrix pointer");
+      size_t d0 = dimensions.size() == 2 ? dimensions[0] : dimensions[1];
+      size_t d1 = dimensions.size() == 2 ? dimensions[1] : dimensions[2];
+      os
+<< "      cacheKey.kind = GradientUtils::BlasArrayCacheKey::Kind::Mat;\n"
+<< "      cacheKey.lapackCopy = !cublas && EnzymeLapackCopy;\n"
+<< "      cacheKey.dim0 = orig_" << nameVec[d0] << ";\n"
+<< "      cacheKey.dim1 = orig_" << nameVec[d1] << ";\n"
+<< "      cacheKey.stride = orig_" << nameVec[argIdx+1] << ";\n";
+      if (pattern.isBLASLevel2or3())
+        os << "      cacheKey.layout = cblas ? orig_layout : nullptr;\n";
+      if (dimensions.size() == 3) {
+        auto startty = pattern.getTypeOfArg(nameVec[dimensions[0]]);
+        if (startty == ArgType::trans) {
+          os << "      cacheKey.modeFlag = orig_" << nameVec[dimensions[0]] << ";\n";
+        } else if (startty == ArgType::uplo) {
+          os << "      cacheKey.uplo = cacheKey.lapackCopy ? orig_" << nameVec[dimensions[0]] << " : nullptr;\n";
+        } else if (startty == ArgType::side) {
+          os << "      cacheKey.modeFlag = orig_" << nameVec[dimensions[0]] << ";\n"
+             << "      cacheKey.isSide = true;\n";
+        }
+      }
+    }
+    os
+<< "      if (Value *reused = gutils->tryReuseBlasArrayCache(cacheKey, &call, " << slotId << ", " << afterPrimalStr << ", BuilderZ, " << skipFreeVar << ", " << cacheEntryVar << ")) {\n"
+<< "        cacheValues.push_back(reused);\n"
+<< "      } else {\n"
+<< "      BasicBlock *cacheInsBB = BuilderZ.GetInsertBlock();\n"
+<< "      Instruction *cachePrevInst = BuilderZ.GetInsertPoint() == cacheInsBB->begin() ? nullptr : &*std::prev(BuilderZ.GetInsertPoint());\n";
 
     if (ty == ArgType::ap) {
       os
-<< "    if (" << cacheFlag << ") {\n"
 << "      Value *n_val = load_if_ref(BuilderZ, intType, arg_" << nameVec[dimensions[0]] << ", byRef);\n"
 << "      Value *zero_int = ConstantInt::get(intType, 0);\n"
 << "      Value *n_pos = BuilderZ.CreateSelect(BuilderZ.CreateICmpSLE(n_val, zero_int), zero_int, n_val);\n"
@@ -293,15 +359,14 @@ void emit_vec_like_copy(const TGPattern &pattern, raw_ostream &os,
 << "        auto memcpyF = getIntrinsicDeclaration(gutils->oldFunc->getParent(), Intrinsic::memcpy, tys);\n"
 << "        BuilderZ.CreateCall(memcpyF, margs, gutils->getInvertedBundles(&call, valueTypes, BuilderZ, /*lookup*/false));\n"
 << "      }\n"
+<< "      " << cacheEntryVar << " = gutils->recordBlasArrayCache(cacheKey, &call, " << slotId << ", " << afterPrimalStr << ", malins, cacheInsBB, cachePrevInst, BuilderZ);\n"
 << "      cacheValues.push_back(malins);\n"
+<< "      }\n"
 << "    }\n";
   } else if (ty == ArgType::vincData) {
-    assert(typeMap.lookup(argIdx+1) == ArgType::vincInc);
     auto vecName = nameVec[argIdx];
     auto incName = nameVec[argIdx+1];
-    auto dimensions = pattern.getRelatedLengthArgs(argIdx);
     os
-<< "    if (" << cacheFlag << ") {\n"
 << "      Value *malloc_size;\n"
 << "      // arg_malloc_size will keep the original type\n"
 << "      Value *arg_malloc_size;\n";
@@ -355,14 +420,13 @@ os << "      if (cublas) {\n"
 << "            gutils->getInvertedBundles(&call, valueTypes,\n"
 << "            BuilderZ, /*lookup*/ false));\n"
 << "      }\n"
+<< "      " << cacheEntryVar << " = gutils->recordBlasArrayCache(cacheKey, &call, " << slotId << ", " << afterPrimalStr << ", malins, cacheInsBB, cachePrevInst, BuilderZ);\n"
 << "      cacheValues.push_back(malins);\n"
+<< "      }\n"
 << "    }\n";
   } else {
-    assert(ty == ArgType::mldData);
-    assert(typeMap.lookup(argIdx+1) == ArgType::mldLD);
     auto matName = nameVec[argIdx];
     auto ldName = nameVec[argIdx+1];
-    auto dimensions = pattern.getRelatedLengthArgs(argIdx);
     std::string dim1, dim2;
     if (dimensions.size() == 2) {
       // mat is invariant to transpose
@@ -374,7 +438,6 @@ os << "      if (cublas) {\n"
       dim2 = "arg_" + nameVec[dimensions[2]];
     }
     os
-<< "    if (" << cacheFlag << ") {\n"
 << "      auto charTy = IntegerType::get(intType->getContext(), 8);\n"
 << "      Value *M, *N;\n";
 
@@ -463,7 +526,9 @@ os << "      if (cublas) {\n"
 << "            gutils->getInvertedBundles(&call, valueTypes,\n"
 << "            BuilderZ, /*lookup*/ false));\n"
 << "      }\n"
+<< "      " << cacheEntryVar << " = gutils->recordBlasArrayCache(cacheKey, &call, " << slotId << ", " << afterPrimalStr << ", malins, cacheInsBB, cachePrevInst, BuilderZ);\n"
 << "      cacheValues.push_back(malins);\n"
+<< "      }\n"
 << "    }\n";
     }
   }
@@ -474,6 +539,25 @@ void emit_cache_for_reverse(const TGPattern &pattern, raw_ostream &os) {
   auto nameVec = pattern.getArgNames();
   const auto activeArgs = pattern.getActiveArgs();
   auto rules = pattern.getRules();
+
+  if (pattern.cacheAfterPrimal()) {
+    auto allInputs = get_all_input_mats(pattern);
+    for (size_t argIdx : activeArgs) {
+      if (isVecLikeArg(typeMap.lookup(argIdx)) &&
+          allInputs.count(nameVec[argIdx])) {
+        auto name = nameVec[argIdx];
+        os << "  bool skip_free_input_" << name << " = false;\n"
+           << "  int cache_entry_input_" << name << " = -1;\n";
+      }
+    }
+  }
+  for (size_t i = 0; i < nameVec.size(); i++) {
+    if (isVecLikeArg(typeMap.lookup(i))) {
+      auto name = nameVec[i];
+      os << "  bool skip_free_" << name << " = false;\n"
+         << "  int cache_entry_" << name << " = -1;\n";
+    }
+  }
 
   os 
 << "  if ((Mode == DerivativeMode::ReverseModeCombined ||\n"

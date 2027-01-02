@@ -248,6 +248,62 @@ public:
   bool computeCanSkipInactiveLoopReverse(llvm::Loop *OL) const;
   bool canSkipInactiveLoopReverse(llvm::Loop *OL) const;
 
+  struct BlasArrayCacheKey {
+    enum class Kind : uint8_t { Vec, Mat, Packed } kind = Kind::Vec;
+    llvm::Value *origPtr = nullptr;
+    llvm::Type *fpType = nullptr;
+    llvm::Type *intType = nullptr;
+    bool cublas = false;
+    bool byRef = false;
+    bool lapackCopy = false;
+    llvm::Value *dim0 = nullptr;
+    llvm::Value *dim1 = nullptr;
+    llvm::Value *stride = nullptr;
+    llvm::Value *layout = nullptr;
+    llvm::Value *uplo = nullptr;
+    llvm::Value *modeFlag = nullptr;
+    bool isSide = false;
+    int8_t modeClass = -1;
+    std::array<std::pair<llvm::Value *, uint64_t>, 5> rawRefFields = {};
+    llvm::SmallVector<std::pair<llvm::Value *, uint64_t>, 4> refScalarLocs;
+  };
+
+  struct BlasArrayCacheEntry {
+    BlasArrayCacheKey key;
+    llvm::CallInst *ownerCall = nullptr;
+    unsigned ownerSlot = 0;
+    bool afterPrimal = false;
+    llvm::Value *cachedBuf = nullptr;
+    llvm::SmallVector<llvm::Instruction *, 8> hoistInsts;
+    llvm::SmallVector<llvm::Instruction *, 2> freeInsts;
+    std::pair<llvm::CallInst *, unsigned> lastFwdOwner = {nullptr, 0};
+  };
+
+  llvm::SmallVector<BlasArrayCacheEntry, 4> blasArrayCaches;
+  std::set<std::pair<llvm::CallInst *, unsigned>> blasCacheSkipFreeRev;
+  std::set<std::pair<llvm::CallInst *, unsigned>> blasCacheSkipFreeFwd;
+
+  llvm::Value *tryReuseBlasArrayCache(const BlasArrayCacheKey &rawKey,
+                                      llvm::CallInst *call, unsigned slotId,
+                                      bool afterPrimal,
+                                      llvm::IRBuilder<> &BuilderZ,
+                                      bool &skipFree, int &adoptedEntry);
+
+  int recordBlasArrayCache(const BlasArrayCacheKey &rawKey,
+                           llvm::CallInst *call, unsigned slotId,
+                           bool afterPrimal, llvm::Value *cachedBuf,
+                           llvm::BasicBlock *insBB, llvm::Instruction *prevInst,
+                           llvm::IRBuilder<> &BuilderZ);
+
+  void setBlasArrayCacheFreeInsts(int entryIdx, llvm::BasicBlock *freeBB,
+                                  llvm::Instruction *prevFree,
+                                  llvm::IRBuilder<> &Builder2);
+
+  bool shouldSkipBlasArrayCacheFree(DerivativeMode mode,
+                                    const AugmentedReturn *augmenteddata,
+                                    llvm::CallInst *call, unsigned slotId,
+                                    bool localSkip) const;
+
   bool isSkippedLoopMultiValExitPHI(const llvm::PHINode *phi) const;
 
   llvm::DebugLoc getNewFromOriginal(const llvm::DebugLoc L) const;
