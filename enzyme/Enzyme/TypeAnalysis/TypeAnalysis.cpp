@@ -1106,8 +1106,21 @@ static bool AnyJuliaTypes(Type *T) {
 }
 
 static void AugmentWithJuliaObjectType(TypeTree &TT, Type *T,
-                                       const DataLayout &DL) {
+                                       const DataLayout &DL,
+                                       bool onlyReplaceAnything = false) {
   if (AllJuliaTypes(T)) {
+    if (onlyReplaceAnything) {
+      SmallVector<std::vector<int>, 2> toReplace;
+      for (const auto &pair : TT.getMapping()) {
+        if (pair.first.size() == 1 && pair.second == BaseType::Anything)
+          toReplace.push_back(pair.first);
+      }
+      for (const auto &key : toReplace)
+        TT.remove(key);
+      for (const auto &key : toReplace)
+        TT.insert(key, BaseType::Pointer);
+      return;
+    }
     TT.remove({-1});
     TT.remove({0});
     TT.insert({-1}, BaseType::Pointer);
@@ -1129,8 +1142,14 @@ static void AugmentWithJuliaObjectType(TypeTree &TT, Type *T,
     if (!AnyJuliaTypes(T))
       continue;
     if (isa<PointerType>(T)) {
-      TT.remove(std::vector<int>{(int)offset});
-      TT.insert(std::vector<int>{(int)offset}, BaseType::Pointer);
+      std::vector<int> key{(int)offset};
+      if (onlyReplaceAnything) {
+        auto it = TT.getMapping().find(key);
+        if (it == TT.getMapping().end() || it->second != BaseType::Anything)
+          continue;
+      }
+      TT.remove(key);
+      TT.insert(key, BaseType::Pointer);
       continue;
     }
     if (auto AT = dyn_cast<ArrayType>(T)) {
@@ -1364,6 +1383,10 @@ void TypeAnalyzer::updateAnalysis(Value *Val, TypeTree Data, Value *Origin) {
       }
     }
   }
+
+  if (EnzymeJuliaAddrLoad)
+    AugmentWithJuliaObjectType(Data, Val->getType(), DL,
+                               /*onlyReplaceAnything*/ true);
 
   bool Changed =
       analysis[Val].checkedOrIn(Data, /*PointerIntSame*/ false, LegalOr);
