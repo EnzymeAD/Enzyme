@@ -10301,6 +10301,129 @@ void SubTransferHelper(GradientUtils *gutils, DerivativeMode mode,
   }
 }
 
+/// Return true if storing a value of type \p Ty writes every bit of its store
+/// size without leaving padding bytes untouched.
+static bool hasNoPadding(Type *Ty, const DataLayout &DL) {
+  if (!Ty->isSized())
+    return false;
+  if (auto *ST = dyn_cast<StructType>(Ty)) {
+    if (DL.getStructLayout(ST)->hasPadding())
+      return false;
+    for (Type *ElemTy : ST->elements())
+      if (!hasNoPadding(ElemTy, DL))
+        return false;
+    return true;
+  }
+  if (auto *AT = dyn_cast<ArrayType>(Ty)) {
+    Type *ElemTy = AT->getElementType();
+    return DL.getTypeAllocSize(ElemTy) == DL.getTypeStoreSize(ElemTy) &&
+           hasNoPadding(ElemTy, DL);
+  }
+  if (auto *VT = dyn_cast<FixedVectorType>(Ty))
+    return DL.typeSizeEqualsStoreSize(VT) &&
+           hasNoPadding(VT->getElementType(), DL);
+  if (Ty->isIntegerTy() || Ty->isFloatingPointTy() || Ty->isPointerTy())
+    return DL.typeSizeEqualsStoreSize(Ty);
+  return false;
+}
+
+/// Return true if \p W is a simple store or zero-fill memset at byte offset 0
+/// of \p AI that unconditionally overwrites all \p AllocSize bytes of \p AI.
+static bool isFullOverwriteOfAlloca(Instruction *W, const AllocaInst *AI,
+                                    uint64_t AllocSize, const DataLayout &DL) {
+  const Value *Ptr = nullptr;
+  uint64_t WriteBytes = 0;
+  if (auto *SI = dyn_cast<StoreInst>(W)) {
+    if (!SI->isSimple())
+      return false;
+    Type *ValTy = SI->getValueOperand()->getType();
+    if (!hasNoPadding(ValTy, DL))
+      return false;
+    TypeSize StoreSize = DL.getTypeStoreSize(ValTy);
+    if (StoreSize.isScalable())
+      return false;
+    Ptr = SI->getPointerOperand();
+    WriteBytes = StoreSize;
+  } else if (auto *MS = dyn_cast<MemSetInst>(W)) {
+    if (MS->isVolatile())
+      return false;
+    auto *Fill = dyn_cast<ConstantInt>(MS->getValue());
+    auto *Len = dyn_cast<ConstantInt>(MS->getLength());
+    if (!Fill || !Fill->isZero() || !Len ||
+        Len->getValue().getActiveBits() > 64)
+      return false;
+    Ptr = MS->getDest();
+    WriteBytes = Len->getZExtValue();
+  } else {
+    return false;
+  }
+  if (WriteBytes < AllocSize)
+    return false;
+  APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+  return Ptr->stripAndAccumulateConstantOffsets(
+             DL, Offset, /*AllowNonInbounds=*/true) == AI &&
+         Offset.isZero();
+}
+
+/// Return the loop of a full-width overwrite of fixed-size stack allocation
+/// \p AI that dominates every read (or nullptr if none exists). Callers widen
+/// the returned loop across all accesses, so any surviving loop cannot carry
+/// values across iterations.
+static Loop *
+findDominatingKillLoop(const AllocaInst *AI, const DataLayout &DL,
+                       const LoopInfo &OrigLI, const DominatorTree &OrigDT,
+                       const SmallPtrSetImpl<Instruction *> &stores,
+                       ArrayRef<LoadInst *> loads,
+                       ArrayRef<GradientUtils::LoadLikeCall> loadLikeCalls) {
+  if (loads.empty() && loadLikeCalls.empty())
+    return nullptr;
+  // Under EnzymeJuliaAddrLoad, computeForwardingProperties follows uses into
+  // pointed-to addrspace(13) memory, which a store to AI does not overwrite.
+  if (EnzymeJuliaAddrLoad) {
+    for (LoadInst *LI : loads)
+      if (LI->getType()->isPointerTy() &&
+          LI->getType()->getPointerAddressSpace() == 13)
+        return nullptr;
+  }
+  Type *AllocTy = AI->getAllocatedType();
+  auto *ArrCnt = dyn_cast<ConstantInt>(AI->getArraySize());
+  if (!AllocTy->isSized() || !ArrCnt || ArrCnt->getValue().getActiveBits() > 64)
+    return nullptr;
+  TypeSize EltSize = DL.getTypeAllocSize(AllocTy);
+  uint64_t Count = ArrCnt->getZExtValue();
+  if (EltSize.isScalable() || Count == 0)
+    return nullptr;
+  uint64_t EltBytes = EltSize;
+  if (EltBytes == 0 || Count > UINT64_MAX / EltBytes)
+    return nullptr;
+  uint64_t AllocSize = EltBytes * Count;
+
+  for (Instruction *W : stores) {
+    Loop *WL = OrigLI.getLoopFor(W->getParent());
+    if (!WL || !OrigDT.isReachableFromEntry(W->getParent()) ||
+        !isFullOverwriteOfAlloca(W, AI, AllocSize, DL))
+      continue;
+    bool DomAllReads = true;
+    for (LoadInst *LI : loads) {
+      if (!OrigDT.dominates(W, LI)) {
+        DomAllReads = false;
+        break;
+      }
+    }
+    if (!DomAllReads)
+      continue;
+    for (const auto &LLC : loadLikeCalls) {
+      if (!OrigDT.dominates(W, LLC.loadCall)) {
+        DomAllReads = false;
+        break;
+      }
+    }
+    if (DomAllReads)
+      return WL;
+  }
+  return nullptr;
+}
+
 void GradientUtils::computeForwardingProperties(Instruction *V) {
   if (!EnzymeRematerialize)
     return;
@@ -10557,6 +10680,16 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   Loop *outer = AllocationLoop;
   if (LifetimeStarts.size() == 1) {
     outer = OrigLI->getLoopFor((*LifetimeStarts.begin())->getParent());
+  }
+  if (!AllocationLoop && (promotable || shadowpromotable) && frees.empty()) {
+    if (auto *AI = dyn_cast<AllocaInst>(V)) {
+      if (Loop *KillLoop = findDominatingKillLoop(
+              AI, oldFunc->getParent()->getDataLayout(), *OrigLI, *OrigDT,
+              stores, loads, loadLikeCalls)) {
+        if (!outer || outer->contains(KillLoop))
+          outer = KillLoop;
+      }
+    }
   }
 
   for (auto S : stores)
