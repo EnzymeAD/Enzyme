@@ -341,7 +341,7 @@ bool enzyme::MemoryActivity::hasActiveData(DistinctAttr aliasClass) const {
     return otherMemoryActivity.activeIn;
   auto it = activityStates.find(aliasClass);
   if (it != activityStates.end())
-    return it->getSecond().activeIn;
+    return it->second.activeIn;
   return otherMemoryActivity.activeIn;
 }
 
@@ -351,7 +351,7 @@ bool enzyme::MemoryActivity::activeDataFlowsOut(DistinctAttr aliasClass) const {
 
   auto it = activityStates.find(aliasClass);
   if (it != activityStates.end())
-    return it->getSecond().activeOut;
+    return it->second.activeOut;
   return otherMemoryActivity.activeOut;
 }
 
@@ -415,7 +415,7 @@ enzyme::MemoryActivity::merge(const AbstractDenseLattice &lattice) {
 
   const auto &rhs = static_cast<const MemoryActivity &>(lattice);
   ChangeResult result = ChangeResult::NoChange;
-  DenseSet<DistinctAttr> known;
+  llvm::SetVector<DistinctAttr> known;
   auto lhsRange = llvm::make_first_range(activityStates);
   auto rhsRange = llvm::make_first_range(rhs.activityStates);
   known.insert(lhsRange.begin(), lhsRange.end());
@@ -423,26 +423,25 @@ enzyme::MemoryActivity::merge(const AbstractDenseLattice &lattice) {
 
   MemoryActivityState updatedOther(otherMemoryActivity);
   result |= updatedOther.merge(rhs.otherMemoryActivity);
-  DenseMap<DistinctAttr, MemoryActivityState> updated;
+  llvm::MapVector<DistinctAttr, MemoryActivityState> updated;
   for (DistinctAttr d : known) {
     auto lhsIt = activityStates.find(d);
     auto rhsIt = rhs.activityStates.find(d);
     bool isKnownInLHS = lhsIt != activityStates.end();
     bool isKnownInRHS = rhsIt != rhs.activityStates.end();
     const MemoryActivityState *lhsActivity =
-        isKnownInLHS ? &lhsIt->getSecond() : &otherMemoryActivity;
+        isKnownInLHS ? &lhsIt->second : &otherMemoryActivity;
     const MemoryActivityState *rhsActivity =
-        isKnownInRHS ? &rhsIt->getSecond() : &rhs.otherMemoryActivity;
+        isKnownInRHS ? &rhsIt->second : &rhs.otherMemoryActivity;
     MemoryActivityState updatedActivity(*lhsActivity);
     (void)updatedActivity.merge(*rhsActivity);
-    if ((lhsIt != activityStates.end() &&
-         updatedActivity != lhsIt->getSecond()) ||
+    if ((lhsIt != activityStates.end() && updatedActivity != lhsIt->second) ||
         (lhsIt == activityStates.end() &&
          updatedActivity != otherMemoryActivity)) {
       result |= ChangeResult::Change;
     }
     if (updatedActivity != updatedOther)
-      updated.try_emplace(d, updatedActivity);
+      updated.insert({d, updatedActivity});
   }
 
   std::swap(updated, activityStates);
@@ -736,11 +735,10 @@ LogicalResult enzyme::DenseBackwardActivityAnalysis::visitOperation(
   return success();
 }
 
-void printActivityAnalysisResults(DataFlowSolver &solver,
-                                  FunctionOpInterface callee,
-                                  const SmallPtrSet<Operation *, 2> &returnOps,
-                                  SymbolTableCollection *symbolTable,
-                                  bool verbose, bool annotate) {
+void printActivityAnalysisResults(
+    DataFlowSolver &solver, FunctionOpInterface callee,
+    const llvm::SmallSetVector<Operation *, 2> &returnOps,
+    SymbolTableCollection *symbolTable, bool verbose, bool annotate) {
   auto isActiveData = [&](Value value) {
     auto fva = solver.lookupState<enzyme::ForwardValueActivity>(value);
     auto bva = solver.lookupState<enzyme::BackwardValueActivity>(value);
@@ -995,7 +993,7 @@ void enzyme::runDataFlowActivityAnalysis(
 
   // Detect function returns as direct children of the FunctionOpInterface
   // that have the ReturnLike trait.
-  SmallPtrSet<Operation *, 2> returnOps;
+  llvm::SmallSetVector<Operation *, 2> returnOps;
   for (Operation &op : callee.getFunctionBody().getOps()) {
     if (mlir::enzyme::isFunctionReturnLike(&op)) {
       returnOps.insert(&op);

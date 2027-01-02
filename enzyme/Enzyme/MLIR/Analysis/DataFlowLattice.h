@@ -31,6 +31,8 @@
 #include "mlir/Analysis/DataFlow/DenseAnalysis.h"
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 
 namespace mlir {
 namespace enzyme {
@@ -48,6 +50,8 @@ constexpr llvm::StringLiteral unknownSetString = "<unknown>";
 
 template <typename ValueT> class SetLattice {
 public:
+  using SetType = llvm::SetVector<ValueT>;
+
   enum class State {
     Undefined, ///< Has not been analyzed yet (lattice bottom).
     Defined,   ///< Has specific elements.
@@ -59,12 +63,12 @@ public:
   SetLattice(ValueT single) : state(State::Defined) { elements.insert(single); }
 
   // TODO(zinenko): deprecate this and use a visitor instead.
-  DenseSet<ValueT> &getElements() {
+  SetType &getElements() {
     assert(state == State::Defined);
     return elements;
   }
 
-  const DenseSet<ValueT> &getElements() const {
+  const SetType &getElements() const {
     return const_cast<SetLattice<ValueT> *>(this)->getElements();
   }
 
@@ -85,12 +89,36 @@ public:
     return insert(other.elements) | result;
   }
 
-  ChangeResult insert(const DenseSet<ValueT> &newElements) {
+  ChangeResult insert(const SetType &newElements) {
     if (isUnknown())
       return ChangeResult::NoChange;
 
     size_t oldSize = elements.size();
     elements.insert(newElements.begin(), newElements.end());
+    ChangeResult result = elements.size() == oldSize ? ChangeResult::NoChange
+                                                     : ChangeResult::Change;
+    return updateStateToDefined() | result;
+  }
+
+  ChangeResult insert(ArrayRef<ValueT> newElements) {
+    if (isUnknown())
+      return ChangeResult::NoChange;
+
+    size_t oldSize = elements.size();
+    elements.insert(newElements.begin(), newElements.end());
+    ChangeResult result = elements.size() == oldSize ? ChangeResult::NoChange
+                                                     : ChangeResult::Change;
+    return updateStateToDefined() | result;
+  }
+
+  template <typename RangeT>
+  ChangeResult insertRange(const RangeT &newElements) {
+    if (isUnknown())
+      return ChangeResult::NoChange;
+
+    size_t oldSize = elements.size();
+    for (ValueT elem : newElements)
+      elements.insert(elem);
     ChangeResult result = elements.size() == oldSize ? ChangeResult::NoChange
                                                      : ChangeResult::Change;
     return updateStateToDefined() | result;
@@ -133,7 +161,12 @@ public:
 
   bool operator==(const SetLattice<ValueT> &other) const {
     assert(isCanonical() && other.isCanonical());
-    return state == other.state && llvm::equal(elements, other.elements);
+    if (state != other.state || elements.size() != other.elements.size())
+      return false;
+    for (const ValueT &elem : elements)
+      if (!other.elements.contains(elem))
+        return false;
+    return true;
   }
 
   LLVM_DUMP_METHOD void print(llvm::raw_ostream &os) const {
@@ -172,7 +205,7 @@ private:
   const static SetLattice<ValueT> unknownSet;
   const static SetLattice<ValueT> undefinedSet;
 
-  DenseSet<ValueT> elements;
+  SetType elements;
   State state;
 };
 
@@ -207,7 +240,11 @@ public:
     return elements.join(other);
   }
 
-  ChangeResult insert(const DenseSet<ValueT> &newElements) {
+  ChangeResult insert(const typename SetLattice<ValueT>::SetType &newElements) {
+    return elements.insert(newElements);
+  }
+
+  ChangeResult insert(ArrayRef<ValueT> newElements) {
     return elements.insert(newElements);
   }
 
@@ -217,7 +254,9 @@ public:
 
   bool isUndefined() const { return elements.isUndefined(); }
 
-  const DenseSet<ValueT> &getElements() const { return elements.getElements(); }
+  const typename SetLattice<ValueT>::SetType &getElements() const {
+    return elements.getElements();
+  }
 
 protected:
   SetLattice<ValueT> elements;
@@ -232,7 +271,7 @@ private:
     for (Attribute element : elements.getElements()) {
       elementsVec.push_back(element);
     }
-    llvm::sort(elementsVec, sortAttributes);
+    llvm::stable_sort(elementsVec, sortAttributes);
     return ArrayAttr::get(ctx, elementsVec);
   }
 };
@@ -266,11 +305,11 @@ public:
     // over and over by something small.
     ChangeResult result = ChangeResult::NoChange;
     for (const auto &it : rhs.map) {
-      auto [lhsIt, inserted] = map.try_emplace(it.getFirst(), it.getSecond());
+      auto [lhsIt, inserted] = map.insert({it.first, it.second});
       if (inserted)
         result = ChangeResult::Change;
       else
-        result |= lhsIt->getSecond().join(it.getSecond());
+        result |= lhsIt->second.join(it.second);
     }
     return result;
   }
@@ -295,7 +334,7 @@ public:
   ChangeResult markAllUnknown() {
     ChangeResult result = ChangeResult::NoChange;
     for (auto &it : map)
-      result |= it.getSecond().join(SetLattice<ElementT>::getUnknown());
+      result |= it.second.join(SetLattice<ElementT>::getUnknown());
     return result;
   }
 
@@ -303,7 +342,7 @@ public:
     auto it = map.find(key);
     if (it == map.end())
       return SetLattice<ElementT>::getUndefined();
-    return it->getSecond();
+    return it->second;
   }
 
 protected:
@@ -314,9 +353,7 @@ protected:
     if (value.isUndefined())
       return ChangeResult::NoChange;
 
-    bool inserted;
-    decltype(map.begin()) iterator;
-    std::tie(iterator, inserted) = map.try_emplace(key, value);
+    auto [iterator, inserted] = map.insert({key, value});
     if (!inserted)
       return iterator->second.join(value);
     return ChangeResult::Change;
@@ -324,7 +361,7 @@ protected:
 
   /// Maps a key to a set of values. When a key is not present in this map, it
   /// is considered to map to an uninitialized set.
-  DenseMap<KeyT, SetLattice<ElementT>> map;
+  llvm::MapVector<KeyT, SetLattice<ElementT>> map;
 
 private:
   Attribute serializeMapOfSetsNaive(MLIRContext *ctx) const {
@@ -345,12 +382,12 @@ private:
         for (const Attribute &destClass : destClasses.getElements()) {
           aliasClasses.push_back(destClass);
         }
-        llvm::sort(aliasClasses, sortAttributes);
+        llvm::stable_sort(aliasClasses, sortAttributes);
         pair.push_back(ArrayAttr::get(ctx, aliasClasses));
       }
       pointsToArray.push_back(ArrayAttr::get(ctx, pair));
     }
-    llvm::sort(pointsToArray, [&](Attribute a, Attribute b) {
+    llvm::stable_sort(pointsToArray, [&](Attribute a, Attribute b) {
       return sortArraysLexicographic(cast<ArrayAttr>(a), cast<ArrayAttr>(b));
     });
     return ArrayAttr::get(ctx, pointsToArray);
