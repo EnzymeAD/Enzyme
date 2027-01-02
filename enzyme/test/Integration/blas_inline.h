@@ -1172,6 +1172,23 @@ __attribute__((noinline))
 
 } /* dgemm_ */
 
+__attribute__((noinline))
+int daxpy_(integer *n, doublereal *da, doublereal *dx, integer *incx,
+           doublereal *dy, integer *incy) {
+    integer i, ix, iy;
+    if (*n <= 0 || *da == 0.) {
+        return 0;
+    }
+    ix = *incx < 0 ? (-(*n) + 1) * (*incx) : 0;
+    iy = *incy < 0 ? (-(*n) + 1) * (*incy) : 0;
+    for (i = 0; i < *n; ++i) {
+        dy[iy] += (*da) * dx[ix];
+        ix += *incx;
+        iy += *incy;
+    }
+    return 0;
+}
+
 #undef max
 #undef min
 #undef abs

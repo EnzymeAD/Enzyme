@@ -26,7 +26,7 @@ entry:
 ; CHECK: %[[ALPHA_DIFFE:.+]] = alloca double
 ; CHECK: store double 0.000000e+00, ptr %[[ALPHA_DIFFE]]
 ; CHECK: invert{{.*}}:
-; CHECK: %[[DOT:.+]] = call fast double @cblas_ddot(i32 9, ptr nocapture readonly %"C'", i32 1, ptr nocapture readonly %[[PRODUCT:.+]], i32 1)
+; CHECK: %[[DOT:.+]] = call fast double @cblas_ddot(i32 9, ptr nocapture readonly %B, i32 1, ptr nocapture readonly %[[PRODUCT:.+]], i32 1)
 ; CHECK: %[[OLD:.+]] = load double, ptr %[[ALPHA_DIFFE]]
 ; CHECK-NEXT: %[[NEW:.+]] = fadd fast double %[[OLD]], %[[DOT]]
 ; CHECK-NEXT: store double %[[NEW]], ptr %[[ALPHA_DIFFE]]
