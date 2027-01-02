@@ -90,7 +90,13 @@ template <> struct ConcreteTypeTraits<llvm::Type *> {
     return nullptr;
   }
 
-  static bool less(llvm::Type *A, llvm::Type *B) { return A < B; }
+  static bool less(llvm::Type *A, llvm::Type *B) {
+    if (A == B)
+      return false;
+    if (!A || !B)
+      return !A;
+    return A->getTypeID() < B->getTypeID();
+  }
 
   static void reportInternalError(llvm::StringRef Msg);
 };
