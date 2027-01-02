@@ -4729,7 +4729,18 @@ void TypeAnalyzer::visitIntrinsicInst(llvm::IntrinsicInst &I) {
   case Intrinsic::smax:
   case Intrinsic::smin:
   case Intrinsic::umax:
-  case Intrinsic::umin:
+  case Intrinsic::umin: {
+    // An integer narrower than a pointer cannot hold a pointer.
+    auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
+    if (I.getType()->isIntegerTy() &&
+        DL.getTypeSizeInBits(I.getType()) < DL.getPointerSizeInBits()) {
+      TypeTree IT = TypeTree(BaseType::Integer).Only(-1, &I);
+      updateAnalysis(&I, IT, &I);
+      updateAnalysis(I.getOperand(0), IT, &I);
+      updateAnalysis(I.getOperand(1), IT, &I);
+      return;
+    }
+  }
     if (direction & UP) {
       auto returnType = getAnalysis(&I)[{-1}];
       if (returnType == BaseType::Integer || returnType == BaseType::Pointer) {
