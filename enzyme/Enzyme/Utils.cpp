@@ -10904,6 +10904,24 @@ getAllLoadedValuesFrom(AllocaInst *ptr0, size_t offset, size_t valSz,
       if (!I->mayWriteToMemory() && I->getType()->isVoidTy())
         continue;
     }
+    if (auto *CB = dyn_cast<CallBase>(U)) {
+      bool readOnlyNoCapture = true;
+      for (Use &Op : CB->operands()) {
+        if (Op.get() != ptr)
+          continue;
+        if (!CB->isArgOperand(&Op)) {
+          readOnlyNoCapture = false;
+          break;
+        }
+        unsigned argIdx = CB->getArgOperandNo(&Op);
+        if (!isReadOnly(CB, argIdx) || !isNoCapture(CB, argIdx)) {
+          readOnlyNoCapture = false;
+          break;
+        }
+      }
+      if (readOnlyNoCapture)
+        continue;
+    }
 
     if (auto SI = dyn_cast<StoreInst>(U)) {
       auto &DL = SI->getParent()->getParent()->getParent()->getDataLayout();
@@ -11480,24 +11498,39 @@ void addValueToCache(llvm::Value *arg, bool cache_arg, llvm::Type *ty,
     cacheValues.push_back(arg);
     return;
   }
+  Instruction *castInst = nullptr;
 #if LLVM_VERSION_MAJOR < 17
   auto PT = cast<PointerType>(arg->getType());
 #if LLVM_VERSION_MAJOR <= 14
-  if (PT->getElementType() != ty)
+  if (PT->getElementType() != ty) {
     arg = BuilderZ.CreatePointerCast(
         arg, getPointerType(ty, PT->getAddressSpace()), "pcld." + name);
+    castInst = dyn_cast<Instruction>(arg);
+  }
 #else
   auto PT2 = getPointerType(ty, PT->getAddressSpace());
-  if (!PT->isOpaqueOrPointeeTypeMatches(PT2))
+  if (!PT->isOpaqueOrPointeeTypeMatches(PT2)) {
     arg = BuilderZ.CreatePointerCast(
         arg, getPointerType(ty, PT->getAddressSpace()), "pcld." + name);
+    castInst = dyn_cast<Instruction>(arg);
+  }
 #endif
 #endif
   // A complex number is a <2 x fp> that is only aligned as its real type.
   const DataLayout &DL =
       BuilderZ.GetInsertBlock()->getModule()->getDataLayout();
-  cacheValues.push_back(BuilderZ.CreateAlignedLoad(
-      ty, arg, DL.getABITypeAlign(ty->getScalarType()), "avld." + name));
+  LoadInst *LI = BuilderZ.CreateAlignedLoad(
+      ty, arg, DL.getABITypeAlign(ty->getScalarType()), "avld." + name);
+  if (Value *S = simplifyLoad(LI)) {
+    if ((isa<Constant>(S) || isa<Argument>(S)) && S->getType() == ty) {
+      LI->eraseFromParent();
+      if (castInst && castInst->use_empty())
+        castInst->eraseFromParent();
+      cacheValues.push_back(S);
+      return;
+    }
+  }
+  cacheValues.push_back(LI);
 }
 
 // julia_decl null means not julia decl, otherwise it is the integer type needed
