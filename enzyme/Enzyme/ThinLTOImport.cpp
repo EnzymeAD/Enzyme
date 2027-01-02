@@ -257,6 +257,53 @@ static bool keepShadowDefinitions(Module &M) {
   return true;
 }
 
+/// Attribute of the globals that keepShadowedGlobals added to
+/// llvm.compiler.used.
+static constexpr const char *KeptGlobalAttr = "enzyme_kept_for_shadow";
+
+/// Pairs the globals of \p M with the shadows the program defines by name, and
+/// keeps the optimizations before Enzyme from changing these globals. Once the
+/// link internalized one, GlobalOpt would otherwise replace it by a variable
+/// per field, e.g. of a Fortran descriptor, or by the constant it holds, and
+/// neither has a shadow.
+static bool keepShadowedGlobals(Module &M) {
+  bool Changed = pairGlobalsWithNamedShadows(M);
+  SmallPtrSet<GlobalValue *, 8> Used;
+  SmallVector<GlobalValue *, 8> UsedVec;
+  collectUsedGlobalVariables(M, UsedVec, /*CompilerUsed=*/false);
+  collectUsedGlobalVariables(M, UsedVec, /*CompilerUsed=*/true);
+  Used.insert(UsedVec.begin(), UsedVec.end());
+  SmallVector<GlobalValue *, 8> Kept;
+  for (GlobalVariable &GV : M.globals())
+    if (GV.hasLocalLinkage() && GV.hasMetadata("enzyme_shadow") &&
+        !Used.count(&GV)) {
+      GV.addAttribute(KeptGlobalAttr);
+      Kept.push_back(&GV);
+    }
+  if (Kept.empty())
+    return Changed;
+  appendToCompilerUsed(M, Kept);
+  return true;
+}
+
+static bool isKeptForShadow(Constant *C) {
+  auto *GV = dyn_cast<GlobalVariable>(C->stripPointerCasts());
+  return GV && GV->hasAttribute(KeptGlobalAttr);
+}
+
+bool releaseShadowedGlobals(Module &M) {
+  if (none_of(M.globals(), [](const GlobalVariable &GV) {
+        return GV.hasAttribute(KeptGlobalAttr);
+      }))
+    return false;
+  removeFromUsedLists(M, isKeptForShadow);
+  for (GlobalVariable &GV : M.globals())
+    if (GV.hasAttribute(KeptGlobalAttr))
+      GV.setAttributes(
+          GV.getAttributes().removeAttribute(M.getContext(), KeptGlobalAttr));
+  return true;
+}
+
 /// Named metadata that pairs interposable global definitions with their
 /// !enzyme_type.
 static constexpr const char *GlobalTypesName = "enzyme.thinlto.global_types";
@@ -506,17 +553,25 @@ PreservedAnalyses EnzymeThinLTOImportPass::run(Module &M,
     Changed |= keepShadowDefinitions(M);
     Changed |= recordGlobalTypes(M);
     break;
+  case Step::KeepShadows:
+    Changed = keepShadowDefinitions(M);
+    break;
+  case Step::KeepShadowedGlobals:
+    Changed = keepShadowedGlobals(M);
+    break;
   case Step::RequestImports:
     Changed = requestImports(M);
     break;
   case Step::LocalizeImports:
     Changed = localizeImports(M);
+    Changed |= keepShadowedGlobals(M);
     break;
   case Step::UnpackRegistry: {
     // Imported bodies are still available here, so nothing needs localizing.
     SmallSetVector<Function *, 8> ImportedRules;
     Changed = unpackImports(M, ImportedRules);
     Changed |= dropImportedCallers(M);
+    Changed |= keepShadowedGlobals(M);
     break;
   }
   }

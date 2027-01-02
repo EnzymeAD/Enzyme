@@ -2788,7 +2788,10 @@ public:
       attributeKnownFunctions(F);
     }
 
-    bool changed = false;
+    bool changed = pairGlobalsWithNamedShadows(M);
+#if LLVM_VERSION_MAJOR >= 20
+    changed |= releaseShadowedGlobals(M);
+#endif
     for (Function &F : M) {
       if (F.empty())
         continue;
@@ -3349,6 +3352,10 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
             !EnzymeLTOPreLink)
           MPM.addPass(EnzymeThinLTOImportPass(
               EnzymeThinLTOImportPass::Step::PackRegistry));
+        if (Phase == ThinOrFullLTOPhase::FullLTOPreLink && EnzymeEnable &&
+            !EnzymeLTOPreLink)
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::KeepShadows));
 #if LLVM_VERSION_MAJOR < 24
         if (Phase != ThinOrFullLTOPhase::ThinLTOPostLink)
           return;
@@ -3582,6 +3589,11 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
 
   auto loadLTO = [preLTOPass, loadPass](ModulePassManager &MPM,
                                         OptimizationLevel Level) {
+#if LLVM_VERSION_MAJOR >= 20
+    if (EnzymeEnable)
+      MPM.addPass(EnzymeThinLTOImportPass(
+          EnzymeThinLTOImportPass::Step::KeepShadowedGlobals));
+#endif
     preLTOPass(MPM, Level);
     MPM.addPass(
         createModuleToPostOrderCGSCCPassAdaptor(PostOrderFunctionAttrsPass()));
@@ -3686,6 +3698,16 @@ extern "C" void registerEnzymeAndPassPipeline(llvm::PassBuilder &PB,
         if (Name == "enzyme-thinlto-pack") {
           MPM.addPass(EnzymeThinLTOImportPass(
               EnzymeThinLTOImportPass::Step::PackRegistry));
+          return true;
+        }
+        if (Name == "enzyme-keep-shadows") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::KeepShadows));
+          return true;
+        }
+        if (Name == "enzyme-keep-shadowed-globals") {
+          MPM.addPass(EnzymeThinLTOImportPass(
+              EnzymeThinLTOImportPass::Step::KeepShadowedGlobals));
           return true;
         }
         if (Name == "enzyme-thinlto-postlink") {

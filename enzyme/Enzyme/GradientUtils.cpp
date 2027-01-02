@@ -5978,6 +5978,44 @@ Constant *getInitializedGlobalShadowInit(GlobalVariable &GV) {
   return Init;
 }
 
+bool pairGlobalsWithNamedShadows(Module &M) {
+  const DataLayout &DL = M.getDataLayout();
+  SmallPtrSet<GlobalValue *, 8> Used;
+  SmallVector<GlobalValue *, 8> UsedVec;
+  collectUsedGlobalVariables(M, UsedVec, /*CompilerUsed=*/false);
+  collectUsedGlobalVariables(M, UsedVec, /*CompilerUsed=*/true);
+  Used.insert(UsedVec.begin(), UsedVec.end());
+
+  bool Changed = false;
+  for (GlobalVariable &Shadow : M.globals()) {
+    StringRef Name = Shadow.getName();
+    if (!Name.consume_back("_shadow"))
+      continue;
+    // The link internalizes the variables of a full LTO program. Its shadows
+    // are then the ones the pre-link marked as used (keepShadowDefinitions).
+    if (Shadow.hasLocalLinkage() && !Used.count(&Shadow))
+      continue;
+    GlobalVariable *GV = M.getNamedGlobal(Name);
+    if (!GV || hasMetadata(GV, "enzyme_shadow") || GV->isConstant() ||
+        Shadow.isConstant() || GV->isThreadLocal() || Shadow.isThreadLocal() ||
+        GV->getAddressSpace() != 0 || Shadow.getAddressSpace() != 0)
+      continue;
+    Type *T = GV->getValueType();
+    Type *ST = Shadow.getValueType();
+    if (!T->isSized() || !ST->isSized())
+      continue;
+    // The size of a declaration need not be that of the definition.
+    if (!Shadow.isDeclaration() && DL.getTypeAllocSize(ST).getFixedValue() <
+                                       DL.getTypeAllocSize(T).getFixedValue())
+      continue;
+    GV->setMetadata(
+        "enzyme_shadow",
+        MDTuple::get(M.getContext(), {ConstantAsMetadata::get(&Shadow)}));
+    Changed = true;
+  }
+  return Changed;
+}
+
 Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
                                      TypeTree TT) {
   assert(oval && "expected non-null value to invert");
@@ -6478,6 +6516,22 @@ Value *GradientUtils::invertPointerM(Value *const oval, IRBuilder<> &BuilderM,
     auto cs = cast<Constant>(gvemd->getValue());
 
     if (width > 1) {
+      // The lanes are consecutive copies of the global.
+      if (auto *SG = dyn_cast<GlobalVariable>(cs);
+          SG && !SG->isDeclaration() &&
+          DL.getTypeAllocSize(SG->getValueType()).getFixedValue() <
+              width *
+                  DL.getTypeAllocSize(arg->getValueType()).getFixedValue()) {
+        std::string s;
+        llvm::raw_string_ostream ss(s);
+        ss << "shadow global " << SG->getName() << " is too small for " << width
+           << " copies of " << arg->getName() << '\n';
+        if (Value *res = EmitNoShadowError(ss.str(), *arg,
+                                           BuilderM.getCurrentDebugLocation(),
+                                           this, BuilderM, "InvertGlobal"))
+          return res;
+        return UndefValue::get(getShadowType(arg->getType()));
+      }
       SmallVector<Constant *, 2> Vals;
       for (unsigned i = 0; i < width; ++i) {
 
