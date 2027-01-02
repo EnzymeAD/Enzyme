@@ -2362,25 +2362,55 @@ void emit_dag(const StringMap<TGPattern> &patternMap, bool forward,
     return;
   }
 
-  if (Def->getName() == "BlasConj" || Def->getName() == "BlasConjIfNotC") {
-    // (BlasConj dag) conjugates the result of dag, and
-    // (BlasConjIfNotC dag, $trans) does so unless trans is 'C'.
-    const bool ifNotC = Def->getName() == "BlasConjIfNotC";
-    assert(ruleDag->getNumArgs() == (ifNotC ? 2u : 1u) &&
-           "BlasConj expects a dag, and BlasConjIfNotC a dag and a trans flag");
+  if (Def->getName() == "BlasConj" || Def->getName() == "BlasConjIfNotC" ||
+      Def->getName() == "BlasConjIfC") {
+    // (BlasConj dag) conjugates the result of dag;
+    // (BlasConjIfNotC dag, $trans) does so unless trans is 'C';
+    // (BlasConjIfC dag, $trans) does so only if trans is 'C'.
+    const bool hasTrans = Def->getName() != "BlasConj";
+    assert(
+        ruleDag->getNumArgs() == (hasTrans ? 2u : 1u) &&
+        "BlasConj expects a dag, and BlasConjIf[Not]C a dag and a trans flag");
     emit_dag(patternMap, forward, resultVarName,
              cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_conj", os,
              argName, actArg, pattern, runtimeChecked, vars, condVar);
     os << "      if (" << resultVarName << " && blas.isComplex()) {\n"
        << "        Value *unless = ";
-    if (ifNotC)
+    if (Def->getName() == "BlasConjIfNotC")
       os << "is_conj_trans(Builder2, arg_" << ruleDag->getArgNameStr(1)
          << ", byRef, cublas);\n";
+    else if (Def->getName() == "BlasConjIfC")
+      os << "Builder2.CreateNot(is_conj_trans(Builder2, arg_"
+         << ruleDag->getArgNameStr(1) << ", byRef, cublas));\n";
     else
       os << "nullptr;\n";
     os << "        " << resultVarName << " = emitBlasConjArg(Builder2, fpType, "
        << resultVarName << ", allocationBuilder, \"conj\", unless);\n"
        << "      }\n";
+    return;
+  }
+
+  if (Def->getName() == "RealPart") {
+    assert(ruleDag->getNumArgs() == 1 && "RealPart expects 1 argument");
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_re", os, argName,
+             actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      if (" << resultVarName << " && " << resultVarName
+       << "->getType()->isVectorTy())\n"
+       << "        " << resultVarName << " = Builder2.CreateExtractElement("
+       << resultVarName << ", uint64_t(0), \"re\");\n";
+    return;
+  }
+
+  if (Def->getName() == "BlasHalf") {
+    assert(ruleDag->getNumArgs() == 1 && "BlasHalf expects 1 argument");
+    emit_dag(patternMap, forward, resultVarName,
+             cast<DagInit>(ruleDag->getArg(0)), argPrefix + "_half", os,
+             argName, actArg, pattern, runtimeChecked, vars, condVar);
+    os << "      if (" << resultVarName << ")\n"
+       << "        " << resultVarName << " = Builder2.CreateFMul("
+       << resultVarName << ", ConstantFP::get(" << resultVarName
+       << "->getType(), 0.5), \"half\");\n";
     return;
   }
 

@@ -125,6 +125,93 @@ __attribute__((noinline)) void cblas_dtrmm(int layout, int side, int uplo,
       B[idx_cm(i, j, ldb)] = tmp[i + j * m];
 }
 
+__attribute__((noinline)) void cblas_dsymv(int layout, int uplo, int n,
+                                           double alpha, const double *A,
+                                           int lda, const double *x, int incx,
+                                           double beta, double *y, int incy) {
+  if (layout != CblasColMajor)
+    abort();
+  int upper = uplo == CblasUpper;
+  for (int i = 0; i < n; i++) {
+    double s = 0.0;
+    for (int j = 0; j < n; j++) {
+      int r = upper ? (i <= j ? i : j) : (i >= j ? i : j);
+      int c = upper ? (i <= j ? j : i) : (i >= j ? j : i);
+      s += A[idx_cm(r, c, lda)] * x[j * incx];
+    }
+    double prev = beta == 0.0 ? 0.0 : beta * y[i * incy];
+    y[i * incy] = alpha * s + prev;
+  }
+}
+__attribute__((noinline)) void cblas_dsyr(int layout, int uplo, int n,
+                                          double alpha, const double *x,
+                                          int incx, double *A, int lda) {
+  if (layout != CblasColMajor)
+    abort();
+  int upper = uplo == CblasUpper;
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < n; i++)
+      if ((upper && i <= j) || (!upper && i >= j))
+        A[idx_cm(i, j, lda)] += alpha * x[i * incx] * x[j * incx];
+}
+__attribute__((noinline)) void cblas_dsyr2(int layout, int uplo, int n,
+                                           double alpha, const double *x,
+                                           int incx, const double *y, int incy,
+                                           double *A, int lda) {
+  if (layout != CblasColMajor)
+    abort();
+  int upper = uplo == CblasUpper;
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < n; i++)
+      if ((upper && i <= j) || (!upper && i >= j))
+        A[idx_cm(i, j, lda)] +=
+            alpha * (x[i * incx] * y[j * incy] + y[i * incy] * x[j * incx]);
+}
+__attribute__((noinline)) void cblas_dsymm(int layout, int side, int uplo,
+                                           int m, int n, double alpha,
+                                           const double *A, int lda,
+                                           const double *B, int ldb,
+                                           double beta, double *C, int ldc) {
+  if (layout != CblasColMajor)
+    abort();
+  int left = side == CblasLeft, upper = uplo == CblasUpper;
+  int k = left ? m : n;
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < m; i++) {
+      double s = 0.0;
+      for (int p = 0; p < k; p++) {
+        int r0 = left ? i : p, c0 = left ? p : j;
+        int r = upper ? (r0 <= c0 ? r0 : c0) : (r0 >= c0 ? r0 : c0);
+        int c = upper ? (r0 <= c0 ? c0 : r0) : (r0 >= c0 ? c0 : r0);
+        double b = left ? B[idx_cm(p, j, ldb)] : B[idx_cm(i, p, ldb)];
+        s += A[idx_cm(r, c, lda)] * b;
+      }
+      double prev = beta == 0.0 ? 0.0 : beta * C[idx_cm(i, j, ldc)];
+      C[idx_cm(i, j, ldc)] = alpha * s + prev;
+    }
+}
+__attribute__((noinline)) void cblas_dsyrk(int layout, int uplo, int trans,
+                                           int n, int k, double alpha,
+                                           const double *A, int lda,
+                                           double beta, double *C, int ldc) {
+  if (layout != CblasColMajor)
+    abort();
+  int upper = uplo == CblasUpper, tr = trans != CblasNoTrans;
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < n; i++)
+      if ((upper && i <= j) || (!upper && i >= j)) {
+        double s = 0.0;
+        for (int p = 0; p < k; p++) {
+          double a1 = tr ? A[idx_cm(p, i, lda)] : A[idx_cm(i, p, lda)];
+          double a2 = tr ? A[idx_cm(p, j, lda)] : A[idx_cm(j, p, lda)];
+          s += a1 * a2;
+        }
+        double prev = beta == 0.0 ? 0.0 : beta * C[idx_cm(i, j, ldc)];
+        C[idx_cm(i, j, ldc)] = alpha * s + prev;
+      }
+}
+
+
 __attribute__((noinline)) void cblas_zdotc_sub(int n, const void *x, int incx,
                                                const void *y, int incy,
                                                void *res) {
@@ -517,10 +604,170 @@ static void test_complex_zgemm_and_ztrmm() {
   }
 }
 
+static double f_syr(int uplo, double alpha, const double *x, double *A) {
+  cblas_dsyr(CblasColMajor, uplo, 3, alpha, x, 1, A, 4);
+  int upper = uplo == CblasUpper;
+  double s = 0.0;
+  for (int j = 0; j < 3; j++)
+    for (int i = 0; i < 3; i++)
+      if ((upper && i <= j) || (!upper && i >= j))
+        s += (0.6 + 0.3 * i - 0.2 * j) * A[idx_cm(i, j, 4)];
+  return s;
+}
+
+static double f_syr2(int uplo, double alpha, const double *x, const double *y,
+                     double *A) {
+  cblas_dsyr2(CblasColMajor, uplo, 3, alpha, x, 1, y, 1, A, 4);
+  int upper = uplo == CblasUpper;
+  double s = 0.0;
+  for (int j = 0; j < 3; j++)
+    for (int i = 0; i < 3; i++)
+      if ((upper && i <= j) || (!upper && i >= j))
+        s += (0.4 - 0.25 * i + 0.35 * j) * A[idx_cm(i, j, 4)];
+  return s;
+}
+
+static void f_syrk(int uplo, int trans, const double *alpha, const double *A,
+                   double *C, double *out) {
+  cblas_dsyrk(CblasColMajor, uplo, trans, 3, 2, *alpha, A, 4, 0.3, C, 4);
+  int upper = uplo == CblasUpper;
+  double s = 0.0;
+  for (int j = 0; j < 3; j++)
+    for (int i = 0; i < 3; i++)
+      if ((upper && i <= j) || (!upper && i >= j))
+        s += (0.5 + 0.2 * i + 0.4 * j) * C[idx_cm(i, j, 4)];
+  *out = s;
+}
+
+static void test_real_syr_syr2_syrk() {
+  double x[4] = {-0.4, 0.7, -0.2, 0.0}, y[4] = {0.5, -0.3, 0.8, 0.0};
+  double A0[16], C0[16];
+  for (int i = 0; i < 16; i++) {
+    A0[i] = 0.2 + 0.15 * ((i * 5) % 7) - 0.04 * i;
+    C0[i] = -0.1 + 0.09 * ((i * 3) % 5);
+  }
+  const int uplos[2] = {CblasUpper, CblasLower};
+  const int trs[2] = {CblasNoTrans, CblasTrans};
+  const double als[2] = {1.3, 0.0};
+  const double h = 1e-6;
+  for (int u = 0; u < 2; u++)
+    for (int ai = 0; ai < 2; ai++) {
+      double alpha = als[ai], A[16], dA[16] = {0}, dx[4] = {0}, dy[4] = {0};
+      for (int i = 0; i < 16; i++)
+        A[i] = A0[i];
+      double dalpha =
+          __enzyme_autodiff_d((void *)f_syr, enzyme_const, uplos[u], enzyme_out,
+                              alpha, enzyme_dup, x, dx, enzyme_dup, A, dA);
+      double Ap[16], Am[16];
+      for (int i = 0; i < 16; i++)
+        Ap[i] = Am[i] = A0[i];
+      double fd_a = (f_syr(uplos[u], alpha + h, x, Ap) -
+                     f_syr(uplos[u], alpha - h, x, Am)) /
+                    (2 * h);
+      APPROX_EQ(dalpha, fd_a, 1e-6);
+      for (int i = 0; i < 3; i++) {
+        double xp[4], xm[4];
+        for (int q = 0; q < 4; q++)
+          xp[q] = xm[q] = x[q];
+        for (int q = 0; q < 16; q++)
+          Ap[q] = Am[q] = A0[q];
+        xp[i] += h;
+        xm[i] -= h;
+        double fd_x = (f_syr(uplos[u], alpha, xp, Ap) -
+                       f_syr(uplos[u], alpha, xm, Am)) /
+                      (2 * h);
+        APPROX_EQ(dx[i], fd_x, 1e-6);
+      }
+
+      for (int i = 0; i < 16; i++) {
+        A[i] = A0[i];
+        dA[i] = 0.0;
+      }
+      for (int i = 0; i < 4; i++)
+        dx[i] = dy[i] = 0.0;
+      dalpha = __enzyme_autodiff_d((void *)f_syr2, enzyme_const, uplos[u],
+                                   enzyme_out, alpha, enzyme_dup, x, dx,
+                                   enzyme_dup, y, dy, enzyme_dup, A, dA);
+      for (int i = 0; i < 16; i++)
+        Ap[i] = Am[i] = A0[i];
+      fd_a = (f_syr2(uplos[u], alpha + h, x, y, Ap) -
+              f_syr2(uplos[u], alpha - h, x, y, Am)) /
+             (2 * h);
+      APPROX_EQ(dalpha, fd_a, 1e-6);
+      for (int i = 0; i < 3; i++) {
+        double xp[4], xm[4], yp[4], ym[4];
+        for (int q = 0; q < 4; q++) {
+          xp[q] = xm[q] = x[q];
+          yp[q] = ym[q] = y[q];
+        }
+        for (int q = 0; q < 16; q++)
+          Ap[q] = Am[q] = A0[q];
+        xp[i] += h;
+        xm[i] -= h;
+        double fd_x = (f_syr2(uplos[u], alpha, xp, y, Ap) -
+                       f_syr2(uplos[u], alpha, xm, y, Am)) /
+                      (2 * h);
+        APPROX_EQ(dx[i], fd_x, 1e-6);
+        for (int q = 0; q < 16; q++)
+          Ap[q] = Am[q] = A0[q];
+        yp[i] += h;
+        ym[i] -= h;
+        double fd_y = (f_syr2(uplos[u], alpha, x, yp, Ap) -
+                       f_syr2(uplos[u], alpha, x, ym, Am)) /
+                      (2 * h);
+        APPROX_EQ(dy[i], fd_y, 1e-6);
+      }
+    }
+
+  // Test dsyrk across (uplo, trans) and all 4 runtime-activity combinations.
+  for (int u = 0; u < 2; u++)
+    for (int t = 0; t < 2; t++)
+      for (int act_al = 0; act_al < 2; act_al++)
+        for (int act_a = 0; act_a < 2; act_a++) {
+          double alpha = 1.1, dalpha = 0.0, dA[16] = {0}, C[16], dC[16] = {0},
+                 out = 0.0, dout = 1.0;
+          for (int i = 0; i < 16; i++)
+            C[i] = C0[i];
+          __enzyme_autodiff((void *)f_syrk, enzyme_runtime_activity,
+                            enzyme_const, uplos[u], enzyme_const, trs[t],
+                            enzyme_dup, &alpha, act_al ? &dalpha : &alpha,
+                            enzyme_dup, A0, act_a ? dA : A0, enzyme_dup, C, dC,
+                            enzyme_dup, &out, &dout);
+          double Cp[16], Cm[16], op = 0.0, om = 0.0;
+          if (act_al) {
+            double ap = alpha + h, am = alpha - h;
+            for (int i = 0; i < 16; i++)
+              Cp[i] = Cm[i] = C0[i];
+            f_syrk(uplos[u], trs[t], &ap, A0, Cp, &op);
+            f_syrk(uplos[u], trs[t], &am, A0, Cm, &om);
+            APPROX_EQ(dalpha, (op - om) / (2 * h), 1e-6);
+          }
+          if (act_a) {
+            int rows = trs[t] == CblasNoTrans ? 3 : 2;
+            int cols = trs[t] == CblasNoTrans ? 2 : 3;
+            for (int j = 0; j < cols; j++)
+              for (int i = 0; i < rows; i++) {
+                double Ap[16], Am[16];
+                for (int q = 0; q < 16; q++) {
+                  Ap[q] = Am[q] = A0[q];
+                  Cp[q] = Cm[q] = C0[q];
+                }
+                Ap[idx_cm(i, j, 4)] += h;
+                Am[idx_cm(i, j, 4)] -= h;
+                f_syrk(uplos[u], trs[t], &alpha, Ap, Cp, &op);
+                f_syrk(uplos[u], trs[t], &alpha, Am, Cm, &om);
+                APPROX_EQ(dA[idx_cm(i, j, 4)], (op - om) / (2 * h), 1e-6);
+              }
+          }
+        }
+}
+
+
 int main() {
   test_real_gemv();
   test_real_gemm_and_runtime_act();
   test_real_trmm();
   test_complex_zgemm_and_ztrmm();
+  test_real_syr_syr2_syrk();
   return 0;
 }
