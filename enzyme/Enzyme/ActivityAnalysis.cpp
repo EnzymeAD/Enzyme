@@ -2033,6 +2033,12 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
           insertConstantsFrom(TR, *UpHypothesis);
           return true;
         }
+        // The tests below are about the users of the allocation itself, so
+        // their result holds for the allocation as well as for a pointer
+        // derived from it. Record it for both. Otherwise an allocation that an
+        // earlier query found active stays active while the derived pointer
+        // is constant, and writes through the derived pointer do not reach
+        // the shadow of the allocation.
         if (isAllocationFunction(funcName, TLI)) {
           // This pointer is inactive if it is either not actively stored to
           // and not actively loaded from.
@@ -2045,6 +2051,10 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
               if (isValueInactiveFromUsers(TR, TmpOrig, UA, &LoadReval,
                                            &ValLoadReval)) {
                 InsertConstantValue(TR, Val);
+                if (TmpOrig != Val) {
+                  ActiveValues.erase(TmpOrig);
+                  InsertConstantValue(TR, TmpOrig);
+                }
                 return true;
               }
               if (LoadReval && UA != UseActivity::AllStores &&
@@ -2069,6 +2079,10 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                       TR, TmpOrig, UA, &LoadReval, &ValLoadReval)) {
                 insertConstantsFrom(TR, *DownHypothesis);
                 InsertConstantValue(TR, Val);
+                if (TmpOrig != Val) {
+                  ActiveValues.erase(TmpOrig);
+                  InsertConstantValue(TR, TmpOrig);
+                }
                 return true;
               } else {
                 if (LoadReval && UA != UseActivity::AllStores &&
@@ -2104,6 +2118,10 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                                                      &LoadReval, &ValReval)) {
               insertConstantsFrom(TR, *Hypothesis);
               InsertConstantValue(TR, Val);
+              if (TmpOrig != Val) {
+                ActiveValues.erase(TmpOrig);
+                InsertConstantValue(TR, TmpOrig);
+              }
               return true;
             } else {
               if (LoadReval && EnzymeEnableRecursiveHypotheses) {
