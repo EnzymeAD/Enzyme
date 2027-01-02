@@ -29,6 +29,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -683,6 +684,168 @@ public:
 
   void visitFCmpInst(llvm::FCmpInst &I) { eraseIfUnused(I); }
 
+  /// Compute a per-byte mask of which bytes in `[0, size)` of `vd` belong to a
+  /// floating-point value.
+  static llvm::SmallBitVector computeFloatBytes(const TypeTree &vd,
+                                                const llvm::DataLayout &DL,
+                                                size_t size) {
+    llvm::SmallBitVector floatBytes(size, false);
+    if (vd[{-1}].isFloat()) {
+      floatBytes.set();
+      return floatBytes;
+    }
+    for (size_t b = 0; b < size;) {
+      llvm::Type *flt = vd[{(int)b}].isFloat();
+      if (!flt) {
+        ++b;
+        continue;
+      }
+      size_t fltBytes = std::max<size_t>(
+          1, (DL.getTypeSizeInBits(flt).getFixedValue() + 7) / 8);
+      size_t bEnd = std::min(b + fltBytes, size);
+      floatBytes.set(b, bEnd);
+      b = bEnd;
+    }
+    return floatBytes;
+  }
+
+  /// Return true if any byte in `[off, off + size)` is set in `floatBytes`.
+  static bool hasFloatByte(const llvm::SmallBitVector &floatBytes, size_t off,
+                           size_t size) {
+    size_t end = std::min(off + size, (size_t)floatBytes.size());
+    for (size_t b = off; b < end; ++b)
+      if (floatBytes[b])
+        return true;
+    return false;
+  }
+
+  /// Zero floating-point components of loaded shadow value `V` (at byte offset
+  /// `off` in `floatBytes`) when `isActive` is false. Non-float components
+  /// (integers, pointers) are preserved so runtime-inactive pointers keep
+  /// `shadow == primal`. For masked loads (`laneMask != nullptr`), masked-off
+  /// lanes preserve their shadow passthrough value.
+  static llvm::Value *
+  zeroRuntimeInactiveFloats(llvm::IRBuilder<> &B, const llvm::DataLayout &DL,
+                            const llvm::SmallBitVector &floatBytes,
+                            llvm::Value *V, size_t off, llvm::Value *isActive,
+                            llvm::Value *laneMask = nullptr) {
+    using namespace llvm;
+    Type *T = V->getType();
+
+    if (T->isPointerTy())
+      return V;
+
+    size_t size = DL.getTypeStoreSize(T).getFixedValue();
+    size_t end = std::min(off + size, (size_t)floatBytes.size());
+    bool anyFloat = false;
+    bool allFloat = (off + size <= floatBytes.size()) && (size > 0);
+    for (size_t b = off; b < end; ++b) {
+      if (floatBytes[b])
+        anyFloat = true;
+      else
+        allFloat = false;
+    }
+    if (!anyFloat)
+      return V;
+
+    if (allFloat) {
+      Value *zero = Constant::getNullValue(T);
+      if (laneMask) {
+        Value *inactive = CreateSelect(B, laneMask, zero, V);
+        return CreateSelect(B, isActive, V, inactive);
+      }
+      return CreateSelect(B, isActive, V, zero);
+    }
+
+    if (T->isFloatingPointTy())
+      return CreateSelect(B, isActive, V, Constant::getNullValue(T));
+
+    if (auto *ST = dyn_cast<StructType>(T)) {
+      assert(!laneMask && "masked load cannot produce struct");
+      const StructLayout *SL = DL.getStructLayout(ST);
+      Value *res = V;
+      for (unsigned i = 0, e = ST->getNumElements(); i < e; ++i) {
+        size_t fieldOff = off + SL->getElementOffset(i);
+        size_t fieldSize =
+            DL.getTypeStoreSize(ST->getElementType(i)).getFixedValue();
+        if (!hasFloatByte(floatBytes, fieldOff, fieldSize))
+          continue;
+        Value *elem = B.CreateExtractValue(V, {i});
+        Value *newElem = zeroRuntimeInactiveFloats(B, DL, floatBytes, elem,
+                                                   fieldOff, isActive);
+        if (newElem != elem)
+          res = B.CreateInsertValue(res, newElem, {i});
+      }
+      return res;
+    }
+
+    if (auto *AT = dyn_cast<ArrayType>(T)) {
+      assert(!laneMask && "masked load cannot produce array");
+      Type *elemTy = AT->getElementType();
+      uint64_t stride = DL.getTypeAllocSize(elemTy).getFixedValue();
+      size_t elemSize = DL.getTypeStoreSize(elemTy).getFixedValue();
+      Value *res = V;
+      for (uint64_t i = 0, e = AT->getNumElements(); i < e; ++i) {
+        size_t elemOff = off + i * stride;
+        if (!hasFloatByte(floatBytes, elemOff, elemSize))
+          continue;
+        Value *elem = B.CreateExtractValue(V, {(unsigned)i});
+        Value *newElem = zeroRuntimeInactiveFloats(B, DL, floatBytes, elem,
+                                                   elemOff, isActive);
+        if (newElem != elem)
+          res = B.CreateInsertValue(res, newElem, {(unsigned)i});
+      }
+      return res;
+    }
+
+    if (auto *VT = dyn_cast<FixedVectorType>(T)) {
+      uint64_t elemBits =
+          DL.getTypeSizeInBits(VT->getElementType()).getFixedValue();
+      if (elemBits < 8 || elemBits % 8 != 0)
+        return V;
+      uint64_t stride = elemBits / 8;
+      Value *res = V;
+      for (unsigned i = 0, e = VT->getNumElements(); i < e; ++i) {
+        size_t elemOff = off + i * stride;
+        if (!hasFloatByte(floatBytes, elemOff, stride))
+          continue;
+        Value *laneActive = isActive;
+        if (laneMask) {
+          Value *m = B.CreateExtractElement(laneMask, i);
+          laneActive = B.CreateOr(isActive, B.CreateNot(m));
+        }
+        Value *elem = B.CreateExtractElement(V, i);
+        Value *newElem = zeroRuntimeInactiveFloats(B, DL, floatBytes, elem,
+                                                   elemOff, laneActive);
+        if (newElem != elem)
+          res = B.CreateInsertElement(res, newElem, i);
+      }
+      return res;
+    }
+
+    if (auto *IT = dyn_cast<IntegerType>(T)) {
+      unsigned bitWidth = IT->getBitWidth();
+      size_t sz = (bitWidth + 7) / 8;
+      APInt keepMask = APInt::getAllOnes(bitWidth);
+      for (size_t k = 0; k < sz && off + k < floatBytes.size(); ++k) {
+        if (!floatBytes[off + k])
+          continue;
+        unsigned bitLo = DL.isLittleEndian() ? k * 8 : (sz - 1 - k) * 8;
+        unsigned bitHi = std::min(bitLo + 8, bitWidth);
+        for (unsigned bit = bitLo; bit < bitHi; ++bit)
+          keepMask.clearBit(bit);
+      }
+      if (keepMask.isAllOnes())
+        return V;
+      Value *inactive = keepMask.isZero()
+                            ? Constant::getNullValue(IT)
+                            : B.CreateAnd(V, ConstantInt::get(IT, keepMask));
+      return CreateSelect(B, isActive, V, inactive);
+    }
+
+    return V;
+  }
+
   void visitLoadLike(llvm::Instruction &I, llvm::MaybeAlign alignment,
                      bool constantval, llvm::Value *mask = nullptr,
                      llvm::Value *orig_maskInit = nullptr) {
@@ -784,20 +947,36 @@ public:
           }
         } else {
           Value *newip = gutils->invertPointerM(&I, BuilderZ);
-          if (gutils->runtimeActivity && vd[{-1}].isFloat()) {
-            // TODO handle mask
-            assert(!mask);
-
-            auto rule = [&](Value *inop, Value *newip) -> Value * {
-              Value *shadow = BuilderZ.CreateICmpNE(
-                  gutils->getNewFromOriginal(I.getOperand(0)), inop);
-              newip = CreateSelect(BuilderZ, shadow, newip,
-                                   Constant::getNullValue(newip->getType()));
-              return newip;
-            };
-            newip = applyChainRule(
-                I.getType(), BuilderZ, rule,
-                gutils->invertPointerM(I.getOperand(0), BuilderZ), newip);
+          if (gutils->runtimeActivity) {
+            bool allFloatTy = vd[{-1}].isFloat() != nullptr;
+            TypeSize storeSize = DL.getTypeStoreSize(I.getType());
+            llvm::SmallBitVector floatBytes;
+            if (!allFloatTy && !storeSize.isScalable())
+              floatBytes = computeFloatBytes(vd, DL, storeSize.getFixedValue());
+            if (allFloatTy || floatBytes.any()) {
+              auto rule = [&](Value *inop, Value *newip) -> Value * {
+                Value *primalPtr = gutils->getNewFromOriginal(I.getOperand(0));
+                if (primalPtr->getType() != inop->getType())
+                  primalPtr = BuilderZ.CreatePointerBitCastOrAddrSpaceCast(
+                      primalPtr, inop->getType());
+                Value *isActive = BuilderZ.CreateICmpNE(primalPtr, inop);
+                if (allFloatTy) {
+                  if (newip->getType()->isPointerTy())
+                    return newip;
+                  Value *zero = Constant::getNullValue(newip->getType());
+                  if (mask) {
+                    Value *inactive = CreateSelect(BuilderZ, mask, zero, newip);
+                    return CreateSelect(BuilderZ, isActive, newip, inactive);
+                  }
+                  return CreateSelect(BuilderZ, isActive, newip, zero);
+                }
+                return zeroRuntimeInactiveFloats(BuilderZ, DL, floatBytes,
+                                                 newip, 0, isActive, mask);
+              };
+              newip = applyChainRule(
+                  I.getType(), BuilderZ, rule,
+                  gutils->invertPointerM(I.getOperand(0), BuilderZ), newip);
+            }
           }
           assert(newip->getType() == type);
           placeholder->replaceAllUsesWith(newip);
