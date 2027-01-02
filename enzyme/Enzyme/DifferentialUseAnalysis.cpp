@@ -852,11 +852,11 @@ void DifferentialUseAnalysis::dump(Graph &G) {
   residual graph. Also fills parent[] to store the path */
 void DifferentialUseAnalysis::bfs(const Graph &G,
                                   const SetVector<Value *> &Recompute,
-                                  std::map<Node, Node> &parent) {
+                                  llvm::DenseMap<Node, Node> &parent) {
   std::deque<Node> q;
   for (auto V : Recompute) {
     Node N(V, false);
-    parent.emplace(N, Node(nullptr, true));
+    parent.try_emplace(N, Node(nullptr, true));
     q.push_back(N);
   }
 
@@ -870,7 +870,7 @@ void DifferentialUseAnalysis::bfs(const Graph &G,
     for (auto v : found->second) {
       if (parent.find(v) == parent.end()) {
         q.push_back(v);
-        parent.emplace(v, u);
+        parent.try_emplace(v, u);
       }
     }
   }
@@ -912,19 +912,20 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
         },
         gutils, V);
   }
-  for (const auto &pair : gutils->rematerializableAllocations) {
-    if (Intermediates.count(pair.first)) {
-      for (LoadInst *L : pair.second.loads) {
-        if (Intermediates.count(L)) {
-          if (L != pair.first)
-            G[Node(pair.first, true)].insert(Node(L, false));
-        }
+  for (Value *V : Intermediates) {
+    auto found = gutils->rematerializableAllocations.find(V);
+    if (found == gutils->rematerializableAllocations.end())
+      continue;
+    for (LoadInst *L : found->second.loads) {
+      if (Intermediates.count(L)) {
+        if (L != V)
+          G[Node(V, true)].insert(Node(L, false));
       }
-      for (auto L : pair.second.loadLikeCalls) {
-        if (Intermediates.count(L.loadCall)) {
-          if (L.loadCall != pair.first)
-            G[Node(pair.first, true)].insert(Node(L.loadCall, false));
-        }
+    }
+    for (auto L : found->second.loadLikeCalls) {
+      if (Intermediates.count(L.loadCall)) {
+        if (L.loadCall != V)
+          G[Node(V, true)].insert(Node(L.loadCall, false));
       }
     }
   }
@@ -941,7 +942,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
 
   // Augment the flow while there is a path from source to sink
   while (1) {
-    std::map<Node, Node> parent;
+    llvm::DenseMap<Node, Node> parent;
     bfs(G, Recomputes, parent);
     Node end(nullptr, false);
     for (auto req : Required) {
@@ -961,7 +962,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
       assert(u.V != nullptr);
       assert(G[u].count(v) == 1);
       assert(G[v].count(u) == 0);
-      G[u].erase(v);
+      G[u].remove(v);
       G[v].insert(u);
       if (Recomputes.count(u.V) && u.outgoing == false)
         break;
@@ -971,7 +972,7 @@ void DifferentialUseAnalysis::minCut(const DataLayout &DL, LoopInfo &OrigLI,
 
   // Flow is maximum now, find vertices reachable from s
 
-  std::map<Node, Node> parent;
+  llvm::DenseMap<Node, Node> parent;
   bfs(G, Recomputes, parent);
 
   SetVector<Value *> todo;
