@@ -354,6 +354,13 @@ inline bool is_value_needed_in_reverse(
         }
         if (num <= 1)
           continue;
+        if (gutils->OrigLI) {
+          if (auto L = gutils->OrigLI->getLoopFor(
+                  cast<Instruction>(use)->getParent())) {
+            if (gutils->canSkipInactiveLoopReverse(L))
+              continue;
+          }
+        }
         if (EnzymePrintDiffUse)
           llvm::errs() << " Need: " << to_string(VT) << " of " << *inst
                        << " in reverse as control-flow " << *user << "\n";

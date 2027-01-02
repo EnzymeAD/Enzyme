@@ -1028,7 +1028,15 @@ void calculateUnusedValuesInFunction(
             }
           }
           if (num > 1 || mode != DerivativeMode::ReverseModeGradient) {
-            return UseReq::Need;
+            bool skipLoopBranch = false;
+            if (mode == DerivativeMode::ReverseModeGradient && gutils->OrigLI) {
+              if (auto OL = gutils->OrigLI->getLoopFor(inst->getParent())) {
+                if (gutils->canSkipInactiveLoopReverse(OL))
+                  skipLoopBranch = true;
+              }
+            }
+            if (!skipLoopBranch)
+              return UseReq::Need;
           }
         }
 
@@ -1992,6 +2000,105 @@ void cleanupInversionAllocs(DiffeGradientUtils *gutils, BasicBlock *entry) {
     if (pred_begin(BBs.second.front()) == pred_end(BBs.second.front())) {
       (IRBuilder<>(BBs.second.front())).CreateUnreachable();
       DeleteDeadBlock(BBs.second.front());
+    }
+  }
+}
+
+static void bypassSkippedInactiveLoopsInGradient(
+    DiffeGradientUtils *gutils,
+    SmallVectorImpl<BasicBlock *> &skippedForwardBlocks) {
+  if (!gutils->OrigLI)
+    return;
+
+  SmallVector<Loop *, 4> allOrigLoops;
+  for (Loop *TopL : *gutils->OrigLI)
+    allOrigLoops.push_back(TopL);
+  for (size_t i = 0; i < allOrigLoops.size(); ++i) {
+    for (Loop *SubL : allOrigLoops[i]->getSubLoops())
+      allOrigLoops.push_back(SubL);
+  }
+
+  for (Loop *OL : allOrigLoops) {
+    if (!gutils->canSkipInactiveLoopReverse(OL))
+      continue;
+    SmallPtrSet<BasicBlock *, 8> origExitBlocks;
+    getExitBlocks(OL, origExitBlocks, gutils->notForAnalysis);
+    assert(origExitBlocks.size() == 1 &&
+           "skipped inactive loop must have a unique reachable exit block");
+    BasicBlock *origExit = *origExitBlocks.begin();
+    BasicBlock *newPreheader =
+        cast<BasicBlock>(gutils->getNewFromOriginal(OL->getLoopPreheader()));
+    BasicBlock *newHeader =
+        cast<BasicBlock>(gutils->getNewFromOriginal(OL->getHeader()));
+    BasicBlock *newExit =
+        cast<BasicBlock>(gutils->getNewFromOriginal(origExit));
+
+    SmallPtrSet<BasicBlock *, 8> loopNewBlocks;
+    for (BasicBlock *OB : OL->getBlocks())
+      loopNewBlocks.insert(cast<BasicBlock>(gutils->getNewFromOriginal(OB)));
+
+    // Redirect the loop preheader directly to the unique exit block.
+    Instruction *preTerm = newPreheader->getTerminator();
+    for (unsigned s = 0, e = preTerm->getNumSuccessors(); s < e; ++s) {
+      if (preTerm->getSuccessor(s) == newHeader)
+        preTerm->setSuccessor(s, newExit);
+    }
+
+    // Collapse incoming edges from loop blocks in exit PHIs onto the preheader
+    // edge. Any multi-value or loop-defined exit PHI still needed in reverse
+    // was already replaced by restoreCache above.
+    for (PHINode &PN : newExit->phis()) {
+      Value *commonVal = nullptr;
+      bool validCommon = true;
+      SmallVector<unsigned, 4> toRemoveIdx;
+      for (unsigned i = 0, e = PN.getNumIncomingValues(); i < e; ++i) {
+        if (!loopNewBlocks.count(PN.getIncomingBlock(i)))
+          continue;
+        toRemoveIdx.push_back(i);
+        Value *inVal = PN.getIncomingValue(i);
+        if (auto *inI = dyn_cast<Instruction>(inVal)) {
+          if (loopNewBlocks.count(inI->getParent()))
+            validCommon = false;
+          if (auto *inPN = dyn_cast<PHINode>(inI)) {
+            if (gutils->fictiousPHIs.count(inPN))
+              validCommon = false;
+          }
+        }
+        if (!commonVal) {
+          commonVal = inVal;
+        } else if (commonVal != inVal) {
+          validCommon = false;
+        }
+      }
+      if (toRemoveIdx.empty())
+        continue;
+      for (auto it = toRemoveIdx.rbegin(), end = toRemoveIdx.rend(); it != end;
+           ++it) {
+        PN.removeIncomingValue(*it, /*DeletePHIIfEmpty*/ false);
+      }
+      Value *replacement = (validCommon && commonVal)
+                               ? commonVal
+                               : UndefValue::get(PN.getType());
+      PN.addIncoming(replacement, newPreheader);
+    }
+
+    // Erase all instructions in the bypassed forward loop blocks before
+    // eraseFictiousPHIs so dropped loop branch conditions do not leave
+    // dangling fictitious PHIs.
+    for (BasicBlock *OB : OL->getBlocks()) {
+      BasicBlock *NB = cast<BasicBlock>(gutils->getNewFromOriginal(OB));
+      SmallVector<Instruction *, 8> toErase;
+      for (Instruction &I : *NB)
+        toErase.push_back(&I);
+      for (Instruction *I : llvm::reverse(toErase)) {
+        if (!I->use_empty())
+          I->replaceAllUsesWith(UndefValue::get(I->getType()));
+        if (auto *PN = dyn_cast<PHINode>(I))
+          gutils->fictiousPHIs.erase(PN);
+        gutils->erase(I);
+      }
+      IRBuilder<>(NB).CreateUnreachable();
+      skippedForwardBlocks.push_back(NB);
     }
   }
 }
@@ -3751,13 +3858,23 @@ void createInvertedTerminator(DiffeGradientUtils *gutils,
                               ArrayRef<DIFFE_TYPE> argTypes, BasicBlock *oBB,
                               AllocaInst *retAlloca, AllocaInst *dretAlloca,
                               unsigned extraArgs, DIFFE_TYPE retType) {
-  LoopContext loopContext;
   BasicBlock *BB = cast<BasicBlock>(gutils->getNewFromOriginal(oBB));
-  bool inLoop = gutils->getContext(BB, loopContext);
   BasicBlock *BB2 = gutils->reverseBlocks[BB].back();
   assert(BB2);
   IRBuilder<> Builder(BB2);
   Builder.setFastMathFlags(getFast());
+
+  if (gutils->OrigLI) {
+    if (auto OL = gutils->OrigLI->getLoopFor(oBB)) {
+      if (gutils->canSkipInactiveLoopReverse(OL)) {
+        Builder.CreateUnreachable();
+        return;
+      }
+    }
+  }
+
+  LoopContext loopContext;
+  bool inLoop = gutils->getContext(BB, loopContext);
 
   std::map<BasicBlock *, SmallVector<BasicBlock *, 4>> targetToPreds;
   for (auto pred : predecessors(BB)) {
@@ -5081,8 +5198,11 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
                              key.retType);
   }
 
-  if (key.mode == DerivativeMode::ReverseModeGradient)
+  SmallVector<BasicBlock *, 4> skippedForwardBlocks;
+  if (key.mode == DerivativeMode::ReverseModeGradient) {
     restoreCache(gutils, mapping, guaranteedUnreachable);
+    bypassSkippedInactiveLoopsInGradient(gutils, skippedForwardBlocks);
+  }
 
   gutils->eraseFictiousPHIs();
 
@@ -5212,6 +5332,8 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
 
   auto nf = gutils->newFunc;
   delete gutils;
+  if (!skippedForwardBlocks.empty())
+    DeleteDeadBlocks(skippedForwardBlocks);
 
   PPC.LowerAllocAddr(nf);
 

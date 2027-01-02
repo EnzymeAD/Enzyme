@@ -1,4 +1,4 @@
-; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme" -enzyme-preopt=false -enzyme-julia-addr-load -S | FileCheck %s; fi
+; RUN: if [ %llvmver -ge 15 ]; then %opt < %s %OPnewLoadEnzyme -passes="enzyme" -enzyme-preopt=false -enzyme-julia-addr-load -enzyme-skip-inactive-loop-reverse=false -S | FileCheck %s; fi
 
 ; The trip count of @check's loop is a load from %tmp, a GC allocation the
 ; reverse pass does not otherwise need. The min-cut cache must see that load as
