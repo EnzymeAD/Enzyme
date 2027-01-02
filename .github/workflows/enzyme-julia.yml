@@ -42,7 +42,9 @@ jobs:
     permissions:
       actions: write
       contents: read
-    continue-on-error: ${{ matrix.version == 'nightly' }}
+    # Enzyme.jl does not support Julia 1.14 yet. This job shows the progress
+    # and does not block PRs.
+    continue-on-error: ${{ matrix.version == 'nightly' || matrix.version == '1.14-nightly' }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +53,7 @@ jobs:
           - '1.11'
           - '1.12'
           - '1.13'
+          - '1.14-nightly'
         os:
           - ubuntu-latest
         arch:
