@@ -43,7 +43,6 @@ exit:                                             ; preds = %if.end3.i
 }
 
 ; CHECK: define internal void @diffefn(%"struct.std::__detail::_Hash_node"* %a4, %"struct.std::__detail::_Hash_node"* %"a4'", i1 %cmp.i)
-; CHECK-NEXT:   %"iv'ac" = alloca i64
 ; CHECK-NEXT:   br i1 %cmp.i, label %land.rhs.i, label %if.end3.i.preheader
 
 ; CHECK: land.rhs.i:                                       ; preds = %0
@@ -53,9 +52,7 @@ exit:                                             ; preds = %if.end3.i
 ; CHECK-NEXT:   br label %if.end3.i
 
 ; CHECK: if.end3.i:                                        ; preds = %if.end3.i, %if.end3.i.preheader
-; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %if.end3.i ], [ 0, %if.end3.i.preheader ]
 ; CHECK-NEXT:   %__p.023.i = phi %"struct.std::__detail::_Hash_node"* [ %a21, %if.end3.i ], [ %a4, %if.end3.i.preheader ]
-; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
 ; CHECK-NEXT:   %a20 = bitcast %"struct.std::__detail::_Hash_node"* %__p.023.i to %"struct.std::__detail::_Hash_node"**
 ; CHECK-NEXT:   %a21 = load %"struct.std::__detail::_Hash_node"*, %"struct.std::__detail::_Hash_node"** %a20, align 8
 ; CHECK-NEXT:   %_M_hash_code.i59 = bitcast %"struct.std::__detail::_Hash_node"* %a21 to i64*
@@ -72,25 +69,9 @@ exit:                                             ; preds = %if.end3.i
 ; CHECK: invertland.rhs.i:                                 ; preds = %invertif.end3.i.preheader
 ; CHECK-NEXT:   br label %invert
 
-; CHECK: invertif.end3.i.preheader:                        ; preds = %invertif.end3.i
+; CHECK: invertif.end3.i.preheader:                        ; preds = %invertexit
 ; CHECK-NEXT:   br i1 %cmp.i, label %invertland.rhs.i, label %invert
 
-; CHECK: invertif.end3.i:                                  ; preds = %mergeinvertif.end3.i_exit, %incinvertif.end3.i
-; CHECK-NEXT:   %1 = load i64, i64* %"iv'ac"
-; CHECK-NEXT:   %2 = icmp eq i64 %1, 0
-; CHECK-NEXT:   %3 = xor i1 %2, true
-; CHECK-NEXT:   br i1 %2, label %invertif.end3.i.preheader, label %incinvertif.end3.i
-
-; CHECK: incinvertif.end3.i:                               ; preds = %invertif.end3.i
-; CHECK-NEXT:   %4 = load i64, i64* %"iv'ac"
-; CHECK-NEXT:   %5 = add nsw i64 %4, -1
-; CHECK-NEXT:   store i64 %5, i64* %"iv'ac"
-; CHECK-NEXT:   br label %invertif.end3.i
-
 ; CHECK: invertexit:                                       ; preds = %exit
-; CHECK-NEXT:   br label %mergeinvertif.end3.i_exit
-
-; CHECK: mergeinvertif.end3.i_exit:                        ; preds = %invertexit
-; CHECK-NEXT:   store i64 0, i64* %"iv'ac"
-; CHECK-NEXT:   br label %invertif.end3.i
+; CHECK-NEXT:   br label %invertif.end3.i.preheader
 ; CHECK-NEXT: }

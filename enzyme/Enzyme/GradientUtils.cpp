@@ -101,6 +101,10 @@ llvm::cl::opt<bool> EnzymeInactiveDynamic(
     "enzyme-inactive-dynamic", cl::init(true), cl::Hidden,
     cl::desc("Force wholy inactive dynamic loops to have 0 iter reverse pass"));
 
+llvm::cl::opt<bool> EnzymeSkipInactiveLoopReverse(
+    "enzyme-skip-inactive-loop-reverse", cl::init(true), cl::Hidden,
+    cl::desc("Bypass empty inactive single-exit loops in the reverse pass"));
+
 llvm::cl::opt<bool>
     EnzymeSharedForward("enzyme-shared-forward", cl::init(false), cl::Hidden,
                         cl::desc("Forward Shared Memory from definitions"));
@@ -640,6 +644,153 @@ bool GradientUtils::assumeDynamicLoopOfSizeOne(Loop *L) const {
     }
   }
   return true;
+}
+
+bool GradientUtils::computeCanSkipInactiveLoopReverse(Loop *OL) const {
+  if (!OL->getSubLoops().empty())
+    return false;
+  BasicBlock *origPreheader = OL->getLoopPreheader();
+  if (!origPreheader || notForAnalysis.count(origPreheader) ||
+      !isUnconditionalBranch(origPreheader->getTerminator()))
+    return false;
+
+  llvm::SmallPtrSet<llvm::BasicBlock *, 8> origExitBlocks;
+  getExitBlocks(OL, origExitBlocks, notForAnalysis);
+  if (origExitBlocks.size() != 1)
+    return false;
+  BasicBlock *exitBlock = *origExitBlocks.begin();
+  if (OL->getParentLoop() != OrigLI->getLoopFor(exitBlock) ||
+      OrigLI->isLoopHeader(exitBlock))
+    return false;
+
+  for (const auto &pair : rematerializableAllocations) {
+    if (pair.second.LI && pair.second.LI->contains(OL))
+      return false;
+  }
+  for (const auto &pair : backwardsOnlyShadows) {
+    if (pair.second.LI && pair.second.LI->contains(OL))
+      return false;
+  }
+
+  for (auto &PN : exitBlock->phis()) {
+    if (!isConstantInstruction(&PN) || !isConstantValue(&PN))
+      return false;
+    Value *firstLoopVal = nullptr;
+    bool needsCacheIfUsed = false;
+    for (unsigned i = 0, e = PN.getNumIncomingValues(); i < e; ++i) {
+      BasicBlock *inBB = PN.getIncomingBlock(i);
+      if (!OL->contains(inBB) || notForAnalysis.count(inBB))
+        continue;
+      Value *inVal = PN.getIncomingValue(i);
+      if (auto *inI = dyn_cast<Instruction>(inVal)) {
+        if (OL->contains(inI->getParent()))
+          needsCacheIfUsed = true;
+      }
+      if (!firstLoopVal) {
+        firstLoopVal = inVal;
+      } else if (firstLoopVal != inVal) {
+        needsCacheIfUsed = true;
+      }
+    }
+    if (needsCacheIfUsed) {
+      CountTrackedPointers T(PN.getType());
+      if (T.derived)
+        return false;
+    }
+  }
+
+  for (auto OB : OL->getBlocks()) {
+    if (notForAnalysis.count(OB))
+      return false;
+    Instruction *term = OB->getTerminator();
+    if (!isAnyBranch(term) && !isa<SwitchInst>(term))
+      return false;
+    for (auto &OI : *OB) {
+      if (!isConstantInstruction(&OI))
+        return false;
+      if (auto *CB = dyn_cast<CallBase>(&OI)) {
+        if (!isConstantValue(CB) || CB->isConvergent())
+          return false;
+        if (isDebugFunction(CB->getCalledFunction()))
+          continue;
+        StringRef funcName = getFuncNameFromCall(CB);
+        if (funcName == "julia.get_pgcstack" || funcName == "julia.ptls_states")
+          return false;
+      }
+      if (OI.mayWriteToMemory())
+        return false;
+      if (auto *LoadI = dyn_cast<LoadInst>(&OI)) {
+        if (LoadI->isVolatile())
+          return false;
+      }
+      if (isa<AllocaInst>(&OI) || isAllocationCall(&OI, TLI) ||
+          isDeallocationCall(&OI, TLI))
+        return false;
+      for (User *U : OI.users()) {
+        auto UI = dyn_cast<Instruction>(U);
+        if (!UI)
+          return false;
+        BasicBlock *userBB = UI->getParent();
+        if (OL->contains(userBB) || notForAnalysis.count(userBB))
+          continue;
+        if (userBB != exitBlock || !isa<PHINode>(UI))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool GradientUtils::canSkipInactiveLoopReverse(Loop *OL) const {
+  if (!EnzymeSkipInactiveLoopReverse || !EnzymeInactiveDynamic ||
+      !EnzymeMinCutCache || !OrigLI || !OL)
+    return false;
+  if (mode == DerivativeMode::ForwardMode ||
+      mode == DerivativeMode::ForwardModeError ||
+      mode == DerivativeMode::ForwardModeSplit)
+    return false;
+  auto cached = skipInactiveLoopReverseCache.find(OL);
+  if (cached != skipInactiveLoopReverseCache.end())
+    return cached->second;
+  bool res = computeCanSkipInactiveLoopReverse(OL);
+  skipInactiveLoopReverseCache[OL] = res;
+  return res;
+}
+
+bool GradientUtils::isSkippedLoopMultiValExitPHI(const PHINode *phi) const {
+  if (!OrigLI || !phi)
+    return false;
+  const BasicBlock *parent = phi->getParent();
+  const LoopInfo *FLI = nullptr;
+  if (parent->getParent() == oldFunc)
+    FLI = OrigLI;
+  else if (parent->getParent() == newFunc)
+    FLI = &LI;
+  else
+    return false;
+  const Loop *parentLoop = FLI->getLoopFor(parent);
+  SmallDenseMap<const Loop *, Value *, 2> loopIncomingVal;
+  for (unsigned i = 0, e = phi->getNumIncomingValues(); i < e; ++i) {
+    BasicBlock *inBB = phi->getIncomingBlock(i);
+    const Loop *inLoop = FLI->getLoopFor(inBB);
+    if (!inLoop || inLoop == parentLoop || inLoop->contains(parent))
+      continue;
+    while (inLoop->getParentLoop() && inLoop->getParentLoop() != parentLoop)
+      inLoop = inLoop->getParentLoop();
+    Value *inVal = phi->getIncomingValue(i);
+    auto [it, inserted] = loopIncomingVal.try_emplace(inLoop, inVal);
+    if (!inserted && it->second != inVal) {
+      BasicBlock *origHdr = (FLI == OrigLI) ? inLoop->getHeader()
+                                            : isOriginal(inLoop->getHeader());
+      if (origHdr) {
+        if (Loop *OL = OrigLI->getLoopFor(origHdr)) {
+          if (canSkipInactiveLoopReverse(OL))
+            return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 DebugLoc GradientUtils::getNewFromOriginal(const DebugLoc L) const {
@@ -1768,6 +1919,12 @@ Value *GradientUtils::unwrapM(Value *const val, IRBuilder<> &BuilderM,
         llvm::errs() << " val: " << *val << "\n";
       }
       assert(unwrapMode != UnwrapMode::LegalFullUnwrap);
+      goto endCheck;
+    }
+
+    if (isSkippedLoopMultiValExitPHI(phi)) {
+      assert(unwrapMode != UnwrapMode::LegalFullUnwrap &&
+             "cannot legally unwrap multi-value exit PHI of skipped loop");
       goto endCheck;
     }
 
@@ -4045,6 +4202,21 @@ BasicBlock *GradientUtils::getReverseOrLatchMerge(BasicBlock *BB,
   }
   assert(reverseBlocks.find(BB) != reverseBlocks.end());
   assert(reverseBlocks.find(branchingBlock) != reverseBlocks.end());
+
+  if (OrigLI) {
+    if (auto origBB = isOriginal(BB)) {
+      if (auto OL = OrigLI->getLoopFor(origBB)) {
+        if (auto origBranch = isOriginal(branchingBlock)) {
+          if (!OL->contains(origBranch) && canSkipInactiveLoopReverse(OL)) {
+            BasicBlock *newPreheader =
+                cast<BasicBlock>(getNewFromOriginal(OL->getLoopPreheader()));
+            return getReverseOrLatchMerge(newPreheader, branchingBlock);
+          }
+        }
+      }
+    }
+  }
+
   LoopContext lc;
   bool inLoop = getContext(BB, lc);
 
@@ -4261,6 +4433,8 @@ bool GradientUtils::legalRecompute(const Value *val,
             return false;
           }
         }
+        if (isSkippedLoopMultiValExitPHI(phi))
+          return false;
         if (tup.FLI.isLoopHeader(parent)) {
           // Currently can only recompute header
           // with two incoming values
@@ -9232,6 +9406,14 @@ void GradientUtils::computeMinCache() {
       auto L = LI.getLoopFor(BB);
       if (!L || L->getHeader() != BB || loopContexts.count(L))
         continue;
+      if (OrigLI) {
+        if (auto origBB = isOriginal(BB)) {
+          if (auto OL = OrigLI->getLoopFor(origBB)) {
+            if (canSkipInactiveLoopReverse(OL))
+              continue;
+          }
+        }
+      }
       if (computeLoopLimit(L).first == SE.getCouldNotCompute())
         continue;
       LoopContext lc;
@@ -9730,6 +9912,12 @@ void GradientUtils::forceAugmentedReturns() {
   for (BasicBlock &oBB : *oldFunc) {
     if (notForAnalysis.find(&oBB) != notForAnalysis.end())
       continue;
+    if (OrigLI) {
+      if (auto OL = OrigLI->getLoopFor(&oBB)) {
+        if (canSkipInactiveLoopReverse(OL))
+          continue;
+      }
+    }
     LoopContext LC;
     getContext(cast<BasicBlock>(getNewFromOriginal(&oBB)), LC);
   }
@@ -10460,6 +10648,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
     if (shadowpromotable) {
       backwardsOnlyShadows[V] = ShadowRematerializer(
           stores, frees, primalInitializationOfShadow, outer);
+      skipInactiveLoopReverseCache.clear();
     }
   }
 
@@ -10506,6 +10695,7 @@ void GradientUtils::computeForwardingProperties(Instruction *V) {
   }
   rematerializableAllocations[V] = Rematerializer(
       loads, loadLikeCalls, stores, frees, outer, nonRepeatableWritingCall);
+  skipInactiveLoopReverseCache.clear();
 }
 
 BasicBlock *GradientUtils::addReverseBlock(BasicBlock *currentBlock,

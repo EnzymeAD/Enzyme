@@ -244,6 +244,12 @@ public:
 
   bool assumeDynamicLoopOfSizeOne(llvm::Loop *L) const override;
 
+  mutable llvm::DenseMap<llvm::Loop *, bool> skipInactiveLoopReverseCache;
+  bool computeCanSkipInactiveLoopReverse(llvm::Loop *OL) const;
+  bool canSkipInactiveLoopReverse(llvm::Loop *OL) const;
+
+  bool isSkippedLoopMultiValExitPHI(const llvm::PHINode *phi) const;
+
   llvm::DebugLoc getNewFromOriginal(const llvm::DebugLoc L) const;
 
   llvm::Value *getNewFromOriginal(const llvm::Value *originst) const;
