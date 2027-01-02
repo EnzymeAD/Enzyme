@@ -30,15 +30,17 @@ entry:
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:   %"'de" = alloca double, align 8
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"'de", align 8
-; CHECK-NEXT:   %0 = mul i32 %N, %N
-; CHECK-NEXT:   %mallocsize19 = mul nuw nsw i32 %0, 8
-; CHECK-NEXT:   %malloccall20 = tail call noalias nonnull i8* @malloc(i32 %mallocsize19)
+; CHECK-NEXT:   %[[c2:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[c2b:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[c3:.+]] = mul i64 %[[c2]], %[[c2b]]
+; CHECK-NEXT:   %mallocsize19 = mul nuw nsw i64 %[[c3]], 8
+; CHECK-NEXT:   %malloccall20 = tail call noalias nonnull i8* @malloc(i64 %mallocsize19)
 ; CHECK-NEXT:   %cache.A21 = bitcast i8* %malloccall20 to double*
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
-; CHECK-NEXT:   %1 = icmp eq i32 %N, 0
-; CHECK-NEXT:   %2 = icmp eq i32 %N, 0
-; CHECK-NEXT:   br i1 %1, label %__enzyme_memcpy_double_mat_32.exit, label %init.idx.i
+; CHECK-NEXT:   %[[m0:.+]] = icmp eq i32 %N, 0
+; CHECK-NEXT:   %[[m1:.+]] = icmp eq i32 %N, 0
+; CHECK-NEXT:   br i1 %[[m0]], label %__enzyme_memcpy_double_mat_32.exit, label %init.idx.i
 
 ; CHECK: init.idx.i:                                       ; preds = %init.end.i, %entry
 ; CHECK-NEXT:   %j.i = phi i32 [ 0, %entry ], [ %j.next.i, %init.end.i ]
@@ -46,12 +48,16 @@ entry:
 
 ; CHECK: for.body.i:                                       ; preds = %for.body.i, %init.idx.i
 ; CHECK-NEXT:   %i.i = phi i32 [ 0, %init.idx.i ], [ %i.next.i, %for.body.i ]
-; CHECK-NEXT:   %[[i2:.+]] = mul nuw nsw i32 %j.i, %N
-; CHECK-NEXT:   %[[i3:.+]] = add nuw nsw i32 %i.i, %[[i2]]
-; CHECK-NEXT:   %dst.i.i = getelementptr inbounds double, double* %cache.A21, i32 %[[i3]]
-; CHECK-NEXT:   %[[i4:.+]] = mul nuw nsw i32 %j.i, %N
-; CHECK-NEXT:   %[[i5:.+]] = add nuw nsw i32 %i.i, %[[i4]]
-; CHECK-NEXT:   %dst.i1.i = getelementptr inbounds double, double* %K, i32 %[[i5]]
+; CHECK-NEXT:   %[[iext0:.+]] = sext i32 %i.i to i64
+; CHECK-NEXT:   %[[jext0:.+]] = sext i32 %j.i to i64
+; CHECK-NEXT:   %[[m2:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i2:.+]] = mul nuw nsw i64 %[[jext0]], %[[m2]]
+; CHECK-NEXT:   %[[i3:.+]] = add nuw nsw i64 %[[iext0]], %[[i2]]
+; CHECK-NEXT:   %dst.i.i = getelementptr inbounds double, double* %cache.A21, i64 %[[i3]]
+; CHECK-NEXT:   %[[m3:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i4:.+]] = mul nuw nsw i64 %[[jext0]], %[[m3]]
+; CHECK-NEXT:   %[[i5:.+]] = add nuw nsw i64 %[[iext0]], %[[i4]]
+; CHECK-NEXT:   %dst.i1.i = getelementptr inbounds double, double* %K, i64 %[[i5]]
 ; CHECK-NEXT:   %src.i.l.i = load double, double* %dst.i1.i, align 8
 ; CHECK-NEXT:   store double %src.i.l.i, double* %dst.i.i, align 8
 ; CHECK-NEXT:   %i.next.i = add nuw nsw i32 %i.i, 1
@@ -64,14 +70,17 @@ entry:
 ; CHECK-NEXT:   br i1 %[[i7]], label %__enzyme_memcpy_double_mat_32.exit, label %init.idx.i
 
 ; CHECK: __enzyme_memcpy_double_mat_32.exit:               ; preds = %entry, %init.end.i
-; CHECK-NEXT:   %mallocsize22 = mul nuw nsw i32 %N, 8
-; CHECK-NEXT:   %malloccall23 = tail call noalias nonnull i8* @malloc(i32 %mallocsize22)
+; CHECK-NEXT:   %[[v0c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %mallocsize22 = mul nuw nsw i64 %[[v0c]], 8
+; CHECK-NEXT:   %malloccall23 = tail call noalias nonnull i8* @malloc(i64 %mallocsize22)
 ; CHECK-NEXT:   %cache.x24 = bitcast i8* %malloccall23 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %N, double* %x0, i32 1, double* %cache.x24, i32 1)
 ; CHECK-NEXT:   tail call void @cblas_dgemv(i32 noundef 101, i32 noundef 111, i32 noundef %N, i32 noundef %N, double noundef 1.000000e-03, double* noundef %K, i32 noundef %N, double* noundef %x0, i32 noundef 1, double noundef 1.000000e+00, double* noundef %v0, i32 noundef 1)
-; CHECK-NEXT:   %[[i11:.+]] = mul i32 %N, %N
-; CHECK-NEXT:   %mallocsize11 = mul nuw nsw i32 %[[i11]], 8
-; CHECK-NEXT:   %malloccall12 = tail call noalias nonnull i8* @malloc(i32 %mallocsize11)
+; CHECK-NEXT:   %[[m1c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[m1cb:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i11:.+]] = mul i64 %[[m1c]], %[[m1cb]]
+; CHECK-NEXT:   %mallocsize11 = mul nuw nsw i64 %[[i11]], 8
+; CHECK-NEXT:   %malloccall12 = tail call noalias nonnull i8* @malloc(i64 %mallocsize11)
 ; CHECK-NEXT:   %cache.A13 = bitcast i8* %malloccall12 to double*
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
@@ -85,12 +94,16 @@ entry:
 
 ; CHECK: for.body.i34:
 ; CHECK-NEXT:   %[[i30:.+]] = phi i32 [ 0, %init.idx.i28 ], [ %[[inext34:.+]], %for.body.i34 ]
-; CHECK-NEXT:   %[[i13:.+]] = mul nuw nsw i32 %[[i28]], %N
-; CHECK-NEXT:   %[[i14:.+]] = add nuw nsw i32 %[[i30]], %[[i13]]
-; CHECK-NEXT:   %[[i31:.+]] = getelementptr inbounds double, double* %cache.A13, i32 %[[i14]]
-; CHECK-NEXT:   %[[i15:.+]] = mul nuw nsw i32 %[[i28]], %N
-; CHECK-NEXT:   %[[i16:.+]] = add nuw nsw i32 %[[i30]], %[[i15]]
-; CHECK-NEXT:   %[[i32:.+]] = getelementptr inbounds double, double* %K, i32 %[[i16]]
+; CHECK-NEXT:   %[[iext1:.+]] = sext i32 %[[i30]] to i64
+; CHECK-NEXT:   %[[jext1:.+]] = sext i32 %[[i28]] to i64
+; CHECK-NEXT:   %[[z3:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i13:.+]] = mul nuw nsw i64 %[[jext1]], %[[z3]]
+; CHECK-NEXT:   %[[i14:.+]] = add nuw nsw i64 %[[iext1]], %[[i13]]
+; CHECK-NEXT:   %[[i31:.+]] = getelementptr inbounds double, double* %cache.A13, i64 %[[i14]]
+; CHECK-NEXT:   %[[z4:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i15:.+]] = mul nuw nsw i64 %[[jext1]], %[[z4]]
+; CHECK-NEXT:   %[[i16:.+]] = add nuw nsw i64 %[[iext1]], %[[i15]]
+; CHECK-NEXT:   %[[i32:.+]] = getelementptr inbounds double, double* %K, i64 %[[i16]]
 ; CHECK-NEXT:   %[[i33:.+]] = load double, double* %[[i32]], align 8
 ; CHECK-NEXT:   store double %[[i33]], double* %[[i31]], align 8
 ; CHECK-NEXT:   %[[inext34]] = add nuw nsw i32 %[[i30]], 1
@@ -103,14 +116,17 @@ entry:
 ; CHECK-NEXT:   br i1 %[[i18:.+]], label %__enzyme_memcpy_double_mat_32.exit37, label %init.idx.i28
 
 ; CHECK: __enzyme_memcpy_double_mat_32.exit37:    
-; CHECK-NEXT:   %mallocsize14 = mul nuw nsw i32 %N, 8
-; CHECK-NEXT:   %malloccall15 = tail call noalias nonnull i8* @malloc(i32 %mallocsize14)
+; CHECK-NEXT:   %[[v1c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %mallocsize14 = mul nuw nsw i64 %[[v1c]], 8
+; CHECK-NEXT:   %malloccall15 = tail call noalias nonnull i8* @malloc(i64 %mallocsize14)
 ; CHECK-NEXT:   %cache.x16 = bitcast i8* %malloccall15 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %N, double* %x0, i32 1, double* %cache.x16, i32 1)
 ; CHECK-NEXT:   tail call void @cblas_dgemv(i32 noundef 101, i32 noundef 111, i32 noundef %N, i32 noundef %N, double noundef 1.000000e-03, double* noundef %K, i32 noundef %N, double* noundef %x0, i32 noundef 1, double noundef 1.000000e+00, double* noundef %v0, i32 noundef 1)
-; CHECK-NEXT:   %[[i22:.+]] = mul i32 %N, %N
-; CHECK-NEXT:   %mallocsize3 = mul nuw nsw i32 %[[i22]], 8
-; CHECK-NEXT:   %malloccall4 = tail call noalias nonnull i8* @malloc(i32 %mallocsize3)
+; CHECK-NEXT:   %[[m2c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[m2cb:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i22:.+]] = mul i64 %[[m2c]], %[[m2cb]]
+; CHECK-NEXT:   %mallocsize3 = mul nuw nsw i64 %[[i22]], 8
+; CHECK-NEXT:   %malloccall4 = tail call noalias nonnull i8* @malloc(i64 %mallocsize3)
 ; CHECK-NEXT:   %cache.A5 = bitcast i8* %malloccall4 to double*
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
@@ -124,12 +140,16 @@ entry:
 
 ; CHECK: [[forbodyi47]]: 
 ; CHECK-NEXT:   %[[i42:.+]] = phi i32 [ 0, %[[initidxi41]] ], [ %[[i46:.+]], %[[i47:.+]] ]
-; CHECK-NEXT:   %[[i24:.+]] = mul nuw nsw i32 %[[i40]], %N
-; CHECK-NEXT:   %[[i25:.+]] = add nuw nsw i32 %[[i42]], %[[i24]]
-; CHECK-NEXT:   %[[dsti43:.+]] = getelementptr inbounds double, double* %cache.A5, i32 %[[i25]]
-; CHECK-NEXT:   %[[i26:.+]] = mul nuw nsw i32 %[[i40]], %N
-; CHECK-NEXT:   %[[i27:.+]] = add nuw nsw i32 %[[i42]], %[[i26]]
-; CHECK-NEXT:   %[[dsti1i44:.+]] = getelementptr inbounds double, double* %K, i32 %[[i27]]
+; CHECK-NEXT:   %[[iext2:.+]] = sext i32 %[[i42]] to i64
+; CHECK-NEXT:   %[[jext2:.+]] = sext i32 %[[i40]] to i64
+; CHECK-NEXT:   %[[m2x0:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i24m:.+]] = mul nuw nsw i64 %[[jext2]], %[[m2x0]]
+; CHECK-NEXT:   %[[i25:.+]] = add nuw nsw i64 %[[iext2]], %[[i24m]]
+; CHECK-NEXT:   %[[dsti43:.+]] = getelementptr inbounds double, double* %cache.A5, i64 %[[i25]]
+; CHECK-NEXT:   %[[m2x1:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i26m:.+]] = mul nuw nsw i64 %[[jext2]], %[[m2x1]]
+; CHECK-NEXT:   %[[i27:.+]] = add nuw nsw i64 %[[iext2]], %[[i26m]]
+; CHECK-NEXT:   %[[dsti1i44:.+]] = getelementptr inbounds double, double* %K, i64 %[[i27]]
 ; CHECK-NEXT:   %[[srcili45:.+]] = load double, double* %[[dsti1i44]], align 8
 ; CHECK-NEXT:   store double %[[srcili45]], double* %[[dsti43]], align 8
 ; CHECK-NEXT:   %[[i46]] = add nuw nsw i32 %[[i42]], 1
@@ -142,14 +162,17 @@ entry:
 ; CHECK-NEXT:   br i1 %[[i29]], label %[[__enzyme_memcpy_double_mat_32exit50]], label %[[initidxi41]]
 
 ; CHECK: [[__enzyme_memcpy_double_mat_32exit50]]:
-; CHECK-NEXT:   %mallocsize6 = mul nuw nsw i32 %N, 8
-; CHECK-NEXT:   %malloccall7 = tail call noalias nonnull i8* @malloc(i32 %mallocsize6)
+; CHECK-NEXT:   %[[v2c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %mallocsize6 = mul nuw nsw i64 %[[v2c]], 8
+; CHECK-NEXT:   %malloccall7 = tail call noalias nonnull i8* @malloc(i64 %mallocsize6)
 ; CHECK-NEXT:   %cache.x8 = bitcast i8* %malloccall7 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %N, double* %x0, i32 1, double* %cache.x8, i32 1)
 ; CHECK-NEXT:   tail call void @cblas_dgemv(i32 noundef 101, i32 noundef 111, i32 noundef %N, i32 noundef %N, double noundef 1.000000e-03, double* noundef %K, i32 noundef %N, double* noundef %x0, i32 noundef 1, double noundef 1.000000e+00, double* noundef %v0, i32 noundef 1)
-; CHECK-NEXT:   %[[i33:.+]] = mul i32 %N, %N
-; CHECK-NEXT:   %mallocsize = mul nuw nsw i32 %[[i33]], 8
-; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize)
+; CHECK-NEXT:   %[[m3c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[m3cb:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i33:.+]] = mul i64 %[[m3c]], %[[m3cb]]
+; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[i33]], 8
+; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   %cache.A = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
 ; CHECK-NEXT:   call void @llvm.experimental.noalias.scope.decl
@@ -163,12 +186,16 @@ entry:
 
 ; CHECK: [[forbodyi59]]:
 ; CHECK-NEXT:   %[[i54:.+]] = phi i32 [ 0, %[[initidxi53]] ], [ %[[i58:.+]], %[[forbodyi59]] ]
-; CHECK-NEXT:   %[[i35:.+]] = mul nuw nsw i32 %[[i52]], %N
-; CHECK-NEXT:   %[[i36:.+]] = add nuw nsw i32 %[[i54]], %[[i35]]
-; CHECK-NEXT:   %[[dstii55:.+]] = getelementptr inbounds double, double* %cache.A, i32 %[[i36]]
-; CHECK-NEXT:   %[[i37:.+]] = mul nuw nsw i32 %[[i52]], %N
-; CHECK-NEXT:   %[[i38:.+]] = add nuw nsw i32 %[[i54]], %[[i37]]
-; CHECK-NEXT:   %[[dsti1i56:.+]] = getelementptr inbounds double, double* %K, i32 %[[i38]]
+; CHECK-NEXT:   %[[iext3:.+]] = sext i32 %[[i54]] to i64
+; CHECK-NEXT:   %[[jext3:.+]] = sext i32 %[[i52]] to i64
+; CHECK-NEXT:   %[[m3x0:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i35:.+]] = mul nuw nsw i64 %[[jext3]], %[[m3x0]]
+; CHECK-NEXT:   %[[i36:.+]] = add nuw nsw i64 %[[iext3]], %[[i35]]
+; CHECK-NEXT:   %[[dstii55:.+]] = getelementptr inbounds double, double* %cache.A, i64 %[[i36]]
+; CHECK-NEXT:   %[[m3x1:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[i37:.+]] = mul nuw nsw i64 %[[jext3]], %[[m3x1]]
+; CHECK-NEXT:   %[[i38:.+]] = add nuw nsw i64 %[[iext3]], %[[i37]]
+; CHECK-NEXT:   %[[dsti1i56:.+]] = getelementptr inbounds double, double* %K, i64 %[[i38]]
 ; CHECK-NEXT:   %[[srcili57:.+]] = load double, double* %[[dsti1i56]], align 8
 ; CHECK-NEXT:   store double %[[srcili57]], double* %[[dstii55]], align 8
 ; CHECK-NEXT:   %[[i58]] = add nuw nsw i32 %[[i54]], 1
@@ -181,8 +208,9 @@ entry:
 ; CHECK-NEXT:   br i1 %[[i40]], label %[[__enzyme_memcpy_double_mat_32exit62]], label %[[initidxi53]]
 
 ; CHECK: [[__enzyme_memcpy_double_mat_32exit62]]:
-; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i32 %N, 8
-; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i32 %mallocsize1)
+; CHECK-NEXT:   %[[v3c:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i64 %[[v3c]], 8
+; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i64 %mallocsize1)
 ; CHECK-NEXT:   %cache.x = bitcast i8* %malloccall2 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %N, double* %x0, i32 1, double* %cache.x, i32 1)
 ; CHECK-NEXT:   tail call void @cblas_dgemv(i32 noundef 101, i32 noundef 111, i32 noundef %N, i32 noundef %N, double noundef 1.000000e-03, double* noundef %K, i32 noundef %N, double* noundef %x0, i32 noundef 1, double noundef 1.000000e+00, double* noundef %v0, i32 noundef 1)

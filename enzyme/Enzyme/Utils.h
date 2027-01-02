@@ -256,6 +256,11 @@ llvm::Value *CreateAllocation(llvm::IRBuilder<> &B, llvm::Type *T,
                               bool isDefault = false);
 llvm::CallInst *CreateDealloc(llvm::IRBuilder<> &B, llvm::Value *ToFree);
 
+/// Sign-extends a BLAS element count to the module's pointer-sized integer
+/// type, so that LP64 byte-size and matrix-size products are not computed in
+/// 32 bits.
+llvm::Value *widenBlasCountToSizeT(llvm::IRBuilder<> &B, llvm::Value *Count);
+
 /// Allocates a temporary of \p Count elements of \p T for the derivative of a
 /// BLAS call: with cudaMalloc if \p onDevice, because cuBLAS takes its vectors
 /// and matrices in device memory, and with CreateAllocation otherwise. Any

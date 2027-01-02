@@ -1797,8 +1797,10 @@ void emit_tmp_creation(const Record *Def, raw_ostream &os, StringRef builder) {
        << ", byRef);\n"
        << "    Value *len2 = load_if_ref(" << builder << ", intType," << dim2
        << ", byRef);\n"
+       << "    Value *ext1 = widenBlasCountToSizeT(" << builder << ", len1);\n"
+       << "    Value *ext2 = widenBlasCountToSizeT(" << builder << ", len2);\n"
        << "    Value *size_" << matName << " = " << builder
-       << ".CreateNUWMul(len1, len2, \"size_" << matName << "\");\n";
+       << ".CreateNUWMul(ext1, ext2, \"size_" << matName << "\");\n";
   } else if (action == "is_normal") {
     assert(args.size() == 5);
     const auto vecName = args[0];
@@ -1837,11 +1839,13 @@ void emit_tmp_creation(const Record *Def, raw_ostream &os, StringRef builder) {
     const auto vecName = args[0];
     const std::string dim1 = ("arg_" + args[2]).str();
     os << "    Value *len = load_if_ref(" << builder << ", intType," << dim1
-       << ", byRef);\n";
+       << ", byRef);\n"
+       << "    Value *extLen = widenBlasCountToSizeT(" << builder
+       << ", len);\n";
     //  Size has to be (at least)
     //  ( ( n*( n + 1 ) )/2 )
     os << "    Value *size_" << vecName << " = " << builder
-       << ".CreateMul(len, len);\n";
+       << ".CreateMul(extLen, extLen);\n";
   }
   const auto matName = args[0];
   const std::string allocName = ("mat_" + matName).str();

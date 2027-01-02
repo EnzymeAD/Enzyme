@@ -34,25 +34,27 @@ entry:
 
 ; CHECK: define internal { { double*, double* }, double* } @augmented_f(i32 %len, double** noalias %mp, double** %"mp'", i32 %incm, double* noalias %n, double* %"n'", i32 %incn)
 ; CHECK-NEXT: entry:
-; CHECK-NEXT:   %0 = alloca { { double*, double* }, double* }, align 8
+; CHECK-NEXT:   %[[a0:.+]] = alloca { { double*, double* }, double* }, align 8
 ; CHECK-NEXT:   %"m'ipl" = load double*, double** %"mp'", align 8
-; CHECK-NEXT:   %1 = getelementptr inbounds { { double*, double* }, double* }, { { double*, double* }, double* }* %0, i32 0, i32 1
-; CHECK-NEXT:   store double* %"m'ipl", double** %1, align 8
+; CHECK-NEXT:   %[[a1:.+]] = getelementptr inbounds { { double*, double* }, double* }, { { double*, double* }, double* }* %[[a0]], i32 0, i32 1
+; CHECK-NEXT:   store double* %"m'ipl", double** %[[a1]], align 8
 ; CHECK-NEXT:   %m = load double*, double** %mp, align 8
-; CHECK-NEXT:   %mallocsize = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize)
+; CHECK-NEXT:   %[[c2:.+]] = sext i32 %len to i64
+; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[c2]], 8
+; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize)
 ; CHECK-NEXT:   %cache.x = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %len, double* %m, i32 %incm, double* %cache.x, i32 1)
-; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i32 %len, 8
-; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i32 %mallocsize1)
+; CHECK-NEXT:   %[[c5:.+]] = sext i32 %len to i64
+; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i64 %[[c5]], 8
+; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i64 %mallocsize1)
 ; CHECK-NEXT:   %cache.y = bitcast i8* %malloccall2 to double*
 ; CHECK-NEXT:   call void @cblas_dcopy(i32 %len, double* %n, i32 %incn, double* %cache.y, i32 1)
-; CHECK-NEXT:   %2 = insertvalue { double*, double* } undef, double* %cache.x, 0
-; CHECK-NEXT:   %3 = insertvalue { double*, double* } %2, double* %cache.y, 1
-; CHECK-NEXT:   %4 = getelementptr inbounds { { double*, double* }, double* }, { { double*, double* }, double* }* %0, i32 0, i32 0
-; CHECK-NEXT:   store { double*, double* } %3, { double*, double* }* %4, align 8
-; CHECK-NEXT:   %5 = load { { double*, double* }, double* }, { { double*, double* }, double* }* %0, align 8
-; CHECK-NEXT:   ret { { double*, double* }, double* } %5
+; CHECK-NEXT:   %[[c6:.+]] = insertvalue { double*, double* } undef, double* %cache.x, 0
+; CHECK-NEXT:   %[[c7:.+]] = insertvalue { double*, double* } %[[c6]], double* %cache.y, 1
+; CHECK-NEXT:   %[[c8:.+]] = getelementptr inbounds { { double*, double* }, double* }, { { double*, double* }, double* }* %[[a0]], i32 0, i32 0
+; CHECK-NEXT:   store { double*, double* } %[[c7]], { double*, double* }* %[[c8]], align 8
+; CHECK-NEXT:   %[[c9:.+]] = load { { double*, double* }, double* }, { { double*, double* }, double* }* %[[a0]], align 8
+; CHECK-NEXT:   ret { { double*, double* }, double* } %[[c9]]
 ; CHECK-NEXT: }
 
 ; CHECK: define internal void @diffef(i32 %len, double** noalias %mp, double** %"mp'", i32 %incm, double* noalias %n, double* %"n'", i32 %incn, double %differeturn, { { double*, double* }, double* } %tapeArg)

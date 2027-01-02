@@ -36,10 +36,10 @@ entry:
 ; CHECK-NEXT:   store double 0.000000e+00, double* %"'de", align 8
 ; CHECK-NEXT:   %malloccall2_cache = alloca i8**, align 8
 ; CHECK-NEXT:   %malloccall_cache = alloca i8**, align 8
-; CHECK-NEXT:   %malloccall6 = tail call noalias nonnull dereferenceable(40000) dereferenceable_or_null(40000) i8* bitcast (i8* (i32)* @malloc to i8* (i64)*)(i64 40000), !enzyme_cache_alloc !0
+; CHECK-NEXT:   %malloccall6 = tail call noalias nonnull dereferenceable(40000) dereferenceable_or_null(40000) i8* @malloc(i64 40000), !enzyme_cache_alloc !0
 ; CHECK-NEXT:   %malloccall2_malloccache = bitcast i8* %malloccall6 to i8**
 ; CHECK-NEXT:   store i8** %malloccall2_malloccache, i8*** %malloccall2_cache, align 8, !invariant.group !2
-; CHECK-NEXT:   %malloccall16 = tail call noalias nonnull dereferenceable(40000) dereferenceable_or_null(40000) i8* bitcast (i8* (i32)* @malloc to i8* (i64)*)(i64 40000), !enzyme_cache_alloc !3
+; CHECK-NEXT:   %malloccall16 = tail call noalias nonnull dereferenceable(40000) dereferenceable_or_null(40000) i8* @malloc(i64 40000), !enzyme_cache_alloc !3
 ; CHECK-NEXT:   %malloccall_malloccache = bitcast i8* %malloccall16 to i8**
 ; CHECK-NEXT:   store i8** %malloccall_malloccache, i8*** %malloccall_cache, align 8, !invariant.group !5
 ; CHECK-NEXT:   br label %for.body
@@ -50,13 +50,16 @@ entry:
 ; CHECK: for.body:                                         ; preds = %for.body, %entry
 ; CHECK-NEXT:   %iv = phi i64 [ %iv.next, %for.body ], [ 0, %entry ]
 ; CHECK-NEXT:   %iv.next = add nuw nsw i64 %iv, 1
-; CHECK-NEXT:   %0 = mul i32 %N, %N
-; CHECK-NEXT:   %mallocsize = mul nuw nsw i32 %0, 8
-; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i32 %mallocsize), !enzyme_cache_alloc ![[alloc1:[0-9]+]]
+; CHECK-NEXT:   %[[c2:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[c2b:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %[[c3:.+]] = mul i64 %[[c2]], %[[c2b]]
+; CHECK-NEXT:   %mallocsize = mul nuw nsw i64 %[[c3]], 8
+; CHECK-NEXT:   %malloccall = tail call noalias nonnull i8* @malloc(i64 %mallocsize), !enzyme_cache_alloc ![[alloc1:[0-9]+]]
 ; CHECK-NEXT:   %cache.A = bitcast i8* %malloccall to double*
 ; CHECK-NEXT:   call void @cblas_dlacpy(i32 101, i8 0, i32 %N, i32 %N, double* %K, i32 %N, double* %cache.A, i32 %N)
-; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i32 %N, 8
-; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i32 %mallocsize1), !enzyme_cache_alloc ![[alloc2:[0-9]+]]
+; CHECK-NEXT:   %[[c6:.+]] = sext i32 %N to i64
+; CHECK-NEXT:   %mallocsize1 = mul nuw nsw i64 %[[c6]], 8
+; CHECK-NEXT:   %malloccall2 = tail call noalias nonnull i8* @malloc(i64 %mallocsize1), !enzyme_cache_alloc ![[alloc2:[0-9]+]]
 ; CHECK-NEXT:   %[[i2:.+]] = load i8**, i8*** %malloccall2_cache, align 8, !dereferenceable ![[deref1:[0-9]+]], !invariant.group !2
 ; CHECK-NEXT:   %[[i3:.+]] = getelementptr inbounds i8*, i8** %[[i2]], i64 %iv
 ; CHECK-NEXT:   store i8* %malloccall2, i8** %[[i3]], align 8, !invariant.group ![[inv_grp1:[0-9]+]]
