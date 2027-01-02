@@ -643,6 +643,14 @@ struct CacheAnalysis {
       args_safe.push_back(init_safe);
     }
 
+    SmallVector<uint64_t, 4> blasScalarSizes;
+    if (auto blasMetaData = extractBLAS(funcName)) {
+      blasScalarSizes.resize(args.size(), 0);
+      for (unsigned i = 0; i < args.size(); ++i)
+        blasScalarSizes[i] =
+            getBlasScalarArgSize(*blasMetaData, callsite_op, i);
+    }
+
     bool next_subsequent_inst_may_write = subsequent_calls_may_write;
 
     // Second, we check for memory modifications that can occur in the
@@ -716,10 +724,20 @@ struct CacheAnalysis {
         if (!TR.anyPointer(args[i]))
           continue;
 
-        if (!callsite_op->getArgOperand(i)->getType()->isPointerTy() ||
-            writesToMemoryReadBy(
-                AA, TLI, MemoryLocation::getForArgument(callsite_op, i, TLI),
-                inst2)) {
+        bool mayOverwrite = false;
+        if (!callsite_op->getArgOperand(i)->getType()->isPointerTy()) {
+          mayOverwrite = true;
+        } else if (i < blasScalarSizes.size() && blasScalarSizes[i] > 0) {
+          MemoryLocation argLoc(callsite_op->getArgOperand(i),
+                                LocationSize::precise(blasScalarSizes[i]));
+          mayOverwrite = overwritesToMemoryReadBy(AA, TLI, SE, OrigLI, OrigDT,
+                                                  argLoc, callsite_op, inst2);
+        } else {
+          mayOverwrite = writesToMemoryReadBy(
+              AA, TLI, MemoryLocation::getForArgument(callsite_op, i, TLI),
+              inst2);
+        }
+        if (mayOverwrite) {
           if (!isa<ConstantInt>(callsite_op->getArgOperand(i)) &&
               !isa<UndefValue>(callsite_op->getArgOperand(i)))
             EmitWarning("UncacheableArg", *callsite_op, "Callsite ",

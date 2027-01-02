@@ -3,6 +3,79 @@
 
 #include "datastructures.h"
 
+inline void emit_getBlasScalarArgSize(ArrayRef<TGPattern> blasPatterns,
+                                      raw_ostream &os) {
+  os << "uint64_t getBlasScalarArgSize(BlasInfo blas, const llvm::CallBase "
+        "*call, unsigned argIdx) {\n";
+  os << "  if (argIdx >= call->arg_size() || "
+        "!call->getArgOperand(argIdx)->getType()->isPointerTy())\n"
+     << "    return 0;\n"
+     << "  const bool byRef = blas.prefix == \"\" || blas.prefix == "
+        "\"cublas_\";\n"
+     << "  const bool byRefFloat = blas.byRefFloat();\n"
+     << "  const bool cblas = blas.prefix == \"cblas_\";\n"
+     << "  const bool cublas = blas.prefix == \"cublas_\" || blas.prefix == "
+        "\"cublas\";\n"
+     << "  const bool byRefRealFloat = byRef || blas.prefix == \"cublas\";\n"
+     << "  const bool cublasv2 = blas.cublasv2();\n"
+     << "  const llvm::DataLayout &DL = call->getModule()->getDataLayout();\n"
+     << "  (void)byRef;\n"
+     << "  (void)byRefFloat;\n"
+     << "  (void)cblas;\n"
+     << "  (void)cublas;\n"
+     << "  (void)byRefRealFloat;\n"
+     << "  (void)cublasv2;\n"
+     << "  (void)DL;\n";
+  for (const auto &pattern : blasPatterns) {
+    auto name = pattern.getName();
+    bool lv23 = pattern.isBLASLevel2or3();
+    auto argTypeMap = pattern.getArgTypeMap();
+    DenseSet<size_t> mutableArgs = pattern.getMutableArgs();
+    const size_t numArgs = argTypeMap.size();
+    const size_t fixedArgs = lv23 ? numArgs - 1 : numArgs;
+    os << "  if (blas.function == \"" << name << "\") {\n";
+    if (has_active_return(name)) {
+      os << "    if (byRef && !cublas && call->getType()->isVoidTy())\n"
+         << "      return 0;\n";
+    }
+    os << "    const unsigned offset = "
+       << (lv23 ? "(cblas || cublas)" : "cublas") << " ? 1u : 0u;\n"
+       << "    const size_t minParams = " << fixedArgs << " + offset"
+       << (has_active_return(name) ? " + (cublasv2 ? 1 : 0)" : "") << ";\n"
+       << "    if (call->arg_size() < minParams)\n"
+       << "      return 0;\n";
+    for (size_t argPos = 0; argPos < numArgs; argPos++) {
+      if (argPos == 0 && lv23)
+        continue;
+      if (mutableArgs.count(argPos))
+        continue;
+      const auto typeOfArg = argTypeMap.lookup(argPos);
+      size_t i = lv23 ? argPos - 1 : argPos;
+      if (is_char_arg(typeOfArg)) {
+        os << "    if (byRef && argIdx == " << i << "u + offset)\n"
+           << "      return 1;\n";
+      } else if (typeOfArg == ArgType::len || typeOfArg == ArgType::vincInc ||
+                 typeOfArg == ArgType::mldLD) {
+        os << "    if (byRef && argIdx == " << i << "u + offset)\n"
+           << "      return blas.intType(call->getContext())->getBitWidth() / "
+              "8;\n";
+      } else if (typeOfArg == ArgType::fp) {
+        os << "    if (byRefFloat && argIdx == " << i << "u + offset)\n"
+           << "      return "
+              "DL.getTypeStoreSize(blas.fpType(call->getContext()));\n";
+      } else if (typeOfArg == ArgType::real_fp) {
+        os << "    if (byRefRealFloat && argIdx == " << i << "u + offset)\n"
+           << "      return "
+              "DL.getTypeStoreSize(blas.fpType(call->getContext(), true));\n";
+      }
+    }
+    os << "    return 0;\n"
+       << "  }\n";
+  }
+  os << "  return 0;\n"
+     << "}\n";
+}
+
 inline void emit_attributeBLASCaller(ArrayRef<TGPattern> blasPatterns,
                                      raw_ostream &os) {
   os << "void attributeBLAS(BlasInfo blas, llvm::Function *F) {             \n";
@@ -257,6 +330,7 @@ inline void emitBlasDeclUpdater(const RecordKeeper &RK, raw_ostream &os) {
     emit_attributeBLAS(newPattern, os);
   }
   emit_attributeBLASCaller(newBlasPatterns, os);
+  emit_getBlasScalarArgSize(newBlasPatterns, os);
 
   // Routines whose library symbol is not <type letter><record name>.
   os << "llvm::ArrayRef<BlasSymbol> blasSymbols() {\n"

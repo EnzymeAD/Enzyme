@@ -1004,6 +1004,11 @@ std::optional<BlasInfo> extractBLAS(llvm::StringRef in);
 llvm::Optional<BlasInfo> extractBLAS(llvm::StringRef in);
 #endif
 
+/// If argument \p argIdx of BLAS call \p call is a read-only by-reference
+/// scalar pointer, return its exact size in bytes; otherwise return 0.
+uint64_t getBlasScalarArgSize(BlasInfo blas, const llvm::CallBase *call,
+                              unsigned argIdx);
+
 /// Restrict an `enzyme_truetype` annotation describing a memory region to the
 /// byte range [start, start + length), rebasing its offsets to that range.
 /// Returns nullptr if no type information covers the range.
@@ -1393,6 +1398,16 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                               llvm::ScalarEvolution &SE, llvm::LoopInfo &LI,
                               llvm::DominatorTree &DT,
                               llvm::Instruction *maybeReader,
+                              llvm::Instruction *maybeWriter,
+                              llvm::Loop *scope = nullptr);
+
+/// Overload for a direct scalar read at \p maybeReaderLoc anchored at
+/// \p maybeReaderAnchor (such as a by-reference scalar argument to a call).
+bool overwritesToMemoryReadBy(llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+                              llvm::ScalarEvolution &SE, llvm::LoopInfo &LI,
+                              llvm::DominatorTree &DT,
+                              const llvm::MemoryLocation &maybeReaderLoc,
+                              llvm::Instruction *maybeReaderAnchor,
                               llvm::Instruction *maybeWriter,
                               llvm::Loop *scope = nullptr);
 static inline void

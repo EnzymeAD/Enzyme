@@ -10190,6 +10190,62 @@ bool overwritesToMemoryReadByLoop(
   return true;
 }
 
+static void getWriterSCEVRange(ScalarEvolution &SE,
+                               llvm::Instruction *maybeWriter,
+                               llvm::Value *&storePtr,
+                               const llvm::SCEV *&StoreBegin,
+                               const llvm::SCEV *&StoreEnd) {
+  using namespace llvm;
+  if (auto SI = dyn_cast<StoreInst>(maybeWriter)) {
+    storePtr = SI->getPointerOperand();
+    StoreBegin = SE.getSCEV(SI->getPointerOperand());
+    if (StoreBegin != SE.getCouldNotCompute() &&
+        !StoreBegin->getType()->isIntegerTy()) {
+      auto &DL = maybeWriter->getModule()->getDataLayout();
+      auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
+                       ->getBitWidth();
+#if LLVM_VERSION_MAJOR >= 18
+      auto TS =
+          SE.getConstant(APInt(width, (int64_t)DL.getTypeStoreSize(
+                                          SI->getValueOperand()->getType())));
+#else
+      auto TS = SE.getConstant(
+          APInt(width, DL.getTypeStoreSize(SI->getValueOperand()->getType())
+                           .getFixedSize()));
+#endif
+      StoreEnd = SE.getAddExpr(StoreBegin, TS);
+    }
+  } else if (auto MS = dyn_cast<MemSetInst>(maybeWriter)) {
+    storePtr = MS->getArgOperand(0);
+    StoreBegin = SE.getSCEV(MS->getArgOperand(0));
+    if (StoreBegin != SE.getCouldNotCompute() &&
+        !StoreBegin->getType()->isIntegerTy()) {
+      if (auto Len = dyn_cast<ConstantInt>(MS->getArgOperand(2))) {
+        auto &DL = MS->getModule()->getDataLayout();
+        auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
+                         ->getBitWidth();
+        auto TS =
+            SE.getConstant(APInt(width, Len->getValue().getLimitedValue()));
+        StoreEnd = SE.getAddExpr(StoreBegin, TS);
+      }
+    }
+  } else if (auto MS = dyn_cast<MemTransferInst>(maybeWriter)) {
+    storePtr = MS->getArgOperand(0);
+    StoreBegin = SE.getSCEV(MS->getArgOperand(0));
+    if (StoreBegin != SE.getCouldNotCompute() &&
+        !StoreBegin->getType()->isIntegerTy()) {
+      if (auto Len = dyn_cast<ConstantInt>(MS->getArgOperand(2))) {
+        auto &DL = MS->getModule()->getDataLayout();
+        auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
+                         ->getBitWidth();
+        auto TS =
+            SE.getConstant(APInt(width, Len->getValue().getLimitedValue()));
+        StoreEnd = SE.getAddExpr(StoreBegin, TS);
+      }
+    }
+  }
+}
+
 bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
                               llvm::TargetLibraryInfo &TLI, ScalarEvolution &SE,
                               llvm::LoopInfo &LI, llvm::DominatorTree &DT,
@@ -10225,56 +10281,7 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
       LoadEnd = SE.getAddExpr(LoadBegin, TS);
     }
   }
-  if (auto SI = dyn_cast<StoreInst>(maybeWriter)) {
-    storePtr = SI->getPointerOperand();
-    StoreBegin = SE.getSCEV(SI->getPointerOperand());
-    if (StoreBegin != SE.getCouldNotCompute() &&
-        !StoreBegin->getType()->isIntegerTy()) {
-      auto &DL = maybeWriter->getModule()->getDataLayout();
-      auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
-                       ->getBitWidth();
-#if LLVM_VERSION_MAJOR >= 18
-      auto TS =
-          SE.getConstant(APInt(width, (int64_t)DL.getTypeStoreSize(
-                                          SI->getValueOperand()->getType())));
-#else
-      auto TS = SE.getConstant(
-          APInt(width, DL.getTypeStoreSize(SI->getValueOperand()->getType())
-                           .getFixedSize()));
-#endif
-      StoreEnd = SE.getAddExpr(StoreBegin, TS);
-    }
-  }
-  if (auto MS = dyn_cast<MemSetInst>(maybeWriter)) {
-    storePtr = MS->getArgOperand(0);
-    StoreBegin = SE.getSCEV(MS->getArgOperand(0));
-    if (StoreBegin != SE.getCouldNotCompute() &&
-        !StoreBegin->getType()->isIntegerTy()) {
-      if (auto Len = dyn_cast<ConstantInt>(MS->getArgOperand(2))) {
-        auto &DL = MS->getModule()->getDataLayout();
-        auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
-                         ->getBitWidth();
-        auto TS =
-            SE.getConstant(APInt(width, Len->getValue().getLimitedValue()));
-        StoreEnd = SE.getAddExpr(StoreBegin, TS);
-      }
-    }
-  }
-  if (auto MS = dyn_cast<MemTransferInst>(maybeWriter)) {
-    storePtr = MS->getArgOperand(0);
-    StoreBegin = SE.getSCEV(MS->getArgOperand(0));
-    if (StoreBegin != SE.getCouldNotCompute() &&
-        !StoreBegin->getType()->isIntegerTy()) {
-      if (auto Len = dyn_cast<ConstantInt>(MS->getArgOperand(2))) {
-        auto &DL = MS->getModule()->getDataLayout();
-        auto width = cast<IntegerType>(DL.getIndexType(StoreBegin->getType()))
-                         ->getBitWidth();
-        auto TS =
-            SE.getConstant(APInt(width, Len->getValue().getLimitedValue()));
-        StoreEnd = SE.getAddExpr(StoreBegin, TS);
-      }
-    }
-  }
+  getWriterSCEVRange(SE, maybeWriter, storePtr, StoreBegin, StoreEnd);
   if (auto MS = dyn_cast<MemTransferInst>(maybeReader)) {
     loadPtr = MS->getArgOperand(1);
     LoadBegin = SE.getSCEV(MS->getArgOperand(1));
@@ -10299,6 +10306,57 @@ bool overwritesToMemoryReadBy(const TypeResults *TR, llvm::AAResults &AA,
 
   if (!overwritesToMemoryReadByLoop(SE, LI, DT, maybeReader, LoadBegin, LoadEnd,
                                     maybeWriter, StoreBegin, StoreEnd, scope))
+    return false;
+
+  return true;
+}
+
+bool overwritesToMemoryReadBy(llvm::AAResults &AA, llvm::TargetLibraryInfo &TLI,
+                              ScalarEvolution &SE, llvm::LoopInfo &LI,
+                              llvm::DominatorTree &DT,
+                              const llvm::MemoryLocation &maybeReaderLoc,
+                              llvm::Instruction *maybeReaderAnchor,
+                              llvm::Instruction *maybeWriter,
+                              llvm::Loop *scope) {
+  using namespace llvm;
+  if (!writesToMemoryReadBy(AA, TLI, maybeReaderLoc, maybeWriter))
+    return false;
+
+  const SCEV *LoadBegin = SE.getCouldNotCompute();
+  const SCEV *LoadEnd = SE.getCouldNotCompute();
+  Value *loadPtr = const_cast<Value *>(maybeReaderLoc.Ptr);
+  if (loadPtr && loadPtr->getType()->isPointerTy()) {
+    LoadBegin = SE.getSCEV(loadPtr);
+    if (LoadBegin != SE.getCouldNotCompute() &&
+        !LoadBegin->getType()->isIntegerTy() &&
+        maybeReaderLoc.Size.hasValue() && maybeReaderLoc.Size.isPrecise()
+#if LLVM_VERSION_MAJOR >= 17
+        && !maybeReaderLoc.Size.isScalable()
+#endif
+    ) {
+      auto &DL = maybeWriter->getModule()->getDataLayout();
+      auto width = cast<IntegerType>(DL.getIndexType(LoadBegin->getType()))
+                       ->getBitWidth();
+      uint64_t ReadBytes = maybeReaderLoc.Size.getValue();
+      auto TS = SE.getConstant(APInt(width, ReadBytes));
+      LoadEnd = SE.getAddExpr(LoadBegin, TS);
+    }
+  }
+
+  Value *storePtr = nullptr;
+  const SCEV *StoreBegin = SE.getCouldNotCompute();
+  const SCEV *StoreEnd = SE.getCouldNotCompute();
+  getWriterSCEVRange(SE, maybeWriter, storePtr, StoreBegin, StoreEnd);
+
+  if (loadPtr && storePtr)
+    if (auto alias = arePointersGuaranteedNoAlias(TLI, AA, DT, LI, loadPtr,
+                                                  storePtr, true))
+      if (*alias)
+        return false;
+
+  if (!overwritesToMemoryReadByLoop(SE, LI, DT, maybeReaderAnchor, LoadBegin,
+                                    LoadEnd, maybeWriter, StoreBegin, StoreEnd,
+                                    scope))
     return false;
 
   return true;
