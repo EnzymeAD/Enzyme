@@ -249,6 +249,8 @@ static const StringSet<> KnownInactiveFunctions = {
     // LLVM flang runtime: inquiries, character operations and termination
     "_FortranASize",
     "_FortranASizeDim",
+    "_FortranAShape",
+    "_FortranAAny",
     "_FortranAIsContiguous",
     "_FortranAPointerIsAssociated",
     "_FortranAPointerIsAssociatedWith",
@@ -2966,6 +2968,20 @@ bool ActivityAnalyzer::isInstructionInactiveFromOrigin(TypeResults const &TR,
                        << *inst << "\n";
         return true;
       }
+    }
+  }
+
+  // An extractvalue of a member that comes from a constant aggregate is that
+  // constant member, which may be inactive even if other members of the
+  // aggregate are active.
+  if (auto EVI = dyn_cast<ExtractValueInst>(inst)) {
+    Value *Inserted =
+        FindInsertedValue(EVI->getAggregateOperand(), EVI->getIndices());
+    if (Inserted && isa<Constant>(Inserted) && isConstantValue(TR, Inserted)) {
+      if (EnzymePrintActivity)
+        llvm::errs() << " constant instruction as extracted value is inactive "
+                     << *inst << '\n';
+      return true;
     }
   }
 
