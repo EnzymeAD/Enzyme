@@ -31,8 +31,11 @@
 #ifndef ENZYME_TYPE_ANALYSIS_TYPE_TREE_H
 #define ENZYME_TYPE_ANALYSIS_TYPE_TREE_H 1
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
+#include <climits>
 #include <map>
 #include <set>
 #include <string>
@@ -243,6 +246,75 @@ public:
   /// Utility helper to lookup the mapping
   const ConcreteTypeMapType &getMapping() const { return mapping; }
 
+  /// The entries whose key has the length of Seq and agrees with Seq at every
+  /// position where neither key is -1, in map order. These are the only
+  /// entries the generality checks in insert and checkedOrIn act on. They are
+  /// found by walking prefix ranges of the sorted mapping instead of
+  /// comparing Seq with every entry, which made merging a tree entry by entry
+  /// quadratic in its size.
+  void compatibleEntries(
+      const std::vector<int> &Seq,
+      llvm::SmallVectorImpl<typename ConcreteTypeMapType::iterator> &Out) {
+    std::vector<int> Prefix;
+    Prefix.reserve(Seq.size());
+    compatibleEntriesIn(Seq, Prefix, mapping.begin(), mapping.end(), Out);
+  }
+
+private:
+  // All keys in [Lo, Hi) start with Prefix.
+  void compatibleEntriesIn(
+      const std::vector<int> &Seq, std::vector<int> &Prefix,
+      typename ConcreteTypeMapType::iterator Lo,
+      typename ConcreteTypeMapType::iterator Hi,
+      llvm::SmallVectorImpl<typename ConcreteTypeMapType::iterator> &Out) {
+    size_t i = Prefix.size();
+    if (Lo == Hi)
+      return;
+    // The key equal to Prefix sorts first in the range.
+    if (Lo->first.size() == i) {
+      if (i == Seq.size()) {
+        Out.push_back(Lo);
+        return;
+      }
+      ++Lo;
+    }
+    if (i == Seq.size())
+      return;
+    // First key after the keys that continue Prefix with V.
+    auto After = [&](int V) {
+      if (V == INT_MAX)
+        return Hi;
+      Prefix.push_back(V + 1);
+      auto R = mapping.lower_bound(Prefix);
+      Prefix.pop_back();
+      return R;
+    };
+    if (Seq[i] == -1) {
+      // Every value is compatible here: visit each distinct value in order.
+      for (auto It = Lo; It != Hi;) {
+        int V = It->first[i];
+        auto Next = After(V);
+        Prefix.push_back(V);
+        compatibleEntriesIn(Seq, Prefix, It, Next, Out);
+        Prefix.pop_back();
+        It = Next;
+      }
+      return;
+    }
+    // Only -1 and Seq[i] are compatible, visited in key order.
+    int C[2] = {std::min(-1, Seq[i]), std::max(-1, Seq[i])};
+    for (int k = 0; k < 2; k++) {
+      Prefix.push_back(C[k]);
+      auto SubLo = mapping.lower_bound(Prefix);
+      Prefix.pop_back();
+      auto SubHi = After(C[k]);
+      Prefix.push_back(C[k]);
+      compatibleEntriesIn(Seq, Prefix, SubLo, SubHi, Out);
+      Prefix.pop_back();
+    }
+  }
+
+public:
   /// Lookup the underlying ConcreteType at a given offset sequence
   /// or Unknown if none exists
   ConcreteType operator[](const std::vector<int> Seq) const {
@@ -343,7 +415,12 @@ public:
     // Check if there is an existing match, e.g. [-1, -1, -1] and inserting
     // [-1, 8, -1]
     {
-      for (const auto &pair : llvm::make_early_inc_range(mapping)) {
+      // Only the entries of the same length that agree with Seq wherever
+      // neither has -1 can match below; the others fall through.
+      llvm::SmallVector<typename ConcreteTypeMapType::iterator, 8> Compatible;
+      compatibleEntries(Seq, Compatible);
+      for (auto CompatibleIt : Compatible) {
+        const auto &pair = *CompatibleIt;
         if (pair.first.size() == SeqSize) {
           // Whether the the inserted val (e.g. [-1, 0] or [0, 0]) is at least
           // as general as the existing map val (e.g. [0, 0]).
@@ -1339,7 +1416,12 @@ public:
       // Check if there is an existing match, e.g. [-1, -1, -1] and inserting
       // [-1, 8, -1]
       {
-        for (const auto &pair : llvm::make_early_inc_range(mapping)) {
+        // Only the entries of the same length that agree with Seq wherever
+        // neither has -1 can match below; the others fall through.
+        llvm::SmallVector<typename ConcreteTypeMapType::iterator, 8> Compatible;
+        compatibleEntries(Seq, Compatible);
+        for (auto CompatibleIt : Compatible) {
+          const auto &pair = *CompatibleIt;
           if (pair.first.size() == SeqSize) {
             // Whether the the inserted val (e.g. [-1, 0] or [0, 0]) is at least
             // as general as the existing map val (e.g. [0, 0]).
