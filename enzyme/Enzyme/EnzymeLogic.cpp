@@ -7408,6 +7408,8 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
                          "__cxa_end_catch",
                          "compress2",
                          "malloc_usable_size",
+                         "malloc_size",
+                         "_msize",
                          "MPI_Allreduce",
                          "lgamma",
                          "lgamma_r",
