@@ -24,9 +24,12 @@
 // PreserveNVVM lowered onto the declaration nor a registration global that
 // nothing references, so a custom rule or __enzyme_inactivefn in an object
 // file that only declares the function would be lost. Early in the pre-link,
-// such a module packs those registration globals into its registry, a function
-// that the modules with __enzyme_* calls import alongside the functions to
-// differentiate and unpack at post-link.
+// such a module packs those registration globals into carriers, one per kind
+// and symbol and shared by the object files that make the same registration,
+// and into its registry, which calls them. The modules with __enzyme_* calls
+// import the registry of the prevailing object file and the carriers of the
+// functions and globals they know of, alongside the functions to
+// differentiate, and unpack them at post-link.
 //
 //===----------------------------------------------------------------------===//
 

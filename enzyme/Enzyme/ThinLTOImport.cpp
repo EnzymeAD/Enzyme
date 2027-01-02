@@ -20,6 +20,8 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -35,18 +37,22 @@ using namespace llvm;
 static constexpr const char *AnchorName = "enzyme.thinlto.imports";
 static constexpr const char *LocalSuffix = ".enzyme.thinlto";
 
-// The registry of a module: a function whose calls carry the registrations of
-// symbols the module only declares. Each object file may define at most one,
-// under this name.
+// The registry of a module: a weak_odr function that calls the carriers of the
+// registrations of symbols the module only declares. The thin link keeps one
+// registry per link, from whichever object file prevails.
 static constexpr const char *RegistryName = "__enzyme_thinlto_registry";
-static constexpr const char *RegistryPrefix = "__enzyme_thinlto_";
+// A carrier holds the registrations of one kind for one symbol, under the name
+// `<CarrierPrefix><kind>.<symbol>`. It is linkonce_odr, so the object files
+// that register the same symbol share it.
+static constexpr const char *CarrierPrefix = "__enzyme_thinlto_registry.";
+static constexpr const char *HelperPrefix = "__enzyme_thinlto_";
 // Called with the initializer of the registration global named by the suffix.
 static constexpr const char *GlobalMarkerPrefix = "__enzyme_thinlto_global.";
 
 /// Whether \p F is one of the __enzyme_* markers that Enzyme lowers calls to.
 static bool isEnzymeMarker(const Function &F) {
   return F.isDeclaration() && F.getName().contains("__enzyme_") &&
-         !F.getName().starts_with(RegistryPrefix);
+         !F.getName().starts_with(HelperPrefix);
 }
 
 static bool isEnzymeCall(const CallBase &CB) {
@@ -117,26 +123,56 @@ static SmallSetVector<Function *, 4> functionsIn(const Constant *Init) {
   return Fns;
 }
 
-/// Whether \p Name is that of a registration global PreserveNVVM handles.
-static bool isRegistrationName(StringRef Name) {
+/// The kinds of registration globals PreserveNVVM handles that name a
+/// function, and those that name a global variable.
+static constexpr StringLiteral FunctionRegistrationKinds[] = {
+    "__enzyme_register_gradient",        "__enzyme_register_derivative",
+    "__enzyme_register_splitderivative", "__enzyme_inactivefn",
+    "__enzyme_inactivenoblockfn",        "__enzyme_nofree",
+    "__enzyme_no_escaping_allocation",   "__enzyme_function_like",
+    "__enzyme_allocation_like",          "__enzyme_sparse_accumulate"};
+static constexpr StringLiteral GlobalRegistrationKinds[] = {
+    "__enzyme_inactive_global", "__enzyme_nofree"};
+
+/// The kind of the registration global named \p Name, or the empty string if
+/// it is not one PreserveNVVM handles.
+static StringRef registrationKind(StringRef Name) {
   // TODO: also pack the shadow table global of #3330.
-  static constexpr StringLiteral Kinds[] = {
-      "__enzyme_register_gradient",        "__enzyme_register_derivative",
-      "__enzyme_register_splitderivative", "__enzyme_inactivefn",
-      "__enzyme_inactivenoblockfn",        "__enzyme_nofree",
-      "__enzyme_no_escaping_allocation",   "__enzyme_function_like",
-      "__enzyme_allocation_like",          "__enzyme_sparse_accumulate",
-      "__enzyme_inactive_global"};
-  return llvm::any_of(Kinds, [&](StringRef K) { return Name.contains(K); });
+  for (StringRef Kind : FunctionRegistrationKinds)
+    if (Name.contains(Kind))
+      return Kind;
+  for (StringRef Kind : GlobalRegistrationKinds)
+    if (Name.contains(Kind))
+      return Kind;
+  return "";
 }
 
-/// Whether every use of \p GV is, through constants, in \p F.
-static bool onlyUsedIn(GlobalValue &GV, const Function &F) {
+/// The name of the carrier of the registrations of kind \p Kind for \p Target.
+static std::string carrierName(StringRef Kind, const GlobalValue &Target) {
+  return (CarrierPrefix + Kind + "." + Target.getName()).str();
+}
+
+/// The GUID of the external symbol named \p Name.
+static GlobalValue::GUID externalGUID(StringRef Name) {
+#if LLVM_VERSION_MAJOR >= 21
+  return GlobalValue::getGUIDAssumingExternalLinkage(Name);
+#else
+  return GlobalValue::getGUID(Name);
+#endif
+}
+
+/// Whether \p F is the registry or a carrier (see packRegistry).
+static bool isCarrierOrRegistry(const Function &F) {
+  return F.getName() == RegistryName || F.getName().starts_with(CarrierPrefix);
+}
+
+/// Whether every use of \p GV is, through constants, in a carrier.
+static bool onlyUsedInCarriers(GlobalValue &GV) {
   SmallVector<const User *, 8> Worklist(GV.users());
   while (!Worklist.empty()) {
     const User *U = Worklist.pop_back_val();
     if (auto *I = dyn_cast<Instruction>(U)) {
-      if (I->getFunction() != &F)
+      if (!I->getFunction()->getName().starts_with(CarrierPrefix))
         return false;
     } else if (isa<Constant>(U) && !isa<GlobalValue>(U)) {
       Worklist.append(U->user_begin(), U->user_end());
@@ -148,66 +184,97 @@ static bool onlyUsedIn(GlobalValue &GV, const Function &F) {
 }
 
 /// Moves the registrations of symbols \p M only declares, which PreserveNVVM
-/// leaves in place, into the registry of \p M, a function that the module
-/// importing the registry unpacks (see unpackRegistry). The thin link would
-/// otherwise drop a registration global that nothing references.
+/// leaves in place, into carriers, and defines the registry of \p M, which
+/// calls them. The module importing a carrier unpacks it (see unpackRegistry).
+/// The thin link would otherwise drop a registration global that nothing
+/// references.
 static bool packRegistry(Module &M) {
-  if (M.getFunction(RegistryName))
-    return false;
-
-  SmallVector<GlobalVariable *, 4> Registrations;
-  for (GlobalVariable &GV : M.globals())
-    if (GV.hasInitializer() && isRegistrationName(GV.getName()))
-      if (GlobalValue *Target = rootGlobal(GV.getInitializer());
-          Target && Target->isDeclaration())
-        Registrations.push_back(&GV);
-  if (Registrations.empty())
+  // The registration globals of each carrier, in the order of the globals.
+  SmallVector<std::pair<std::string, SmallVector<GlobalVariable *, 1>>, 4>
+      Groups;
+  StringMap<unsigned> GroupIndex;
+  for (GlobalVariable &GV : M.globals()) {
+    if (!GV.hasInitializer())
+      continue;
+    StringRef Kind = registrationKind(GV.getName());
+    if (Kind.empty())
+      continue;
+    GlobalValue *Target = rootGlobal(GV.getInitializer());
+    if (!Target || !Target->isDeclaration())
+      continue;
+    std::string Name = carrierName(Kind, *Target);
+    auto [It, Inserted] = GroupIndex.try_emplace(Name, Groups.size());
+    if (Inserted)
+      Groups.push_back({Name, {}});
+    Groups[It->second].second.push_back(&GV);
+  }
+  if (Groups.empty())
     return false;
 
   LLVMContext &Ctx = M.getContext();
   Type *VoidTy = Type::getVoidTy(Ctx);
   auto *MarkerTy = FunctionType::get(VoidTy, /*isVarArg=*/true);
-  Function *Registry =
-      Function::Create(FunctionType::get(VoidTy, false),
-                       GlobalValue::ExternalLinkage, RegistryName, M);
-  // Never runs. Its calls to the declared functions that the registrations
-  // name give the registry call edges to them, so a module that imports the
-  // registry also imports their bodies (and, through their calls, their
-  // callees). Enzyme needs the body of a rule to know what memory it writes.
-  // The registry itself must stay inlinable: the thin link does not import a
-  // noinline function, so marking it noinline or optnone would drop the
-  // registrations of the module that differentiates.
-  IRBuilder<> B(BasicBlock::Create(Ctx, "", Registry));
-  SmallSetVector<Function *, 8> Named;
-  for (GlobalVariable *GV : Registrations) {
-    auto Fns = functionsIn(GV->getInitializer());
-    Named.insert(Fns.begin(), Fns.end());
+  auto *CarrierTy = FunctionType::get(VoidTy, false);
+  // weak_odr, not weak: the thin link does not import an interposable
+  // function. Any copy of the registry is a valid one.
+  Function *Registry = M.getFunction(RegistryName);
+  if (!Registry)
+    Registry = Function::Create(CarrierTy, GlobalValue::WeakODRLinkage,
+                                RegistryName, M);
+  if (Registry->isDeclaration()) {
+    Registry->setLinkage(GlobalValue::WeakODRLinkage);
+    ReturnInst::Create(Ctx, BasicBlock::Create(Ctx, "", Registry));
+    appendToUsed(M, {Registry});
   }
-  for (Function *F : Named) {
-    if (!F->isDeclaration())
+  // A carrier and the registry never run. Their calls give them call edges,
+  // so a module that imports the registry also imports the carriers, and a
+  // module that imports a carrier also imports the bodies of the declared
+  // functions it names (and, through their calls, their callees). Enzyme
+  // needs the body of a rule to know what memory it writes. Both must stay
+  // inlinable: the thin link does not import a noinline function.
+  SmallVector<GlobalValue *, 4> Carriers;
+  for (auto &[Name, Registrations] : Groups) {
+    Function *Carrier = M.getFunction(Name);
+    if (Carrier && !Carrier->isDeclaration())
       continue;
-    SmallVector<Value *, 8> Args;
-    for (Type *T : F->getFunctionType()->params())
-      Args.push_back(Constant::getNullValue(T));
-    B.CreateCall(F, Args)->addFnAttr(Attribute::NoInline);
+    if (!Carrier)
+      Carrier =
+          Function::Create(CarrierTy, GlobalValue::LinkOnceODRLinkage, Name, M);
+    Carrier->setLinkage(GlobalValue::LinkOnceODRLinkage);
+    IRBuilder<> B(BasicBlock::Create(Ctx, "", Carrier));
+    SmallSetVector<Function *, 8> Named;
+    for (GlobalVariable *GV : Registrations) {
+      auto Fns = functionsIn(GV->getInitializer());
+      Named.insert(Fns.begin(), Fns.end());
+    }
+    for (Function *F : Named) {
+      if (!F->isDeclaration())
+        continue;
+      SmallVector<Value *, 8> Args;
+      for (Type *T : F->getFunctionType()->params())
+        Args.push_back(Constant::getNullValue(T));
+      B.CreateCall(F, Args)->addFnAttr(Attribute::NoInline);
+    }
+    for (GlobalVariable *GV : Registrations) {
+      B.CreateCall(M.getOrInsertFunction(
+                       (GlobalMarkerPrefix + GV->getName()).str(), MarkerTy),
+                   GV->getInitializer());
+      removeFromUsedLists(M, [&](Constant *C) { return C == GV; });
+      GV->replaceAllUsesWith(ConstantPointerNull::get(GV->getType()));
+      GV->eraseFromParent();
+    }
+    B.CreateRetVoid();
+    IRBuilder<>(Registry->getEntryBlock().getTerminator()).CreateCall(Carrier);
+    Carriers.push_back(Carrier);
   }
-  for (GlobalVariable *GV : Registrations) {
-    B.CreateCall(M.getOrInsertFunction(
-                     (GlobalMarkerPrefix + GV->getName()).str(), MarkerTy),
-                 GV->getInitializer());
-    removeFromUsedLists(M, [&](Constant *C) { return C == GV; });
-    GV->replaceAllUsesWith(ConstantPointerNull::get(GV->getType()));
-    GV->eraseFromParent();
-  }
-  B.CreateRetVoid();
-  appendToUsed(M, {Registry});
+  appendToUsed(M, Carriers);
 
   // The alignment of a declaration is only an assumption about the definition,
-  // and the declaration this registry brings into another module would impose
-  // it there.
+  // and the declaration a carrier brings into another module would impose it
+  // there.
   for (GlobalVariable &GV : M.globals())
-    if (GV.isDeclaration() && !GV.getName().starts_with(RegistryPrefix) &&
-        onlyUsedIn(GV, *Registry))
+    if (GV.isDeclaration() && !GV.getName().starts_with(HelperPrefix) &&
+        onlyUsedInCarriers(GV))
       GV.setAlignment(MaybeAlign());
   return true;
 }
@@ -314,25 +381,36 @@ static bool requestImports(Module &M) {
     if (F->isDeclaration() && !F->isIntrinsic() && !isEnzymeMarker(*F))
       GUIDs.insert(guidOf(*F));
   // The rules this module registers (see packRegistry).
-  if (Function *Registry = M.getFunction(RegistryName))
-    for (Instruction &I : instructions(*Registry))
-      if (auto *CB = dyn_cast<CallBase>(&I))
-        if (Function *F = CB->getCalledFunction();
-            F && F->isDeclaration() &&
-            !F->getName().starts_with(RegistryPrefix))
-          GUIDs.insert(guidOf(*F));
+  for (Function &Carrier : M)
+    if (Carrier.getName().starts_with(CarrierPrefix))
+      for (Instruction &I : instructions(Carrier))
+        if (auto *CB = dyn_cast<CallBase>(&I))
+          if (Function *F = CB->getCalledFunction();
+              F && F->isDeclaration() &&
+              !F->getName().starts_with(HelperPrefix))
+            GUIDs.insert(guidOf(*F));
   bool HasEnzymeCalls = llvm::any_of(M, [](Function &F) {
     return isEnzymeMarker(F) && llvm::any_of(F.users(), [](User *U) {
              auto *CB = dyn_cast<CallBase>(U);
              return CB && isEnzymeCall(*CB);
            });
   });
-  if (HasEnzymeCalls && !M.getFunction(RegistryName))
-#if LLVM_VERSION_MAJOR >= 21
-    GUIDs.insert(GlobalValue::getGUIDAssumingExternalLinkage(RegistryName));
-#else
-    GUIDs.insert(GlobalValue::getGUID(RegistryName));
-#endif
+  if (HasEnzymeCalls) {
+    // The registry of the prevailing object file brings its carriers. Those of
+    // the other object files are found by the functions and globals this
+    // module knows of.
+    if (!M.getFunction(RegistryName))
+      GUIDs.insert(externalGUID(RegistryName));
+    for (Function *F : functionsToDifferentiate(M))
+      if (!F->isIntrinsic() && !isEnzymeMarker(*F) && !F->hasLocalLinkage())
+        for (StringRef Kind : FunctionRegistrationKinds)
+          GUIDs.insert(externalGUID(carrierName(Kind, *F)));
+    for (GlobalVariable &GV : M.globals())
+      if (!GV.hasLocalLinkage() && !GV.getName().starts_with("llvm.") &&
+          !GV.getName().starts_with(HelperPrefix))
+        for (StringRef Kind : GlobalRegistrationKinds)
+          GUIDs.insert(externalGUID(carrierName(Kind, GV)));
+  }
   if (GUIDs.empty())
     return Changed;
 
@@ -382,21 +460,28 @@ static void makeLocal(Function &F) {
     Decl->eraseFromParent();
 }
 
-/// Undoes packRegistry for the registry of this module or the one imported
-/// into it: recreates the registration globals.
+/// Undoes packRegistry for the carriers of this module and those imported into
+/// it: recreates the registration globals, and drops the carriers and the
+/// registry.
 static bool unpackRegistry(Module &M,
                            SmallSetVector<Function *, 8> &ImportedRules) {
-  Function *Registry = M.getFunction(RegistryName);
-  if (!Registry)
+  SmallVector<Function *, 4> Packed;
+  for (Function &F : M)
+    if (isCarrierOrRegistry(F) && !F.isDeclaration())
+      Packed.push_back(&F);
+  if (Packed.empty())
     return false;
   SmallVector<GlobalValue *, 4> Recreated;
-  for (Instruction &I : instructions(*Registry)) {
-    auto *CB = dyn_cast<CallBase>(&I);
-    Function *Marker = CB ? CB->getCalledFunction() : nullptr;
-    if (!Marker)
-      continue;
-    StringRef Name = Marker->getName();
-    if (Name.consume_front(GlobalMarkerPrefix)) {
+  // The pre-link may have inlined carriers into the registry.
+  for (Function *Carrier : Packed) {
+    for (Instruction &I : instructions(*Carrier)) {
+      auto *CB = dyn_cast<CallBase>(&I);
+      Function *Marker = CB ? CB->getCalledFunction() : nullptr;
+      if (!Marker)
+        continue;
+      StringRef Name = Marker->getName();
+      if (!Name.consume_front(GlobalMarkerPrefix))
+        continue;
       // A module that kept the registration keeps its own copy.
       if (M.getNamedValue(Name))
         continue;
@@ -409,11 +494,18 @@ static bool unpackRegistry(Module &M,
           /*isConstant=*/false, GlobalValue::InternalLinkage, Init, Name));
     }
   }
-  removeFromUsedLists(M, [&](Constant *C) { return C == Registry; });
-  Registry->eraseFromParent();
+  SmallPtrSet<Constant *, 4> PackedSet(Packed.begin(), Packed.end());
+  removeFromUsedLists(M, [&](Constant *C) { return PackedSet.count(C); });
+  // The registry calls the carriers.
+  for (Function *F : Packed)
+    F->dropAllReferences();
+  for (Function *F : Packed) {
+    F->replaceAllUsesWith(PoisonValue::get(F->getType()));
+    F->eraseFromParent();
+  }
   SmallVector<GlobalValue *, 8> Unused;
   for (GlobalValue &GV : M.global_values())
-    if (GV.getName().starts_with(RegistryPrefix) && GV.isDeclaration() &&
+    if (GV.getName().starts_with(HelperPrefix) && GV.isDeclaration() &&
         GV.use_empty())
       Unused.push_back(&GV);
   for (GlobalValue *GV : Unused)
